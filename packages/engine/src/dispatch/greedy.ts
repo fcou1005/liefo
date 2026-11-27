@@ -46,7 +46,7 @@ export const greedyStrategy: DispatchStrategy = {
             !taken.has(p.id) &&
             p.restaurantId === o.restaurantId &&
             !ctx.recentlyDeclined(p.id, best.d.id) &&
-            Math.abs(expectedReadyAt(env, p) - readyA) <= ctx.config.bundling.maxReadyGapMin * 60 &&
+            Math.abs(Math.max(expectedReadyAt(env, p), ctx.now) - Math.max(readyA, ctx.now)) <= ctx.config.bundling.maxReadyGapMin * 60 &&
             VOLUME_UNITS[p.volume] + VOLUME_UNITS[o.volume] <= capacity,
         );
       }

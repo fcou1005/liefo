@@ -95,8 +95,8 @@ export const DEFAULT_DISPATCH_CONFIG: DispatchConfig = {
     latenessMin2: 0.5,
     foodWaitMin: 1.5,
     driverWaitMin: 0.6,
-    emptyKm: 1.2,
-    fairness: 0.8,
+    emptyKm: 3,
+    fairness: 0.3,
     rejectMalus: 3,
   },
   limits: {
@@ -113,7 +113,7 @@ export const DEFAULT_DISPATCH_CONFIG: DispatchConfig = {
     insertionToleranceMin: 3,
   },
   offerTimeoutSec: 45,
-  delayedAssignmentToleranceMin: 2,
+  delayedAssignmentToleranceMin: 3,
   pickupHandoverSec: 180,
   dropoffHandoverSec: 120,
 };

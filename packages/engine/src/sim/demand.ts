@@ -6,7 +6,7 @@ import { fakeAddress, fakeName, fakeNote, fakePhone } from './fake';
 import { RESTAURANTS, restaurantId, type RestaurantSeed } from './world';
 
 /** Orders per hour per restaurant at profile 1 and popularity 1. */
-export const BASE_RATE_PER_HOUR = 2.0;
+export const BASE_RATE_PER_HOUR = 2.4;
 
 /**
  * Daily demand profile with lunch peak (11:30–13:30) and dinner peak (18:00–21:00).
@@ -14,9 +14,9 @@ export const BASE_RATE_PER_HOUR = 2.0;
  */
 export function demandProfile(t: SimTime): number {
   const h = t / 3600;
-  return 0.35 + 1.6 * Math.exp(-0.5 * ((h - 12.5) / 0.75) ** 2) + 1.8 * Math.exp(-0.5 * ((h - 19.5) / 1.0) ** 2);
+  return 0.35 + 1.6 * Math.exp(-0.5 * ((h - 12.5) / 0.75) ** 2) + 1.1 * Math.exp(-0.5 * ((h - 19.25) / 1.0) ** 2);
 }
-const PROFILE_MAX = 2.3;
+const PROFILE_MAX = 2.0;
 
 export interface Arrival {
   at: SimTime;

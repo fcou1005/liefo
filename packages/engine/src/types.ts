@@ -240,6 +240,10 @@ export interface RoutePlan {
   stopIds: Id[];
   /** Geometry from the end of the current leg through all later stops. */
   futureCoords: LonLat[];
+  /** Insertion offers: the active plan these stops join on acceptance. */
+  mergeInto: Id | null;
+  /** Insertion offers: stop ids of the combined remaining sequence in planned order. */
+  mergeSequence: Id[];
 }
 
 export type StopStatus = 'pending' | 'arrived' | 'done' | 'skipped';

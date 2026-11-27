@@ -1,12 +1,14 @@
 import { evaluateSequence, expectedReadyAt, type EvalEnv, type SeqStop, type SequenceEval } from '../eta/eta';
 import { assignmentId } from '../ids';
 import type { Store } from '../store';
+import { VEHICLES } from '../config';
 import { VOLUME_UNITS, type CandidateLog, type Driver, type Id } from '../types';
 import type { DispatchContext, PlannedStop } from './types';
 
 /** Effective cost for forbidden pairs in the assignment matrix (DECISIONS D-11). */
 export const INFEASIBLE = 1e9;
-const RELAX_PENALTY = 5;
+/** Penalty per squared minute beyond a delivery-time or food-wait limit. */
+export const RELAX_PENALTY = 5;
 
 export interface JobEval {
   feasible: boolean;
@@ -46,7 +48,7 @@ export function evaluateJob(
   driver: Driver,
   stops: PlannedStop[],
   scored: Id[],
-  opts: { lateToleranceSec?: Map<Id, number> } = {},
+  opts: { lateToleranceSec?: Map<Id, number>; relax?: boolean } = {},
 ): JobEval {
   const env: EvalEnv = { store: ctx.store, router: ctx.router, now: ctx.now, config: ctx.config };
   const { weights: w, limits } = ctx.config;
@@ -78,7 +80,7 @@ export function evaluateJob(
       const fw = Math.max(0, t.start - ready) / 60;
       if (counts) foodWaitMin += fw;
       if (fw > limits.maxFoodWaitMin) {
-        if (isRelaxed(ctx, o.id)) relaxPenalty += RELAX_PENALTY * (fw - limits.maxFoodWaitMin) ** 2;
+        if (opts.relax || isRelaxed(ctx, o.id)) relaxPenalty += RELAX_PENALTY * (fw - limits.maxFoodWaitMin) ** 2;
         else violations.push(`${o.externalId}: Essen wartet ${fw.toFixed(1)} min > ${limits.maxFoodWaitMin}`);
       }
     } else {
@@ -95,15 +97,32 @@ export function evaluateJob(
         if (tol !== undefined && t.done > tol) violations.push(`${o.externalId}: würde sich um mehr als die Toleranz verspäten`);
       }
       if (dm > limits.maxDeliveryMin) {
-        if (counts && isRelaxed(ctx, o.id)) relaxPenalty += RELAX_PENALTY * (dm - limits.maxDeliveryMin) ** 2;
+        if (counts && (opts.relax || isRelaxed(ctx, o.id))) relaxPenalty += RELAX_PENALTY * (dm - limits.maxDeliveryMin) ** 2;
         else if (counts) violations.push(`${o.externalId}: Lieferzeit ${dm.toFixed(0)} min > ${limits.maxDeliveryMin}`);
       }
     }
   });
 
+  // detour per bundled order compared with a direct delivery (PLAN.md §5 step 3)
+  const distinctOrders = new Set(stops.map((s) => s.orderId));
+  if (distinctOrders.size > 1) {
+    const profile = VEHICLES[vehicle.type].profile;
+    for (const id of scored) {
+      const pi = seqStops.findIndex((s) => s.kind === 'pickup' && s.orderId === id);
+      const di = seqStops.findIndex((s) => s.kind === 'dropoff' && s.orderId === id);
+      if (pi < 0 || di < 0) continue;
+      const o = ctx.store.must('orders', id);
+      const from = seqStops[pi] as SeqStop;
+      const to = seqStops[di] as SeqStop;
+      const direct = ctx.router.travel({ from: from.location, to: to.location, profile, speedFactor: vehicle.speedFactor, at: ctx.now }).seconds;
+      const ride = (seq.stops[di] as { arrive: number }).arrive - (seq.stops[pi] as { done: number }).done;
+      const detourMin = (ride - direct) / 60;
+      if (detourMin > ctx.config.bundling.maxDetourMinPerOrder) violations.push(`${o.externalId}: Umweg ${detourMin.toFixed(1)} min > ${ctx.config.bundling.maxDetourMinPerOrder}`);
+    }
+  }
+
   if (maxLoad > vehicle.capacity) violations.push(`Kapazität ${maxLoad} > ${vehicle.capacity}`);
-  const newOrders = new Set(stops.map((s) => s.orderId)).size;
-  if (newOrders > limits.maxBundleSize && scored.length > 1) violations.push(`Bündel größer als ${limits.maxBundleSize}`);
+  if (distinctOrders.size > limits.maxBundleSize && distinctOrders.size > 1) violations.push(`Bündel größer als ${limits.maxBundleSize}`);
   const shift = ctx.store.get('shifts', driver.currentShiftId);
   if (shift && seq.endAt > shift.plannedEnd + limits.shiftEndGraceMin * 60) violations.push('Tour endet nach Schichtende');
 

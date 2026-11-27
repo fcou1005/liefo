@@ -141,10 +141,10 @@ Angebot, Timeout (45 s), Neuvergabe und Ablehnungs-Malus erledigt ein gemeinsame
 - **optimized** (Takt 15 s, Rolling Horizon):
   1. Pool bilden: alle Bestellungen `accepted|preparing|ready` mit Zuweisung `unassigned`, alle Fahrer `idle|returning` und Fahrer mit laufender Tour (als Einfüge-Kandidaten).
   2. Fahrzeiten: eine Dijkstra-Suche je Fahrer und je Restaurant (one-to-many), gecacht je Takt.
-  3. Bündel-Kandidaten: Paare (konfigurierbar bis Tripel) mit gleichem Restaurant oder Restaurants ≤ 400 m auseinander, Fertigzeiten ≤ 5 min auseinander, Umweg ≤ 8 min je Bestellung gegenüber Direktlieferung, Kapazität reicht. Ein Bündel wird nur gebildet, wenn es die Kosten senkt. Die Auswahl überschneidungsfreier Bündel erfolgt per Max-Weight-Matching auf den Einsparungen (D-12).
-  4. Einfügen in laufende Touren: günstigste Einfügeposition von Abholung und Zustellung in die Reststopps. Alle Bestellungen der Tour müssen danach die harten Grenzen einhalten, und schon angenommene Bestellungen dürfen sich höchstens um die konfigurierte Toleranz verspäten.
+  3. Bündel-Kandidaten: Paare (konfigurierbar bis Tripel) mit gleichem Restaurant oder Restaurants ≤ 400 m auseinander, Fertigzeiten ≤ 5 min auseinander (ab jetzt gemessen, D-31), Umweg ≤ 8 min je Bestellung gegenüber Direktlieferung, Kapazität reicht. Ein Bündel wird nur gebildet, wenn es gegenüber Einzelfahrten Kosten spart. Bei Fahrermangel zählt der vermiedene Wartezuschlag mit. Die überschneidungsfreie Auswahl ist exakt bei ≤ 12 Kandidaten, sonst greedy nach Einsparung (D-12).
+  4. Einfügen in laufende Touren: Die neue Abholung kommt direkt vor oder nach einer offenen Abholung im gleichen oder nahen Restaurant, die Zustellung an die günstigste Stelle danach (D-32). Alle Bestellungen der Tour müssen die harten Grenzen einhalten, und schon angenommene Bestellungen dürfen sich höchstens um die konfigurierte Toleranz verspäten. Nimmt der Fahrer an, werden die Stopps in seine laufende Tour übernommen.
   5. Verzögerte Zuweisung: Ein Job kommt erst in die Matrix, wenn `Fahrzeit(bester Fahrer → Restaurant) + Übergabepuffer ≥ Restzubereitungszeit − Toleranz` (Standard 2 min) oder sein Zeitpuffer bis zur harten Grenze knapp wird.
-  6. Kostenmatrix Fahrer × Job (Job = Einzelbestellung, Bündel oder Einfügung). Unzulässige Paare bekommen Kosten ∞. Gelöst mit eigenem Hungarian-Algorithmus (O(n³), rechteckig per Auffüllen, D-11).
+  6. Kostenmatrix Job × (freie Fahrer + fahrende Fahrer für Einfügungen + „nicht jetzt“ je Job). Unzulässige Paare bekommen Kosten ∞. „Nicht jetzt“ kostet so viel wie das Aufschieben (D-30). Gelöst mit eigenem Hungarian-Algorithmus (O(n³), D-11).
   7. Stoppreihenfolge je Fahrer: bis 6 Stopps Brute Force über alle Permutationen mit Abholung vor Zustellung, darüber Einfüge-Heuristik + Local Search (Relocate, 2-opt) mit Präzedenzprüfung.
   8. Angebot an den gewählten Fahrer. Bei Ablehnung oder Timeout wird der nächstbeste zulässige Kandidat aus dem Entscheidungslog neu bewertet. Gibt es keinen, kehrt der Job in den Pool zurück.
 
@@ -160,7 +160,7 @@ cost = w_delivery · Lieferzeit_min
      + w_reject   · Ablehnungen_Fahrer_letzte_60min
 ```
 
-**Harte Grenzen:** Lieferzeit ≤ 50 min, Essenswartezeit ≤ 10 min, maximale Bündelgröße, Kapazität, Tourende ≤ Schichtende + 10 min. Wenn keine Zuweisung zulässig ist, bleibt die Bestellung im Pool. Nach 5 min ohne zulässige Lösung wird die 50-min-Grenze für diese Bestellung zur weichen Kostenstrafe, damit nichts liegen bleibt. Das wird im Log vermerkt.
+**Harte Grenzen:** Lieferzeit ≤ 50 min, Essenswartezeit ≤ 10 min, maximale Bündelgröße, Kapazität, Umweg, Tourende ≤ Schichtende + 10 min. Ist für Lieferzeit oder Essenswartezeit keine einhaltende Option frei, wird die Überschreitung zur quadratischen Strafe statt zum Ausschluss, weil Warten die Lieferung nur später macht (D-25). Das Log vermerkt das.
 
 **Entscheidungslog:** Je Takt und Bestellung werden die Kandidaten mit Kostenaufschlüsselung, die Gründe für Unzulässigkeit, die Wahl und eine Kurzbegründung gespeichert. Die Dispatcher-Konsole zeigt das als „Warum dieser Fahrer?“.
 
@@ -181,9 +181,9 @@ cost = w_delivery · Lieferzeit_min
 
 ## 8. Simulator und KPIs
 
-- **Nachfrage:** inhomogener Poisson-Prozess je Restaurant (Thinning). Basisrate × Tagesprofil mit Mittagsspitze 11:30–13:30 und Abendspitze 18:00–21:00. Der Sim-Tag startet standardmäßig um 11:00.
+- **Nachfrage:** inhomogener Poisson-Prozess je Restaurant (Thinning). Basisrate 2,4/h × Popularität × Tagesprofil mit Mittagsspitze (12:30) und Abendspitze (19:15). Benchmark ab 11:00, Demo ab 11:45.
 - **Kunden:** Zufallspunkte auf Wohnstraßen im Umkreis ≤ 4 km um das Restaurant; im Fallback Zufallspunkte im Radius. Namen, Telefonnummern und Codes sind synthetisch.
-- **Stammdaten:** 8 fiktive Restaurants in Stuttgart-Mitte, -West und -Süd, darunter zwei Paare ≤ 400 m auseinander (Restaurant-übergreifendes Bündeln). 15 Fahrer: 6 Fahrrad, 5 E-Bike, 4 Auto, mit versetzten Schichten.
+- **Stammdaten:** 8 fiktive Restaurants in Stuttgart-Mitte, -West und -Süd, darunter zwei Paare ≤ 400 m auseinander (Restaurant-übergreifendes Bündeln). 15 Fahrer: 6 Fahrrad, 5 E-Bike, 4 Auto, mit versetzten Schichten (mittags 11, abends 6 im Dienst, D-33).
 - **Fahrer:** Sie fahren die Routengeometrie mit Profilgeschwindigkeit ab und antworten auf Angebote nach 3–20 s.
 - **Störungen:** Restaurant verspätet sich (15 %, +5–15 min), Fahrer lehnt ab (10 %), Storno (2 %).
 - **Reproduzierbarkeit:** Ein Seed speist getrennte RNG-Ströme (Nachfrage, Zubereitung, Störungen). Ablehnungen hängen deterministisch an (Seed, Bestellung, Fahrer, Versuch). Alle Strategien sehen dadurch dieselbe Nachfrage (D-15).

@@ -24,7 +24,7 @@ describe('simulation', () => {
     expect(sim.now).toBe(12 * 3600 + 300);
     expect(sim.store.count('orders')).toBeGreaterThan(0);
     const statuses = sim.store.all('drivers').map((d) => d.status);
-    expect(statuses.filter((s) => s !== 'offline').length).toBe(10);
+    expect(statuses.filter((s) => s !== 'offline').length).toBe(11);
     expect(sim.store.all('offers').length).toBeGreaterThan(0);
   });
 
@@ -47,7 +47,7 @@ describe('simulation', () => {
 
   it('re-offers an order after a rejection or timeout to another driver', () => {
     const sim = new Simulation({ seed: 3 });
-    sim.run(60 * 60);
+    sim.run(150 * 60);
     const declined = sim.store.all('assignments').filter((a) => a.declinedBy.length > 0);
     expect(declined.length).toBeGreaterThan(0);
     for (const a of declined) {

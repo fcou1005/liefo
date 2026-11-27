@@ -264,7 +264,8 @@ export class Engine {
       const asg = this.assignmentOf(o.id);
       if (asg.status !== 'unassigned' || !ORDER_DISPATCHABLE.includes(o.status)) return null;
     }
-    if (p.kind !== 'new') throw new Error(`offer kind "${p.kind}" is not supported`);
+    const target = p.kind === 'insert' ? this.store.get('routePlans', driver.routePlanId) : undefined;
+    if (p.kind === 'insert' && (!target || target.status !== 'active')) return null;
 
     const planId = this.store.nextId('rp');
     let bundleId: Id | null = null;
@@ -278,7 +279,13 @@ export class Engine {
       });
     }
     const stopIds: Id[] = [];
+    const mergeSequence: Id[] = [];
     p.stops.forEach((ps, seq) => {
+      if (ps.id) {
+        // existing stop of the running tour (insertion)
+        mergeSequence.push(ps.id);
+        return;
+      }
       const order = this.store.must('orders', ps.orderId);
       const location =
         ps.kind === 'pickup'
@@ -286,6 +293,7 @@ export class Engine {
           : this.store.must('customers', order.customerId).location;
       const id = this.store.nextId('st');
       stopIds.push(id);
+      mergeSequence.push(id);
       this.store.put('routeStops', {
         id,
         routePlanId: planId,
@@ -309,6 +317,8 @@ export class Engine {
       createdAt: this.now,
       stopIds,
       futureCoords: [],
+      mergeInto: target ? target.id : null,
+      mergeSequence: target ? mergeSequence : [],
     };
     this.store.put('routePlans', plan);
 
@@ -332,8 +342,10 @@ export class Engine {
       asg.routePlanId = planId;
       this.assignmentTransition(asg, 'offer', 'dispatch');
     }
-    driver.leg = null;
-    this.driverTransition(driver, 'offer');
+    if (p.kind === 'new') {
+      driver.leg = null;
+      this.driverTransition(driver, 'offer');
+    }
     this.logDecision({ orderIds: plan.orderIds, candidates: p.candidates, reason: p.reason }, driver.id);
     this.emit({ type: 'offer_sent', offerId: offer.id, driverId: driver.id });
     return offer;
@@ -348,7 +360,16 @@ export class Engine {
     const plan = this.store.must('routePlans', offer.routePlanId);
     const driver = this.store.must('drivers', offer.driverId);
 
-    if (response === 'accepted') {
+    if (response === 'accepted' && offer.kind === 'insert') {
+      this.mergeInsertion(plan, driver);
+      for (const id of offer.orderIds) {
+        const asg = this.assignmentOf(id);
+        asg.routePlanId = plan.mergeInto;
+        this.assignmentTransition(asg, 'accept', actor);
+      }
+      this.syncDriverToPlan(driver);
+      for (const o of this.store.must('routePlans', plan.mergeInto).orderIds) this.refreshEta(this.store.must('orders', o));
+    } else if (response === 'accepted') {
       plan.status = 'active';
       this.store.touch('routePlans', plan.id);
       driver.routePlanId = plan.id;
@@ -387,6 +408,49 @@ export class Engine {
       this.applyPlan(this.strategy.replan(this.buildContext(), offer.orderIds, stops));
     }
     return true;
+  }
+
+  /**
+   * Accepted insertion: the new stops join the running plan in the offered order.
+   * Stops finished meanwhile stay in front, so pickup-before-dropoff still holds (DECISIONS D-14).
+   */
+  private mergeInsertion(offerPlan: RoutePlan, driver: Driver): void {
+    const target = this.store.must('routePlans', offerPlan.mergeInto);
+    const isOpen = (id: Id) => {
+      const st = this.store.must('routeStops', id).status;
+      return st === 'pending' || st === 'arrived';
+    };
+    const closed = target.stopIds.filter((id) => !isOpen(id));
+    const mergedOpen = offerPlan.mergeSequence.filter((id) => offerPlan.stopIds.includes(id) || isOpen(id));
+    const missing = target.stopIds.filter((id) => isOpen(id) && !mergedOpen.includes(id));
+    target.stopIds = [...closed, ...mergedOpen, ...missing];
+    target.stopIds.forEach((id, seq) => {
+      const st = this.store.must('routeStops', id);
+      st.seq = seq;
+      st.routePlanId = target.id;
+      this.store.touch('routeStops', id);
+    });
+    target.orderIds = [...new Set([...target.orderIds, ...offerPlan.orderIds])];
+    if (target.bundleId) {
+      const b = this.store.must('bundles', target.bundleId);
+      b.orderIds = target.orderIds;
+      b.restaurantIds = [...new Set(target.orderIds.map((id) => this.store.must('orders', id).restaurantId))];
+      this.store.touch('bundles', b.id);
+    } else {
+      target.bundleId = this.store.nextId('bd');
+      this.store.put('bundles', {
+        id: target.bundleId,
+        orderIds: target.orderIds,
+        restaurantIds: [...new Set(target.orderIds.map((id) => this.store.must('orders', id).restaurantId))],
+        createdAt: this.now,
+      });
+    }
+    this.store.touch('routePlans', target.id);
+    offerPlan.status = 'void';
+    offerPlan.stopIds = [];
+    this.store.touch('routePlans', offerPlan.id);
+    if (driver.leg) driver.leg = null;
+    this.store.touch('drivers', driver.id);
   }
 
   expireOffers(): void {
@@ -613,6 +677,9 @@ export class Engine {
   }
 
   private finishTour(d: Driver, plan: RoutePlan): void {
+    // an open insertion offer cannot join a finished tour
+    const pendingInsert = this.openOfferFor(d.id);
+    if (pendingInsert && pendingInsert.kind === 'insert') this.respondOffer(pendingInsert.id, 'withdrawn', 'system');
     plan.status = 'done';
     this.store.touch('routePlans', plan.id);
     d.routePlanId = null;
