@@ -5,7 +5,7 @@ const ROLES = [
   { href: '#/driver', title: 'Fahrer-App (PWA)', text: 'PIN-Login (1001–1015), Angebote mit 45-s-Countdown, Stoppliste, Navi-Links, Zustellcode', ready: true },
   { href: '#/restaurant/rst_burgerwerk', title: 'Restaurant-Dashboard', text: 'Bestellungen annehmen, Zubereitungszeit, Fertigmeldung, Fahrer-ETA, Webhook-Log', ready: true },
   { href: '#/pos', title: 'Mock-Kasse', text: 'Bestellung von Hand über den API-Vertrag anlegen, Idempotenz ausprobieren', ready: true },
-  { href: '#/kpi', title: 'KPI-Vergleich', text: 'naive vs. greedy vs. optimized, Verlauf über die Commits', ready: false },
+  { href: '#/kpi', title: 'KPI-Vergleich', text: 'naive vs. greedy vs. optimized aus dem Benchmark (Seed 42, 180 min), Verlauf über die Commits', ready: true },
 ];
 
 export function HomePage() {

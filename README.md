@@ -1,8 +1,8 @@
 # Liefo
 
-Prototyp einer Liefer-Dispatch-Plattform nach dem Prinzip von Uber Eats, Wolt und Lieferando: Restaurants geben Bestellungen per API an eine Logistikfirma, ein Dispatch-Dienst bündelt sie und verteilt sie an Fahrer, Kunden verfolgen die Lieferung live. Ein Simulator spielt Restaurants, Fahrer und Kunden in Stuttgart.
+Prototyp einer Liefer-Dispatch-Plattform nach dem Prinzip von Uber Eats, Wolt und Lieferando. Restaurants geben Bestellungen per API an eine Logistikfirma. Ein Dispatch-Dienst bündelt sie und verteilt sie an Fahrer, und Kunden verfolgen die Lieferung live. Ein Simulator spielt Restaurants, Fahrer und Kunden in Stuttgart, damit sich messen lässt, was die Optimierung bringt.
 
-**Demo:** https://fcou1005.github.io/liefo/ · **Dispatcher-Konsole:** https://fcou1005.github.io/liefo/#/dispatch · **API-Doku:** https://fcou1005.github.io/liefo/api/
+**Demo:** https://fcou1005.github.io/liefo/ · **KPI-Vergleich:** [#/kpi](https://fcou1005.github.io/liefo/#/kpi) · **API-Doku:** [/api/](https://fcou1005.github.io/liefo/api/)
 
 Alles läuft im Browser, ohne Backend. Restaurants, Fahrer und Kunden sind fiktiv.
 
@@ -13,40 +13,112 @@ Alles läuft im Browser, ohne Backend. Restaurants, Fahrer und Kunden sind fikti
 | Restaurant-Dashboard | [#/restaurant/rst_burgerwerk](https://fcou1005.github.io/liefo/#/restaurant/rst_burgerwerk) | „Küche selbst bedienen“ schaltet den Simulator für dieses Restaurant ab |
 | Mock-Kasse | [#/pos](https://fcou1005.github.io/liefo/#/pos) | Bestellung über den API-Vertrag, Idempotenz zum Ausprobieren |
 | Kunden-Tracking | `#/t/<token>` | Link aus der Kasse oder der Bestelldetailansicht |
+| KPI-Vergleich | [#/kpi](https://fcou1005.github.io/liefo/#/kpi) | Benchmark aus dem letzten Push, Verlauf über die Commits |
 
-Mehrere Tabs desselben Browsers bleiben synchron: Ein Tab rechnet (Web Lock), die anderen spiegeln über `BroadcastChannel`. Schließt der rechnende Tab, übernimmt ein anderer mit dem letzten Stand.
+Mehrere Tabs desselben Browsers bleiben synchron. Ein Tab rechnet (Web Lock), die anderen spiegeln über `BroadcastChannel`. Schließt der rechnende Tab, übernimmt ein anderer mit dem letzten Stand.
+
+## Ergebnis
+
+Benchmark mit Seed 42, 180 Sim-Minuten ab 11:00, Straßengraph Stuttgart, 69 Bestellungen, 11 Fahrer in der Mittagsspitze:
+
+| KPI | naive | greedy | optimized | optimized vs naive |
+|---|---:|---:|---:|---:|
+| Ø Lieferzeit | 41,1 min | 40,5 min | **38,6 min** | −6,1 % |
+| P90 Lieferzeit | 58,0 min | 58,6 min | **53,2 min** | −8,3 % |
+| pünktlich | 55,9 % | **67,6 %** | 63,2 % | +13,1 % |
+| Ø Essen wartet | 11,8 min | 9,6 min | **9,2 min** | −22,5 % |
+| Ø Fahrer wartet am Restaurant | 4,9 min | 5,6 min | **1,5 min** | −68,6 % |
+| Aufträge je Fahrerstunde | 1,71 | 1,62 | **1,77** | +3,5 % |
+| km je Auftrag | 5,59 | **5,48** | 5,67 | +1,4 % |
+| Bündelquote | 0 % | 23,5 % | 26,5 % | |
+
+`optimized` liefert schneller, hält die Spitze kürzer und lässt Fahrer kaum noch am Restaurant warten. Bei den Kilometern liegt es nicht vorn. Die verzögerte Zuweisung schickt Fahrer erst los, wenn das Essen fast fertig ist, und der nächste freie Fahrer steht dann manchmal weiter weg. `greedy` bündelt ähnlich oft und fährt am wenigsten Leerkilometer.
+
+Über vier Seeds gemittelt (`pnpm benchmark --seeds 42,7,3,11`) liegt `optimized` bei Ø 37,1 statt 40,0 min (−7,2 %), P90 50,8 statt 54,9 min, 66 statt 57 % pünktlich, 1,8 statt 5,1 min Fahrerwartezeit und 5,21 statt 5,27 km je Auftrag. Die aktuellen Zahlen stehen nach jedem Push auf der [KPI-Seite](https://fcou1005.github.io/liefo/#/kpi).
+
+## Architektur
+
+```mermaid
+flowchart LR
+  subgraph Browser["Browser · Demo-Modus"]
+    subgraph Leader["Leader-Tab (Web Lock)"]
+      UI1["React-UI"] <-- "postMessage" --> W["Sim-Worker"]
+      W --> E[("packages/engine<br/>Store · State Machines · Dispatch<br/>ETA · Routing · Simulator")]
+    end
+    subgraph Followers["weitere Tabs"]
+      UI2["Fahrer-App · Restaurant<br/>Kasse · Tracking"]
+    end
+    Leader <-- "BroadcastChannel liefo-v1<br/>Snapshot · Deltas · Kommandos" --> Followers
+  end
+  POS["Mock-Kasse"] -- "OpenAPI-Vertrag<br/>Idempotency-Key" --> AD["In-Browser-Adapter"]
+  AD --> E
+  subgraph GH["GitHub"]
+    GW["graph.yml<br/>Geofabrik → osmium → Graph"] --> REL[("Release graph-latest<br/>3,6 MB gzip")]
+    DW["deploy.yml<br/>Tests · Build · Benchmark · Smoke"] --> PAGES["GitHub Pages /liefo/"]
+    REL --> DW
+  end
+  PAGES -- "graph-stuttgart.bin.gz<br/>benchmark.json" --> W
+  CLI["pnpm benchmark (Node)"] --> E
+```
+
+Die gesamte Fachlogik liegt in `packages/engine` (TypeScript, ohne DOM). Browser-Worker, Benchmark-CLI und später die Supabase-Edge-Function nutzen dasselbe Paket.
+
+```
+packages/engine       State Machines, API-Adapter, Dispatch, ETA, Routing, Simulator, KPIs
+packages/graph-build  OSM (OPL) → Straßengraph-Binärdatei, läuft in .github/workflows/graph.yml
+packages/benchmark    pnpm benchmark → Tabelle, benchmark.csv, benchmark.json, Verlauf
+apps/web              React + Vite, Simulation im Web Worker, MapLibre (OpenFreeMap), PWA
+api/openapi.yaml      API-Vertrag Restaurant → Logistikfirma
+```
 
 ## Lokal starten
 
+Voraussetzung: Node 22 und pnpm 10.
+
 ```bash
 pnpm i
-pnpm dev          # http://localhost:5173/liefo/
-pnpm test         # vitest (Engine)
-pnpm e2e          # Playwright-Smoke gegen vite preview unter /liefo/ (vorher pnpm build)
-pnpm graph:fetch  # Straßengraph aus dem Release graph-latest für pnpm dev laden (optional)
+pnpm dev            # http://localhost:5173/liefo/
+pnpm graph:fetch    # optional: Straßengraph aus dem Release laden, sonst Luftlinie × 1,35
+pnpm test           # vitest: Engine, Graph-Build, Benchmark
+pnpm typecheck
+pnpm build && pnpm e2e   # Playwright-Smoke gegen vite preview unter /liefo/
+pnpm benchmark --seed 42 --minutes 180 --strategy naive,greedy,optimized
 ```
 
-Node 22 und pnpm 10 sind vorausgesetzt.
+`pnpm benchmark` gibt eine Tabelle aus und schreibt `benchmark.json` und `benchmark.csv` (Ziel mit `--out <dir>`, mehrere Seeds mit `--seeds 42,7,3`).
+
+## Wie der Dispatch funktioniert
+
+Alle drei Strategien bekommen denselben Kontext (offene Bestellungen, freie und fahrende Fahrer, Router, Konfiguration). Sie liefern Angebote, die ein gemeinsamer Angebotsmanager verschickt: 45 s Countdown, bei Ablehnung oder Timeout zum nächsten Kandidaten, Ablehnungen gehen als Malus in künftige Kosten ein.
+
+- **naive:** Jede angenommene Bestellung geht sofort an den nächsten freien Fahrer (Luftlinie), ohne Bündelung.
+- **greedy:** Bestellungen der Reihe nach an den freien Fahrer mit der kürzesten Fahrzeit auf dem Straßengraphen. Wartet eine zweite Bestellung desselben Restaurants mit ähnlicher Fertigzeit, fährt sie mit.
+- **optimized:** Alle 15 Sim-Sekunden ein Takt über alle offenen Bestellungen und Fahrer zugleich (Rolling Horizon):
+  1. **Verzögerte Zuweisung.** Eine Bestellung kommt erst in die Planung, wenn die Fahrzeit des besten Fahrers zum Restaurant die restliche Zubereitungszeit (minus 3 min Toleranz) erreicht. Der Fahrer soll ankommen, wenn das Essen fertig ist.
+  2. **Bündel.** Paare (bis Tripel) aus dem gleichen oder einem ≤ 400 m entfernten Restaurant, mit Fertigzeiten ≤ 5 min auseinander, ≤ 8 min Umweg je Bestellung und passender Kapazität. Ein Bündel entsteht nur, wenn es gegenüber Einzelfahrten Kosten spart. Bei Fahrermangel zählt der vermiedene Wartezuschlag mit.
+  3. **Einfügen in laufende Touren.** Eine neue Bestellung darf beim Besuch desselben oder eines nahen Restaurants mitgenommen werden, solange bereits angenommene Bestellungen höchstens 3 min später ankommen.
+  4. **Kostenmatrix.** Zeilen sind die Aufträge (einzeln oder gebündelt), Spalten die freien Fahrer, die fahrenden Fahrer (für das Einfügen) und je Auftrag eine Spalte „nicht jetzt“. Die Kosten setzen sich zusammen aus Lieferzeit, quadratischer Verspätung, Essenswartezeit, Fahrerwartezeit, Leerkilometern, Fairness und Ablehnungs-Malus. Die Gewichte lassen sich im Tab „Regeln“ ändern. „Nicht jetzt“ kostet so viel wie das Aufschieben, damit verspätete Bestellungen Vorrang bekommen. Gelöst wird mit einem eigenen Hungarian-Algorithmus.
+  5. **Stoppreihenfolge.** Bis 6 Stopps Brute Force über alle Reihenfolgen mit Abholung vor Zustellung, darüber Einfüge-Heuristik und Local Search (Relocate, 2-opt).
+  6. **Harte Grenzen.** Lieferzeit ≤ 50 min, Essen wartet ≤ 10 min, Kapazität, Bündelgröße, Umweg und Schichtende. Kann kein freier Fahrer Lieferzeit oder Essenswartezeit einhalten, wird die Überschreitung zur steilen Strafe statt zum Ausschluss, weil Warten die Lieferung nur später macht.
+
+Jede Entscheidung landet mit Kandidaten, Kostenaufschlüsselung und Grund im Log. Die Dispatcher-Konsole zeigt es pro Bestellung unter „Warum dieser Fahrer?“.
+
+**Routing:** Der Workflow `graph.yml` schneidet den Geofabrik-Extract Regierungsbezirk Stuttgart auf das Stadtgebiet zu und baut daraus einen Graphen mit 127.812 Knoten und 160.664 Kanten (3,6 MB gzip). Die Seite liefert ihn same-origin aus. Fahrzeiten kommen aus einem Rückwärts-Dijkstra je Ziel mit Cache, die Geometrie jeder Etappe aus A\*. Fahrrad, E-Bike und Auto haben eigene Geschwindigkeiten je Straßentyp, Autos zusätzlich einen Berufsverkehrsfaktor.
+
+**ETA:** Zubereitungszeit aus gleitendem Mittel und Streuung je Restaurant, Fahrzeit aus dem Graphen, 3 min Übergabe bei der Abholung und 2 min bei der Zustellung. Das Kundenfenster (z. B. 19:42–19:50) wird laufend neu berechnet. Die Abweichung von der ersten Zusage ist ein KPI.
 
 ## Stand
 
 | Meilenstein | Status |
 |---|---|
-| M1 Grundgerüst: Monorepo, Pages-Deploy, State Machines, Bestell-API mit Idempotenz, Simulator im Worker, Dispatcher-Karte, Strategie `naive` | ✅ |
-| M2 Routing auf dem Straßengraph (Graph-Build-Workflow, A\*/Dijkstra im Worker, Distanz-Cache) | ✅ |
-| M3 Matching und Timing (Kostenmatrix + Hungarian, verzögerte Zuweisung, nächstbester Kandidat, greedy) | ✅ |
-| M4 Bündelung, Einfügen in laufende Touren, Stoppreihenfolge (Brute Force ≤ 6, Einfügen + Relocate/2-opt) | ✅ |
-| M5 Oberflächen: Fahrer-PWA, Restaurant-Dashboard mit Webhook-Log, Mock-Kasse, Kunden-Tracking, Tab-Sync | ✅ |
-| M6 Benchmark und KPI-Dashboard | – |
-| M7 Live-Modus mit Supabase | – |
+| M1 Grundgerüst: Monorepo, Pages-Deploy, State Machines, Bestell-API mit Idempotenz, Simulator im Worker, Dispatcher-Karte, `naive` | ✅ |
+| M2 Routing: Graph-Build-Workflow, A\*/Dijkstra im Worker, Distanz-Cache, echte Geometrien | ✅ |
+| M3 Matching und Timing: Kostenmatrix + Hungarian, verzögerte Zuweisung, nächstbester Kandidat, `greedy` | ✅ |
+| M4 Bündelung, Einfügen in laufende Touren, Stoppreihenfolge | ✅ |
+| M5 Fahrer-PWA, Restaurant-Dashboard mit Webhook-Log, Mock-Kasse, Kunden-Tracking, Tab-Sync | ✅ |
+| M6 Benchmark-CLI, Benchmark im CI, KPI-Dashboard, README | ✅ |
+| M7 Live-Modus mit Supabase (Postgres, RLS, Edge Functions, Web Push) | offen, erst nach OK |
 
 Architektur, Datenmodell und Meilensteine: [PLAN.md](PLAN.md). Annahmen und verworfene Alternativen: [DECISIONS.md](DECISIONS.md).
 
-## Struktur
-
-```
-packages/engine       Fachlogik ohne DOM: State Machines, API-Adapter, Dispatch, ETA, Routing, Simulator, KPIs
-packages/graph-build  OSM (OPL) → Straßengraph-Binärdatei, läuft in .github/workflows/graph.yml
-apps/web              React + Vite, Simulation im Web Worker, MapLibre-Karte (OpenFreeMap)
-api/openapi.yaml      API-Vertrag Restaurant → Logistikfirma
-```
+Kartendaten © OpenStreetMap-Mitwirkende (ODbL), Kacheln von OpenFreeMap.

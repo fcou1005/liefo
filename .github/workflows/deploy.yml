@@ -40,6 +40,13 @@ jobs:
           mkdir -p apps/web/dist/data
           gh release download graph-latest -p graph-stuttgart.bin.gz -D apps/web/dist/data --clobber \
             || echo "::warning::No street graph release yet – the site falls back to straight-line routing."
+      - name: Benchmark naive vs greedy vs optimized (Seed 42, 180 min)
+        run: |
+          curl -fsSL "https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}/benchmark-history.json" -o /tmp/prev-history.json \
+            || echo '[]' > /tmp/prev-history.json
+          pnpm benchmark --seed 42 --minutes 180 --strategy naive,greedy,optimized \
+            --graph apps/web/dist/data/graph-stuttgart.bin.gz --out apps/web/dist --history /tmp/prev-history.json | tee /tmp/benchmark.txt
+          { echo '### Benchmark'; echo '```'; cat /tmp/benchmark.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
       - name: API docs (Redoc)
         run: |
           pnpm lint:api

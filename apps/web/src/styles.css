@@ -967,3 +967,156 @@ pre.code,
     grid-template-columns: 1fr;
   }
 }
+
+/* ---------- kpi page */
+.kpi-main {
+  max-width: 1180px;
+  width: 100%;
+  margin: 0 auto;
+  padding: 16px 20px 40px;
+}
+.tiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 12px;
+  margin: 12px 0 20px;
+}
+.tile {
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 14px 16px;
+}
+.tile-label {
+  font-size: 12px;
+  color: var(--muted);
+}
+.tile-value {
+  font-size: 28px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+.tile-sub {
+  font-size: 12px;
+  color: var(--muted);
+}
+.tile-sub .good {
+  color: #0a7a3c;
+  font-weight: 600;
+}
+.tile-sub .bad {
+  color: #b3261e;
+  font-weight: 600;
+}
+.panels {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 12px;
+}
+.panels.two {
+  grid-template-columns: repeat(auto-fill, minmax(420px, 1fr));
+}
+.kpi-panel,
+.kpi-history {
+  margin: 0;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 12px 14px;
+}
+figcaption {
+  font-weight: 600;
+  font-size: 13px;
+  margin-bottom: 8px;
+}
+figcaption .muted {
+  font-weight: 400;
+  font-size: 11px;
+}
+.hbar {
+  display: grid;
+  grid-template-columns: 76px 1fr 72px;
+  gap: 8px;
+  align-items: center;
+  padding: 3px 0;
+  font-size: 12px;
+}
+.hbar-track {
+  height: 14px;
+}
+.hbar-fill {
+  display: block;
+  height: 100%;
+  border-radius: 0 4px 4px 0;
+}
+.hbar-val {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.hbar-val.win {
+  font-weight: 700;
+}
+.kpi-table {
+  width: 100%;
+  border-collapse: collapse;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  font-size: 13px;
+}
+.kpi-table th,
+.kpi-table td {
+  text-align: right;
+  padding: 6px 10px;
+  border-bottom: 1px solid #eef0f3;
+  font-variant-numeric: tabular-nums;
+}
+.kpi-table th:first-child,
+.kpi-table td:first-child {
+  text-align: left;
+}
+.kpi-table td.win {
+  font-weight: 700;
+}
+.swatch {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+  vertical-align: -1px;
+}
+.legend-row {
+  display: flex;
+  gap: 14px;
+  font-size: 12px;
+  margin-bottom: 4px;
+}
+.chart-wrap {
+  position: relative;
+}
+.chart-wrap svg {
+  width: 100%;
+  height: auto;
+  display: block;
+}
+.axis {
+  font-size: 11px;
+  fill: var(--muted);
+}
+.axis.strong {
+  fill: var(--ink-2);
+  font-weight: 600;
+}
+.tooltip {
+  position: absolute;
+  top: 8px;
+  transform: translateX(-50%);
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 6px 8px;
+  font-size: 12px;
+  pointer-events: none;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.08);
+  white-space: nowrap;
+}

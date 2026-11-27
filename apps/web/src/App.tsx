@@ -1,6 +1,7 @@
 import { DispatchPage } from './pages/Dispatch';
 import { DriverPage } from './pages/Driver';
 import { HomePage } from './pages/Home';
+import { KpiPage } from './pages/Kpi';
 import { PosPage } from './pages/Pos';
 import { RestaurantPage } from './pages/Restaurant';
 import { TrackingPage } from './pages/Tracking';
@@ -12,6 +13,7 @@ export function App() {
   if (path === '/dispatch') return <DispatchPage />;
   if (path === '/driver') return <DriverPage />;
   if (path === '/pos') return <PosPage />;
+  if (path === '/kpi') return <KpiPage />;
   const r = match('/restaurant/:id', path);
   if (r) return <RestaurantPage id={r.id as string} />;
   const t = match('/t/:token', path);

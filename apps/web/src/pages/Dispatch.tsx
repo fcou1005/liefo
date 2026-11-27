@@ -36,6 +36,7 @@ export function DispatchPage() {
           <a href="#/driver" target="_blank" rel="noreferrer">Fahrer-App</a>
           <a href="#/restaurant/rst_burgerwerk" target="_blank" rel="noreferrer">Restaurant</a>
           <a href="#/pos" target="_blank" rel="noreferrer">Kasse</a>
+          <a href="#/kpi">KPIs</a>
         </nav>
       </header>
       <KpiBar />
