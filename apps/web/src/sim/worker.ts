@@ -1,4 +1,13 @@
-import { availableStrategies, computeKpis, Simulation, type Kpis, type TableName } from '@liefo/engine';
+import {
+  availableStrategies,
+  computeKpis,
+  decodeGraph,
+  GraphRouter,
+  isGzip,
+  Simulation,
+  type Kpis,
+  type TableName,
+} from '@liefo/engine';
 import type { FromWorker, SimMeta, Speed, ToWorker } from './protocol';
 
 /**
@@ -24,6 +33,29 @@ let speed: Speed = 1;
 let carry = 0;
 let lastKpiAt = 0;
 let kpis: Kpis | null = null;
+let graphRouter: GraphRouter | null = null;
+let graphStatus: SimMeta['graph']['status'] = 'loading';
+
+/** Street graph from the Pages site (same origin, DECISIONS D-05). Falls back to straight lines if missing. */
+async function loadGraph() {
+  try {
+    const res = await fetch(`${import.meta.env.BASE_URL}data/graph-stuttgart.bin.gz`);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    let bytes = new Uint8Array(await res.arrayBuffer());
+    if (isGzip(bytes)) {
+      const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'));
+      bytes = new Uint8Array(await new Response(stream).arrayBuffer());
+    }
+    graphRouter = new GraphRouter(decodeGraph(bytes));
+    graphStatus = 'ready';
+    sim?.setRouter(graphRouter);
+  } catch (e) {
+    graphStatus = 'missing';
+    console.info('[liefo-sim] street graph not available, using straight-line routing:', e instanceof Error ? e.message : e);
+  }
+  publish();
+}
+void loadGraph();
 
 function post(msg: FromWorker) {
   ctx.postMessage(msg);
@@ -40,6 +72,7 @@ function meta(): SimMeta {
     seed: s.seed,
     startAt: s.startAt,
     router: s.engine.router.kind,
+    graph: { status: graphStatus, vertices: graphRouter?.vertexCount ?? 0 },
     kpis,
     config: s.engine.config,
   };
@@ -86,7 +119,7 @@ ctx.onmessage = (ev: MessageEvent<ToWorker>) => {
     switch (msg.type) {
       case 'init':
       case 'reset':
-        sim = new Simulation({ seed: msg.seed, strategy: msg.strategy, startAt: msg.startAt });
+        sim = new Simulation({ seed: msg.seed, strategy: msg.strategy, startAt: msg.startAt, router: graphRouter ?? undefined });
         carry = 0;
         if (msg.type === 'reset') running = false;
         snapshot();

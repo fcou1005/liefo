@@ -57,8 +57,12 @@ export function SimControls() {
       >
         ↺ Reset
       </button>
-      <span className={`badge ${meta.router === 'graph' ? 'ok' : 'warn'}`} title="Routing">
-        {meta.router === 'graph' ? 'Straßengraph' : 'Luftlinie × 1,35'}
+      <span
+        className={`badge ${meta.router === 'graph' ? 'ok' : 'warn'}`}
+        title={meta.router === 'graph' ? `Straßengraph mit ${meta.graph.vertices.toLocaleString('de-DE')} Knoten` : 'Luftlinie × 1,35 mit Profilgeschwindigkeit'}
+        data-testid="router-badge"
+      >
+        {meta.router === 'graph' ? 'Straßengraph' : meta.graph.status === 'loading' ? 'Graph lädt …' : 'Luftlinie × 1,35'}
       </span>
     </div>
   );

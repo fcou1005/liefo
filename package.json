@@ -14,7 +14,9 @@
     "typecheck": "pnpm -r --if-present typecheck",
     "e2e": "pnpm --filter @liefo/web e2e",
     "docs:api": "pnpm --package=@redocly/cli@2 dlx redocly build-docs api/openapi.yaml -o apps/web/dist/api/index.html",
-    "lint:api": "pnpm --package=@redocly/cli@2 dlx redocly lint api/openapi.yaml"
+    "lint:api": "pnpm --package=@redocly/cli@2 dlx redocly lint api/openapi.yaml",
+    "graph:fetch": "node scripts/fetch-graph.mjs",
+    "graph:build": "tsx packages/graph-build/src/cli.ts"
   },
   "devDependencies": {
     "tsx": "^4.23.15"

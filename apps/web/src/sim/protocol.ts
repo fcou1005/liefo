@@ -11,6 +11,7 @@ export interface SimMeta {
   seed: number;
   startAt: SimTime;
   router: 'fallback' | 'graph';
+  graph: { status: 'loading' | 'ready' | 'missing'; vertices: number };
   kpis: Kpis | null;
   config: DispatchConfig;
 }

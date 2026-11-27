@@ -1,0 +1,21 @@
+{
+  "name": "@liefo/graph-build",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "bin": { "liefo-graph-build": "./src/cli.ts" },
+  "scripts": {
+    "build-graph": "tsx src/cli.ts",
+    "test": "vitest run",
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@liefo/engine": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.7",
+    "tsx": "^4.23.15",
+    "typescript": "~5.9.3",
+    "vitest": "^4.1.12"
+  }
+}

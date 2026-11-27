@@ -13,6 +13,7 @@ pnpm i
 pnpm dev          # http://localhost:5173/liefo/
 pnpm test         # vitest (Engine)
 pnpm e2e          # Playwright-Smoke gegen vite preview unter /liefo/ (vorher pnpm build)
+pnpm graph:fetch  # Straßengraph aus dem Release graph-latest für pnpm dev laden (optional)
 ```
 
 Node 22 und pnpm 10 sind vorausgesetzt.
@@ -22,7 +23,7 @@ Node 22 und pnpm 10 sind vorausgesetzt.
 | Meilenstein | Status |
 |---|---|
 | M1 Grundgerüst: Monorepo, Pages-Deploy, State Machines, Bestell-API mit Idempotenz, Simulator im Worker, Dispatcher-Karte, Strategie `naive` | ✅ |
-| M2 Routing auf dem Straßengraph | – |
+| M2 Routing auf dem Straßengraph (Graph-Build-Workflow, A\*/Dijkstra im Worker, Distanz-Cache) | ✅ |
 | M3 Matching und Timing (Hungarian, verzögerte Zuweisung, Angebote) | – |
 | M4 Bündelung und Tourenplanung | – |
 | M5 Oberflächen (Fahrer-PWA, Restaurant, Kasse, Tracking) | – |
@@ -34,7 +35,8 @@ Architektur, Datenmodell und Meilensteine: [PLAN.md](PLAN.md). Annahmen und verw
 ## Struktur
 
 ```
-packages/engine   Fachlogik ohne DOM: State Machines, API-Adapter, Dispatch, ETA, Simulator, KPIs
-apps/web          React + Vite, Simulation im Web Worker, MapLibre-Karte (OpenFreeMap)
-api/openapi.yaml  API-Vertrag Restaurant → Logistikfirma
+packages/engine       Fachlogik ohne DOM: State Machines, API-Adapter, Dispatch, ETA, Routing, Simulator, KPIs
+packages/graph-build  OSM (OPL) → Straßengraph-Binärdatei, läuft in .github/workflows/graph.yml
+apps/web              React + Vite, Simulation im Web Worker, MapLibre-Karte (OpenFreeMap)
+api/openapi.yaml      API-Vertrag Restaurant → Logistikfirma
 ```

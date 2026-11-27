@@ -61,7 +61,14 @@ Verworfen: „Später“-Dummyspalte mit Wartekosten in der Matrix, weil sie sch
 | E-Bike | 6 | 1,2 | Rad |
 | Auto | 12 | 1,0 | Auto, Tageszeitfaktor 1,3 von 7–9 und 16:30–18:30 Uhr |
 
-Radprofil in km/h: Radweg 16, Wohn-/Nebenstraße 15, Hauptstraße 14, Fußweg (Schieben) 5. Autoprofil: primary 40, secondary 35, tertiary 30, residential 25, living_street 10. Autobahnen und Kraftfahrstraßen sind ausgeschlossen, denn im Stadtgebiet bringen sie kaum Zeit, aber unrealistische Routen.
+Radprofil in km/h: Radweg 16, Wohn-/Nebenstraße 15, Hauptstraße 14, Fußweg/Fußgängerzone 5 (Schieben, außer bei `bicycle=yes|designated`). Autoprofil: trunk/primary 40, secondary 35, tertiary 30, residential 25, living_street 10. Autobahnen sind ausgeschlossen. Kraftfahrstraßen (`motorroad=yes`, z. B. B 14/B 27 im Tunnel) sind nur fürs Auto freigegeben, weil sie die Hauptachsen durch die Stadt bilden. Einbahnstraßen gelten für Räder nicht, wenn `oneway:bicycle=no` oder `cycleway=opposite*` gesetzt ist.
+
+**D-26 Fahrzeiten per Rückwärts-Dijkstra je Ziel, Geometrie per A\*.** Ziele von Fahrzeitabfragen sind fast immer stabile Punkte: Restaurants, Kunden offener Bestellungen, Heimatpunkte der Fahrer. Startpunkte sind meist fahrende Fahrer. Deshalb rechnet der Router je Ziel einmal einen Rückwärts-Dijkstra über den ganzen Graphen und hält das Ergebnis in einem LRU-Cache (höchstens ~48 MB). Jede weitere Abfrage zu diesem Ziel ist dann ein Array-Zugriff. Der Tageszeitfaktor ist ein reiner Multiplikator und verändert den Cache nicht. Die Geometrie einer Etappe rechnet A\* einmal beim Losfahren. Die Meter in Fahrzeitabfragen sind eine Schätzung (Luftlinie × 1,35). Exakte Meter für die KPIs kommen aus den tatsächlich gefahrenen Etappen.
+Verworfen: Vorwärts-Dijkstra je Fahrer (der Startknoten wechselt bei jeder Bewegung, der Cache würde nie treffen); Contraction Hierarchies (Vorverarbeitung und Dateigröße lohnen sich bei einer Stadt nicht).
+
+**D-27 Fang auf den nächsten Knoten der größten Komponente.** Punkte werden auf den nächsten Graphknoten der größten zusammenhängenden Komponente des Profils gefangen. Ein Raster mit ~150 × 220 m großen Zellen dient als Index. Die Fangdistanz wird mit Profilgeschwindigkeit addiert. Bleibt ein Ziel unerreichbar (z. B. Einbahnfalle), gilt für diese Abfrage die Luftlinie × 1,35.
+
+**D-28 Graph-Bau nur in GitHub Actions.** Geofabrik und osmium sind nur im Workflow nötig. Lokal lädt `pnpm graph:fetch` das fertige Release-Asset nach `apps/web/public/data/`. Die Builder-Logik ist mit einem synthetischen OSM-Ausschnitt getestet (Floyd-Warshall als Referenz).
 
 ## Oberfläche und Auslieferung
 
@@ -70,6 +77,8 @@ Radprofil in km/h: Radweg 16, Wohn-/Nebenstraße 15, Hauptstraße 14, Fußweg (S
 **D-21 Karte.** MapLibre GL mit dem OpenFreeMap-Stil „positron“ (hell und zurückhaltend, damit Fahrer, Routen und Bündel hervortreten). Kein API-Key.
 
 **D-22 PWA.** `vite-plugin-pwa` mit `scope` und `start_url` unter `/liefo/`, Start auf `#/driver`. Im Demo-Modus kommt das Angebot als In-App-Alarm: Ton über Web Audio, Vibration über `navigator.vibrate`, wo vorhanden (iOS Safari kann nicht vibrieren). Web Push folgt in M7. Auf iOS funktioniert Push nur, wenn die PWA zum Home-Bildschirm hinzugefügt wurde.
+
+**D-29 Eigener Hash-Router statt Router-Bibliothek.** Die Oberfläche braucht sechs Hash-Routen mit einem Parameter. Ein Router mit ~30 Zeilen (`useSyncExternalStore` auf `hashchange`) erfüllt die Anforderung von GitHub Pages (kein SPA-Fallback) ohne Abhängigkeit.
 
 **D-23 Tests und Typprüfung.** vitest für Engine und Benchmark, Playwright nur mit Chromium für den Smoke-Test, `tsc --noEmit` im CI. Kein ESLint im Prototyp, die strikte Typprüfung deckt das Wichtigste ab.
 

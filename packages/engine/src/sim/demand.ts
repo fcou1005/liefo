@@ -66,8 +66,14 @@ export interface OrderDraw {
 export const DELAY_PROBABILITY = 0.15;
 export const CANCEL_PROBABILITY = 0.02;
 export const REJECT_PROBABILITY = 0.1;
-const MAX_RADIUS_M = 3000;
-const MIN_RADIUS_M = 300;
+export const CUSTOMER_MAX_M = 3000;
+export const CUSTOMER_MIN_M = 300;
+
+/** Uniform random point in the delivery ring around `origin` (straight-line fallback). */
+export function randomPoint(rng: Rng, origin: LonLat): LonLat {
+  const radius = CUSTOMER_MIN_M + (CUSTOMER_MAX_M - CUSTOMER_MIN_M) * Math.sqrt(rng.next());
+  return destination(origin, radius, rng.range(0, 360));
+}
 
 /**
  * Draws all random properties of the i-th order from its own seeded stream,
@@ -98,8 +104,7 @@ export function drawOrder(
     location = p.location;
     street = p.street;
   } else {
-    const radius = MIN_RADIUS_M + (MAX_RADIUS_M - MIN_RADIUS_M) * Math.sqrt(rng.next());
-    location = destination(r.location, radius, rng.range(0, 360));
+    location = randomPoint(rng, r.location);
   }
   const customerName = fakeName(rng);
   const phone = fakePhone(rng);

@@ -2,13 +2,24 @@ import { OrderApi, type ApiResponse } from '../api/adapter';
 import { cloneDispatchConfig, VEHICLES, type DispatchConfig } from '../config';
 import { Engine, type EngineEvent } from '../engine';
 import { CONSECUTIVE_PICKUP_SEC } from '../eta/eta';
+import { GraphRouter } from '../routing/graph-router';
 import type { Router } from '../routing/router';
 import { Store, type SerializedStore } from '../store';
 import type { Driver, Id, Leg, LonLat, RouteStop, SimTime, StrategyId } from '../types';
 import { cumulative, haversine, pointAlong } from '../util/geo';
 import { hash01 } from '../util/rng';
 import { toIso } from '../util/time';
-import { drawOrder, generateArrivals, quoteMinutes, REJECT_PROBABILITY, type Arrival, type OrderDraw } from './demand';
+import {
+  CUSTOMER_MAX_M,
+  CUSTOMER_MIN_M,
+  drawOrder,
+  generateArrivals,
+  quoteMinutes,
+  randomPoint,
+  REJECT_PROBABILITY,
+  type Arrival,
+  type OrderDraw,
+} from './demand';
 import { demoApiKey, RESTAURANTS, seedWorld } from './world';
 
 export const DEFAULT_START = 11 * 3600;
@@ -227,7 +238,16 @@ export class Simulation {
       const a = this.arrivals[index] as Arrival;
       const seedR = RESTAURANTS.find((r) => r.slug === a.restaurantSlug);
       if (!seedR) continue;
-      const draw = drawOrder(this.seed, index, seedR);
+      const router = this.engine.router;
+      const sampler = router instanceof GraphRouter ? router : null;
+      const draw = drawOrder(
+        this.seed,
+        index,
+        seedR,
+        sampler
+          ? (rng, origin) => sampler.sampleAddress(rng, origin, CUSTOMER_MIN_M, CUSTOMER_MAX_M) ?? { location: randomPoint(rng, origin) }
+          : undefined,
+      );
       const quote = quoteMinutes(draw, seedR.location, this.engine.router, now);
       const clock = this.engine.clock;
       const res = this.callApi(

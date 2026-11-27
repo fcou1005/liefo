@@ -33,6 +33,13 @@ jobs:
         run: pnpm test
       - name: Build web app
         run: pnpm build
+      - name: Street graph from release graph-latest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p apps/web/dist/data
+          gh release download graph-latest -p graph-stuttgart.bin.gz -D apps/web/dist/data --clobber \
+            || echo "::warning::No street graph release yet – the site falls back to straight-line routing."
       - name: API docs (Redoc)
         run: |
           pnpm lint:api

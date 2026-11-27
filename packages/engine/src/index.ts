@@ -18,3 +18,5 @@ export * from './util/geo';
 export * from './util/rng';
 export * from './util/sha256';
 export * from './util/time';
+export * from './routing/graph-format';
+export * from './routing/graph-router';

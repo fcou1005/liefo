@@ -1,0 +1,65 @@
+name: Build street graph
+
+# Manual, monthly, and whenever the builder or the format changes (PLAN.md §7).
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '23 3 1 * *'
+  push:
+    branches: [main]
+    paths:
+      - 'packages/graph-build/**'
+      - 'packages/engine/src/routing/graph-format.ts'
+      - '.github/workflows/graph.yml'
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: graph
+  cancel-in-progress: true
+
+env:
+  PBF_URL: https://download.geofabrik.de/europe/germany/baden-wuerttemberg/stuttgart-regbez-latest.osm.pbf
+  # west,south,east,north – Stuttgart city area
+  BBOX: 9.03,48.69,9.32,48.87
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Install osmium
+        run: sudo apt-get update -q && sudo apt-get install -y -q osmium-tool
+      - name: Download Geofabrik extract "Regierungsbezirk Stuttgart"
+        run: |
+          curl -fsSL --retry 3 -o region.osm.pbf "$PBF_URL"
+          ls -lh region.osm.pbf
+      - name: Cut to Stuttgart and keep streets
+        run: |
+          osmium extract -b "$BBOX" --strategy complete_ways region.osm.pbf -o stuttgart.osm.pbf --overwrite
+          osmium tags-filter stuttgart.osm.pbf w/highway -o highways.osm.pbf --overwrite
+          osmium cat highways.osm.pbf -f opl,add_metadata=false -o highways.opl --overwrite
+          ls -lh stuttgart.osm.pbf highways.osm.pbf highways.opl
+      - name: Build graph (≤ 10 MB gzip)
+        run: pnpm exec tsx packages/graph-build/src/cli.ts --in highways.opl --out graph-stuttgart.bin.gz --bbox "$BBOX" --max-mb 10 | tee graph-stats.json
+      - name: Publish release asset graph-latest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete graph-latest --yes --cleanup-tag || true
+          gh release create graph-latest graph-stuttgart.bin.gz graph-stats.json \
+            --title "Straßengraph Stuttgart" \
+            --notes "Automatisch gebaut aus dem Geofabrik-Extract Regierungsbezirk Stuttgart (© OpenStreetMap-Mitwirkende, ODbL), Bounding Box $BBOX." \
+            --latest=false
+      - name: Redeploy the site with the new graph
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run deploy.yml --ref main
