@@ -267,6 +267,7 @@ export class OrderApi {
       routePlanId: null,
       declinedBy: [],
       unassignedSince: now,
+      dueSince: null,
     });
     this.store.put('orderEvents', {
       id: this.store.nextId('ev'),

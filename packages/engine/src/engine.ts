@@ -1,6 +1,6 @@
 import { cloneDispatchConfig, type DispatchConfig } from './config';
 import { getStrategy } from './dispatch/strategies';
-import type { DispatchContext, DispatchStrategy, OfferProposal, WaitLog } from './dispatch/types';
+import type { DispatchContext, DispatchPlan, DispatchStrategy, OfferProposal, WaitLog } from './dispatch/types';
 import { computeEta, evaluateSequence, prepEstimateSec, remainingStops, toSeq, updatePrepStats, type EvalEnv } from './eta/eta';
 import {
   ASSIGNMENT_MACHINE,
@@ -379,6 +379,13 @@ export class Engine {
       this.store.touch('drivers', driver.id);
     }
     this.emit({ type: 'offer_closed', offerId: offer.id, driverId: driver.id, response });
+    if ((response === 'rejected' || response === 'timeout') && this.strategy.replan) {
+      const stops = plan.stopIds.map((id) => {
+        const s = this.store.must('routeStops', id);
+        return { kind: s.kind, orderId: s.orderId };
+      });
+      this.applyPlan(this.strategy.replan(this.buildContext(), offer.orderIds, stops));
+    }
     return true;
   }
 
@@ -408,6 +415,8 @@ export class Engine {
         busyDrivers.push(d);
       }
     }
+    const active = [...availableDrivers, ...busyDrivers];
+    const avgOrdersInShift = active.length ? active.reduce((a, d) => a + d.ordersInShift, 0) / active.length : 0;
     return {
       now: this.now,
       store: this.store,
@@ -416,6 +425,7 @@ export class Engine {
       pendingOrders,
       availableDrivers,
       busyDrivers,
+      avgOrdersInShift,
       recentlyDeclined: (orderId, driverId) =>
         this.assignmentOf(orderId).declinedBy.some((x) => x.driverId === driverId && this.now - x.at < DECLINE_COOLDOWN_SEC),
     };
@@ -427,6 +437,17 @@ export class Engine {
     const ctx = this.buildContext();
     if (ctx.pendingOrders.length === 0) return;
     const plan = this.strategy.plan(ctx);
+    this.applyPlan(plan);
+  }
+
+  private applyPlan(plan: DispatchPlan): void {
+    for (const id of plan.due ?? []) {
+      const asg = this.assignmentOf(id);
+      if (asg.dueSince === null) {
+        asg.dueSince = this.now;
+        this.store.touch('assignments', asg.id);
+      }
+    }
     for (const p of plan.proposals) this.sendProposal(p);
     for (const w of plan.waits) this.logWait(w);
   }

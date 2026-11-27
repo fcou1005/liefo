@@ -137,7 +137,7 @@ interface DispatchStrategy {
 Angebot, Timeout (45 s), Neuvergabe und Ablehnungs-Malus erledigt ein gemeinsamer `OfferManager`. So unterscheiden sich die Strategien nur in der Planung.
 
 - **naive** (Takt 1 s): Jede angenommene Bestellung geht sofort an den nächstgelegenen freien Fahrer (Luftlinie), ohne Bündelung.
-- **greedy** (Takt 5 s): Bestellungen in Eingangsreihenfolge an den Fahrer mit der kürzesten Fahrzeit, auch an Fahrer, die gerade fertig werden. Einfache Bündelung: Hat ein Fahrer schon eine noch nicht abgeholte Bestellung desselben Restaurants und liegen die Fertigzeiten höchstens 5 min auseinander, wird die neue Zustellung angehängt.
+- **greedy** (Takt 5 s): Bestellungen in Eingangsreihenfolge an den freien Fahrer mit der kürzesten Fahrzeit zum Restaurant (Straßengraph). Einfache Bündelung beim Vergeben: Wartet eine zweite offene Bestellung desselben Restaurants, deren Essen höchstens 5 min früher oder später fertig wird, und reicht die Kapazität, fährt sie in derselben Tour mit.
 - **optimized** (Takt 15 s, Rolling Horizon):
   1. Pool bilden: alle Bestellungen `accepted|preparing|ready` mit Zuweisung `unassigned`, alle Fahrer `idle|returning` und Fahrer mit laufender Tour (als Einfüge-Kandidaten).
   2. Fahrzeiten: eine Dijkstra-Suche je Fahrer und je Restaurant (one-to-many), gecacht je Takt.

@@ -6,7 +6,7 @@ import { useMeta } from '../state/mirror';
 import { clock, STRATEGY_LABELS } from '../ui/format';
 
 const SPEEDS: Speed[] = [1, 5, 20];
-const SINCE: Record<StrategyId, string> = { naive: '', greedy: 'ab M3', optimized: 'ab M3/M4' };
+const SINCE: Record<StrategyId, string> = { naive: '', greedy: 'folgt', optimized: 'folgt' };
 
 export function SimControls() {
   const meta = useMeta();

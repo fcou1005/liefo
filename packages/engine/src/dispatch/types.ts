@@ -6,6 +6,9 @@ import type { CandidateLog, Driver, Id, Order, SimTime, StrategyId } from '../ty
 export interface PlannedStop {
   kind: 'pickup' | 'dropoff';
   orderId: Id;
+  /** Set for stops of an existing tour (insertion). */
+  id?: Id;
+  arrivedAt?: SimTime | null;
 }
 
 export interface OfferProposal {
@@ -28,6 +31,8 @@ export interface DispatchPlan {
   proposals: OfferProposal[];
   /** Logged decisions to not assign yet (no driver, delayed assignment …). */
   waits: WaitLog[];
+  /** Orders that were due for assignment in this tick (starts the relax timer, DECISIONS D-25). */
+  due?: Id[];
 }
 
 export interface DispatchContext {
@@ -43,10 +48,17 @@ export interface DispatchContext {
   busyDrivers: Driver[];
   /** True if the driver declined this order recently and should not get it again yet. */
   recentlyDeclined(orderId: Id, driverId: Id): boolean;
+  /** Average orders per active driver in the current shift (fairness term). */
+  avgOrdersInShift: number;
 }
 
 export interface DispatchStrategy {
   readonly id: StrategyId;
   readonly tickIntervalSec: number;
   plan(ctx: DispatchContext): DispatchPlan;
+  /**
+   * Called right after a driver rejected an offer or let it time out: offer the same orders
+   * to the next-best candidate without waiting for the next tick. Optional.
+   */
+  replan?(ctx: DispatchContext, orderIds: Id[], stops: PlannedStop[]): DispatchPlan;
 }

@@ -24,7 +24,7 @@ Node 22 und pnpm 10 sind vorausgesetzt.
 |---|---|
 | M1 Grundgerüst: Monorepo, Pages-Deploy, State Machines, Bestell-API mit Idempotenz, Simulator im Worker, Dispatcher-Karte, Strategie `naive` | ✅ |
 | M2 Routing auf dem Straßengraph (Graph-Build-Workflow, A\*/Dijkstra im Worker, Distanz-Cache) | ✅ |
-| M3 Matching und Timing (Hungarian, verzögerte Zuweisung, Angebote) | – |
+| M3 Matching und Timing (Kostenmatrix + Hungarian, verzögerte Zuweisung, nächstbester Kandidat, greedy) | ✅ |
 | M4 Bündelung und Tourenplanung | – |
 | M5 Oberflächen (Fahrer-PWA, Restaurant, Kasse, Tracking) | – |
 | M6 Benchmark und KPI-Dashboard | – |

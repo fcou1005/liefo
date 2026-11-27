@@ -1,5 +1,6 @@
 import type { Id } from '@liefo/engine';
 import { useState } from 'react';
+import { ConfigPanel } from '../components/ConfigPanel';
 import { DriverList, Legend } from '../components/DriverPanel';
 import { KpiBar } from '../components/KpiBar';
 import { MapView } from '../components/MapView';
@@ -7,7 +8,7 @@ import { OrderDetail, OrderList } from '../components/OrderPanel';
 import { SimControls } from '../components/SimControls';
 import { useMirror } from '../state/mirror';
 
-type Tab = 'orders' | 'drivers';
+type Tab = 'orders' | 'drivers' | 'config';
 
 export function DispatchPage() {
   const [tab, setTab] = useState<Tab>('orders');
@@ -53,6 +54,9 @@ export function DispatchPage() {
             <button className={tab === 'drivers' ? 'on' : ''} onClick={() => setTab('drivers')}>
               Fahrer <span className="count">{counts.drivers}</span>
             </button>
+            <button className={tab === 'config' ? 'on' : ''} onClick={() => setTab('config')}>
+              Regeln
+            </button>
           </div>
           {tab === 'orders' && orderId && <OrderDetail id={orderId} onClose={() => setOrderId(null)} />}
           {tab === 'orders' && !orderId && (
@@ -63,6 +67,7 @@ export function DispatchPage() {
               <OrderList selected={orderId} onSelect={setOrderId} showDone={showDone} />
             </>
           )}
+          {tab === 'config' && <ConfigPanel />}
           {tab === 'drivers' && <DriverList selected={driverId} onSelect={(id) => setDriverId(id === driverId ? null : id)} />}
         </aside>
       </main>

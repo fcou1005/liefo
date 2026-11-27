@@ -267,6 +267,8 @@ export interface Assignment {
   /** Drivers that rejected or let an offer for this order time out. */
   declinedBy: { driverId: Id; at: SimTime }[];
   unassignedSince: SimTime;
+  /** First dispatch tick at which the order was due for assignment (optimized, delayed assignment). */
+  dueSince: SimTime | null;
 }
 
 export interface CandidateLog {

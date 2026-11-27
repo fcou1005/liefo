@@ -523,3 +523,20 @@ a.card:hover {
     max-height: none;
   }
 }
+
+/* ---------- config */
+.cfg-row {
+  display: grid;
+  grid-template-columns: 1fr 80px 110px;
+  gap: 8px;
+  align-items: center;
+  padding: 4px 0;
+  font-size: 13px;
+}
+.cfg-row input {
+  width: 80px;
+  padding: 4px 6px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  font: inherit;
+}

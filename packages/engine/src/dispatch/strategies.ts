@@ -1,9 +1,13 @@
 import type { StrategyId } from '../types';
+import { greedyStrategy } from './greedy';
 import { naiveStrategy } from './naive';
+import { optimizedStrategy } from './optimized';
 import type { DispatchStrategy } from './types';
 
 const REGISTRY: Partial<Record<StrategyId, DispatchStrategy>> = {
   naive: naiveStrategy,
+  greedy: greedyStrategy,
+  optimized: optimizedStrategy,
 };
 
 export const ALL_STRATEGIES: readonly StrategyId[] = ['naive', 'greedy', 'optimized'];

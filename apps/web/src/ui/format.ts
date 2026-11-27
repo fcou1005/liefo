@@ -61,8 +61,8 @@ export const VEHICLE_ICONS: Record<VehicleType, string> = { bike: '🚲', ebike:
 
 export const STRATEGY_LABELS: Record<StrategyId, string> = {
   naive: 'naive – nächster freier Fahrer',
-  greedy: 'greedy – Fahrzeit + einfache Bündel',
-  optimized: 'optimized – Rolling Horizon',
+  greedy: 'greedy – kürzeste Fahrzeit, einfache Bündel',
+  optimized: 'optimized – Rolling Horizon + Hungarian',
 };
 
 export function clock(t: SimTime, seconds = false): string {
