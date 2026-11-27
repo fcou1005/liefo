@@ -1,0 +1,443 @@
+import { OrderApi, type ApiResponse } from '../api/adapter';
+import { cloneDispatchConfig, VEHICLES, type DispatchConfig } from '../config';
+import { Engine, type EngineEvent } from '../engine';
+import { CONSECUTIVE_PICKUP_SEC } from '../eta/eta';
+import type { Router } from '../routing/router';
+import { Store, type SerializedStore } from '../store';
+import type { Driver, Id, Leg, LonLat, RouteStop, SimTime, StrategyId } from '../types';
+import { cumulative, haversine, pointAlong } from '../util/geo';
+import { hash01 } from '../util/rng';
+import { toIso } from '../util/time';
+import { drawOrder, generateArrivals, quoteMinutes, REJECT_PROBABILITY, type Arrival, type OrderDraw } from './demand';
+import { demoApiKey, RESTAURANTS, seedWorld } from './world';
+
+export const DEFAULT_START = 11 * 3600;
+export const DAY_END = 23 * 3600;
+
+type SimEvent =
+  | { type: 'accept'; orderId: Id; draw: Pick<OrderDraw, 'actualPrepSec' | 'prepStartDelaySec' | 'announceAfterSec'> }
+  | { type: 'start_prep'; orderId: Id }
+  | { type: 'announce'; orderId: Id; prepMin: number }
+  | { type: 'ready'; orderId: Id }
+  | { type: 'cancel'; orderId: Id }
+  | { type: 'offer_response'; offerId: Id; accept: boolean };
+
+interface QueuedEvent {
+  at: SimTime;
+  seq: number;
+  ev: SimEvent;
+}
+
+export interface SimOptions {
+  seed: number;
+  strategy?: StrategyId;
+  startAt?: SimTime;
+  /** No new orders arrive at or after this time (benchmark window end). */
+  arrivalsUntil?: SimTime;
+  demandScale?: number;
+  config?: DispatchConfig;
+  router?: Router;
+  /** Share of webhook attempts that fail in the demo transport, to show retries. */
+  webhookFailRate?: number;
+}
+
+export interface SimSnapshot {
+  version: 1;
+  seed: number;
+  strategy: StrategyId;
+  startAt: SimTime;
+  arrivalsUntil: SimTime;
+  demandScale: number;
+  webhookFailRate: number;
+  now: SimTime;
+  nextArrival: number;
+  queue: QueuedEvent[];
+  queueSeq: number;
+  config: DispatchConfig;
+  store: SerializedStore;
+}
+
+const LOCATION_INTERVAL = 5;
+const ETA_INTERVAL = 15;
+const WEBHOOK_INTERVAL = 5;
+const KPI_INTERVAL = 60;
+const HOME_RADIUS_M = 300;
+const RESPONSE_MIN_SEC = 3;
+const RESPONSE_SPREAD_SEC = 17;
+
+/**
+ * Plays restaurants, drivers and customers around the Engine (PLAN.md §8).
+ * Deterministic for a given seed; advances in 1-second steps.
+ */
+export class Simulation {
+  readonly engine: Engine;
+  readonly api: OrderApi;
+  readonly seed: number;
+  readonly startAt: SimTime;
+  readonly arrivalsUntil: SimTime;
+  readonly demandScale: number;
+  readonly webhookFailRate: number;
+  private arrivals: Arrival[];
+  private nextArrival = 0;
+  private queue: QueuedEvent[] = [];
+  private queueSeq = 0;
+  private apiLog: { at: SimTime; method: string; path: string; status: number }[] = [];
+
+  constructor(opts: SimOptions, restore?: SimSnapshot) {
+    this.seed = opts.seed;
+    this.startAt = restore?.startAt ?? opts.startAt ?? DEFAULT_START;
+    this.arrivalsUntil = restore?.arrivalsUntil ?? opts.arrivalsUntil ?? DAY_END;
+    this.demandScale = restore?.demandScale ?? opts.demandScale ?? 1;
+    this.webhookFailRate = restore?.webhookFailRate ?? opts.webhookFailRate ?? 0.05;
+    const store = restore ? Store.deserialize(restore.store) : new Store();
+    this.engine = new Engine({
+      seed: this.seed,
+      now: restore?.now ?? this.startAt,
+      strategy: restore?.strategy ?? opts.strategy ?? 'naive',
+      config: restore?.config ?? opts.config ?? cloneDispatchConfig(),
+      router: opts.router,
+      store,
+      webhookTransport: (d, attempt) => (hash01(this.seed, 'webhook', d.id, attempt) < this.webhookFailRate ? 503 : 200),
+    });
+    this.api = new OrderApi(this.engine);
+    if (!restore) seedWorld(store, this.seed);
+    this.arrivals = generateArrivals(this.seed, this.startAt, this.arrivalsUntil, this.demandScale);
+    if (restore) {
+      this.nextArrival = restore.nextArrival;
+      this.queue = restore.queue;
+      this.queueSeq = restore.queueSeq;
+    }
+    this.engine.on((e) => this.onEngineEvent(e));
+  }
+
+  get now(): SimTime {
+    return this.engine.now;
+  }
+
+  get store(): Store {
+    return this.engine.store;
+  }
+
+  setRouter(router: Router): void {
+    this.engine.router = router;
+    for (const d of this.store.values('drivers')) {
+      // Recompute legs on the new router at the next step, from the current position.
+      if (d.leg) {
+        d.leg = null;
+        this.store.touch('drivers', d.id);
+      }
+    }
+  }
+
+  serialize(): SimSnapshot {
+    return {
+      version: 1,
+      seed: this.seed,
+      strategy: this.engine.strategyId,
+      startAt: this.startAt,
+      arrivalsUntil: this.arrivalsUntil,
+      demandScale: this.demandScale,
+      webhookFailRate: this.webhookFailRate,
+      now: this.now,
+      nextArrival: this.nextArrival,
+      queue: structuredClone(this.queue),
+      queueSeq: this.queueSeq,
+      config: structuredClone(this.engine.config),
+      store: this.store.serialize(),
+    };
+  }
+
+  static restore(snapshot: SimSnapshot, router?: Router): Simulation {
+    return new Simulation({ seed: snapshot.seed, router }, snapshot);
+  }
+
+  /** True once all arrivals happened and every order reached a final state. */
+  get settled(): boolean {
+    if (this.nextArrival < this.arrivals.length) return false;
+    for (const o of this.store.values('orders')) {
+      if (!['delivered', 'cancelled', 'rejected', 'failed'].includes(o.status)) return false;
+    }
+    return true;
+  }
+
+  get totalArrivals(): number {
+    return this.arrivals.length;
+  }
+
+  // ---------------------------------------------------------------- main loop
+
+  step(): void {
+    const e = this.engine;
+    e.now += 1;
+    const now = e.now;
+    this.processArrivals(now);
+    this.processQueue(now);
+    this.handleShifts();
+    e.expireOffers();
+    e.dispatchTick();
+    this.moveDrivers();
+    if (now % LOCATION_INTERVAL === 0) e.recordLocations();
+    if (now % ETA_INTERVAL === 0) e.updateEtas();
+    if (now % WEBHOOK_INTERVAL === 0) e.processWebhooks();
+    if (now % KPI_INTERVAL === 0) e.snapshotKpis(this.startAt, this.arrivalsUntil);
+  }
+
+  run(seconds: number): void {
+    for (let i = 0; i < seconds; i++) this.step();
+  }
+
+  // ---------------------------------------------------------------- queue
+
+  private schedule(at: SimTime, ev: SimEvent): void {
+    const item: QueuedEvent = { at: Math.ceil(at), seq: this.queueSeq++, ev };
+    let lo = 0;
+    let hi = this.queue.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      const q = this.queue[mid] as QueuedEvent;
+      if (q.at < item.at || (q.at === item.at && q.seq < item.seq)) lo = mid + 1;
+      else hi = mid;
+    }
+    this.queue.splice(lo, 0, item);
+  }
+
+  private processQueue(now: SimTime): void {
+    while (this.queue.length > 0 && (this.queue[0] as QueuedEvent).at <= now) {
+      const { ev } = this.queue.shift() as QueuedEvent;
+      this.handle(ev);
+    }
+  }
+
+  private callApi(method: 'POST' | 'PATCH', path: string, restaurantId: Id, body?: unknown, idem?: string): ApiResponse {
+    const slug = restaurantId.replace(/^rst_/, '');
+    const res = this.api.handle({
+      method,
+      path,
+      headers: { 'X-Api-Key': demoApiKey(slug), ...(idem ? { 'Idempotency-Key': idem } : {}) },
+      body,
+    });
+    this.apiLog.push({ at: this.now, method, path, status: res.status });
+    if (this.apiLog.length > 200) this.apiLog.shift();
+    return res;
+  }
+
+  private processArrivals(now: SimTime): void {
+    while (this.nextArrival < this.arrivals.length && (this.arrivals[this.nextArrival] as Arrival).at <= now) {
+      const index = this.nextArrival++;
+      const a = this.arrivals[index] as Arrival;
+      const seedR = RESTAURANTS.find((r) => r.slug === a.restaurantSlug);
+      if (!seedR) continue;
+      const draw = drawOrder(this.seed, index, seedR);
+      const quote = quoteMinutes(draw, seedR.location, this.engine.router, now);
+      const clock = this.engine.clock;
+      const res = this.callApi(
+        'POST',
+        '/api/v1/orders',
+        draw.restaurantId,
+        {
+          external_id: draw.externalId,
+          customer: {
+            name: draw.customerName,
+            phone: draw.phone,
+            address: draw.address,
+            location: { lat: draw.location[1], lon: draw.location[0] },
+            note: draw.note,
+          },
+          items: draw.items.map((i) => ({ name: i.item.name, qty: i.qty, unit_price_cents: i.item.priceCents })),
+          volume: draw.volume,
+          ordered_at: toIso(clock, now),
+          promised_at: toIso(clock, now + quote * 60),
+          est_prep_min: draw.estPrepMin,
+          paid: draw.paid,
+        },
+        `sim-${draw.externalId}`,
+      );
+      if (res.status !== 201) continue;
+      const orderId = (res.body as { id: Id }).id;
+      this.schedule(now + draw.acceptDelaySec, {
+        type: 'accept',
+        orderId,
+        draw: { actualPrepSec: draw.actualPrepSec, prepStartDelaySec: draw.prepStartDelaySec, announceAfterSec: draw.announceAfterSec },
+      });
+      if (draw.cancelAfterSec !== null) this.schedule(now + draw.cancelAfterSec, { type: 'cancel', orderId });
+    }
+  }
+
+  private handle(ev: SimEvent): void {
+    const order = this.store.get('orders', ev.type === 'offer_response' ? undefined : ev.orderId);
+    switch (ev.type) {
+      case 'accept': {
+        if (!order || order.status !== 'created' || this.engine.isDuplicatePending(order)) return;
+        const res = this.callApi('POST', `/api/v1/orders/${order.id}/accept`, order.restaurantId, {});
+        if (res.status !== 200) return;
+        this.schedule(this.now + ev.draw.prepStartDelaySec, { type: 'start_prep', orderId: order.id });
+        this.schedule(this.now + ev.draw.actualPrepSec, { type: 'ready', orderId: order.id });
+        if (ev.draw.announceAfterSec !== null) {
+          this.schedule(this.now + ev.draw.announceAfterSec, {
+            type: 'announce',
+            orderId: order.id,
+            prepMin: Math.ceil(ev.draw.actualPrepSec / 60) + 1,
+          });
+        }
+        return;
+      }
+      case 'start_prep':
+        if (order?.status === 'accepted') this.engine.orderTransition(order, 'start_preparing', 'restaurant');
+        return;
+      case 'announce':
+        if (order && order.readyAt === null && (order.status === 'accepted' || order.status === 'preparing')) {
+          this.callApi('PATCH', `/api/v1/orders/${order.id}/prep-time`, order.restaurantId, { prep_min: ev.prepMin });
+        }
+        return;
+      case 'ready':
+        if (order && (order.status === 'accepted' || order.status === 'preparing')) {
+          this.callApi('POST', `/api/v1/orders/${order.id}/ready`, order.restaurantId, {});
+        }
+        return;
+      case 'cancel':
+        if (order && ['created', 'accepted', 'preparing', 'ready'].includes(order.status)) {
+          this.callApi('POST', `/api/v1/orders/${order.id}/cancel`, order.restaurantId, { reason: 'customer' });
+        }
+        return;
+      case 'offer_response': {
+        const offer = this.store.get('offers', ev.offerId);
+        if (!offer || offer.response !== null) return;
+        const driver = this.store.must('drivers', offer.driverId);
+        if (driver.manual) return;
+        this.engine.respondOffer(offer.id, ev.accept ? 'accepted' : 'rejected', 'driver');
+        return;
+      }
+    }
+  }
+
+  private onEngineEvent(e: EngineEvent): void {
+    if (e.type !== 'offer_sent') return;
+    const offer = this.store.must('offers', e.offerId);
+    const driver = this.store.must('drivers', e.driverId);
+    if (driver.manual) return;
+    const delay = RESPONSE_MIN_SEC + hash01(this.seed, 'response', offer.orderIds.join(','), driver.id, offer.attempt) * RESPONSE_SPREAD_SEC;
+    const reject = hash01(this.seed, 'reject', offer.orderIds.join(','), driver.id, offer.attempt) < REJECT_PROBABILITY;
+    this.schedule(this.now + delay, { type: 'offer_response', offerId: offer.id, accept: !reject });
+  }
+
+  // ---------------------------------------------------------------- drivers
+
+  private handleShifts(): void {
+    const e = this.engine;
+    for (const d of this.store.values('drivers')) {
+      if (d.manual) continue;
+      if (d.status === 'offline') {
+        const due = [...this.store.values('shifts')].some(
+          (s) => s.driverId === d.id && s.startedAt === null && s.plannedStart <= this.now && s.plannedEnd > this.now,
+        );
+        if (due) {
+          d.location = d.home;
+          e.startShift(d.id);
+        }
+      } else if (d.status === 'idle' || d.status === 'returning') {
+        const shift = e.activeShift(d);
+        if (shift && this.now >= shift.plannedEnd && !e.openOfferFor(d.id)) e.endShift(d.id);
+      }
+    }
+  }
+
+  private vehicleSpec(d: Driver) {
+    const v = this.store.must('vehicles', d.vehicleId);
+    return { profile: VEHICLES[v.type].profile, speedFactor: v.speedFactor };
+  }
+
+  private makeLeg(d: Driver, to: LonLat, stopId: Id | null): Leg {
+    const spec = this.vehicleSpec(d);
+    const r = this.engine.router.route({ from: d.location, to, ...spec, at: this.now });
+    const coords = r.coords.length >= 2 ? r.coords : [d.location, to];
+    return { coords, cum: cumulative(coords), meters: r.meters, seconds: Math.max(1, Math.round(r.seconds)), progress: 0, stopId };
+  }
+
+  private updateFutureCoords(d: Driver, from: RouteStop): void {
+    const plan = this.store.get('routePlans', d.routePlanId);
+    if (!plan) return;
+    const spec = this.vehicleSpec(d);
+    const later = plan.stopIds
+      .map((id) => this.store.must('routeStops', id))
+      .filter((s) => s.seq > from.seq && (s.status === 'pending' || s.status === 'arrived'));
+    const coords: LonLat[] = [from.location];
+    let prev = from.location;
+    for (const s of later) {
+      const r = this.engine.router.route({ from: prev, to: s.location, ...spec, at: this.now });
+      coords.push(...r.coords.slice(1));
+      prev = s.location;
+    }
+    plan.futureCoords = coords;
+    this.store.touch('routePlans', plan.id);
+  }
+
+  /** Advances along the leg by one second. Returns true on arrival. */
+  private advance(d: Driver): boolean {
+    const leg = d.leg as Leg;
+    const before = leg.progress;
+    leg.progress = Math.min(leg.seconds, leg.progress + 1);
+    const total = leg.cum[leg.cum.length - 1] as number;
+    d.location = pointAlong(leg.coords, leg.cum, (total * leg.progress) / leg.seconds);
+    const moved = (leg.meters * (leg.progress - before)) / leg.seconds;
+    d.metersTotal += moved;
+    if (this.engine.ordersOnBoard(d).length === 0) d.metersEmpty += moved;
+    this.store.touch('drivers', d.id);
+    return leg.progress >= leg.seconds;
+  }
+
+  private pickupHandoverSec(stop: RouteStop): number {
+    const plan = this.store.must('routePlans', stop.routePlanId);
+    const prevId = plan.stopIds[plan.stopIds.indexOf(stop.id) - 1];
+    const prev = prevId ? this.store.get('routeStops', prevId) : undefined;
+    const consecutive = prev && prev.kind === 'pickup' && prev.status === 'done' && prev.restaurantId === stop.restaurantId;
+    return consecutive ? CONSECUTIVE_PICKUP_SEC : this.engine.config.pickupHandoverSec;
+  }
+
+  private moveDrivers(): void {
+    const e = this.engine;
+    for (const d of this.store.values('drivers')) {
+      if (d.status === 'offline' || d.status === 'offered') continue;
+      if (d.routePlanId) {
+        const stop = e.currentStop(d);
+        if (!stop) continue;
+        if (stop.status === 'pending') {
+          if (!d.leg || d.leg.stopId !== stop.id) {
+            d.leg = this.makeLeg(d, stop.location, stop.id);
+            this.updateFutureCoords(d, stop);
+          }
+          if (this.advance(d)) e.arriveAtStop(d.id);
+          continue;
+        }
+        // arrived: handover
+        if (stop.kind === 'pickup') {
+          const order = this.store.must('orders', stop.orderId);
+          if (order.status !== 'ready') continue;
+          if (d.handoverStartedAt === null) {
+            d.handoverStartedAt = this.now;
+            this.store.touch('drivers', d.id);
+          }
+          if (!d.manual && this.now - d.handoverStartedAt >= this.pickupHandoverSec(stop)) e.completePickup(d.id);
+        } else {
+          if (d.handoverStartedAt === null) {
+            d.handoverStartedAt = this.now;
+            this.store.touch('drivers', d.id);
+          }
+          if (!d.manual && this.now - d.handoverStartedAt >= e.config.dropoffHandoverSec) e.completeDropoff(d.id);
+        }
+        continue;
+      }
+      if (d.status === 'returning') {
+        if (!d.leg) d.leg = this.makeLeg(d, d.home, null);
+        if (this.advance(d)) e.arriveHome(d.id);
+        continue;
+      }
+      if (d.status === 'idle' && !d.manual && e.activeShift(d) && haversine(d.location, d.home) > HOME_RADIUS_M) {
+        e.startReturn(d.id);
+      }
+    }
+  }
+
+  recentApiCalls() {
+    return this.apiLog;
+  }
+}

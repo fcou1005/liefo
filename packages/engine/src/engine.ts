@@ -1,0 +1,748 @@
+import { cloneDispatchConfig, type DispatchConfig } from './config';
+import { getStrategy } from './dispatch/strategies';
+import type { DispatchContext, DispatchStrategy, OfferProposal, WaitLog } from './dispatch/types';
+import { computeEta, evaluateSequence, prepEstimateSec, remainingStops, toSeq, updatePrepStats, type EvalEnv } from './eta/eta';
+import {
+  ASSIGNMENT_MACHINE,
+  DRIVER_MACHINE,
+  nextState,
+  ORDER_DISPATCHABLE,
+  ORDER_MACHINE,
+  type AssignmentEventName,
+  type DriverEventName,
+  type OrderEventName,
+} from './fsm/machines';
+import { assignmentId } from './ids';
+import { computeKpis } from './kpi/kpi';
+import { FallbackRouter, type Router } from './routing/router';
+import { Store } from './store';
+import type {
+  Assignment,
+  Driver,
+  Id,
+  Offer,
+  OfferResponse,
+  Order,
+  RoutePlan,
+  RouteStop,
+  Shift,
+  SimTime,
+  StrategyId,
+  WebhookDelivery,
+} from './types';
+import { haversine } from './util/geo';
+import { hash01, hashString } from './util/rng';
+import { hmacSha256Hex } from './util/sha256';
+import { DEFAULT_EPOCH_MS, toIso, unixSeconds, type SimClock } from './util/time';
+
+export type EngineEvent =
+  | { type: 'offer_sent'; offerId: Id; driverId: Id }
+  | { type: 'offer_closed'; offerId: Id; driverId: Id; response: OfferResponse }
+  | { type: 'order_status'; orderId: Id; status: Order['status'] }
+  | { type: 'tour_done'; driverId: Id };
+
+/** Returns an HTTP status code for a webhook delivery attempt. */
+export type WebhookTransport = (delivery: WebhookDelivery, attempt: number) => number;
+
+export interface EngineOptions {
+  seed: number;
+  now: SimTime;
+  strategy?: StrategyId;
+  config?: DispatchConfig;
+  router?: Router;
+  clock?: SimClock;
+  store?: Store;
+  webhookTransport?: WebhookTransport;
+}
+
+export type ActionResult = { ok: true } | { ok: false; error: string };
+
+/** Webhook retry schedule in seconds after the 1st, 2nd, 3rd, 4th failed attempt (PLAN.md §4). */
+export const WEBHOOK_RETRY_DELAYS = [10, 60, 300, 1800];
+const MAX_WEBHOOKS = 400;
+const MAX_LOCATIONS = 15 * 360;
+const MAX_DECISIONS = 3000;
+const MAX_KPI_SNAPSHOTS = 600;
+/** A driver needs at least this much shift left to get a new tour. */
+export const MIN_SHIFT_LEFT_SEC = 15 * 60;
+/** A driver that declined an order is not offered it again for this long. */
+export const DECLINE_COOLDOWN_SEC = 10 * 60;
+const HOME_RADIUS_M = 300;
+const WAIT_LOG_INTERVAL_SEC = 60;
+
+/**
+ * Core of the logistics platform: state machines, offers, dispatch, ETA, webhooks.
+ * Used unchanged by the browser simulation, the benchmark CLI and (M7) the live backend.
+ */
+export class Engine {
+  readonly store: Store;
+  readonly seed: number;
+  readonly clock: SimClock;
+  now: SimTime;
+  config: DispatchConfig;
+  router: Router;
+  private strategy: DispatchStrategy;
+  private listeners = new Set<(e: EngineEvent) => void>();
+  private lastWaitLog = new Map<Id, SimTime>();
+  webhookTransport: WebhookTransport;
+
+  constructor(opts: EngineOptions) {
+    this.seed = opts.seed;
+    this.now = opts.now;
+    this.store = opts.store ?? new Store();
+    this.clock = opts.clock ?? { epochMs: DEFAULT_EPOCH_MS };
+    this.config = cloneDispatchConfig(opts.config);
+    this.router = opts.router ?? new FallbackRouter();
+    this.strategy = getStrategy(opts.strategy ?? 'naive');
+    this.webhookTransport = opts.webhookTransport ?? (() => 200);
+  }
+
+  get strategyId(): StrategyId {
+    return this.strategy.id;
+  }
+
+  setStrategy(id: StrategyId): void {
+    this.strategy = getStrategy(id);
+  }
+
+  on(listener: (e: EngineEvent) => void): () => void {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+
+  private emit(e: EngineEvent): void {
+    for (const l of this.listeners) l(e);
+  }
+
+  get env(): EvalEnv {
+    return { store: this.store, router: this.router, now: this.now, config: this.config };
+  }
+
+  // ---------------------------------------------------------------- lookups
+
+  assignmentOf(orderId: Id): Assignment {
+    return this.store.must('assignments', assignmentId(orderId));
+  }
+
+  openOfferFor(driverId: Id): Offer | undefined {
+    for (const o of this.store.values('offers')) if (o.driverId === driverId && o.response === null) return o;
+    return undefined;
+  }
+
+  activeShift(driver: Driver): Shift | undefined {
+    const s = this.store.get('shifts', driver.currentShiftId);
+    return s && s.endedAt === null ? s : undefined;
+  }
+
+  currentStop(driver: Driver): RouteStop | undefined {
+    const plan = this.store.get('routePlans', driver.routePlanId);
+    if (!plan) return undefined;
+    for (const id of plan.stopIds) {
+      const s = this.store.must('routeStops', id);
+      if (s.status === 'pending' || s.status === 'arrived') return s;
+    }
+    return undefined;
+  }
+
+  ordersOnBoard(driver: Driver): Order[] {
+    const plan = this.store.get('routePlans', driver.routePlanId);
+    if (!plan) return [];
+    return plan.orderIds.map((id) => this.store.must('orders', id)).filter((o) => o.status === 'picked_up');
+  }
+
+  isDuplicatePending(order: Order): boolean {
+    return order.possibleDuplicateOf !== null && !order.duplicateConfirmed;
+  }
+
+  // ---------------------------------------------------------------- transitions
+
+  private logEvent(orderId: Id, entity: 'order' | 'assignment', from: string, to: string, event: string, actor: string) {
+    const id = this.store.nextId('ev');
+    this.store.put('orderEvents', { id, orderId, entity, from, to, event, at: this.now, actor });
+  }
+
+  orderTransition(order: Order, event: OrderEventName, actor = 'system'): void {
+    const from = order.status;
+    const to = nextState(ORDER_MACHINE, from, event);
+    order.status = to;
+    const r = this.store.must('restaurants', order.restaurantId);
+    switch (event) {
+      case 'accept':
+        order.acceptedAt = this.now;
+        order.plannedReadyAt = this.now + prepEstimateSec(r, order.estPrepMin);
+        break;
+      case 'mark_ready':
+        order.readyAt = this.now;
+        if (order.acceptedAt !== null) {
+          updatePrepStats(r, this.now - order.acceptedAt);
+          this.store.touch('restaurants', r.id);
+        }
+        break;
+      case 'pick_up':
+        order.pickedUpAt = this.now;
+        break;
+      case 'deliver':
+        order.deliveredAt = this.now;
+        order.currentEta = null;
+        break;
+      case 'cancel':
+      case 'reject':
+        order.cancelledAt = this.now;
+        order.currentEta = null;
+        break;
+      default:
+        break;
+    }
+    this.store.touch('orders', order.id);
+    this.logEvent(order.id, 'order', from, to, event, actor);
+    this.webhookForOrder(order, 'order.status_changed');
+    this.emit({ type: 'order_status', orderId: order.id, status: to });
+  }
+
+  assignmentTransition(asg: Assignment, event: AssignmentEventName, actor = 'system'): void {
+    const from = asg.status;
+    const to = nextState(ASSIGNMENT_MACHINE, from, event);
+    asg.status = to;
+    if (to === 'unassigned') asg.unassignedSince = this.now;
+    this.store.touch('assignments', asg.id);
+    this.logEvent(asg.orderId, 'assignment', from, to, event, actor);
+    this.webhookForOrder(this.store.must('orders', asg.orderId), 'assignment.status_changed');
+  }
+
+  driverTransition(driver: Driver, event: DriverEventName): void {
+    driver.status = nextState(DRIVER_MACHINE, driver.status, event);
+    this.store.touch('drivers', driver.id);
+  }
+
+  // ---------------------------------------------------------------- order operations
+
+  /** Restaurant confirms the order. Optional prep time in minutes replaces the estimate. */
+  acceptOrder(order: Order, prepMin?: number, actor = 'restaurant'): void {
+    if (prepMin !== undefined) order.estPrepMin = prepMin;
+    this.orderTransition(order, 'accept', actor);
+  }
+
+  updatePrepTime(order: Order, prepMin: number): void {
+    order.estPrepMin = prepMin;
+    if (order.acceptedAt !== null && order.readyAt === null) {
+      order.plannedReadyAt = order.acceptedAt + prepMin * 60;
+    }
+    this.store.touch('orders', order.id);
+    this.refreshEta(order);
+  }
+
+  /** Cancels an order and removes it from offers and tours. */
+  cancelOrder(order: Order, actor = 'restaurant'): void {
+    this.orderTransition(order, 'cancel', actor);
+    const asg = this.assignmentOf(order.id);
+    if (asg.status === 'offered') {
+      const offer = [...this.store.values('offers')].find((o) => o.response === null && o.orderIds.includes(order.id));
+      if (offer) this.respondOffer(offer.id, 'withdrawn', 'system');
+    }
+    const driver = this.store.get('drivers', asg.driverId);
+    if (asg.status !== 'cancelled') this.assignmentTransition(asg, 'cancel', actor);
+    if (driver && driver.routePlanId) this.syncDriverToPlan(driver);
+  }
+
+  confirmDuplicate(order: Order, keep: boolean): void {
+    if (keep) {
+      order.duplicateConfirmed = true;
+      this.store.touch('orders', order.id);
+    } else {
+      this.cancelOrder(order, 'restaurant');
+    }
+  }
+
+  // ---------------------------------------------------------------- offers
+
+  sendProposal(p: OfferProposal): Offer | null {
+    const driver = this.store.must('drivers', p.driverId);
+    if (p.kind === 'new' && driver.status !== 'idle' && driver.status !== 'returning') return null;
+    if (this.openOfferFor(driver.id)) return null;
+    const orders = p.orderIds.map((id) => this.store.must('orders', id));
+    for (const o of orders) {
+      const asg = this.assignmentOf(o.id);
+      if (asg.status !== 'unassigned' || !ORDER_DISPATCHABLE.includes(o.status)) return null;
+    }
+    if (p.kind !== 'new') throw new Error(`offer kind "${p.kind}" is not supported`);
+
+    const planId = this.store.nextId('rp');
+    let bundleId: Id | null = null;
+    if (orders.length > 1) {
+      bundleId = this.store.nextId('bd');
+      this.store.put('bundles', {
+        id: bundleId,
+        orderIds: orders.map((o) => o.id),
+        restaurantIds: [...new Set(orders.map((o) => o.restaurantId))],
+        createdAt: this.now,
+      });
+    }
+    const stopIds: Id[] = [];
+    p.stops.forEach((ps, seq) => {
+      const order = this.store.must('orders', ps.orderId);
+      const location =
+        ps.kind === 'pickup'
+          ? this.store.must('restaurants', order.restaurantId).location
+          : this.store.must('customers', order.customerId).location;
+      const id = this.store.nextId('st');
+      stopIds.push(id);
+      this.store.put('routeStops', {
+        id,
+        routePlanId: planId,
+        seq,
+        kind: ps.kind,
+        orderId: ps.orderId,
+        restaurantId: order.restaurantId,
+        location,
+        eta: null,
+        arrivedAt: null,
+        doneAt: null,
+        status: 'pending',
+      });
+    });
+    const plan: RoutePlan = {
+      id: planId,
+      driverId: driver.id,
+      bundleId,
+      orderIds: orders.map((o) => o.id),
+      status: 'offered',
+      createdAt: this.now,
+      stopIds,
+      futureCoords: [],
+    };
+    this.store.put('routePlans', plan);
+
+    const attempt = 1 + Math.max(0, ...orders.map((o) => this.assignmentOf(o.id).declinedBy.length));
+    const offer: Offer = {
+      id: this.store.nextId('of'),
+      driverId: driver.id,
+      orderIds: plan.orderIds,
+      routePlanId: planId,
+      kind: p.kind,
+      sentAt: this.now,
+      expiresAt: this.now + this.config.offerTimeoutSec,
+      response: null,
+      respondedAt: null,
+      attempt,
+    };
+    this.store.put('offers', offer);
+    for (const o of orders) {
+      const asg = this.assignmentOf(o.id);
+      asg.driverId = driver.id;
+      asg.routePlanId = planId;
+      this.assignmentTransition(asg, 'offer', 'dispatch');
+    }
+    driver.leg = null;
+    this.driverTransition(driver, 'offer');
+    this.logDecision({ orderIds: plan.orderIds, candidates: p.candidates, reason: p.reason }, driver.id);
+    this.emit({ type: 'offer_sent', offerId: offer.id, driverId: driver.id });
+    return offer;
+  }
+
+  respondOffer(offerId: Id, response: OfferResponse, actor = 'driver'): boolean {
+    const offer = this.store.must('offers', offerId);
+    if (offer.response !== null) return false;
+    offer.response = response;
+    offer.respondedAt = this.now;
+    this.store.touch('offers', offer.id);
+    const plan = this.store.must('routePlans', offer.routePlanId);
+    const driver = this.store.must('drivers', offer.driverId);
+
+    if (response === 'accepted') {
+      plan.status = 'active';
+      this.store.touch('routePlans', plan.id);
+      driver.routePlanId = plan.id;
+      driver.leg = null;
+      driver.handoverStartedAt = null;
+      for (const id of offer.orderIds) this.assignmentTransition(this.assignmentOf(id), 'accept', actor);
+      this.driverTransition(driver, 'accept');
+      this.syncDriverToPlan(driver);
+      for (const id of offer.orderIds) this.refreshEta(this.store.must('orders', id));
+    } else {
+      plan.status = 'void';
+      this.store.touch('routePlans', plan.id);
+      for (const sid of plan.stopIds) {
+        const s = this.store.must('routeStops', sid);
+        s.status = 'skipped';
+        this.store.touch('routeStops', s.id);
+      }
+      for (const id of offer.orderIds) {
+        const asg = this.assignmentOf(id);
+        if (asg.status !== 'offered') continue;
+        asg.driverId = null;
+        asg.routePlanId = null;
+        if (response !== 'withdrawn') asg.declinedBy.push({ driverId: driver.id, at: this.now });
+        this.assignmentTransition(asg, response === 'withdrawn' ? 'withdraw' : 'decline', actor);
+      }
+      if (driver.status === 'offered') this.driverTransition(driver, 'decline');
+      if (response === 'rejected' || response === 'timeout') driver.rejections.push(this.now);
+      this.store.touch('drivers', driver.id);
+    }
+    this.emit({ type: 'offer_closed', offerId: offer.id, driverId: driver.id, response });
+    return true;
+  }
+
+  expireOffers(): void {
+    for (const o of [...this.store.values('offers')]) {
+      if (o.response === null && o.expiresAt <= this.now) this.respondOffer(o.id, 'timeout', 'system');
+    }
+  }
+
+  // ---------------------------------------------------------------- dispatch
+
+  buildContext(): DispatchContext {
+    const pendingOrders: Order[] = [];
+    for (const o of this.store.values('orders')) {
+      if (!ORDER_DISPATCHABLE.includes(o.status) || this.isDuplicatePending(o)) continue;
+      if (this.assignmentOf(o.id).status === 'unassigned') pendingOrders.push(o);
+    }
+    pendingOrders.sort((a, b) => a.orderedAt - b.orderedAt || (a.id < b.id ? -1 : 1));
+    const availableDrivers: Driver[] = [];
+    const busyDrivers: Driver[] = [];
+    for (const d of this.store.values('drivers')) {
+      const shift = this.activeShift(d);
+      if (!shift || this.openOfferFor(d.id)) continue;
+      if ((d.status === 'idle' || d.status === 'returning') && shift.plannedEnd - this.now >= MIN_SHIFT_LEFT_SEC) {
+        availableDrivers.push(d);
+      } else if (d.routePlanId) {
+        busyDrivers.push(d);
+      }
+    }
+    return {
+      now: this.now,
+      store: this.store,
+      router: this.router,
+      config: this.config,
+      pendingOrders,
+      availableDrivers,
+      busyDrivers,
+      recentlyDeclined: (orderId, driverId) =>
+        this.assignmentOf(orderId).declinedBy.some((x) => x.driverId === driverId && this.now - x.at < DECLINE_COOLDOWN_SEC),
+    };
+  }
+
+  /** Runs the strategy if its tick is due (or when forced). */
+  dispatchTick(force = false): void {
+    if (!force && Math.floor(this.now) % this.strategy.tickIntervalSec !== 0) return;
+    const ctx = this.buildContext();
+    if (ctx.pendingOrders.length === 0) return;
+    const plan = this.strategy.plan(ctx);
+    for (const p of plan.proposals) this.sendProposal(p);
+    for (const w of plan.waits) this.logWait(w);
+  }
+
+  private logWait(w: WaitLog): void {
+    const key = w.orderIds.join(',');
+    const last = this.lastWaitLog.get(key);
+    if (last !== undefined && this.now - last < WAIT_LOG_INTERVAL_SEC) return;
+    this.lastWaitLog.set(key, this.now);
+    this.logDecision(w, null);
+  }
+
+  private logDecision(w: WaitLog, chosenDriverId: Id | null): void {
+    const id = this.store.nextId('dc');
+    this.store.put('decisions', {
+      id,
+      orderIds: w.orderIds,
+      at: this.now,
+      strategy: this.strategy.id,
+      candidates: w.candidates,
+      chosenDriverId,
+      reason: w.reason,
+    });
+    this.prune('decisions', MAX_DECISIONS);
+  }
+
+  // ---------------------------------------------------------------- driver operations
+
+  startShift(driverId: Id): ActionResult {
+    const d = this.store.must('drivers', driverId);
+    if (d.status !== 'offline') return { ok: false, error: 'already_on_shift' };
+    let shift = [...this.store.values('shifts')].find(
+      (s) => s.driverId === d.id && s.startedAt === null && s.plannedStart <= this.now + 1800 && s.plannedEnd > this.now,
+    );
+    if (!shift) {
+      shift = { id: this.store.nextId('sh'), driverId: d.id, plannedStart: this.now, plannedEnd: this.now + 4 * 3600, startedAt: null, endedAt: null };
+      this.store.put('shifts', shift);
+    }
+    shift.startedAt = this.now;
+    this.store.touch('shifts', shift.id);
+    d.currentShiftId = shift.id;
+    d.ordersInShift = 0;
+    this.driverTransition(d, 'start_shift');
+    return { ok: true };
+  }
+
+  endShift(driverId: Id): ActionResult {
+    const d = this.store.must('drivers', driverId);
+    if (d.status !== 'idle' && d.status !== 'returning') return { ok: false, error: 'tour_in_progress' };
+    const shift = this.activeShift(d);
+    if (shift) {
+      shift.endedAt = this.now;
+      this.store.touch('shifts', shift.id);
+    }
+    d.currentShiftId = null;
+    d.leg = null;
+    this.driverTransition(d, 'end_shift');
+    return { ok: true };
+  }
+
+  startReturn(driverId: Id): void {
+    const d = this.store.must('drivers', driverId);
+    if (d.status === 'idle') this.driverTransition(d, 'start_return');
+  }
+
+  arriveHome(driverId: Id): void {
+    const d = this.store.must('drivers', driverId);
+    d.leg = null;
+    if (d.status === 'returning') this.driverTransition(d, 'arrive_home');
+  }
+
+  arriveAtStop(driverId: Id): ActionResult {
+    const d = this.store.must('drivers', driverId);
+    const stop = this.currentStop(d);
+    if (!stop) return { ok: false, error: 'no_stop' };
+    if (stop.status !== 'pending') return { ok: false, error: 'already_arrived' };
+    stop.status = 'arrived';
+    stop.arrivedAt = this.now;
+    this.store.touch('routeStops', stop.id);
+    d.leg = null;
+    d.location = stop.location;
+    this.store.touch('drivers', d.id);
+    const order = this.store.must('orders', stop.orderId);
+    const asg = this.assignmentOf(order.id);
+    if (stop.kind === 'pickup') {
+      if (order.driverArrivedAt === null) {
+        order.driverArrivedAt = this.now;
+        this.store.touch('orders', order.id);
+      }
+      if (asg.status === 'assigned') this.assignmentTransition(asg, 'arrive_restaurant', 'driver');
+      if (d.status === 'to_restaurant') this.driverTransition(d, 'arrive_restaurant');
+    } else if (asg.status === 'picked_up') {
+      this.assignmentTransition(asg, 'arrive_customer', 'driver');
+    }
+    return { ok: true };
+  }
+
+  completePickup(driverId: Id): ActionResult {
+    const d = this.store.must('drivers', driverId);
+    const stop = this.currentStop(d);
+    if (!stop || stop.kind !== 'pickup') return { ok: false, error: 'no_pickup' };
+    if (stop.status !== 'arrived') return { ok: false, error: 'not_arrived' };
+    const order = this.store.must('orders', stop.orderId);
+    if (order.status !== 'ready') return { ok: false, error: 'not_ready' };
+    this.orderTransition(order, 'pick_up', 'driver');
+    this.assignmentTransition(this.assignmentOf(order.id), 'pick_up', 'driver');
+    stop.status = 'done';
+    stop.doneAt = this.now;
+    this.store.touch('routeStops', stop.id);
+    d.handoverStartedAt = null;
+    this.syncDriverToPlan(d);
+    return { ok: true };
+  }
+
+  completeDropoff(driverId: Id, code?: string): ActionResult {
+    const d = this.store.must('drivers', driverId);
+    const stop = this.currentStop(d);
+    if (!stop || stop.kind !== 'dropoff') return { ok: false, error: 'no_dropoff' };
+    if (stop.status !== 'arrived') return { ok: false, error: 'not_arrived' };
+    const order = this.store.must('orders', stop.orderId);
+    if (code !== undefined && code !== order.deliveryCode) return { ok: false, error: 'wrong_code' };
+    this.orderTransition(order, 'deliver', 'driver');
+    this.assignmentTransition(this.assignmentOf(order.id), 'deliver', 'driver');
+    stop.status = 'done';
+    stop.doneAt = this.now;
+    this.store.touch('routeStops', stop.id);
+    d.ordersInShift += 1;
+    d.handoverStartedAt = null;
+    this.syncDriverToPlan(d);
+    return { ok: true };
+  }
+
+  /** Aligns the driver status with the next open stop; skips stops of cancelled orders. */
+  syncDriverToPlan(d: Driver): void {
+    const plan = this.store.get('routePlans', d.routePlanId);
+    if (!plan) return;
+    const before = this.currentStop(d);
+    for (const sid of plan.stopIds) {
+      const s = this.store.must('routeStops', sid);
+      if ((s.status === 'pending' || s.status === 'arrived') && this.store.must('orders', s.orderId).status === 'cancelled') {
+        s.status = 'skipped';
+        this.store.touch('routeStops', s.id);
+        if (d.leg?.stopId === s.id) d.leg = null;
+        if (before?.id === s.id) d.handoverStartedAt = null;
+      }
+    }
+    const stop = this.currentStop(d);
+    if (!stop) {
+      this.finishTour(d, plan);
+      return;
+    }
+    if (d.leg && d.leg.stopId !== stop.id) d.leg = null;
+    if (stop.kind === 'pickup') {
+      if (stop.status === 'pending' && d.status === 'waiting_at_restaurant' && haversine(d.location, stop.location) < 30) {
+        this.arriveAtStop(d.id);
+      } else if (stop.status === 'pending' && d.status !== 'to_restaurant') {
+        this.driverTransition(d, 'head_to_restaurant');
+      }
+    } else if (d.status !== 'to_customer') {
+      this.driverTransition(d, 'head_to_customer');
+    }
+    this.store.touch('drivers', d.id);
+  }
+
+  private finishTour(d: Driver, plan: RoutePlan): void {
+    plan.status = 'done';
+    this.store.touch('routePlans', plan.id);
+    d.routePlanId = null;
+    d.leg = null;
+    d.handoverStartedAt = null;
+    const shift = this.activeShift(d);
+    const shiftOver = !shift || this.now >= shift.plannedEnd;
+    const nearHome = haversine(d.location, d.home) < HOME_RADIUS_M;
+    if (d.status === 'to_customer') this.driverTransition(d, shiftOver || nearHome ? 'tour_done_here' : 'tour_done');
+    else if (d.status === 'to_restaurant' || d.status === 'waiting_at_restaurant') this.driverTransition(d, 'abort');
+    this.store.touch('drivers', d.id);
+    this.emit({ type: 'tour_done', driverId: d.id });
+  }
+
+  // ---------------------------------------------------------------- ETA
+
+  refreshEta(order: Order): void {
+    const eta = computeEta(this.env, order);
+    if (!eta) return;
+    const prev = order.currentEta;
+    order.currentEta = eta;
+    if (order.firstEta === null) order.firstEta = eta;
+    this.store.touch('orders', order.id);
+    if (prev && Math.abs(prev.center - eta.center) >= 120) this.webhookForOrder(order, 'eta.updated');
+  }
+
+  /** Recomputes customer ETAs and planned stop arrival times. */
+  updateEtas(): void {
+    for (const d of this.store.values('drivers')) {
+      if (!d.routePlanId) continue;
+      const stops = remainingStops(this.store, d);
+      const ev = evaluateSequence(this.env, d, stops.map(toSeq));
+      stops.forEach((s, i) => {
+        const eta = Math.round(ev.stops[i]?.arrive ?? this.now);
+        if (s.eta !== eta) {
+          s.eta = eta;
+          this.store.touch('routeStops', s.id);
+        }
+      });
+    }
+    for (const o of this.store.values('orders')) {
+      if (o.status === 'delivered' || o.status === 'cancelled' || o.status === 'rejected' || o.status === 'failed') continue;
+      this.refreshEta(o);
+    }
+  }
+
+  // ---------------------------------------------------------------- webhooks
+
+  private webhookForOrder(order: Order, type: string): void {
+    const r = this.store.get('restaurants', order.restaurantId);
+    if (!r) return;
+    const asg = this.store.get('assignments', assignmentId(order.id));
+    const driver = this.store.get('drivers', asg?.driverId);
+    const eta = order.currentEta;
+    this.enqueueWebhook(r.id, type, {
+      order_id: order.id,
+      external_id: order.externalId,
+      status: order.status,
+      assignment_status: asg?.status ?? 'unassigned',
+      driver: driver && asg?.status !== 'offered' ? { first_name: driver.firstName } : null,
+      eta: eta ? { from: toIso(this.clock, eta.from), to: toIso(this.clock, eta.to) } : null,
+    });
+  }
+
+  enqueueWebhook(restaurantId: Id, type: string, data: Record<string, unknown>): WebhookDelivery {
+    const r = this.store.must('restaurants', restaurantId);
+    const id = this.store.nextId('wh');
+    const timestamp = unixSeconds(this.clock, this.now);
+    const payload = JSON.stringify({ id, type, created_at: toIso(this.clock, this.now), data });
+    const signature = `t=${timestamp},v1=${hmacSha256Hex(r.webhookSecret, `${timestamp}.${payload}`)}`;
+    const d: WebhookDelivery = {
+      id,
+      restaurantId,
+      event: type,
+      payload,
+      timestamp,
+      signature,
+      attempts: 0,
+      status: 'pending',
+      nextAttemptAt: this.now,
+      lastStatusCode: null,
+      createdAt: this.now,
+    };
+    this.store.put('webhooks', d);
+    this.prune('webhooks', MAX_WEBHOOKS);
+    return d;
+  }
+
+  processWebhooks(): void {
+    for (const d of this.store.values('webhooks')) {
+      if ((d.status !== 'pending' && d.status !== 'retrying') || d.nextAttemptAt === null || d.nextAttemptAt > this.now) continue;
+      d.attempts += 1;
+      const code = this.webhookTransport(d, d.attempts);
+      d.lastStatusCode = code;
+      if (code >= 200 && code < 300) {
+        d.status = 'delivered';
+        d.nextAttemptAt = null;
+      } else if (d.attempts > WEBHOOK_RETRY_DELAYS.length) {
+        d.status = 'dead';
+        d.nextAttemptAt = null;
+      } else {
+        d.status = 'retrying';
+        d.nextAttemptAt = this.now + (WEBHOOK_RETRY_DELAYS[d.attempts - 1] as number);
+      }
+      this.store.touch('webhooks', d.id);
+    }
+  }
+
+  // ---------------------------------------------------------------- telemetry
+
+  recordLocations(): void {
+    for (const d of this.store.values('drivers')) {
+      const shift = this.activeShift(d);
+      if (!shift || d.status === 'offline') continue;
+      const id = this.store.nextId('loc');
+      this.store.put('driverLocations', { id, driverId: d.id, shiftId: shift.id, at: this.now, location: d.location });
+    }
+    this.prune('driverLocations', MAX_LOCATIONS);
+  }
+
+  snapshotKpis(windowStart: SimTime, windowEnd: SimTime = Infinity): void {
+    const id = this.store.nextId('kpi');
+    this.store.put('kpiSnapshots', {
+      id,
+      at: this.now,
+      strategy: this.strategy.id,
+      kpis: computeKpis(this.store, this.now, windowStart, windowEnd, this.config.limits.maxDeliveryMin),
+    });
+    this.prune('kpiSnapshots', MAX_KPI_SNAPSHOTS);
+  }
+
+  private prune(table: 'webhooks' | 'driverLocations' | 'decisions' | 'kpiSnapshots', max: number): void {
+    let excess = this.store.count(table) - max;
+    if (excess <= 0) return;
+    for (const row of this.store.values(table)) {
+      if (excess-- <= 0) break;
+      this.store.delete(table, row.id);
+    }
+  }
+
+  // ---------------------------------------------------------------- helpers
+
+  /** Unguessable-looking but seed-deterministic tracking token. */
+  token(kind: string, id: Id, length = 12): string {
+    let out = '';
+    let i = 0;
+    while (out.length < length) out += hashString(`${this.seed}:${kind}:${id}:${i++}`).toString(36);
+    return out.slice(0, length);
+  }
+
+  deliveryCode(id: Id): string {
+    return String(Math.floor(hash01(this.seed, 'code', id) * 10000)).padStart(4, '0');
+  }
+}

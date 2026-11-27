@@ -1,0 +1,181 @@
+import { assignmentId, type Id, type Order } from '@liefo/engine';
+import { useMirror } from '../state/mirror';
+import { ASSIGNMENT_LABELS, clock, DRIVER_COLORS, euro, ORDER_COLORS, ORDER_LABELS } from '../ui/format';
+
+const FINAL = ['delivered', 'cancelled', 'rejected', 'failed'];
+
+export function OrderList(props: { selected: Id | null; onSelect(id: Id): void; showDone: boolean }) {
+  const rows = useMirror(
+    (m) => {
+      const s = m.store;
+      return s
+        .all('orders')
+        .filter((o) => props.showDone || !FINAL.includes(o.status))
+        .sort((a, b) => b.orderedAt - a.orderedAt)
+        .slice(0, 150)
+        .map((o) => {
+          const asg = s.get('assignments', assignmentId(o.id));
+          const driver = s.get('drivers', asg?.driverId);
+          return { o, asg, driver, restaurant: s.get('restaurants', o.restaurantId) };
+        });
+    },
+    [props.showDone],
+  );
+  if (rows.length === 0) return <p className="muted pad">Noch keine Bestellungen.</p>;
+  return (
+    <ul className="list" data-testid="order-list">
+      {rows.map(({ o, asg, driver, restaurant }) => (
+        <li key={o.id} className={props.selected === o.id ? 'sel' : ''} onClick={() => props.onSelect(o.id)}>
+          <div className="row1">
+            <span className="dot" style={{ background: ORDER_COLORS[o.status] }} />
+            <b>{o.externalId}</b>
+            <span className="muted">{restaurant?.name}</span>
+            <span className="right">{clock(o.orderedAt)}</span>
+          </div>
+          <div className="row2">
+            <span className="pill">{ORDER_LABELS[o.status]}</span>
+            {asg && <span className="pill light">{ASSIGNMENT_LABELS[asg.status]}</span>}
+            {driver && asg?.status !== 'unassigned' && <span className="muted">{driver.firstName}</span>}
+            {o.possibleDuplicateOf && !o.duplicateConfirmed && <span className="pill warn">Duplikat?</span>}
+            {o.currentEta && (
+              <span className="right muted">
+                ETA {clock(o.currentEta.from)}–{clock(o.currentEta.to)}
+              </span>
+            )}
+          </div>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function Timeline({ order }: { order: Order }) {
+  const events = useMirror((m) => m.store.all('orderEvents').filter((e) => e.orderId === order.id), [order.id]);
+  return (
+    <ol className="timeline">
+      {events.map((e) => (
+        <li key={e.id}>
+          <span className="t">{clock(e.at, true)}</span>
+          <span className={`kind ${e.entity}`}>{e.entity === 'order' ? 'Bestellung' : 'Zuweisung'}</span>
+          <span>
+            {e.from ? `${e.from} → ` : ''}
+            <b>{e.to}</b>
+          </span>
+          <span className="muted">{e.actor}</span>
+        </li>
+      ))}
+    </ol>
+  );
+}
+
+export function OrderDetail({ id, onClose }: { id: Id; onClose(): void }) {
+  const data = useMirror(
+    (m) => {
+      const s = m.store;
+      const order = s.get('orders', id);
+      if (!order) return null;
+      const asg = s.get('assignments', assignmentId(id));
+      return {
+        order,
+        asg,
+        customer: s.get('customers', order.customerId),
+        restaurant: s.get('restaurants', order.restaurantId),
+        items: s.all('orderItems').filter((i) => i.orderId === id),
+        decisions: s
+          .all('decisions')
+          .filter((d) => d.orderIds.includes(id))
+          .sort((a, b) => b.at - a.at),
+        drivers: new Map(s.all('drivers').map((d) => [d.id, d])),
+      };
+    },
+    [id],
+  );
+  if (!data) return null;
+  const { order, asg, customer, restaurant, items, decisions, drivers } = data;
+  return (
+    <div className="detail" data-testid="order-detail">
+      <div className="detail-head">
+        <h3>
+          {order.externalId} <span className="muted">· {restaurant?.name}</span>
+        </h3>
+        <button className="btn small" onClick={onClose}>
+          ✕
+        </button>
+      </div>
+      <dl className="facts">
+        <dt>Status</dt>
+        <dd>
+          {ORDER_LABELS[order.status]} · {asg ? ASSIGNMENT_LABELS[asg.status] : '–'}
+        </dd>
+        <dt>Bestellt</dt>
+        <dd>
+          {clock(order.orderedAt)} · Zusage {clock(order.promisedAt)}
+        </dd>
+        <dt>Zubereitung</dt>
+        <dd>
+          {order.estPrepMin} min geschätzt
+          {order.plannedReadyAt !== null && ` · geplant fertig ${clock(order.plannedReadyAt)}`}
+          {order.readyAt !== null && ` · fertig ${clock(order.readyAt)}`}
+        </dd>
+        <dt>Kunden-ETA</dt>
+        <dd>
+          {order.currentEta ? `${clock(order.currentEta.from)}–${clock(order.currentEta.to)}` : order.deliveredAt ? `zugestellt ${clock(order.deliveredAt)}` : '–'}
+          {order.firstEta && <span className="muted"> · erste Zusage {clock(order.firstEta.from)}–{clock(order.firstEta.to)}</span>}
+        </dd>
+        <dt>Kunde</dt>
+        <dd>
+          {customer?.name} · {customer?.address}
+          {customer?.note && <span className="muted"> · „{customer.note}“</span>}
+        </dd>
+        <dt>Positionen</dt>
+        <dd>
+          {items.map((i) => `${i.qty}× ${i.name}`).join(', ')} · {euro(order.totalCents)} · {order.volume} · {order.paid ? 'bezahlt' : 'offen'}
+        </dd>
+      </dl>
+      <h4>Warum dieser Fahrer?</h4>
+      {decisions.length === 0 && <p className="muted">Noch keine Dispatch-Entscheidung.</p>}
+      {decisions.slice(0, 6).map((d) => (
+        <div className="decision" key={d.id}>
+          <div className="decision-head">
+            <span className="t">{clock(d.at, true)}</span>
+            <span className="pill light">{d.strategy}</span>
+            <span>{d.reason}</span>
+          </div>
+          {d.candidates.length > 0 && (
+            <table className="cands">
+              <thead>
+                <tr>
+                  <th>Fahrer</th>
+                  <th>Kosten</th>
+                  <th>Details</th>
+                </tr>
+              </thead>
+              <tbody>
+                {d.candidates.map((c) => {
+                  const drv = drivers.get(c.driverId);
+                  return (
+                    <tr key={c.driverId} className={c.driverId === d.chosenDriverId ? 'chosen' : c.feasible ? '' : 'infeasible'}>
+                      <td>
+                        <span className="dot" style={{ background: drv ? DRIVER_COLORS[drv.status] : '#999' }} />
+                        {drv?.firstName ?? c.driverId}
+                      </td>
+                      <td>{c.feasible ? c.cost.toLocaleString('de-DE') : '∞'}</td>
+                      <td className="muted">
+                        {Object.entries(c.breakdown)
+                          .map(([k, v]) => `${k} ${Math.round(v * 10) / 10}`)
+                          .join(' · ')}
+                        {c.note ? ` · ${c.note}` : ''}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          )}
+        </div>
+      ))}
+      <h4>Verlauf</h4>
+      <Timeline order={order} />
+    </div>
+  );
+}

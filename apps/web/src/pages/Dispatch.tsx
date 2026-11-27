@@ -1,0 +1,71 @@
+import type { Id } from '@liefo/engine';
+import { useState } from 'react';
+import { DriverList, Legend } from '../components/DriverPanel';
+import { KpiBar } from '../components/KpiBar';
+import { MapView } from '../components/MapView';
+import { OrderDetail, OrderList } from '../components/OrderPanel';
+import { SimControls } from '../components/SimControls';
+import { useMirror } from '../state/mirror';
+
+type Tab = 'orders' | 'drivers';
+
+export function DispatchPage() {
+  const [tab, setTab] = useState<Tab>('orders');
+  const [orderId, setOrderId] = useState<Id | null>(null);
+  const [driverId, setDriverId] = useState<Id | null>(null);
+  const [showDone, setShowDone] = useState(false);
+  const counts = useMirror((m) => ({
+    open: m.store.all('orders').filter((o) => !['delivered', 'cancelled', 'rejected', 'failed'].includes(o.status)).length,
+    drivers: m.store.all('drivers').filter((d) => d.status !== 'offline').length,
+  }));
+
+  return (
+    <div className="dispatch">
+      <header className="topbar">
+        <a href="#/" className="brand">
+          <span className="logo">L</span> Liefo <span className="muted">Dispatcher</span>
+        </a>
+        <SimControls />
+      </header>
+      <KpiBar />
+      <main className="dispatch-main">
+        <section className="map-wrap">
+          <MapView
+            selection={{ driverId, orderId }}
+            onSelectDriver={(id) => {
+              setDriverId(id);
+              setOrderId(null);
+              setTab('drivers');
+            }}
+            onSelectOrder={(id) => {
+              setOrderId(id);
+              setDriverId(null);
+              setTab('orders');
+            }}
+          />
+          <Legend />
+        </section>
+        <aside className="side">
+          <div className="tabs">
+            <button className={tab === 'orders' ? 'on' : ''} onClick={() => setTab('orders')}>
+              Bestellungen <span className="count">{counts.open}</span>
+            </button>
+            <button className={tab === 'drivers' ? 'on' : ''} onClick={() => setTab('drivers')}>
+              Fahrer <span className="count">{counts.drivers}</span>
+            </button>
+          </div>
+          {tab === 'orders' && orderId && <OrderDetail id={orderId} onClose={() => setOrderId(null)} />}
+          {tab === 'orders' && !orderId && (
+            <>
+              <label className="toggle pad">
+                <input type="checkbox" checked={showDone} onChange={(e) => setShowDone(e.target.checked)} /> abgeschlossene zeigen
+              </label>
+              <OrderList selected={orderId} onSelect={setOrderId} showDone={showDone} />
+            </>
+          )}
+          {tab === 'drivers' && <DriverList selected={driverId} onSelect={(id) => setDriverId(id === driverId ? null : id)} />}
+        </aside>
+      </main>
+    </div>
+  );
+}

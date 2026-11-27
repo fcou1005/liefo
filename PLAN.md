@@ -1,0 +1,252 @@
+# Liefo – Plan
+
+Liefo ist ein Prototyp einer Liefer-Dispatch-Plattform nach dem Prinzip von Uber Eats, Wolt und Lieferando. Restaurants melden Bestellungen per API an eine Logistikfirma. Ein Dispatch-Dienst bündelt sie und verteilt sie an Fahrer. Kunden verfolgen die Lieferung live. Ein Simulator spielt Restaurants, Fahrer und Kunden, damit sich messen lässt, was die Optimierung bringt.
+
+- Live-Demo: https://fcou1005.github.io/liefo/
+- Lokal: `pnpm i && pnpm dev`
+- Benchmark: `pnpm benchmark --seed 42 --minutes 180 --strategy naive,greedy,optimized`
+
+Annahmen und verworfene Alternativen stehen in [DECISIONS.md](DECISIONS.md), referenziert als D-xx.
+
+## 1. Architektur
+
+```mermaid
+flowchart LR
+  subgraph Browser["Browser · Demo-Modus"]
+    subgraph Leader["Leader-Tab"]
+      UI1["React-UI"] <-- "postMessage" --> W["Sim-Worker"]
+      W --> E[("packages/engine<br/>Store · State Machines · Dispatch<br/>ETA · Routing · Simulator")]
+    end
+    subgraph Followers["weitere Tabs"]
+      UI2["React-UI<br/>Fahrer · Restaurant · Tracking"]
+    end
+    Leader <-- "BroadcastChannel liefo-v1<br/>Snapshot · Deltas · Kommandos" --> Followers
+  end
+  POS["Mock-Kasse #/pos"] -- "OpenAPI-Vertrag" --> AD["In-Browser-Adapter"]
+  AD --> E
+  G[("graph-stuttgart.bin.gz<br/>same-origin von Pages")] --> W
+  CLI["pnpm benchmark (Node)"] --> E
+```
+
+Die gesamte Fachlogik liegt in `packages/engine` (TypeScript, ohne DOM). Der Browser, die Benchmark-CLI und später die Supabase-Edge-Function nutzen dasselbe Paket.
+
+### 1.1 Repo-Struktur
+
+```
+liefo/
+├─ packages/
+│  ├─ engine/            reine Logik, vitest
+│  │  └─ src/
+│  │     ├─ model/       Entitäten, IDs, Store (In-Memory, D-07)
+│  │     ├─ fsm/         State Machines Bestellung / Zuweisung / Fahrer
+│  │     ├─ api/         Bestell-Adapter: Vertrag, Idempotenz, Duplikate, Webhooks
+│  │     ├─ routing/     Graph-Format, Dijkstra/A*, Luftlinien-Fallback, Cache
+│  │     ├─ dispatch/    Strategien naive | greedy | optimized, Hungarian, Bündel, Sequenzierung, Angebote, Entscheidungslog
+│  │     ├─ eta/         Zubereitungs-Statistik, Fahrzeiten, Kunden-ETA-Fenster
+│  │     ├─ sim/         Uhr, Nachfrage (Poisson), Fahrerverhalten, Störungen, Seed-RNG
+│  │     ├─ kpi/         Kennzahlen, Snapshots
+│  │     └─ config.ts    Gewichte und harte Grenzen
+│  ├─ benchmark/         Node-CLI → Tabelle + CSV + benchmark.json
+│  └─ graph-build/       Node-Skript: OSM (OPL) → Straßengraph-Binärdatei
+├─ apps/web/             React + Vite + TS, Worker, MapLibre, PWA
+├─ api/openapi.yaml      API-Vertrag Restaurant → Logistikfirma
+├─ supabase/             erst ab M7
+└─ .github/workflows/    deploy.yml · graph.yml · (keepalive.yml ab M7)
+```
+
+### 1.2 Laufzeit im Browser
+
+- **Ein Tab rechnet, alle anderen spiegeln (D-03).** Beim Start bewirbt sich jeder Tab per Web Locks API um `liefo-leader`. Der Gewinner startet den Sim-Worker. Andere Tabs sind Follower: Sie erhalten über `BroadcastChannel('liefo-v1')` einen Voll-Snapshot und danach Deltas, und sie schicken Kommandos (z. B. „Angebot annehmen“, „Bestellung fertig“) an den Leader.
+- **Übernahme:** Schließt der Leader-Tab, erhält ein Follower die Sperre und startet den Worker mit dem zuletzt empfangenen Snapshot. Der Engine-Zustand ist vollständig serialisierbar.
+- **Worker-Protokoll:** `{type:'cmd', cmd}` hinein und `{type:'snapshot'|'delta'|'event'}` heraus. Die UI rendert nur aus dem gespiegelten Store.
+- **Takt:** Die Sim-Uhr läuft in 1-s-Schritten Sim-Zeit. Bei 1×/5×/20× rechnet der Worker 1/5/20 Sim-Sekunden je Echtzeitsekunde. Die Benchmark-CLI rechnet ohne Wanduhr so schnell wie möglich.
+- **Reset:** Er verwirft den Store und startet den Simulator mit demselben oder einem neuen Seed. Alle Tabs bekommen einen neuen Snapshot.
+
+## 2. Datenmodell
+
+Alle Entitäten tragen `companyId` (Logistikfirma), damit später mehrere Mandanten möglich sind (D-08). Der Demo-Store hält genau diese Entitäten als `Map<id, Entity>`. In M7 werden daraus gleichnamige Postgres-Tabellen.
+
+| Entität | Wichtige Felder |
+|---|---|
+| `logistics_companies` | id, name |
+| `restaurants` | id, companyId, name, location, address, apiKeyHash, webhookUrl, webhookSecret, prepStats {mean, var, n} |
+| `customers` | id, companyId, name, phone, address, location, note |
+| `orders` | id, companyId, restaurantId, customerId, externalId, status, volume S/M/L, paid, orderedAt, promisedAt, estPrepMin, readyAt, acceptedAt, pickedUpAt, deliveredAt, trackingToken, deliveryCode, possibleDuplicateOf, firstEta, currentEta |
+| `order_items` | id, orderId, name, qty, unitPriceCents |
+| `order_events` | id, orderId, entity (order/assignment), from, to, at, actor, data – Audit-Log jeder Statusänderung |
+| `drivers` | id, companyId, firstName, pin (Demo), vehicleId, status, location, rejectCount, ordersInShift |
+| `vehicles` | id, type bike/ebike/car, speedFactor, capacity (Volumeneinheiten) |
+| `shifts` | id, driverId, plannedStart, plannedEnd, startedAt, endedAt |
+| `driver_locations` | driverId, shiftId, at, location – nur bei aktiver Schicht (D-17) |
+| `offers` | id, orderIds[], driverId, routePlanId, sentAt, expiresAt, response accepted/rejected/timeout, respondedAt, attempt |
+| `bundles` | id, orderIds[], restaurantIds[], createdAt |
+| `route_plans` | id, driverId, bundleId?, status planned/offered/active/done, createdAt |
+| `route_stops` | id, routePlanId, seq, kind pickup/dropoff, orderId, location, eta, arrivedAt, doneAt |
+| `assignments` | id, orderId, driverId?, status, routePlanId – Zuweisungs-State-Machine je Bestellung |
+| `dispatch_decisions` | id, orderId, at, strategy, candidates[{driverId, job, cost, breakdown, feasible, reason}], chosen, reason |
+| `kpi_snapshots` | at, strategy, Kennzahlen (Abschnitt 8) |
+| `api_keys`, `idempotency_keys`, `webhook_deliveries` | Infrastruktur für API und Webhooks |
+
+`assignments`, `dispatch_decisions`, `api_keys`, `idempotency_keys` und `webhook_deliveries` gehen über die Mindestliste hinaus (D-09).
+
+## 3. Statusmodelle
+
+Die Übergänge stehen als Tabellen in `fsm/`. `transition(entity, event)` liefert den neuen Zustand oder wirft `InvalidTransitionError`, und jeder erlaubte Übergang schreibt ein `order_event`.
+
+**Bestellung:** `created → accepted → preparing → ready → picked_up → delivered`
+Nebenzweige: `created → rejected`; `created|accepted|preparing|ready → cancelled`; `picked_up → failed` (Kunde nicht angetroffen o. Ä.).
+
+**Zuweisung (je Bestellung):** `unassigned → offered → assigned → driver_at_restaurant → picked_up → driver_at_customer → delivered`
+Rückwege: `offered → unassigned` (Ablehnung/Timeout), `assigned|driver_at_restaurant → unassigned` (Fahrerausfall/Storno). Endzustände: `delivered`, `cancelled`, `failed`.
+
+**Fahrer:** `offline → idle → offered → to_restaurant → waiting_at_restaurant → to_customer → returning → idle`
+Dazu `offered → idle` (Ablehnung), `to_customer → to_restaurant` (nächste Abholung im Bündel), `to_customer → to_customer` (nächste Zustellung), `returning → offered` und Angebote während einer laufenden Tour (Einfügen, D-14). `idle → offline` nur ohne offene Stopps.
+
+## 4. API Restaurant → Logistikfirma
+
+Der Vertrag steht in `api/openapi.yaml` (OpenAPI 3.1). Die Doku wird mit Redoc als statische Seite unter `/liefo/api/` veröffentlicht.
+
+| Methode | Pfad | Zweck |
+|---|---|---|
+| POST | `/api/v1/orders` | Bestellung anlegen. Header `X-Api-Key`, `Idempotency-Key` |
+| GET | `/api/v1/orders/{id}` | Status, Fahrer (Vorname), ETA |
+| POST | `/api/v1/orders/{id}/accept` · `/reject` | Annahme/Ablehnung durchs Restaurant |
+| PATCH | `/api/v1/orders/{id}/prep-time` | geänderte Zubereitungszeit |
+| POST | `/api/v1/orders/{id}/ready` | Fertigmeldung |
+| POST | `/api/v1/orders/{id}/cancel` | Storno |
+| POST | `/api/v1/orders/{id}/confirm-duplicate` | mögliche Doppelbestellung bestätigen oder verwerfen |
+
+- **Idempotenz:** Der Schlüssel gilt je API-Key 24 h. Gleicher Schlüssel mit gleichem Body liefert die ursprüngliche Antwort (`200`, dieselbe Bestellung). Gleicher Schlüssel mit anderem Body ergibt `422 idempotency_key_reuse`.
+- **Duplikat:** Gleiches Restaurant, Adresse gleich (normalisiert oder Koordinate ≤ 25 m) und gleiche Positionen (Multiset) innerhalb von 10 min → `possibleDuplicateOf` wird gesetzt. Die Bestellung bleibt `created`, bis das Restaurant bestätigt.
+- **Webhooks:** Events `order.status_changed`, `assignment.status_changed`, `eta.updated`. Signatur `X-Liefo-Signature: t=<unix>,v1=<HMAC-SHA256(secret, t + "." + body)>`. Retry nach 10 s, 1 min, 5 min, 30 min, dann `dead`. Im Demo-Modus landen die Zustellungen samt Signatur im Webhook-Log der Oberfläche.
+
+Der In-Browser-Adapter (`engine/api/adapter.ts`) implementiert dieselben Handler als Funktionen `(request) → response`. Mock-Kasse und Simulator rufen nur diese Funktionen auf, nie den Store direkt.
+
+## 5. Dispatch
+
+Alle Strategien implementieren
+
+```ts
+interface DispatchStrategy {
+  id: 'naive' | 'greedy' | 'optimized';
+  tickIntervalSec: number;
+  plan(ctx: DispatchContext): DispatchPlan; // Angebote, Einfügungen, Entscheidungslog
+}
+```
+
+Angebot, Timeout (45 s), Neuvergabe und Ablehnungs-Malus erledigt ein gemeinsamer `OfferManager`. So unterscheiden sich die Strategien nur in der Planung.
+
+- **naive** (Takt 1 s): Jede angenommene Bestellung geht sofort an den nächstgelegenen freien Fahrer (Luftlinie), ohne Bündelung.
+- **greedy** (Takt 5 s): Bestellungen in Eingangsreihenfolge an den Fahrer mit der kürzesten Fahrzeit, auch an Fahrer, die gerade fertig werden. Einfache Bündelung: Hat ein Fahrer schon eine noch nicht abgeholte Bestellung desselben Restaurants und liegen die Fertigzeiten höchstens 5 min auseinander, wird die neue Zustellung angehängt.
+- **optimized** (Takt 15 s, Rolling Horizon):
+  1. Pool bilden: alle Bestellungen `accepted|preparing|ready` mit Zuweisung `unassigned`, alle Fahrer `idle|returning` und Fahrer mit laufender Tour (als Einfüge-Kandidaten).
+  2. Fahrzeiten: eine Dijkstra-Suche je Fahrer und je Restaurant (one-to-many), gecacht je Takt.
+  3. Bündel-Kandidaten: Paare (konfigurierbar bis Tripel) mit gleichem Restaurant oder Restaurants ≤ 400 m auseinander, Fertigzeiten ≤ 5 min auseinander, Umweg ≤ 8 min je Bestellung gegenüber Direktlieferung, Kapazität reicht. Ein Bündel wird nur gebildet, wenn es die Kosten senkt. Die Auswahl überschneidungsfreier Bündel erfolgt per Max-Weight-Matching auf den Einsparungen (D-12).
+  4. Einfügen in laufende Touren: günstigste Einfügeposition von Abholung und Zustellung in die Reststopps. Alle Bestellungen der Tour müssen danach die harten Grenzen einhalten, und schon angenommene Bestellungen dürfen sich höchstens um die konfigurierte Toleranz verspäten.
+  5. Verzögerte Zuweisung: Ein Job kommt erst in die Matrix, wenn `Fahrzeit(bester Fahrer → Restaurant) + Übergabepuffer ≥ Restzubereitungszeit − Toleranz` (Standard 2 min) oder sein Zeitpuffer bis zur harten Grenze knapp wird.
+  6. Kostenmatrix Fahrer × Job (Job = Einzelbestellung, Bündel oder Einfügung). Unzulässige Paare bekommen Kosten ∞. Gelöst mit eigenem Hungarian-Algorithmus (O(n³), rechteckig per Auffüllen, D-11).
+  7. Stoppreihenfolge je Fahrer: bis 6 Stopps Brute Force über alle Permutationen mit Abholung vor Zustellung, darüber Einfüge-Heuristik + Local Search (Relocate, 2-opt) mit Präzedenzprüfung.
+  8. Angebot an den gewählten Fahrer. Bei Ablehnung oder Timeout wird der nächstbeste zulässige Kandidat aus dem Entscheidungslog neu bewertet. Gibt es keinen, kehrt der Job in den Pool zurück.
+
+**Kostenfunktion** (`config.ts`, in der Dispatcher-Konsole änderbar):
+
+```
+cost = w_delivery · Lieferzeit_min
+     + w_late     · max(0, Ankunft − Zusage)_min²
+     + w_foodWait · Essenswartezeit_min
+     + w_drvWait  · Fahrerwartezeit_min
+     + w_emptyKm  · Leerkilometer
+     + w_fair     · (Aufträge_Fahrer − Ø Aufträge)
+     + w_reject   · Ablehnungen_Fahrer_letzte_60min
+```
+
+**Harte Grenzen:** Lieferzeit ≤ 50 min, Essenswartezeit ≤ 10 min, maximale Bündelgröße, Kapazität, Tourende ≤ Schichtende + 10 min. Wenn keine Zuweisung zulässig ist, bleibt die Bestellung im Pool. Nach 5 min ohne zulässige Lösung wird die 50-min-Grenze für diese Bestellung zur weichen Kostenstrafe, damit nichts liegen bleibt. Das wird im Log vermerkt.
+
+**Entscheidungslog:** Je Takt und Bestellung werden die Kandidaten mit Kostenaufschlüsselung, die Gründe für Unzulässigkeit, die Wahl und eine Kurzbegründung gespeichert. Die Dispatcher-Konsole zeigt das als „Warum dieser Fahrer?“.
+
+## 6. ETA
+
+- **Zubereitung:** je Restaurant exponentiell gewichteter Mittelwert und Varianz (α = 0,2) aus den beobachteten Zeiten zwischen `accepted` und `ready`, Startwert aus `estPrepMin`.
+- **Fahrzeit:** Kantenlänge / Profilgeschwindigkeit × Fahrzeugfaktor × Tageszeitfaktor. Das Auto bekommt im Berufsverkehr den Faktor 1,3, Rad/E-Bike 1,0.
+- **Puffer:** 3 min bei Abholung, 2 min bei Zustellung.
+- **Kunden-ETA:** Mitte = geplante Ankunft laut Route. Das Fenster ergibt sich aus der Streuung von Zubereitung und Fahrzeit (±1,28 σ, auf Minuten gerundet, Breite 6–15 min), z. B. „19:42–19:50“. Neuberechnung bei jedem Takt und jedem Statuswechsel. Die erste Zusage wird eingefroren, die Abweichung davon ist ein KPI.
+
+## 7. Routing und Straßengraph
+
+- **Build (`graph.yml`, manuell + monatlich):** Download des Geofabrik-Extracts `regierungsbezirk-stuttgart-latest.osm.pbf`, `osmium extract -b 9.03,48.69,9.32,48.87`, `osmium tags-filter w/highway`, `osmium cat -f opl`. Danach liest `packages/graph-build` die OPL-Datei, reduziert auf Kreuzungen und Endpunkte, speichert die Zwischenpunkte als Polyline und schreibt `graph-stuttgart.bin.gz` (Ziel ≤ 10 MB). Die Datei wird als Asset des Releases `graph-latest` hochgeladen.
+- **Format:** Knoten als int32-Koordinaten (×1e7), Kanten als CSR-Adjazenz (Ziel, Länge dm, Straßenklasse, Flags Rad/Auto), Geometrie delta-kodiert. Einbahnstraßen werden als gerichtete Kanten abgebildet (für Rad mit `oneway:bicycle=no`). Wohnstraßen werden für die Kundenadressen markiert.
+- **Auslieferung:** `deploy.yml` lädt das Release-Asset beim Build herunter und legt es in die Pages-Seite. Es kommt so same-origin vom Pages-Server, nicht aus dem Repo (D-05).
+- **Im Worker:** Dekomprimierung per `DecompressionStream('gzip')`, A* für Einzelrouten (Geometrie für die Karte), Dijkstra one-to-many für die Kostenmatrix, LRU-Cache für Fahrzeiten.
+- **Fallback:** Fehlt der Graph oder lädt er nicht, gilt Luftlinie × 1,35 mit Profilgeschwindigkeit, und die Karte zeigt gerade Linien. M1 läuft vollständig damit.
+
+## 8. Simulator und KPIs
+
+- **Nachfrage:** inhomogener Poisson-Prozess je Restaurant (Thinning). Basisrate × Tagesprofil mit Mittagsspitze 11:30–13:30 und Abendspitze 18:00–21:00. Der Sim-Tag startet standardmäßig um 11:00.
+- **Kunden:** Zufallspunkte auf Wohnstraßen im Umkreis ≤ 4 km um das Restaurant; im Fallback Zufallspunkte im Radius. Namen, Telefonnummern und Codes sind synthetisch.
+- **Stammdaten:** 8 fiktive Restaurants in Stuttgart-Mitte, -West und -Süd, darunter zwei Paare ≤ 400 m auseinander (Restaurant-übergreifendes Bündeln). 15 Fahrer: 6 Fahrrad, 5 E-Bike, 4 Auto, mit versetzten Schichten.
+- **Fahrer:** Sie fahren die Routengeometrie mit Profilgeschwindigkeit ab und antworten auf Angebote nach 3–20 s.
+- **Störungen:** Restaurant verspätet sich (15 %, +5–15 min), Fahrer lehnt ab (10 %), Storno (2 %).
+- **Reproduzierbarkeit:** Ein Seed speist getrennte RNG-Ströme (Nachfrage, Zubereitung, Störungen). Ablehnungen hängen deterministisch an (Seed, Bestellung, Fahrer, Versuch). Alle Strategien sehen dadurch dieselbe Nachfrage (D-15).
+
+| KPI | Definition |
+|---|---|
+| Lieferzeit Ø / P90 | deliveredAt − orderedAt |
+| Pünktlich | Anteil deliveredAt ≤ promisedAt |
+| Essenswartezeit | max(0, pickedUpAt − readyAt) |
+| Fahrerwartezeit | max(0, readyAt − arrivedAtRestaurant) |
+| Bündelungsquote | Anteil zugestellter Bestellungen in Touren mit ≥ 2 Bestellungen |
+| Aufträge / Fahrerstunde | zugestellt / Σ aktive Schichtstunden |
+| km / Auftrag, Leer-km-Anteil | gefahrene km / zugestellt; km ohne Essen an Bord / gesamt |
+| Annahmequote | angenommene / gesendete Angebote (Timeout = nicht angenommen) |
+| ETA-Genauigkeit | Ø \|deliveredAt − Mitte der ersten Zusage\|, Anteil im ersten Fenster |
+
+Gemessen werden Bestellungen, die im Messfenster eingehen. Danach läuft die Simulation höchstens 60 min nach, bis alle zugestellt sind.
+
+## 9. Oberflächen (Hash-Routen, deutsch)
+
+| Route | Inhalt |
+|---|---|
+| `#/dispatch` | Karte (Fahrer nach Status gefärbt, offene Bestellungen, Routen, Bündel), Umzuweisen, KPI-Leiste, Sim-Steuerung (Start/Pause, 1×/5×/20×, Strategie, Seed, Reset), Gewichte, Entscheidungslog |
+| `#/restaurant/:id` | Eingang annehmen/ablehnen, Zubereitungszeit, „Fertig“, Duplikat-Rückfrage, Fahrer + Ankunfts-ETA, Webhook-Log |
+| `#/pos` | Bestellung von Hand anlegen über den API-Vertrag |
+| `#/driver` | PWA: PIN-Login, Schicht, Angebot mit 45-s-Countdown (Ton + Vibration), Stoppliste, Navi-Links (Apple Maps / Google Maps / OsmAnd), Status-Buttons, 4-stelliger Kunden-Code |
+| `#/t/:token` | Kunden-Tracking: Zeitleiste, ETA-Fenster, Fahrerposition erst ab Abholung, nur Vorname |
+| `#/kpi` | Benchmark-Vergleich und Verlauf über die Commits |
+
+Meldet sich ein Mensch in der Fahrer-PWA an, übernimmt er die Entscheidungen dieses Fahrers (Angebote, Status-Buttons). Die Bewegung bleibt simuliert (D-16).
+
+## 10. CI/CD
+
+- **`deploy.yml`** (Push auf `main`): `pnpm i` → Typecheck → vitest → Graph-Asset laden (falls vorhanden) → Benchmark (Seed 42, 180 min, alle Strategien) → `benchmark-history.json` der Live-Seite laden und anhängen (D-06) → Vite-Build mit `base=/liefo/` → Redoc-Build → Playwright-Smoke gegen `vite preview` unter `/liefo/` → `actions/upload-pages-artifact` → `actions/deploy-pages`.
+- **`graph.yml`** (manuell + monatlich am 1.): Graph bauen, Größe prüfen, Release `graph-latest` ersetzen.
+- **`keepalive.yml`** (ab M7, alle 3 Tage): Leseabfrage gegen Supabase.
+
+## 11. Meilensteine
+
+Jeder Meilenstein endet lauffähig, mit grünen Tests, 5 Sim-Minuten Probelauf, Kurzbericht und Commit.
+
+| | Inhalt | Abnahme |
+|---|---|---|
+| **M1** Grundgerüst | Monorepo, `deploy.yml`, State Machines, Bestell-Adapter mit Idempotenz und Duplikaterkennung, Seed-Daten, Simulator im Worker mit Luftlinien-Fallback, Dispatcher-Karte live, Strategie naive | Pages-URL zeigt die laufende Simulation, Tests für Übergänge und Idempotenz grün |
+| **M2** Routing | `graph.yml`, Graph-Format, Dijkstra/A* im Worker, Distanz-Cache, echte Routengeometrie | Graph ≤ 10 MB gzip, Kürzeste-Wege-Test auf Testgraph grün, Fahrer folgen Straßen |
+| **M3** Matching + Timing | Kostenmatrix, Hungarian, verzögerte Zuweisung, OfferManager (Angebot/Timeout/Ablehnung/Malus), Entscheidungslog, greedy | Tests: keine Doppelzuweisung, Neuvergabe nach Timeout; „Warum dieser Fahrer?“ in der Konsole |
+| **M4** Bündelung + Touren | Stacking, Einfügen in laufende Touren, Sequenzierung (Brute Force / Heuristik + Local Search) | Tests: Abholung vor Zustellung, Bündel-Grenzen; Bündel auf der Karte sichtbar |
+| **M5** Oberflächen | Fahrer-PWA, Restaurant-Dashboard, Mock-Kasse, Kunden-Tracking, Webhook-Log, Tab-Sync | Tabs bleiben synchron, eine Bestellung lässt sich von der Kasse bis zur Zustellung von Hand durchspielen |
+| **M6** Auswertung | Benchmark-CLI, Benchmark in `deploy.yml`, KPI-Dashboard mit Verlauf, README (Mermaid, Start, Algorithmus) | optimized schlägt naive messbar bei Seed 42; stabile Benchmark-Werte im Test |
+| **M7** Live (nach OK) | Supabase, Migrationen, RLS, Edge Functions (API, Webhooks), Realtime, Web Push (VAPID), Keep-alive | echtes Handy bekommt ein Angebot per Push |
+
+## 12. Tests (vitest, Playwright)
+
+| Test | Ort | ab |
+|---|---|---|
+| Statusübergänge gültig/ungültig | `engine/fsm` | M1 |
+| Idempotenz der Bestell-API, Duplikat-Flag | `engine/api` | M1 |
+| Seed-Determinismus des Simulators | `engine/sim` | M1 |
+| Kürzeste Wege auf Testgraph (gegen Floyd-Warshall) | `engine/routing` | M2 |
+| Hungarian gegen Brute Force auf Zufallsmatrizen | `engine/dispatch` | M3 |
+| Keine Bestellung zwei Fahrern zugewiesen (Invariante über ganze Simulation) | `engine/dispatch` | M3 |
+| Neuvergabe nach Timeout und Ablehnung | `engine/dispatch` | M3 |
+| Abholung vor Zustellung in jeder Route | `engine/dispatch` | M4 |
+| Bündel-Grenzen: Umweg, Kapazität, Fertigzeit | `engine/dispatch` | M4 |
+| Benchmark mit festem Seed stabil | `benchmark` | M6 |
+| Smoke: Seite lädt unter `/liefo/`, Karte und Simulation laufen, Routen erreichbar | Playwright | M1 |

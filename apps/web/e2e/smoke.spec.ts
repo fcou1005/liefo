@@ -1,0 +1,32 @@
+import { expect, test } from '@playwright/test';
+
+test('home page lists the roles under the Pages sub-path', async ({ page }) => {
+  await page.goto('./');
+  await expect(page.getByRole('heading', { name: 'Liefo' })).toBeVisible();
+  await expect(page.getByRole('link', { name: /Dispatcher-Konsole/ })).toBeVisible();
+});
+
+test('dispatcher console: map renders and the simulation advances', async ({ page }) => {
+  const errors: string[] = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  await page.goto('./#/dispatch?speed=20');
+  await expect(page.getByTestId('map').locator('canvas')).toBeVisible({ timeout: 20_000 });
+  const clock = page.getByTestId('sim-clock');
+  await expect(clock).toHaveText(/\d\d:\d\d:\d\d/);
+  const t0 = await clock.textContent();
+  await expect.poll(async () => clock.textContent(), { timeout: 15_000 }).not.toBe(t0);
+  await expect(page.getByTestId('driver-list').or(page.getByTestId('order-list')).or(page.getByText('Noch keine Bestellungen.'))).toBeVisible();
+  await page.getByRole('button', { name: /Fahrer/ }).click();
+  await expect(page.getByTestId('driver-list').locator('li')).toHaveCount(15);
+  // orders arrive within a few sim minutes at 20×
+  await page.getByRole('button', { name: /Bestellungen/ }).click();
+  await expect(page.getByTestId('order-list').locator('li').first()).toBeVisible({ timeout: 40_000 });
+  await page.getByTestId('order-list').locator('li').first().click();
+  await expect(page.getByTestId('order-detail')).toContainText('Warum dieser Fahrer?');
+  expect(errors).toEqual([]);
+});
+
+test('unknown routes show a not-found hint instead of a blank page', async ({ page }) => {
+  await page.goto('./#/gibts-nicht');
+  await expect(page.getByText('Seite nicht gefunden')).toBeVisible();
+});

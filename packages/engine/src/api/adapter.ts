@@ -1,0 +1,350 @@
+import type { Engine } from '../engine';
+import { InvalidTransitionError } from '../fsm/machines';
+import type { Customer, Id, Order, OrderItem, Restaurant, Volume } from '../types';
+import { haversine } from '../util/geo';
+import { canonicalJson, sha256Hex } from '../util/sha256';
+import { fromIso, toIso } from '../util/time';
+
+/**
+ * In-browser implementation of the API contract in api/openapi.yaml.
+ * The mock POS, the simulator and (M7) the Supabase Edge Function call the same handlers.
+ */
+
+export interface ApiRequest {
+  method: 'GET' | 'POST' | 'PATCH';
+  path: string;
+  headers: Record<string, string | undefined>;
+  body?: unknown;
+}
+
+export interface ApiResponse {
+  status: number;
+  headers: Record<string, string>;
+  body: unknown;
+}
+
+export interface CreateOrderBody {
+  external_id: string;
+  restaurant_id?: string;
+  customer: {
+    name: string;
+    phone: string;
+    address: string;
+    location: { lat: number; lon: number };
+    note?: string;
+  };
+  items: { name: string; qty: number; unit_price_cents: number }[];
+  volume: Volume;
+  ordered_at: string;
+  promised_at: string;
+  est_prep_min: number;
+  paid: boolean;
+}
+
+export const IDEMPOTENCY_TTL_SEC = 24 * 3600;
+export const DUPLICATE_WINDOW_SEC = 10 * 60;
+export const DUPLICATE_DISTANCE_M = 25;
+
+const json = (status: number, body: unknown, headers: Record<string, string> = {}): ApiResponse => ({
+  status,
+  headers: { 'content-type': 'application/json', ...headers },
+  body,
+});
+
+const problem = (status: number, code: string, message: string, details?: unknown): ApiResponse =>
+  json(status, { error: { code, message, ...(details ? { details } : {}) } });
+
+function header(req: ApiRequest, name: string): string | undefined {
+  const lower = name.toLowerCase();
+  for (const [k, v] of Object.entries(req.headers)) if (k.toLowerCase() === lower) return v;
+  return undefined;
+}
+
+export function normalizeAddress(a: string): string {
+  return a
+    .toLowerCase()
+    .normalize('NFKD')
+    .replace(/[̀-ͯ]/g, '')
+    .replace(/str\.|strasse|straße/g, 'str')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+}
+
+function itemsKey(items: { name: string; qty: number }[]): string {
+  const counts = new Map<string, number>();
+  for (const i of items) {
+    const k = i.name.trim().toLowerCase();
+    counts.set(k, (counts.get(k) ?? 0) + i.qty);
+  }
+  return [...counts.entries()]
+    .sort(([a], [b]) => (a < b ? -1 : 1))
+    .map(([k, q]) => `${q}x${k}`)
+    .join('|');
+}
+
+export function validateCreateOrder(body: unknown): string[] {
+  const errs: string[] = [];
+  const b = body as Partial<CreateOrderBody> | null;
+  if (!b || typeof b !== 'object') return ['body must be a JSON object'];
+  const str = (v: unknown) => typeof v === 'string' && v.trim().length > 0;
+  if (!str(b.external_id)) errs.push('external_id is required');
+  const c = b.customer;
+  if (!c || typeof c !== 'object') errs.push('customer is required');
+  else {
+    if (!str(c.name)) errs.push('customer.name is required');
+    if (!str(c.phone)) errs.push('customer.phone is required');
+    if (!str(c.address)) errs.push('customer.address is required');
+    const loc = c.location;
+    if (!loc || typeof loc.lat !== 'number' || typeof loc.lon !== 'number') errs.push('customer.location {lat, lon} is required');
+    else if (Math.abs(loc.lat) > 90 || Math.abs(loc.lon) > 180) errs.push('customer.location is out of range');
+  }
+  if (!Array.isArray(b.items) || b.items.length === 0) errs.push('items must be a non-empty array');
+  else
+    b.items.forEach((i, n) => {
+      if (!str(i?.name)) errs.push(`items[${n}].name is required`);
+      if (!Number.isInteger(i?.qty) || i.qty < 1) errs.push(`items[${n}].qty must be a positive integer`);
+      if (!Number.isInteger(i?.unit_price_cents) || i.unit_price_cents < 0) errs.push(`items[${n}].unit_price_cents must be ≥ 0`);
+    });
+  if (b.volume !== 'S' && b.volume !== 'M' && b.volume !== 'L') errs.push('volume must be S, M or L');
+  if (!str(b.ordered_at) || Number.isNaN(Date.parse(b.ordered_at as string))) errs.push('ordered_at must be an ISO timestamp');
+  if (!str(b.promised_at) || Number.isNaN(Date.parse(b.promised_at as string))) errs.push('promised_at must be an ISO timestamp');
+  if (typeof b.est_prep_min !== 'number' || b.est_prep_min <= 0 || b.est_prep_min > 180) errs.push('est_prep_min must be 1–180');
+  if (typeof b.paid !== 'boolean') errs.push('paid must be boolean');
+  return errs;
+}
+
+export class OrderApi {
+  constructor(private readonly engine: Engine) {}
+
+  private get store() {
+    return this.engine.store;
+  }
+
+  /** Restaurant for an API key, or undefined. */
+  authenticate(apiKey: string | undefined): Restaurant | undefined {
+    if (!apiKey) return undefined;
+    const hash = sha256Hex(apiKey);
+    for (const r of this.store.values('restaurants')) if (r.apiKeyHash === hash) return r;
+    return undefined;
+  }
+
+  handle(req: ApiRequest): ApiResponse {
+    const restaurant = this.authenticate(header(req, 'x-api-key'));
+    if (!restaurant) return problem(401, 'unauthorized', 'missing or invalid X-Api-Key');
+    const path = req.path.replace(/\/+$/, '');
+    try {
+      if (req.method === 'POST' && path === '/api/v1/orders') return this.createOrder(restaurant, req);
+      const m = /^\/api\/v1\/orders\/([^/]+)(?:\/([a-z-]+))?$/.exec(path);
+      if (!m) return problem(404, 'not_found', `no route for ${req.method} ${req.path}`);
+      const order = this.store.get('orders', decodeURIComponent(m[1] as string));
+      if (!order) return problem(404, 'order_not_found', 'order not found');
+      if (order.restaurantId !== restaurant.id) return problem(403, 'forbidden', 'order belongs to another restaurant');
+      const action = m[2];
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      if (req.method === 'GET' && !action) return json(200, this.view(order));
+      if (req.method === 'POST' && action === 'accept') {
+        if (this.engine.isDuplicatePending(order))
+          return problem(409, 'duplicate_unconfirmed', 'possible duplicate must be confirmed first');
+        const prep = body.prep_min;
+        if (prep !== undefined && (typeof prep !== 'number' || prep <= 0 || prep > 180))
+          return problem(400, 'validation_failed', 'prep_min must be 1–180');
+        this.engine.acceptOrder(order, prep as number | undefined);
+        return json(200, this.view(order));
+      }
+      if (req.method === 'POST' && action === 'reject') {
+        this.engine.orderTransition(order, 'reject', 'restaurant');
+        const asg = this.engine.assignmentOf(order.id);
+        if (asg.status === 'unassigned') this.engine.assignmentTransition(asg, 'cancel', 'restaurant');
+        return json(200, this.view(order));
+      }
+      if (req.method === 'PATCH' && action === 'prep-time') {
+        const prep = body.prep_min;
+        if (typeof prep !== 'number' || prep <= 0 || prep > 180) return problem(400, 'validation_failed', 'prep_min must be 1–180');
+        if (order.readyAt !== null || !['created', 'accepted', 'preparing'].includes(order.status))
+          return problem(409, 'invalid_state', `prep time cannot change in state ${order.status}`);
+        this.engine.updatePrepTime(order, prep);
+        return json(200, this.view(order));
+      }
+      if (req.method === 'POST' && action === 'ready') {
+        this.engine.orderTransition(order, 'mark_ready', 'restaurant');
+        return json(200, this.view(order));
+      }
+      if (req.method === 'POST' && action === 'cancel') {
+        this.engine.cancelOrder(order, 'restaurant');
+        return json(200, this.view(order));
+      }
+      if (req.method === 'POST' && action === 'confirm-duplicate') {
+        if (order.possibleDuplicateOf === null) return problem(409, 'not_a_duplicate', 'order is not flagged as duplicate');
+        if (typeof body.keep !== 'boolean') return problem(400, 'validation_failed', 'keep must be boolean');
+        this.engine.confirmDuplicate(order, body.keep);
+        return json(200, this.view(order));
+      }
+      return problem(404, 'not_found', `no route for ${req.method} ${req.path}`);
+    } catch (e) {
+      if (e instanceof InvalidTransitionError) return problem(409, 'invalid_transition', e.message);
+      throw e;
+    }
+  }
+
+  private createOrder(restaurant: Restaurant, req: ApiRequest): ApiResponse {
+    const key = header(req, 'idempotency-key');
+    if (!key || key.length > 200) return problem(400, 'idempotency_key_required', 'Idempotency-Key header (1–200 chars) is required');
+    const errs = validateCreateOrder(req.body);
+    if (errs.length) return problem(400, 'validation_failed', 'request body is invalid', errs);
+    const body = req.body as CreateOrderBody;
+    if (body.restaurant_id && body.restaurant_id !== restaurant.id)
+      return problem(403, 'forbidden', 'restaurant_id does not match the API key');
+
+    const requestHash = sha256Hex(canonicalJson(body));
+    const recId = `idem_${restaurant.id}_${sha256Hex(key).slice(0, 24)}`;
+    const now = this.engine.now;
+    const rec = this.store.get('idempotency', recId);
+    if (rec && now - rec.createdAt < IDEMPOTENCY_TTL_SEC) {
+      if (rec.requestHash !== requestHash)
+        return problem(422, 'idempotency_key_reuse', 'Idempotency-Key was already used with a different body');
+      return json(200, rec.body, { 'idempotent-replayed': 'true' });
+    }
+    for (const o of this.store.values('orders')) {
+      if (o.restaurantId === restaurant.id && o.externalId === body.external_id)
+        return problem(409, 'external_id_exists', `external_id ${body.external_id} already exists`, { order_id: o.id });
+    }
+
+    const clock = this.engine.clock;
+    const orderedAt = fromIso(clock, body.ordered_at) as number;
+    const promisedAt = fromIso(clock, body.promised_at) as number;
+    const customer: Customer = {
+      id: this.store.nextId('cus'),
+      companyId: restaurant.companyId,
+      name: body.customer.name.trim(),
+      phone: body.customer.phone.trim(),
+      address: body.customer.address.trim(),
+      location: [body.customer.location.lon, body.customer.location.lat],
+      note: body.customer.note?.trim() ?? '',
+    };
+    this.store.put('customers', customer);
+    const orderId = this.store.nextId('ord');
+    const items: OrderItem[] = body.items.map((i) => ({
+      id: this.store.nextId('itm'),
+      orderId,
+      name: i.name.trim(),
+      qty: i.qty,
+      unitPriceCents: i.unit_price_cents,
+    }));
+    const order: Order = {
+      id: orderId,
+      companyId: restaurant.companyId,
+      restaurantId: restaurant.id,
+      customerId: customer.id,
+      externalId: body.external_id,
+      status: 'created',
+      volume: body.volume,
+      paid: body.paid,
+      orderedAt,
+      promisedAt,
+      estPrepMin: body.est_prep_min,
+      acceptedAt: null,
+      plannedReadyAt: null,
+      readyAt: null,
+      driverArrivedAt: null,
+      pickedUpAt: null,
+      deliveredAt: null,
+      cancelledAt: null,
+      trackingToken: this.engine.token('track', orderId),
+      deliveryCode: this.engine.deliveryCode(orderId),
+      possibleDuplicateOf: this.findDuplicate(restaurant.id, customer, body.items, orderedAt),
+      duplicateConfirmed: false,
+      firstEta: null,
+      currentEta: null,
+      totalCents: items.reduce((a, i) => a + i.qty * i.unitPriceCents, 0),
+    };
+    this.store.put('orders', order);
+    for (const i of items) this.store.put('orderItems', i);
+    this.store.put('assignments', {
+      id: `a_${orderId}`,
+      orderId,
+      driverId: null,
+      status: 'unassigned',
+      routePlanId: null,
+      declinedBy: [],
+      unassignedSince: now,
+    });
+    this.store.put('orderEvents', {
+      id: this.store.nextId('ev'),
+      orderId,
+      entity: 'order',
+      from: '',
+      to: 'created',
+      event: 'create',
+      at: now,
+      actor: 'restaurant',
+    });
+    this.engine.refreshEta(order);
+    this.engine.enqueueWebhook(restaurant.id, 'order.created', { order_id: order.id, external_id: order.externalId, status: 'created' });
+
+    const responseBody = {
+      ...this.view(order),
+      tracking_token: order.trackingToken,
+      tracking_path: `#/t/${order.trackingToken}`,
+    };
+    this.store.put('idempotency', {
+      id: recId,
+      restaurantId: restaurant.id,
+      key,
+      requestHash,
+      status: 201,
+      body: responseBody,
+      createdAt: now,
+    });
+    this.purgeIdempotency();
+    return json(201, responseBody);
+  }
+
+  /** Same restaurant, same address (text or ≤ 25 m) and same items within 10 min (PLAN.md §4). */
+  private findDuplicate(restaurantId: Id, c: Customer, items: { name: string; qty: number }[], orderedAt: number): Id | null {
+    const addr = normalizeAddress(c.address);
+    const key = itemsKey(items);
+    for (const o of this.store.values('orders')) {
+      if (o.restaurantId !== restaurantId || o.status === 'cancelled' || o.status === 'rejected') continue;
+      if (Math.abs(orderedAt - o.orderedAt) > DUPLICATE_WINDOW_SEC) continue;
+      const oc = this.store.must('customers', o.customerId);
+      const sameAddress = normalizeAddress(oc.address) === addr || haversine(oc.location, c.location) <= DUPLICATE_DISTANCE_M;
+      if (!sameAddress) continue;
+      const oItems = [...this.store.values('orderItems')].filter((i) => i.orderId === o.id);
+      if (itemsKey(oItems) === key) return o.id;
+    }
+    return null;
+  }
+
+  private purgeIdempotency(): void {
+    const now = this.engine.now;
+    for (const r of this.store.values('idempotency')) if (now - r.createdAt >= IDEMPOTENCY_TTL_SEC) this.store.delete('idempotency', r.id);
+  }
+
+  view(order: Order): Record<string, unknown> {
+    const clock = this.engine.clock;
+    const asg = this.store.get('assignments', `a_${order.id}`);
+    const driver = asg?.driverId && asg.status !== 'offered' ? this.store.get('drivers', asg.driverId) : undefined;
+    const pickup = driver
+      ? [...this.store.values('routeStops')].find((s) => s.orderId === order.id && s.kind === 'pickup' && s.routePlanId === asg?.routePlanId)
+      : undefined;
+    const iso = (t: number | null) => (t === null ? null : toIso(clock, t));
+    return {
+      id: order.id,
+      external_id: order.externalId,
+      status: order.status,
+      assignment_status: asg?.status ?? 'unassigned',
+      possible_duplicate_of: order.possibleDuplicateOf,
+      duplicate_confirmed: order.duplicateConfirmed,
+      est_prep_min: order.estPrepMin,
+      ordered_at: iso(order.orderedAt),
+      promised_at: iso(order.promisedAt),
+      ready_at: iso(order.readyAt),
+      picked_up_at: iso(order.pickedUpAt),
+      delivered_at: iso(order.deliveredAt),
+      driver: driver
+        ? { first_name: driver.firstName, eta_at_restaurant: pickup && pickup.status === 'pending' ? iso(pickup.eta) : null }
+        : null,
+      eta: order.currentEta ? { from: iso(order.currentEta.from), to: iso(order.currentEta.to) } : null,
+    };
+  }
+}

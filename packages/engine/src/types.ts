@@ -1,0 +1,341 @@
+/** [longitude, latitude] – GeoJSON order. */
+export type LonLat = [number, number];
+export type Id = string;
+/** Simulation time in seconds since midnight of the sim day (Europe/Berlin). */
+export type SimTime = number;
+
+export type OrderStatus =
+  | 'created'
+  | 'accepted'
+  | 'preparing'
+  | 'ready'
+  | 'picked_up'
+  | 'delivered'
+  | 'rejected'
+  | 'cancelled'
+  | 'failed';
+
+export type AssignmentStatus =
+  | 'unassigned'
+  | 'offered'
+  | 'assigned'
+  | 'driver_at_restaurant'
+  | 'picked_up'
+  | 'driver_at_customer'
+  | 'delivered'
+  | 'cancelled'
+  | 'failed';
+
+export type DriverStatus =
+  | 'offline'
+  | 'idle'
+  | 'offered'
+  | 'to_restaurant'
+  | 'waiting_at_restaurant'
+  | 'to_customer'
+  | 'returning';
+
+export type VehicleType = 'bike' | 'ebike' | 'car';
+export type Profile = 'bike' | 'car';
+export type Volume = 'S' | 'M' | 'L';
+export type StrategyId = 'naive' | 'greedy' | 'optimized';
+
+export const VOLUME_UNITS: Record<Volume, number> = { S: 1, M: 2, L: 3 };
+
+export interface EtaWindow {
+  /** Most likely handover time. */
+  center: SimTime;
+  from: SimTime;
+  to: SimTime;
+  computedAt: SimTime;
+}
+
+export interface PrepStats {
+  /** Exponentially weighted mean prep time in seconds. */
+  mean: number;
+  /** Exponentially weighted variance in seconds². */
+  variance: number;
+  samples: number;
+}
+
+export interface LogisticsCompany {
+  id: Id;
+  name: string;
+}
+
+export interface MenuItem {
+  name: string;
+  priceCents: number;
+}
+
+export interface Restaurant {
+  id: Id;
+  companyId: Id;
+  name: string;
+  cuisine: string;
+  district: string;
+  address: string;
+  location: LonLat;
+  /** sha256 hex of the API key. Demo keys are public by design (see DECISIONS D-24). */
+  apiKeyHash: string;
+  webhookUrl: string;
+  webhookSecret: string;
+  basePrepMin: number;
+  /** Relative demand weight (1 = average). */
+  popularity: number;
+  prep: PrepStats;
+  menu: MenuItem[];
+}
+
+export interface Customer {
+  id: Id;
+  companyId: Id;
+  name: string;
+  phone: string;
+  address: string;
+  location: LonLat;
+  note: string;
+}
+
+export interface Order {
+  id: Id;
+  companyId: Id;
+  restaurantId: Id;
+  customerId: Id;
+  externalId: string;
+  status: OrderStatus;
+  volume: Volume;
+  paid: boolean;
+  orderedAt: SimTime;
+  promisedAt: SimTime;
+  /** Prep estimate in minutes as sent by the restaurant (may be updated). */
+  estPrepMin: number;
+  acceptedAt: SimTime | null;
+  /** Expected ready time used for planning. */
+  plannedReadyAt: SimTime | null;
+  readyAt: SimTime | null;
+  driverArrivedAt: SimTime | null;
+  pickedUpAt: SimTime | null;
+  deliveredAt: SimTime | null;
+  cancelledAt: SimTime | null;
+  trackingToken: string;
+  deliveryCode: string;
+  possibleDuplicateOf: Id | null;
+  duplicateConfirmed: boolean;
+  firstEta: EtaWindow | null;
+  currentEta: EtaWindow | null;
+  totalCents: number;
+}
+
+export interface OrderItem {
+  id: Id;
+  orderId: Id;
+  name: string;
+  qty: number;
+  unitPriceCents: number;
+}
+
+export interface OrderEvent {
+  id: Id;
+  orderId: Id;
+  entity: 'order' | 'assignment';
+  from: string;
+  to: string;
+  event: string;
+  at: SimTime;
+  actor: string;
+}
+
+export interface Vehicle {
+  id: Id;
+  type: VehicleType;
+  speedFactor: number;
+  /** Capacity in volume units (S=1, M=2, L=3). */
+  capacity: number;
+}
+
+export interface Leg {
+  coords: LonLat[];
+  /** Cumulative distance in metres along coords. */
+  cum: number[];
+  meters: number;
+  seconds: number;
+  progress: number;
+  /** Stop the leg ends at; null for a return trip to the home spot. */
+  stopId: Id | null;
+}
+
+export interface Driver {
+  id: Id;
+  companyId: Id;
+  firstName: string;
+  /** Demo PIN, public by design. */
+  pin: string;
+  vehicleId: Id;
+  status: DriverStatus;
+  location: LonLat;
+  home: LonLat;
+  homeName: string;
+  /** True while a human controls this driver in the driver app. */
+  manual: boolean;
+  currentShiftId: Id | null;
+  routePlanId: Id | null;
+  leg: Leg | null;
+  /** Time a pickup/handover at the current stop started. */
+  handoverStartedAt: SimTime | null;
+  ordersInShift: number;
+  rejections: SimTime[];
+  metersTotal: number;
+  metersEmpty: number;
+}
+
+export interface Shift {
+  id: Id;
+  driverId: Id;
+  plannedStart: SimTime;
+  plannedEnd: SimTime;
+  startedAt: SimTime | null;
+  endedAt: SimTime | null;
+}
+
+export interface DriverLocation {
+  id: Id;
+  driverId: Id;
+  shiftId: Id;
+  at: SimTime;
+  location: LonLat;
+}
+
+export type OfferResponse = 'accepted' | 'rejected' | 'timeout' | 'withdrawn';
+
+export interface Offer {
+  id: Id;
+  driverId: Id;
+  orderIds: Id[];
+  routePlanId: Id;
+  kind: 'new' | 'insert';
+  sentAt: SimTime;
+  expiresAt: SimTime;
+  response: OfferResponse | null;
+  respondedAt: SimTime | null;
+  attempt: number;
+}
+
+export interface Bundle {
+  id: Id;
+  orderIds: Id[];
+  restaurantIds: Id[];
+  createdAt: SimTime;
+}
+
+export type RoutePlanStatus = 'offered' | 'active' | 'done' | 'void';
+
+export interface RoutePlan {
+  id: Id;
+  driverId: Id;
+  bundleId: Id | null;
+  orderIds: Id[];
+  status: RoutePlanStatus;
+  createdAt: SimTime;
+  stopIds: Id[];
+  /** Geometry from the end of the current leg through all later stops. */
+  futureCoords: LonLat[];
+}
+
+export type StopStatus = 'pending' | 'arrived' | 'done' | 'skipped';
+
+export interface RouteStop {
+  id: Id;
+  routePlanId: Id;
+  seq: number;
+  kind: 'pickup' | 'dropoff';
+  orderId: Id;
+  restaurantId: Id;
+  location: LonLat;
+  eta: SimTime | null;
+  arrivedAt: SimTime | null;
+  doneAt: SimTime | null;
+  status: StopStatus;
+}
+
+export interface Assignment {
+  id: Id;
+  orderId: Id;
+  driverId: Id | null;
+  status: AssignmentStatus;
+  routePlanId: Id | null;
+  /** Drivers that rejected or let an offer for this order time out. */
+  declinedBy: { driverId: Id; at: SimTime }[];
+  unassignedSince: SimTime;
+}
+
+export interface CandidateLog {
+  driverId: Id;
+  feasible: boolean;
+  cost: number;
+  breakdown: Record<string, number>;
+  note: string;
+}
+
+export interface DispatchDecision {
+  id: Id;
+  orderIds: Id[];
+  at: SimTime;
+  strategy: StrategyId;
+  candidates: CandidateLog[];
+  chosenDriverId: Id | null;
+  reason: string;
+}
+
+export interface Kpis {
+  ordersCreated: number;
+  ordersDelivered: number;
+  ordersCancelled: number;
+  ordersOpen: number;
+  avgDeliveryMin: number;
+  p90DeliveryMin: number;
+  onTimeShare: number;
+  avgFoodWaitMin: number;
+  avgDriverWaitMin: number;
+  bundleShare: number;
+  ordersPerDriverHour: number;
+  kmPerOrder: number;
+  emptyKmShare: number;
+  offerAcceptRate: number;
+  etaAbsErrorMin: number;
+  etaHitShare: number;
+  limitViolations: number;
+}
+
+export interface KpiSnapshot {
+  id: Id;
+  at: SimTime;
+  strategy: StrategyId;
+  kpis: Kpis;
+}
+
+export interface IdempotencyRecord {
+  id: Id;
+  restaurantId: Id;
+  key: string;
+  requestHash: string;
+  status: number;
+  body: unknown;
+  createdAt: SimTime;
+}
+
+export type WebhookStatus = 'pending' | 'delivered' | 'retrying' | 'dead';
+
+export interface WebhookDelivery {
+  id: Id;
+  restaurantId: Id;
+  event: string;
+  payload: string;
+  timestamp: number;
+  signature: string;
+  attempts: number;
+  status: WebhookStatus;
+  nextAttemptAt: SimTime | null;
+  lastStatusCode: number | null;
+  createdAt: SimTime;
+}

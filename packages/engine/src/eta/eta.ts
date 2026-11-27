@@ -1,0 +1,233 @@
+import type { DispatchConfig } from '../config';
+import { assignmentId } from '../ids';
+import { VEHICLES } from '../config';
+import type { Router } from '../routing/router';
+import type { Store } from '../store';
+import type { Driver, EtaWindow, LonLat, Order, Restaurant, RouteStop, SimTime, Vehicle } from '../types';
+
+export interface EvalEnv {
+  store: Store;
+  router: Router;
+  now: SimTime;
+  config: DispatchConfig;
+}
+
+/** Restaurants confirm within ~1.5 min on average; used before acceptance. */
+export const EXPECTED_ACCEPT_SEC = 90;
+/** Handover for a second pickup at the same restaurant right after the first. */
+export const CONSECUTIVE_PICKUP_SEC = 60;
+const EWMA_ALPHA = 0.2;
+const MIN_SAMPLES = 3;
+
+/** Planned prep duration in seconds: restaurant estimate blended with the observed history (PLAN.md §6). */
+export function prepEstimateSec(r: Restaurant, estPrepMin: number): number {
+  const est = estPrepMin * 60;
+  if (r.prep.samples < MIN_SAMPLES) return est;
+  const w = Math.min(0.7, r.prep.samples / 20);
+  return (1 - w) * est + w * r.prep.mean;
+}
+
+export function prepSigmaSec(r: Restaurant, estPrepMin: number): number {
+  if (r.prep.samples < MIN_SAMPLES) return 0.25 * estPrepMin * 60;
+  return Math.max(60, Math.sqrt(r.prep.variance));
+}
+
+/** EWMA update with an observed prep duration (accepted → ready). */
+export function updatePrepStats(r: Restaurant, observedSec: number): void {
+  const p = r.prep;
+  if (p.samples === 0) {
+    p.mean = observedSec;
+    p.variance = (0.25 * observedSec) ** 2;
+  } else {
+    const diff = observedSec - p.mean;
+    const incr = EWMA_ALPHA * diff;
+    p.mean += incr;
+    p.variance = (1 - EWMA_ALPHA) * (p.variance + diff * incr);
+  }
+  p.samples += 1;
+}
+
+/** Best guess when the food will be ready. Never in the past for unready orders. */
+export function expectedReadyAt(env: EvalEnv, order: Order): SimTime {
+  if (order.readyAt != null) return order.readyAt;
+  const soon = env.now + 60;
+  if (order.plannedReadyAt != null) return Math.max(order.plannedReadyAt, soon);
+  const r = env.store.must('restaurants', order.restaurantId);
+  return Math.max(order.orderedAt + EXPECTED_ACCEPT_SEC + prepEstimateSec(r, order.estPrepMin), soon);
+}
+
+export interface SeqStop {
+  id?: string;
+  kind: 'pickup' | 'dropoff';
+  orderId: string;
+  restaurantId: string;
+  location: LonLat;
+  arrivedAt?: SimTime | null;
+}
+
+export interface StopTiming {
+  arrive: SimTime;
+  start: SimTime;
+  done: SimTime;
+  travelSec: number;
+  meters: number;
+}
+
+export interface SequenceEval {
+  stops: StopTiming[];
+  endAt: SimTime;
+  meters: number;
+  emptyMeters: number;
+  driverWaitSec: number;
+  foodWaitSec: number;
+  /** Max food wait over all pickups in seconds. */
+  maxFoodWaitSec: number;
+}
+
+export function vehicleOf(env: EvalEnv, driver: Driver): Vehicle {
+  return env.store.must('vehicles', driver.vehicleId);
+}
+
+/**
+ * Simulates a stop sequence for a driver from its current state:
+ * travel times from the router, waiting for food, handover buffers.
+ */
+export function evaluateSequence(env: EvalEnv, driver: Driver, stops: SeqStop[]): SequenceEval {
+  const vehicle = vehicleOf(env, driver);
+  const spec = VEHICLES[vehicle.type];
+  const { pickupHandoverSec, dropoffHandoverSec } = env.config;
+  const pickedInSeq = new Set(stops.filter((s) => s.kind === 'pickup').map((s) => s.orderId));
+  const onboard = new Set(stops.filter((s) => s.kind === 'dropoff' && !pickedInSeq.has(s.orderId)).map((s) => s.orderId));
+
+  let t = env.now;
+  let pos = driver.location;
+  let meters = 0;
+  let emptyMeters = 0;
+  let driverWait = 0;
+  let foodWait = 0;
+  let maxFoodWait = 0;
+  const out: StopTiming[] = [];
+  let prev: SeqStop | null = null;
+
+  stops.forEach((s, i) => {
+    let travelSec = 0;
+    let legMeters = 0;
+    let arrive: SimTime;
+    if (s.arrivedAt != null) {
+      arrive = s.arrivedAt;
+    } else if (i === 0 && driver.leg && s.id && driver.leg.stopId === s.id) {
+      travelSec = Math.max(0, driver.leg.seconds - driver.leg.progress);
+      legMeters = driver.leg.meters * (travelSec / Math.max(1, driver.leg.seconds));
+      arrive = t + travelSec;
+    } else {
+      const tr = env.router.travel({ from: pos, to: s.location, profile: spec.profile, speedFactor: vehicle.speedFactor, at: t });
+      travelSec = tr.seconds;
+      legMeters = tr.meters;
+      arrive = t + travelSec;
+    }
+    meters += legMeters;
+    if (onboard.size === 0) emptyMeters += legMeters;
+
+    let start = Math.max(arrive, env.now);
+    let done: SimTime;
+    if (s.kind === 'pickup') {
+      const order = env.store.must('orders', s.orderId);
+      const ready = expectedReadyAt(env, order);
+      if (i === 0 && driver.handoverStartedAt != null) start = driver.handoverStartedAt;
+      else start = Math.max(start, ready);
+      const consecutive = prev !== null && prev.kind === 'pickup' && prev.restaurantId === s.restaurantId;
+      done = start + (consecutive ? CONSECUTIVE_PICKUP_SEC : pickupHandoverSec);
+      driverWait += Math.max(0, ready - arrive);
+      const fw = Math.max(0, start - ready);
+      foodWait += fw;
+      maxFoodWait = Math.max(maxFoodWait, fw);
+      onboard.add(s.orderId);
+    } else {
+      if (i === 0 && driver.handoverStartedAt != null) start = driver.handoverStartedAt;
+      done = start + dropoffHandoverSec;
+      onboard.delete(s.orderId);
+    }
+    out.push({ arrive, start, done, travelSec, meters: legMeters });
+    t = done;
+    pos = s.location;
+    prev = s;
+  });
+
+  return {
+    stops: out,
+    endAt: t,
+    meters,
+    emptyMeters,
+    driverWaitSec: driverWait,
+    foodWaitSec: foodWait,
+    maxFoodWaitSec: maxFoodWait,
+  };
+}
+
+/** Pending stops of a driver's active plan as SeqStops. */
+export function remainingStops(store: Store, driver: Driver): RouteStop[] {
+  const plan = store.get('routePlans', driver.routePlanId);
+  if (!plan) return [];
+  return plan.stopIds
+    .map((id) => store.must('routeStops', id))
+    .filter((s) => s.status === 'pending' || s.status === 'arrived');
+}
+
+export function toSeq(s: RouteStop): SeqStop {
+  return { id: s.id, kind: s.kind, orderId: s.orderId, restaurantId: s.restaurantId, location: s.location, arrivedAt: s.arrivedAt };
+}
+
+const TYPICAL_APPROACH_SEC = 8 * 60;
+const MIN_HALF_WINDOW = 3 * 60;
+const MAX_HALF_WINDOW = 7.5 * 60;
+
+/**
+ * Customer ETA window (PLAN.md §6). Center = expected end of the handover at the door.
+ * Width from prep and travel uncertainty, ±1.28 σ, rounded to whole minutes, 6–15 min wide.
+ */
+export function computeEta(env: EvalEnv, order: Order): EtaWindow | null {
+  if (order.status === 'delivered' || order.status === 'cancelled' || order.status === 'rejected' || order.status === 'failed') {
+    return null;
+  }
+  const r = env.store.must('restaurants', order.restaurantId);
+  const customer = env.store.must('customers', order.customerId);
+  const asg = env.store.get('assignments', assignmentId(order.id));
+  const driver = asg?.driverId && asg.status !== 'offered' ? env.store.get('drivers', asg.driverId) : undefined;
+
+  let center: SimTime;
+  let travelSec = 0;
+  if (driver && driver.routePlanId) {
+    const stops = remainingStops(env.store, driver);
+    const ev = evaluateSequence(env, driver, stops.map(toSeq));
+    const idx = stops.findIndex((s) => s.orderId === order.id && s.kind === 'dropoff');
+    if (idx < 0) return order.currentEta;
+    center = (ev.stops[idx] as StopTiming).done;
+    travelSec = ev.stops.slice(0, idx + 1).reduce((a, s) => a + s.travelSec, 0);
+  } else {
+    const ready = expectedReadyAt(env, order);
+    let approach = TYPICAL_APPROACH_SEC;
+    const free = [...env.store.values('drivers')].filter((d) => d.status === 'idle' || d.status === 'returning');
+    if (free.length > 0) {
+      approach = Math.min(
+        ...free.map((d) => {
+          const v = vehicleOf(env, d);
+          return env.router.travel({ from: d.location, to: r.location, profile: VEHICLES[v.type].profile, speedFactor: v.speedFactor, at: env.now }).seconds;
+        }),
+      );
+    }
+    const pickupDone = Math.max(env.now + approach, ready) + env.config.pickupHandoverSec;
+    const ride = env.router.travel({ from: r.location, to: customer.location, profile: 'bike', speedFactor: 1.1, at: pickupDone });
+    travelSec = approach + ride.seconds;
+    center = pickupDone + ride.seconds + env.config.dropoffHandoverSec;
+  }
+
+  const prepSd = order.readyAt != null || order.status === 'picked_up' ? 0 : prepSigmaSec(r, order.estPrepMin);
+  const travelSd = 0.15 * travelSec + 60;
+  const half = Math.min(MAX_HALF_WINDOW, Math.max(MIN_HALF_WINDOW, 1.28 * Math.sqrt(prepSd ** 2 + travelSd ** 2)));
+  return {
+    center: Math.round(center),
+    from: Math.floor((center - half) / 60) * 60,
+    to: Math.ceil((center + half) / 60) * 60,
+    computedAt: env.now,
+  };
+}

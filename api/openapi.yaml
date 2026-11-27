@@ -1,0 +1,362 @@
+openapi: 3.1.0
+info:
+  title: Liefo Order API
+  version: 1.0.0
+  summary: Schnittstelle Restaurant → Logistikfirma
+  description: |
+    Restaurants melden Bestellungen an die Logistikfirma, die sie bündelt und an Fahrer verteilt.
+
+    **Demo-Modus:** Ein In-Browser-Adapter implementiert genau diesen Vertrag (`packages/engine/src/api/adapter.ts`).
+    Die Mock-Kasse (`#/pos`) und der Simulator rufen ihn auf. **Live-Modus (M7):** dieselben Handler als Supabase Edge Function.
+
+    ### Authentifizierung
+    Jedes Restaurant hat einen API-Key im Header `X-Api-Key`. Im Demo-Modus lauten die Keys `demo_<slug>`,
+    z. B. `demo_burgerwerk`. Sie sind öffentlich und haben im Live-Modus keine Gültigkeit.
+
+    ### Idempotenz
+    `POST /api/v1/orders` verlangt einen `Idempotency-Key` (1–200 Zeichen, eindeutig je Bestellung).
+    Der Schlüssel gilt je Restaurant 24 Stunden:
+    - gleicher Schlüssel + gleicher Body → `200` mit der ursprünglichen Antwort und Header `Idempotent-Replayed: true`,
+      es entsteht **keine** zweite Bestellung;
+    - gleicher Schlüssel + anderer Body → `422 idempotency_key_reuse`.
+
+    ### Doppelbestellungen
+    Gleiches Restaurant, gleiche Kundenadresse (Text normalisiert oder Koordinate ≤ 25 m) und gleiche Positionen
+    innerhalb von 10 Minuten → `possible_duplicate_of` ist gesetzt. Die Bestellung bleibt `created`, bis das
+    Restaurant per `confirm-duplicate` bestätigt oder verwirft.
+
+    ### Webhooks
+    Bei jeder Statusänderung sendet die Logistikfirma `POST <webhook_url>` mit dem Header
+    `X-Liefo-Signature: t=<unix>,v1=<hex>`. `v1 = HMAC-SHA256(webhook_secret, "<t>.<raw body>")`.
+    Fehlversuche (kein 2xx) werden nach 10 s, 1 min, 5 min und 30 min wiederholt, danach gilt die Zustellung als `dead`.
+    Im Demo-Modus erscheinen die Zustellungen stattdessen im Webhook-Log der Oberfläche.
+servers:
+  - url: https://fcou1005.github.io/liefo
+    description: Demo (In-Browser-Adapter, kein echter HTTP-Server)
+security:
+  - ApiKey: []
+tags:
+  - name: Orders
+    description: Bestellungen anlegen, Status melden und abfragen
+  - name: Webhooks
+    description: Rückmeldungen der Logistikfirma an das Restaurant
+paths:
+  /api/v1/orders:
+    post:
+      tags: [Orders]
+      operationId: createOrder
+      summary: Bestellung anlegen
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateOrder' }
+            example:
+              external_id: BUR-10023
+              customer:
+                name: Anna Abel
+                phone: '+49 711 0000 0042'
+                address: Lindenweg 3, 70176 Stuttgart
+                location: { lat: 48.772, lon: 9.165 }
+                note: 2. OG links
+              items:
+                - { name: Classic Burger, qty: 2, unit_price_cents: 1090 }
+                - { name: Süßkartoffel-Pommes, qty: 1, unit_price_cents: 490 }
+              volume: M
+              ordered_at: '2026-11-27T11:02:00.000Z'
+              promised_at: '2026-11-27T11:37:00.000Z'
+              est_prep_min: 12
+              paid: true
+      responses:
+        '201':
+          description: Bestellung angelegt
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CreatedOrder' }
+        '200':
+          description: Wiederholter Request mit gleichem Idempotency-Key und Body, ursprüngliche Antwort
+          headers:
+            Idempotent-Replayed: { schema: { type: string, const: 'true' } }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CreatedOrder' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409':
+          description: external_id existiert bereits für dieses Restaurant
+          content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+        '422':
+          description: Idempotency-Key wurde mit anderem Body verwendet
+          content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+  /api/v1/orders/{id}:
+    parameters:
+      - $ref: '#/components/parameters/OrderId'
+    get:
+      tags: [Orders]
+      operationId: getOrder
+      summary: Status, Fahrer und ETA abfragen
+      responses:
+        '200': { $ref: '#/components/responses/Order' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /api/v1/orders/{id}/accept:
+    parameters:
+      - $ref: '#/components/parameters/OrderId'
+    post:
+      tags: [Orders]
+      operationId: acceptOrder
+      summary: Bestellung annehmen (optional mit Zubereitungszeit)
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                prep_min: { type: number, minimum: 1, maximum: 180 }
+      responses:
+        '200': { $ref: '#/components/responses/Order' }
+        '409': { $ref: '#/components/responses/Conflict' }
+  /api/v1/orders/{id}/reject:
+    parameters:
+      - $ref: '#/components/parameters/OrderId'
+    post:
+      tags: [Orders]
+      operationId: rejectOrder
+      summary: Bestellung ablehnen
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                reason: { type: string }
+      responses:
+        '200': { $ref: '#/components/responses/Order' }
+        '409': { $ref: '#/components/responses/Conflict' }
+  /api/v1/orders/{id}/prep-time:
+    parameters:
+      - $ref: '#/components/parameters/OrderId'
+    patch:
+      tags: [Orders]
+      operationId: updatePrepTime
+      summary: Zubereitungszeit ändern (gesamt ab Annahme, in Minuten)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [prep_min]
+              properties:
+                prep_min: { type: number, minimum: 1, maximum: 180 }
+      responses:
+        '200': { $ref: '#/components/responses/Order' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '409': { $ref: '#/components/responses/Conflict' }
+  /api/v1/orders/{id}/ready:
+    parameters:
+      - $ref: '#/components/parameters/OrderId'
+    post:
+      tags: [Orders]
+      operationId: markReady
+      summary: Fertigmeldung
+      responses:
+        '200': { $ref: '#/components/responses/Order' }
+        '409': { $ref: '#/components/responses/Conflict' }
+  /api/v1/orders/{id}/cancel:
+    parameters:
+      - $ref: '#/components/parameters/OrderId'
+    post:
+      tags: [Orders]
+      operationId: cancelOrder
+      summary: Storno (nur vor der Abholung)
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                reason: { type: string }
+      responses:
+        '200': { $ref: '#/components/responses/Order' }
+        '409': { $ref: '#/components/responses/Conflict' }
+  /api/v1/orders/{id}/confirm-duplicate:
+    parameters:
+      - $ref: '#/components/parameters/OrderId'
+    post:
+      tags: [Orders]
+      operationId: confirmDuplicate
+      summary: Mögliche Doppelbestellung behalten oder verwerfen
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [keep]
+              properties:
+                keep: { type: boolean, description: 'true = behalten, false = stornieren' }
+      responses:
+        '200': { $ref: '#/components/responses/Order' }
+        '409': { $ref: '#/components/responses/Conflict' }
+webhooks:
+  orderEvent:
+    post:
+      tags: [Webhooks]
+      operationId: orderEventWebhook
+      summary: Statusänderung an das Restaurant
+      parameters:
+        - name: X-Liefo-Signature
+          in: header
+          required: true
+          schema: { type: string, example: 't=1795814400,v1=5d41402abc4b2a76b9719d911017c592…' }
+      requestBody:
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/WebhookEvent' }
+      responses:
+        '2XX': { description: Zustellung bestätigt }
+components:
+  securitySchemes:
+    ApiKey:
+      type: apiKey
+      in: header
+      name: X-Api-Key
+  parameters:
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      schema: { type: string, minLength: 1, maxLength: 200 }
+    OrderId:
+      name: id
+      in: path
+      required: true
+      schema: { type: string, example: ord_1a }
+  responses:
+    Order:
+      description: Aktueller Stand der Bestellung
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Order' }
+    BadRequest:
+      description: Validierungsfehler oder fehlender Idempotency-Key
+      content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+    Unauthorized:
+      description: X-Api-Key fehlt oder ist ungültig
+      content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+    Forbidden:
+      description: Bestellung oder restaurant_id gehört zu einem anderen Restaurant
+      content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+    NotFound:
+      description: Bestellung nicht gefunden
+      content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+    Conflict:
+      description: Statusübergang im aktuellen Zustand nicht erlaubt (z. B. Storno nach Abholung) oder Duplikat unbestätigt
+      content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+  schemas:
+    CreateOrder:
+      type: object
+      required: [external_id, customer, items, volume, ordered_at, promised_at, est_prep_min, paid]
+      properties:
+        external_id: { type: string, description: Bestell-ID im Kassensystem des Restaurants }
+        restaurant_id: { type: string, description: Optional; muss zum API-Key passen }
+        customer:
+          type: object
+          required: [name, phone, address, location]
+          properties:
+            name: { type: string }
+            phone: { type: string }
+            address: { type: string }
+            location:
+              type: object
+              required: [lat, lon]
+              properties:
+                lat: { type: number, minimum: -90, maximum: 90 }
+                lon: { type: number, minimum: -180, maximum: 180 }
+            note: { type: string }
+        items:
+          type: array
+          minItems: 1
+          items:
+            type: object
+            required: [name, qty, unit_price_cents]
+            properties:
+              name: { type: string }
+              qty: { type: integer, minimum: 1 }
+              unit_price_cents: { type: integer, minimum: 0 }
+        volume: { type: string, enum: [S, M, L], description: 'Transportvolumen (S = 1, M = 2, L = 3 Einheiten)' }
+        ordered_at: { type: string, format: date-time }
+        promised_at: { type: string, format: date-time, description: Dem Kunden zugesagte Lieferzeit }
+        est_prep_min: { type: number, minimum: 1, maximum: 180 }
+        paid: { type: boolean }
+    Order:
+      type: object
+      properties:
+        id: { type: string }
+        external_id: { type: string }
+        status: { type: string, enum: [created, accepted, preparing, ready, picked_up, delivered, rejected, cancelled, failed] }
+        assignment_status:
+          type: string
+          enum: [unassigned, offered, assigned, driver_at_restaurant, picked_up, driver_at_customer, delivered, cancelled, failed]
+        possible_duplicate_of: { type: [string, 'null'] }
+        duplicate_confirmed: { type: boolean }
+        est_prep_min: { type: number }
+        ordered_at: { type: string, format: date-time }
+        promised_at: { type: string, format: date-time }
+        ready_at: { type: [string, 'null'], format: date-time }
+        picked_up_at: { type: [string, 'null'], format: date-time }
+        delivered_at: { type: [string, 'null'], format: date-time }
+        driver:
+          type: [object, 'null']
+          properties:
+            first_name: { type: string }
+            eta_at_restaurant: { type: [string, 'null'], format: date-time }
+        eta:
+          type: [object, 'null']
+          description: Lieferfenster für den Kunden
+          properties:
+            from: { type: string, format: date-time }
+            to: { type: string, format: date-time }
+    CreatedOrder:
+      allOf:
+        - $ref: '#/components/schemas/Order'
+        - type: object
+          properties:
+            tracking_token: { type: string }
+            tracking_path: { type: string, example: '#/t/k3j9x0a1b2c4' }
+    WebhookEvent:
+      type: object
+      properties:
+        id: { type: string }
+        type: { type: string, enum: [order.created, order.status_changed, assignment.status_changed, eta.updated] }
+        created_at: { type: string, format: date-time }
+        data:
+          type: object
+          properties:
+            order_id: { type: string }
+            external_id: { type: string }
+            status: { type: string }
+            assignment_status: { type: string }
+            driver:
+              type: [object, 'null']
+              properties:
+                first_name: { type: string }
+            eta:
+              type: [object, 'null']
+              properties:
+                from: { type: string, format: date-time }
+                to: { type: string, format: date-time }
+    Error:
+      type: object
+      properties:
+        error:
+          type: object
+          properties:
+            code: { type: string }
+            message: { type: string }
+            details: {}

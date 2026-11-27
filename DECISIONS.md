@@ -1,0 +1,83 @@
+# Liefo – Entscheidungen und Annahmen
+
+Format: **Entscheidung**, Begründung, verworfene Alternativen. Abweichungen vom Auftrag sind mit ⚠ markiert.
+
+## Projekt und Betrieb
+
+**D-01 Name und Repo.** Die App heißt vorerst Liefo, das Repo `fcou1005/liefo`, die Seite liegt unter `https://fcou1005.github.io/liefo/`. Der Vite-`base` wird im CI aus `GITHUB_REPOSITORY` abgeleitet (lokal `/liefo/`). Eine spätere Umbenennung ändert dann nur Repo-Name und Manifest-Texte.
+Verworfen: `base` fest im Code, weil eine Umbenennung sonst Build, PWA-Scope und Tests bricht.
+
+**D-02 Arbeitsort und Push-Weg.** Mit Felix abgestimmt. Entwickelt, getestet und gebaut wird im Cloud-Arbeitsbereich der Claude-Sitzung (Node 22, pnpm 10, Playwright, osmium). Gepusht wird über die GitHub-Verbindung der Sitzung als `fcou1005`. Repo-Anlage und Repo-Einstellungen (Pages-Quelle „GitHub Actions“) laufen über Chrome auf dem Windows-Laptop, in dem `fcou1005` angemeldet ist.
+Verworfen: Push aus der Linux-VM des Laptops, weil diese VM keine GitHub-Anmeldung hat und ein Token einzutippen nicht in Frage kommt.
+
+**D-03 Tab-Synchronisation über einen Leader-Tab.** Ein Tab gewinnt per Web Locks API die Sperre `liefo-leader` und betreibt den Sim-Worker. Andere Tabs spiegeln Snapshot und Deltas über `BroadcastChannel` und schicken Kommandos zurück. Schließt der Leader, übernimmt ein Follower mit dem letzten Snapshot.
+Verworfen: jeder Tab simuliert selbst (Zustände laufen auseinander, sobald ein Mensch klickt); `SharedWorker` (auf mobilen Browsern uneinheitlich verfügbar, schwerer zu debuggen); `localStorage`-Events (synchron, Größenlimit, kein Kommandokanal).
+
+**D-04 Ein Worker für Simulation, Dispatch und Routing.** Die Kostenmatrix braucht je Takt Hunderte Fahrzeitabfragen. Ein zweiter Worker nur für Routing würde jede davon über `postMessage` schicken.
+Verworfen: getrennter Routing-Worker.
+
+**D-05 ⚠ Graph wird über Pages ausgeliefert, nicht direkt aus dem Release.** Der Graph liegt als Asset im Release `graph-latest`, wie gefordert nicht im Repo. Downloads von Release-Assets liefern keine CORS-Header, deshalb kann der Browser sie nicht per `fetch` laden. `deploy.yml` lädt das Asset beim Build herunter und packt es ins Pages-Artefakt. Der Worker lädt es dann same-origin unter `/liefo/data/graph-stuttgart.bin.gz`.
+Verworfen: Laden direkt vom Release (CORS); fremdes CDN (zusätzliches Konto); Commit ins Repo (vom Auftrag ausgeschlossen).
+
+**D-06 Benchmark-Verlauf ohne Commits aus dem CI.** `deploy.yml` lädt `benchmark-history.json` von der Live-Seite, hängt den neuen Lauf an (Commit-SHA, Datum, KPIs je Strategie, höchstens 200 Einträge) und deployt die Datei mit. Fehlt sie (erster Lauf), beginnt der Verlauf neu.
+Verworfen: CI committet die Historie ins Repo (Commit-Rauschen, Schleifengefahr bei Push-Triggern); eigener Daten-Branch (mehr Workflow-Logik); Actions-Artefakte (verfallen nach 90 Tagen).
+
+## Engine
+
+**D-07 Store als typisierte Maps.** `Map<id, Entity>` je Entitätstyp mit kleinen Repository-Funktionen. Jede Änderung wird je Takt in einer Änderungsliste gesammelt, daraus entstehen die Deltas für die Tabs. Snapshots entstehen per `structuredClone`.
+Verworfen: Redux/Zustand in der Engine (Engine bleibt framework- und DOM-frei); SQLite-WASM (mehrere MB, im Demo-Modus kein Nutzen).
+
+**D-08 Mandantenfähigkeit.** Jede Entität trägt `companyId`. In M7 filtert RLS auf `companyId`, und API-Keys sind an Restaurant und Firma gebunden. Der Demo-Modus hat genau eine Firma, `Liefo Logistik Stuttgart` (fiktiv).
+
+**D-09 Zusätzliche Entitäten.** `assignments` (eigene State Machine je Bestellung), `dispatch_decisions` (Entscheidungslog), `logistics_companies`, `api_keys`, `idempotency_keys` und `webhook_deliveries`. Der Auftrag fordert diese Funktionen, die Mindestliste der Tabellen deckt sie aber nicht ab.
+
+**D-10 Graph-Builder in TypeScript auf OPL-Basis.** `osmium` schneidet zu, filtert und exportiert als OPL (zeilenbasiertes Textformat). `packages/graph-build` liest OPL zeilenweise, ohne native Abhängigkeiten. Das Monorepo bleibt einsprachig.
+Verworfen: pyosmium (zweite Sprache im Repo); npm-PBF-Parser (wenig gepflegt, langsamer als osmium); OSRM/GraphHopper-Vorverarbeitung (für Server gedacht, Ausgabedateien weit über 10 MB).
+
+**D-11 Eigener Hungarian-Algorithmus.** Kuhn-Munkres mit Potentialen, O(n³), rechteckige Matrizen durch Auffüllen mit Dummy-Zeilen/-Spalten, unzulässige Paare mit großem M statt ∞. Die Implementierung ist klein, hält die Engine abhängigkeitsfrei und wird gegen Brute Force auf Zufallsmatrizen bis 7×7 getestet.
+Verworfen: npm-Bibliothek, weil sie ohnehin denselben Gegentest bräuchte und in Node, Browser und Deno (Edge Function, M7) laufen muss.
+
+**D-12 Zweistufig: erst Bündel wählen, dann zuweisen.** Der Hungarian-Algorithmus kann nicht verhindern, dass zwei gewählte Bündel dieselbe Bestellung enthalten. Stufe 1 wählt überschneidungsfreie Bündel nach Einsparung gegenüber Einzelfahrten: exakt per Aufzählung bei ≤ 12 Kandidaten, sonst greedy nach Einsparung absteigend. Stufe 2 löst Fahrer × Jobs mit Hungarian.
+Verworfen: gemeinsames ganzzahliges Modell (kein MIP-Solver im Browser); alle Bündel als Spalten plus Konfliktreparatur (instabil, schwer im Log zu erklären); Blossom-Matching (Aufwand steht bei Pools von 10–30 Bestellungen in keinem Verhältnis).
+
+**D-13 Verzögerte Zuweisung als Filter.** Ein Job kommt erst in die Matrix, wenn die Fahrzeit des besten Fahrers zum Restaurant plus Puffer die Restzubereitungszeit bis auf 2 min erreicht oder sein Zeitpuffer knapp wird. Der Grund steht im Entscheidungslog („wartet: Essen erst in 11 min fertig, bester Fahrer 4 min entfernt“).
+Verworfen: „Später“-Dummyspalte mit Wartekosten in der Matrix, weil sie schwerer zu kalibrieren und zu erklären ist. Nachteil der Lösung: Der beste Fahrer kann in der Wartezeit vergeben werden. Das ist gewollt, der nächste Takt findet dann den nächstbesten.
+
+**D-14 Auslegung von „nach Annahme nicht umplanen“ und „Einfügen in laufende Touren“.** Angenommene Bestellungen bleiben beim Fahrer und behalten ihre Reihenfolge untereinander. Eine neue Bestellung darf eingefügt werden, wenn danach alle Bestellungen der Tour die harten Grenzen einhalten und keine angenommene sich um mehr als 3 min (konfigurierbar) verspätet. Die Einfügung ist ein neues Angebot an diesen Fahrer. Lehnt er ab, bleibt seine Tour unverändert. Einem anderen Fahrer wird eine angenommene Bestellung nur bei Fahrerausfall oder Storno zugeteilt.
+
+**D-15 Reproduzierbarkeit und faire Vergleiche.** PRNG `xoshiro128**` mit getrennten Strömen für Nachfrage, Zubereitung, Störungen und Kundenadressen. Fahrerablehnungen hängen deterministisch an `hash(seed, orderId, driverId, attempt)`. Damit sehen alle drei Strategien bei gleichem Seed dieselben Bestellungen, Zubereitungszeiten und Stornos. Unterschiede in den KPIs kommen nur aus der Strategie. IDs entstehen aus Zählern, nicht aus Zufall oder Uhrzeit.
+
+**D-16 Menschlicher Fahrer im Demo-Modus.** Meldet sich jemand in `#/driver` als Fahrer X an, ist X ab dann „manuell“. Angebote, Statuswechsel und Zustellcode kommen aus der PWA. Die Bewegung entlang der Route bleibt simuliert, und an jedem Stopp hält der Fahrer an, bis der passende Button gedrückt ist. Beim Abmelden übernimmt der Simulator wieder.
+
+**D-17 Fahrerpositionen nur in aktiver Schicht.** `driver_locations` wird nur geschrieben, solange eine Schicht `startedAt` und kein `endedAt` hat. Im Demo-Modus gibt es je Fahrer einen Ringpuffer der letzten 30 min. In M7 erzwingt eine RLS-Policy diese Regel. Die Aufbewahrungsdauer wird in M7 festgelegt.
+
+**D-18 Zeit und Einheiten.** Sim-Zeit in Sekunden ab Mitternacht eines festen Sim-Tages (Europe/Berlin), Start 11:00. Distanzen in Metern, Geld in Cent, Koordinaten als `[lon, lat]` (GeoJSON-Reihenfolge).
+
+**D-19 Fahrzeuge und Profile (Startwerte, im Benchmark nachjustierbar).**
+
+| | Kapazität (S=1, M=2, L=3) | Faktor | Profil |
+|---|---|---|---|
+| Fahrrad | 4 | 1,0 | Rad |
+| E-Bike | 6 | 1,2 | Rad |
+| Auto | 12 | 1,0 | Auto, Tageszeitfaktor 1,3 von 7–9 und 16:30–18:30 Uhr |
+
+Radprofil in km/h: Radweg 16, Wohn-/Nebenstraße 15, Hauptstraße 14, Fußweg (Schieben) 5. Autoprofil: primary 40, secondary 35, tertiary 30, residential 25, living_street 10. Autobahnen und Kraftfahrstraßen sind ausgeschlossen, denn im Stadtgebiet bringen sie kaum Zeit, aber unrealistische Routen.
+
+## Oberfläche und Auslieferung
+
+**D-20 Sprache.** Oberfläche und Dokumentation auf Deutsch, Code, Bezeichner und Commit-Nachrichten auf Englisch.
+
+**D-21 Karte.** MapLibre GL mit dem OpenFreeMap-Stil „positron“ (hell und zurückhaltend, damit Fahrer, Routen und Bündel hervortreten). Kein API-Key.
+
+**D-22 PWA.** `vite-plugin-pwa` mit `scope` und `start_url` unter `/liefo/`, Start auf `#/driver`. Im Demo-Modus kommt das Angebot als In-App-Alarm: Ton über Web Audio, Vibration über `navigator.vibrate`, wo vorhanden (iOS Safari kann nicht vibrieren). Web Push folgt in M7. Auf iOS funktioniert Push nur, wenn die PWA zum Home-Bildschirm hinzugefügt wurde.
+
+**D-23 Tests und Typprüfung.** vitest für Engine und Benchmark, Playwright nur mit Chromium für den Smoke-Test, `tsc --noEmit` im CI. Kein ESLint im Prototyp, die strikte Typprüfung deckt das Wichtigste ab.
+
+**D-24 Demo-Daten.** Restaurants, Fahrer und Kunden sind erfunden. Die Restaurant-Standorte liegen auf realen Plätzen in Mitte, West und Süd, sind aber keinem echten Betrieb zugeordnet. Telefonnummern werden synthetisch erzeugt. Demo-PINs und Demo-API-Keys stehen offen im Code und sind als Demo-Werte gekennzeichnet. Echte Secrets gibt es erst in M7, und zwar nur als GitHub- oder Supabase-Secrets.
+
+**D-25 Harte Grenze als Notventil.** Findet sich für eine Bestellung 5 min lang keine zulässige Zuweisung, wird die 50-min-Grenze für sie zur quadratischen Kostenstrafe. Sonst würde eine Bestellung bei Fahrermangel nie ausgeliefert. Der Fall wird im Entscheidungslog markiert und als KPI „Grenzverletzungen“ gezählt.
+
+## Für M7 vorgemerkt
+
+- Den Dispatch-Takt aus der Dispatcher-Konsole in eine Supabase Edge Function mit `pg_cron` verschieben. Dann rechnet der Takt auch ohne offenen Browser.
+- Für Supabase ist ein Konnektor in Claude verfügbar. Ein Projekt wird erst nach Felix' OK angelegt.
