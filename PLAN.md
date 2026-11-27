@@ -181,7 +181,7 @@ cost = w_delivery · Lieferzeit_min
 
 ## 8. Simulator und KPIs
 
-- **Nachfrage:** inhomogener Poisson-Prozess je Restaurant (Thinning). Basisrate 2,4/h × Popularität × Tagesprofil mit Mittagsspitze (12:30) und Abendspitze (19:15). Benchmark ab 11:00, Demo ab 11:45.
+- **Nachfrage:** inhomogener Poisson-Prozess je Restaurant (Thinning). Basisrate 2,4/h × Popularität × Tagesprofil mit Mittagsspitze (12:30) und Abendspitze (19:15). Benchmark ab 11:00, Demo ab 12:00 (kurz vor der Mittagsspitze).
 - **Kunden:** Zufallspunkte auf Wohnstraßen im Umkreis ≤ 4 km um das Restaurant; im Fallback Zufallspunkte im Radius. Namen, Telefonnummern und Codes sind synthetisch.
 - **Stammdaten:** 8 fiktive Restaurants in Stuttgart-Mitte, -West und -Süd, darunter zwei Paare ≤ 400 m auseinander (Restaurant-übergreifendes Bündeln). 15 Fahrer: 6 Fahrrad, 5 E-Bike, 4 Auto, mit versetzten Schichten (mittags 11, abends 6 im Dienst, D-33).
 - **Fahrer:** Sie fahren die Routengeometrie mit Profilgeschwindigkeit ab und antworten auf Angebote nach 3–20 s.

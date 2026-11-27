@@ -2,7 +2,7 @@ import type { ApiRequest, ApiResponse, DispatchConfig, SimSnapshot, SimTime, Str
 import { mirror } from '../state/mirror';
 import type { Call, CallResult, DriverAction, FromWorker, Speed, TabMessage, ToWorker } from './protocol';
 
-export const DEMO_START: SimTime = 11 * 3600 + 45 * 60;
+export const DEMO_START: SimTime = 12 * 3600;
 const DEFAULT_SEED = 42;
 const CHANNEL = 'liefo-v1';
 const LOCK = 'liefo-leader';
