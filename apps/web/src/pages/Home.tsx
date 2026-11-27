@@ -2,9 +2,9 @@ import { useMirror } from '../state/mirror';
 
 const ROLES = [
   { href: '#/dispatch', title: 'Dispatcher-Konsole', text: 'Karte, Bündel, KPIs, Simulator-Steuerung und „Warum dieser Fahrer?“', ready: true },
-  { href: '#/driver', title: 'Fahrer-App', text: 'PIN-Login, Angebote mit Countdown, Stoppliste, Zustellcode', ready: false },
-  { href: '#/restaurant/rst_burgerwerk', title: 'Restaurant-Dashboard', text: 'Bestellungen annehmen, Zubereitungszeit, Fertigmeldung', ready: false },
-  { href: '#/pos', title: 'Mock-Kasse', text: 'Bestellung von Hand über den API-Vertrag anlegen', ready: false },
+  { href: '#/driver', title: 'Fahrer-App (PWA)', text: 'PIN-Login (1001–1015), Angebote mit 45-s-Countdown, Stoppliste, Navi-Links, Zustellcode', ready: true },
+  { href: '#/restaurant/rst_burgerwerk', title: 'Restaurant-Dashboard', text: 'Bestellungen annehmen, Zubereitungszeit, Fertigmeldung, Fahrer-ETA, Webhook-Log', ready: true },
+  { href: '#/pos', title: 'Mock-Kasse', text: 'Bestellung von Hand über den API-Vertrag anlegen, Idempotenz ausprobieren', ready: true },
   { href: '#/kpi', title: 'KPI-Vergleich', text: 'naive vs. greedy vs. optimized, Verlauf über die Commits', ready: false },
 ];
 
@@ -35,6 +35,10 @@ export function HomePage() {
           ),
         )}
       </div>
+      <p className="muted small">
+        Tipp: Ansichten in mehreren Tabs öffnen – ein Tab rechnet, die anderen bleiben synchron. Die Kunden-Tracking-Links (#/t/…) stehen in der Mock-Kasse und im
+        Dispatcher bei jeder Bestellung.
+      </p>
       <p className="muted small">
         Die Simulation läuft im Browser (Web Worker), ohne Backend. {orders > 0 ? `${orders} Bestellungen bisher.` : ''} Alle Personen und Restaurants sind fiktiv.{' '}
         <a href="api/">API-Doku (OpenAPI)</a> · <a href="https://github.com/fcou1005/liefo">Quellcode auf GitHub</a>

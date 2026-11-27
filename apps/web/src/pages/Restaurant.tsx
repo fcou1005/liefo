@@ -1,0 +1,210 @@
+import { assignmentId, demoApiKey, type Id, type Order } from '@liefo/engine';
+import { useState } from 'react';
+import { simClient } from '../sim/client';
+import { useMeta, useMirror } from '../state/mirror';
+import { ASSIGNMENT_LABELS, clock, euro, ORDER_LABELS } from '../ui/format';
+
+const slugOf = (restaurantId: Id) => restaurantId.replace(/^rst_/, '');
+
+function useApi(restaurantId: Id) {
+  const [last, setLast] = useState<string>('');
+  const call = async (method: 'POST' | 'PATCH', path: string, body?: unknown) => {
+    const res = await simClient.api({ method, path, headers: { 'X-Api-Key': demoApiKey(slugOf(restaurantId)) }, body });
+    setLast(`${method} ${path} → ${res.status}${res.status >= 400 ? ` ${JSON.stringify(res.body)}` : ''}`);
+    return res;
+  };
+  return { call, last };
+}
+
+function OrderCard({ o, restaurantId, api }: { o: Order; restaurantId: Id; api: ReturnType<typeof useApi> }) {
+  const [prep, setPrep] = useState(o.estPrepMin);
+  const info = useMirror(
+    (m) => {
+      const asg = m.store.get('assignments', assignmentId(o.id));
+      const driver = asg?.driverId && asg.status !== 'offered' ? m.store.get('drivers', asg.driverId) : undefined;
+      const pickup = asg?.routePlanId ? m.store.all('routeStops').find((s) => s.orderId === o.id && s.kind === 'pickup' && s.routePlanId === asg.routePlanId) : undefined;
+      return {
+        asg,
+        driver,
+        pickup,
+        items: m.store.all('orderItems').filter((i) => i.orderId === o.id),
+        customer: m.store.get('customers', o.customerId),
+      };
+    },
+    [o.id],
+  );
+  const base = `/api/v1/orders/${o.id}`;
+  return (
+    <div className={`rcard ${o.status}`} data-testid={`rorder-${o.externalId}`}>
+      <div className="rcard-head">
+        <b>{o.externalId}</b>
+        <span className="pill">{ORDER_LABELS[o.status]}</span>
+        <span className="muted right">bestellt {clock(o.orderedAt)}</span>
+      </div>
+      <div className="small">{info.items.map((i) => `${i.qty}× ${i.name}`).join(', ')}</div>
+      <div className="muted small">
+        {info.customer?.name} · {euro(o.totalCents)} · {o.volume} · {o.paid ? 'bezahlt' : 'Barzahlung'}
+      </div>
+      {o.possibleDuplicateOf && !o.duplicateConfirmed && o.status === 'created' && (
+        <div className="dup">
+          <b>Mögliche Doppelbestellung</b> (gleiche Adresse und Positionen innerhalb von 10 min).
+          <div className="row-btns">
+            <button className="btn small" onClick={() => void api.call('POST', `${base}/confirm-duplicate`, { keep: true })}>
+              Behalten
+            </button>
+            <button className="btn small" onClick={() => void api.call('POST', `${base}/confirm-duplicate`, { keep: false })}>
+              Verwerfen
+            </button>
+          </div>
+        </div>
+      )}
+      {o.status === 'created' && (!o.possibleDuplicateOf || o.duplicateConfirmed) && (
+        <div className="row-btns">
+          <label className="small">
+            Zubereitung <input type="number" min={1} max={180} value={prep} onChange={(e) => setPrep(Number(e.target.value))} /> min
+          </label>
+          <button className="btn small ok" onClick={() => void api.call('POST', `${base}/accept`, { prep_min: prep })}>
+            Annehmen
+          </button>
+          <button className="btn small" onClick={() => void api.call('POST', `${base}/reject`, { reason: 'Küche ausgelastet' })}>
+            Ablehnen
+          </button>
+        </div>
+      )}
+      {(o.status === 'accepted' || o.status === 'preparing') && (
+        <div className="row-btns">
+          <span className="small">fertig geplant {o.plannedReadyAt ? clock(o.plannedReadyAt) : '–'}</span>
+          <button className="btn small" onClick={() => void api.call('PATCH', `${base}/prep-time`, { prep_min: o.estPrepMin + 5 })}>
+            +5 min
+          </button>
+          <button className="btn small ok" onClick={() => void api.call('POST', `${base}/ready`)}>
+            Fertig
+          </button>
+        </div>
+      )}
+      <div className="small rcard-driver">
+        {info.asg && <span className="pill light">{ASSIGNMENT_LABELS[info.asg.status]}</span>}
+        {info.driver ? (
+          <span>
+            Fahrer <b>{info.driver.firstName}</b>
+            {info.pickup && info.pickup.status === 'pending' && info.pickup.eta ? ` · Ankunft ca. ${clock(info.pickup.eta)}` : ''}
+            {info.pickup?.status === 'arrived' ? ' · ist da' : ''}
+          </span>
+        ) : (
+          <span className="muted">noch kein Fahrer</span>
+        )}
+        {['created', 'accepted', 'preparing', 'ready'].includes(o.status) && (
+          <button className="btn small right" onClick={() => void api.call('POST', `${base}/cancel`, { reason: 'Kunde storniert' })}>
+            Storno
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function WebhookLog({ restaurantId }: { restaurantId: Id }) {
+  const [open, setOpen] = useState<Id | null>(null);
+  const hooks = useMirror(
+    (m) =>
+      m.store
+        .all('webhooks')
+        .filter((w) => w.restaurantId === restaurantId)
+        .sort((a, b) => b.createdAt - a.createdAt || (a.id < b.id ? 1 : -1))
+        .slice(0, 60),
+    [restaurantId],
+  );
+  return (
+    <div className="whlog" data-testid="webhook-log">
+      <h3>Webhook-Log</h3>
+      <p className="muted small">
+        Im Live-Modus gingen diese Requests per POST an die Webhook-URL des Restaurants, signiert mit <code>X-Liefo-Signature</code> (HMAC-SHA256). In der Demo
+        schlagen 5 % der Versuche fehl, damit die Wiederholungen nach 10 s, 1 min, 5 min und 30 min sichtbar werden.
+      </p>
+      <ul>
+        {hooks.map((w) => (
+          <li key={w.id} onClick={() => setOpen(open === w.id ? null : w.id)}>
+            <span className="t">{clock(w.createdAt, true)}</span>
+            <code>{w.event}</code>
+            <span className={`pill ${w.status === 'delivered' ? '' : 'warn'}`}>
+              {w.status}
+              {w.attempts > 1 ? ` · ${w.attempts} Versuche` : ''}
+            </span>
+            {open === w.id && (
+              <pre>
+                X-Liefo-Signature: {w.signature}
+                {'\n'}
+                {JSON.stringify(JSON.parse(w.payload), null, 2)}
+              </pre>
+            )}
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+export function RestaurantPage({ id }: { id: Id }) {
+  const meta = useMeta();
+  const api = useApi(id);
+  const data = useMirror(
+    (m) => ({
+      restaurant: m.store.get('restaurants', id),
+      all: m.store.all('restaurants'),
+      orders: m.store
+        .all('orders')
+        .filter((o) => o.restaurantId === id)
+        .sort((a, b) => b.orderedAt - a.orderedAt),
+    }),
+    [id],
+  );
+  if (!data.restaurant) return <div className="home">Restaurant nicht gefunden. <a href="#/">Zur Übersicht</a></div>;
+  const manual = meta?.manualRestaurants.includes(id) ?? false;
+  const open = data.orders.filter((o) => ['created', 'accepted', 'preparing', 'ready'].includes(o.status));
+  const done = data.orders.filter((o) => !['created', 'accepted', 'preparing', 'ready'].includes(o.status)).slice(0, 10);
+  return (
+    <div className="page" data-testid="restaurant-page">
+      <header className="topbar">
+        <a href="#/" className="brand">
+          <span className="logo">L</span> Liefo <span className="muted">Restaurant</span>
+        </a>
+        <select value={id} onChange={(e) => (location.hash = `#/restaurant/${e.target.value}`)}>
+          {data.all.map((r) => (
+            <option key={r.id} value={r.id}>
+              {r.name}
+            </option>
+          ))}
+        </select>
+        <span className="clock">{meta ? clock(meta.now) : ''}</span>
+        <label className="field">
+          <input type="checkbox" checked={manual} onChange={(e) => void simClient.call({ kind: 'restaurant_manual', restaurantId: id, manual: e.target.checked })} />
+          <span>Küche selbst bedienen (Simulator pausiert hier)</span>
+        </label>
+        <a className="btn" href="#/pos">
+          Mock-Kasse
+        </a>
+      </header>
+      <main className="rgrid">
+        <section>
+          <h3>
+            Offene Bestellungen <span className="count">{open.length}</span>
+          </h3>
+          {open.length === 0 && <p className="muted">Keine offenen Bestellungen.</p>}
+          {open.map((o) => (
+            <OrderCard key={o.id} o={o} restaurantId={id} api={api} />
+          ))}
+          {api.last && <p className="muted small">Letzter API-Aufruf: {api.last}</p>}
+          <h3>Zuletzt abgeschlossen</h3>
+          <ul className="list compact">
+            {done.map((o) => (
+              <li key={o.id}>
+                {o.externalId} · {ORDER_LABELS[o.status]} {o.deliveredAt ? `um ${clock(o.deliveredAt)}` : ''}
+              </li>
+            ))}
+          </ul>
+        </section>
+        <WebhookLog restaurantId={id} />
+      </main>
+    </div>
+  );
+}

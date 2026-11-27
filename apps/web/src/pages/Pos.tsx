@@ -1,0 +1,162 @@
+import { demoApiKey, destination, toIso, DEFAULT_EPOCH_MS, type Volume } from '@liefo/engine';
+import { useMemo, useState } from 'react';
+import { simClient } from '../sim/client';
+import { useMeta, useMirror } from '../state/mirror';
+
+const uuid = () => (crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}`);
+
+/** Mock POS: creates orders through the same API contract a real restaurant would use. */
+export function PosPage() {
+  const meta = useMeta();
+  const restaurants = useMirror((m) => m.store.all('restaurants'));
+  const [rid, setRid] = useState<string>('rst_burgerwerk');
+  const restaurant = restaurants.find((r) => r.id === rid) ?? restaurants[0];
+  const [qty, setQty] = useState<Record<string, number>>({});
+  const [name, setName] = useState('Mira Test');
+  const [phone, setPhone] = useState('+49 711 0000 1234');
+  const [address, setAddress] = useState('Lindenweg 12, 70176 Stuttgart');
+  const [lat, setLat] = useState(48.7705);
+  const [lon, setLon] = useState(9.1615);
+  const [note, setNote] = useState('');
+  const [prep, setPrep] = useState(15);
+  const [promise, setPromise] = useState(35);
+  const [paid, setPaid] = useState(true);
+  const [externalId, setExternalId] = useState(() => `POS-${Math.floor(Math.random() * 90000 + 10000)}`);
+  const [idemKey, setIdemKey] = useState(uuid);
+  const [result, setResult] = useState<{ status: number; body: unknown; replayed: boolean } | null>(null);
+  const [sentBody, setSentBody] = useState<unknown>(null);
+
+  const items = useMemo(
+    () => (restaurant ? restaurant.menu.filter((m) => (qty[m.name] ?? 0) > 0).map((m) => ({ name: m.name, qty: qty[m.name] as number, unit_price_cents: m.priceCents })) : []),
+    [restaurant, qty],
+  );
+  const units = items.reduce((a, i) => a + i.qty, 0);
+  const volume: Volume = units <= 2 ? 'S' : units <= 4 ? 'M' : 'L';
+
+  if (!restaurant || !meta) return <div className="home">Lade …</div>;
+  const clockRef = { epochMs: DEFAULT_EPOCH_MS };
+  const body = {
+    external_id: externalId,
+    restaurant_id: restaurant.id,
+    customer: { name, phone, address, location: { lat, lon }, ...(note ? { note } : {}) },
+    items,
+    volume,
+    ordered_at: toIso(clockRef, meta.now),
+    promised_at: toIso(clockRef, meta.now + promise * 60),
+    est_prep_min: prep,
+    paid,
+  };
+  /** `again` resends the exact body of the last request, as a retrying POS would. */
+  const send = async (again = false) => {
+    const payload = again && sentBody ? sentBody : body;
+    const res = await simClient.api({
+      method: 'POST',
+      path: '/api/v1/orders',
+      headers: { 'X-Api-Key': demoApiKey(restaurant.id.replace(/^rst_/, '')), 'Idempotency-Key': idemKey },
+      body: payload,
+    });
+    setSentBody(payload);
+    setResult({ status: res.status, body: res.body, replayed: res.headers['idempotent-replayed'] === 'true' });
+  };
+  const randomAddress = () => {
+    const p = destination(restaurant.location, 400 + Math.random() * 2400, Math.random() * 360);
+    setLon(p[0]);
+    setLat(p[1]);
+    setAddress(`Kastanienallee ${Math.floor(Math.random() * 90 + 1)}, 70178 Stuttgart`);
+  };
+  const tracking = result && result.status < 300 ? (result.body as { tracking_path?: string }).tracking_path : undefined;
+
+  return (
+    <div className="page" data-testid="pos-page">
+      <header className="topbar">
+        <a href="#/" className="brand">
+          <span className="logo">L</span> Liefo <span className="muted">Mock-Kasse</span>
+        </a>
+        <a className="btn" href={`#/restaurant/${restaurant.id}`}>
+          Zum Restaurant-Dashboard
+        </a>
+      </header>
+      <main className="posgrid">
+        <section className="card-plain">
+          <label className="frow">
+            Restaurant
+            <select value={restaurant.id} onChange={(e) => { setRid(e.target.value); setQty({}); }} data-testid="pos-restaurant">
+              {restaurants.map((r) => (
+                <option key={r.id} value={r.id}>
+                  {r.name}
+                </option>
+              ))}
+            </select>
+          </label>
+          <h4>Positionen</h4>
+          {restaurant.menu.map((m) => (
+            <div className="frow item" key={m.name}>
+              <span>{m.name}</span>
+              <span className="muted">{(m.priceCents / 100).toFixed(2)} €</span>
+              <input
+                type="number"
+                min={0}
+                max={9}
+                value={qty[m.name] ?? 0}
+                onChange={(e) => setQty({ ...qty, [m.name]: Math.max(0, Number(e.target.value)) })}
+                aria-label={`Menge ${m.name}`}
+              />
+            </div>
+          ))}
+          <h4>Kunde (fiktiv)</h4>
+          <label className="frow">Name<input value={name} onChange={(e) => setName(e.target.value)} /></label>
+          <label className="frow">Telefon<input value={phone} onChange={(e) => setPhone(e.target.value)} /></label>
+          <label className="frow">Adresse<input value={address} onChange={(e) => setAddress(e.target.value)} /></label>
+          <div className="frow">
+            Koordinate
+            <input type="number" step="0.0001" value={lat} onChange={(e) => setLat(Number(e.target.value))} aria-label="Breite" />
+            <input type="number" step="0.0001" value={lon} onChange={(e) => setLon(Number(e.target.value))} aria-label="Länge" />
+            <button className="btn small" onClick={randomAddress}>
+              Zufällig im Liefergebiet
+            </button>
+          </div>
+          <label className="frow">Hinweis<input value={note} onChange={(e) => setNote(e.target.value)} /></label>
+          <h4>Bestellung</h4>
+          <label className="frow">Externe ID<input value={externalId} onChange={(e) => setExternalId(e.target.value)} /></label>
+          <label className="frow">Zubereitung (min)<input type="number" value={prep} onChange={(e) => setPrep(Number(e.target.value))} /></label>
+          <label className="frow">Lieferzusage (min)<input type="number" value={promise} onChange={(e) => setPromise(Number(e.target.value))} /></label>
+          <label className="frow">Bezahlt<input type="checkbox" checked={paid} onChange={(e) => setPaid(e.target.checked)} /></label>
+          <div className="frow">
+            Idempotency-Key <code className="small">{idemKey}</code>
+            <button className="btn small" onClick={() => { setIdemKey(uuid()); setExternalId(`POS-${Math.floor(Math.random() * 90000 + 10000)}`); setResult(null); setSentBody(null); }}>
+              Neue Bestellung
+            </button>
+          </div>
+          <div className="row-btns">
+            <button className="btn-big ok" disabled={items.length === 0} onClick={() => void send()} data-testid="pos-send">
+              POST /api/v1/orders
+            </button>
+            <button className="btn small" disabled={!result} onClick={() => void send(true)} title="Gleicher Idempotency-Key und Body: es entsteht keine zweite Bestellung">
+              Erneut senden (gleicher Key)
+            </button>
+          </div>
+        </section>
+        <section className="card-plain">
+          <h4>Request</h4>
+          <pre className="code">{`POST /api/v1/orders\nX-Api-Key: ${demoApiKey(restaurant.id.replace(/^rst_/, ''))}\nIdempotency-Key: ${idemKey}\n\n${JSON.stringify(sentBody ?? body, null, 2)}`}</pre>
+          <h4>Response</h4>
+          {result ? (
+            <>
+              <p data-testid="pos-status">
+                <b>HTTP {result.status}</b> {result.replayed ? '· Idempotent-Replayed: true (keine zweite Bestellung)' : ''}
+              </p>
+              {tracking && (
+                <p>
+                  Tracking für den Kunden: <a href={tracking}>{tracking}</a>
+                </p>
+              )}
+              <pre className="code">{JSON.stringify(result.body, null, 2)}</pre>
+            </>
+          ) : (
+            <p className="muted">Noch nichts gesendet.</p>
+          )}
+        </section>
+      </main>
+    </div>
+  );
+}

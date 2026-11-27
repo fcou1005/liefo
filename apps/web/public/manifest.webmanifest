@@ -1,0 +1,16 @@
+{
+  "name": "Liefo Fahrer",
+  "short_name": "Liefo",
+  "description": "Fahrer-App des Liefo-Prototyps: Angebote annehmen, Tour fahren, Zustellung bestätigen",
+  "start_url": "./#/driver",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#14181f",
+  "theme_color": "#14181f",
+  "lang": "de",
+  "icons": [
+    { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any maskable" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" }
+  ]
+}

@@ -538,6 +538,64 @@ export class Engine {
     this.prune('decisions', MAX_DECISIONS);
   }
 
+  /**
+   * Dispatcher moves an order that is not picked up yet to another free driver
+   * (manual override in the console; counts as a new offer to that driver).
+   */
+  reassign(orderId: Id, driverId: Id): ActionResult {
+    const order = this.store.must('orders', orderId);
+    const target = this.store.must('drivers', driverId);
+    if (!ORDER_DISPATCHABLE.includes(order.status)) return { ok: false, error: 'not_dispatchable' };
+    if ((target.status !== 'idle' && target.status !== 'returning') || this.openOfferFor(target.id) || !this.activeShift(target))
+      return { ok: false, error: 'driver_not_free' };
+    const asg = this.assignmentOf(orderId);
+    if (asg.driverId === driverId) return { ok: false, error: 'same_driver' };
+    if (asg.status === 'offered') {
+      const offer = [...this.store.values('offers')].find((o) => o.response === null && o.orderIds.includes(orderId));
+      if (offer) this.respondOffer(offer.id, 'withdrawn', 'dispatcher');
+    } else if (asg.status === 'assigned' || asg.status === 'driver_at_restaurant') {
+      const prev = this.store.get('drivers', asg.driverId);
+      const plan = this.store.get('routePlans', asg.routePlanId);
+      if (plan) {
+        for (const sid of plan.stopIds) {
+          const st = this.store.must('routeStops', sid);
+          if (st.orderId === orderId && (st.status === 'pending' || st.status === 'arrived')) {
+            st.status = 'skipped';
+            this.store.touch('routeStops', st.id);
+          }
+        }
+        plan.orderIds = plan.orderIds.filter((id) => id !== orderId);
+        this.store.touch('routePlans', plan.id);
+      }
+      asg.driverId = null;
+      asg.routePlanId = null;
+      this.assignmentTransition(asg, 'unassign', 'dispatcher');
+      if (prev) {
+        if (prev.handoverStartedAt !== null && this.currentStop(prev)?.orderId === orderId) prev.handoverStartedAt = null;
+        this.syncDriverToPlan(prev);
+      }
+    }
+    if (asg.status !== 'unassigned') return { ok: false, error: `cannot_reassign_${asg.status}` };
+    const offer = this.sendProposal({
+      driverId,
+      orderIds: [orderId],
+      stops: [
+        { kind: 'pickup', orderId },
+        { kind: 'dropoff', orderId },
+      ],
+      kind: 'new',
+      candidates: [],
+      reason: 'manuell umgewiesen in der Dispatcher-Konsole',
+    });
+    return offer ? { ok: true } : { ok: false, error: 'offer_failed' };
+  }
+
+  setDriverManual(driverId: Id, manual: boolean): void {
+    const d = this.store.must('drivers', driverId);
+    d.manual = manual;
+    this.store.touch('drivers', d.id);
+  }
+
   // ---------------------------------------------------------------- driver operations
 
   startShift(driverId: Id): ActionResult {

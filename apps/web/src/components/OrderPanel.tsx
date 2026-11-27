@@ -1,4 +1,6 @@
 import { assignmentId, type Id, type Order } from '@liefo/engine';
+import { useState } from 'react';
+import { simClient } from '../sim/client';
 import { useMirror } from '../state/mirror';
 import { ASSIGNMENT_LABELS, clock, DRIVER_COLORS, euro, ORDER_COLORS, ORDER_LABELS } from '../ui/format';
 
@@ -68,6 +70,36 @@ function Timeline({ order }: { order: Order }) {
   );
 }
 
+function Reassign({ order }: { order: Order }) {
+  const [target, setTarget] = useState('');
+  const [msg, setMsg] = useState('');
+  const free = useMirror((m) => m.store.all('drivers').filter((d) => d.status === 'idle' || d.status === 'returning'));
+  if (!['accepted', 'preparing', 'ready'].includes(order.status)) return null;
+  return (
+    <div className="reassign">
+      <select value={target} onChange={(e) => setTarget(e.target.value)} aria-label="Fahrer für Umzuweisung">
+        <option value="">Fahrer wählen …</option>
+        {free.map((d) => (
+          <option key={d.id} value={d.id}>
+            {d.firstName}
+          </option>
+        ))}
+      </select>
+      <button
+        className="btn small"
+        disabled={!target}
+        onClick={async () => {
+          const r = await simClient.call({ kind: 'reassign', orderId: order.id, driverId: target });
+          setMsg(r.ok ? 'Angebot an neuen Fahrer gesendet.' : `Nicht möglich: ${r.error}`);
+        }}
+      >
+        Manuell umzuweisen
+      </button>
+      {msg && <span className="muted small">{msg}</span>}
+    </div>
+  );
+}
+
 export function OrderDetail({ id, onClose }: { id: Id; onClose(): void }) {
   const data = useMirror(
     (m) => {
@@ -127,11 +159,19 @@ export function OrderDetail({ id, onClose }: { id: Id; onClose(): void }) {
           {customer?.name} · {customer?.address}
           {customer?.note && <span className="muted"> · „{customer.note}“</span>}
         </dd>
+        <dt>Tracking</dt>
+        <dd>
+          <a href={`#/t/${order.trackingToken}`} target="_blank" rel="noreferrer">
+            Kundenansicht öffnen
+          </a>{' '}
+          · Code {order.deliveryCode}
+        </dd>
         <dt>Positionen</dt>
         <dd>
           {items.map((i) => `${i.qty}× ${i.name}`).join(', ')} · {euro(order.totalCents)} · {order.volume} · {order.paid ? 'bezahlt' : 'offen'}
         </dd>
       </dl>
+      <Reassign order={order} />
       <h4>Warum dieser Fahrer?</h4>
       {decisions.length === 0 && <p className="muted">Noch keine Dispatch-Entscheidung.</p>}
       {decisions.slice(0, 6).map((d) => (

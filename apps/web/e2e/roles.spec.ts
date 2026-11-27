@@ -1,0 +1,43 @@
+import { expect, test } from '@playwright/test';
+
+test('tabs stay in sync: an order from the mock POS appears in the dispatcher and the restaurant dashboard', async ({ context }) => {
+  const dispatch = await context.newPage();
+  await dispatch.goto('./#/dispatch?speed=5');
+  await expect(dispatch.getByTestId('role')).toHaveText('rechnet');
+
+  const pos = await context.newPage();
+  await pos.goto('./#/pos');
+  await expect(pos.getByTestId('pos-page')).toBeVisible();
+  await pos.getByLabel('Menge Classic Burger').fill('2');
+  await pos.getByTestId('pos-send').click();
+  await expect(pos.getByTestId('pos-status')).toContainText('HTTP 201');
+  // same key again: idempotent replay, no second order
+  await pos.getByRole('button', { name: /Erneut senden/ }).click();
+  await expect(pos.getByTestId('pos-status')).toContainText('HTTP 200');
+  await expect(pos.getByTestId('pos-status')).toContainText('Idempotent-Replayed');
+  const externalId = await pos.getByLabel('Externe ID').inputValue();
+
+  await expect(dispatch.getByTestId('order-list')).toContainText(externalId, { timeout: 10_000 });
+  await expect(dispatch.getByTestId('order-list').getByText(externalId)).toHaveCount(1);
+
+  const restaurant = await context.newPage();
+  await restaurant.goto('./#/restaurant/rst_burgerwerk');
+  await expect(restaurant.getByTestId(`rorder-${externalId}`)).toBeVisible({ timeout: 10_000 });
+  await expect(restaurant.getByTestId('webhook-log')).toContainText('order.created');
+
+  // customer tracking from the POS response
+  await pos.getByRole('link', { name: /#\/t\// }).click();
+  await expect(pos.getByTestId('tracking-page')).toBeVisible();
+  await expect(pos.getByTestId('eta')).toContainText(/\d\d:\d\d–\d\d:\d\d/);
+});
+
+test('driver app: PIN login and shift start', async ({ context }) => {
+  const leader = await context.newPage();
+  await leader.goto('./#/dispatch');
+  const app = await context.newPage();
+  await app.goto('./#/driver');
+  for (const d of '1012') await app.getByRole('button', { name: d, exact: true }).click();
+  await expect(app.getByTestId('driver-app')).toContainText('Lea');
+  await app.getByTestId('start-shift').click();
+  await expect(app.getByTestId('driver-app')).toContainText(/frei|Angebot offen|zum Restaurant/);
+});

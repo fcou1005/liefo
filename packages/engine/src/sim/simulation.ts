@@ -54,6 +54,7 @@ export interface SimOptions {
 
 export interface SimSnapshot {
   version: 1;
+  manualRestaurants: Id[];
   seed: number;
   strategy: StrategyId;
   startAt: SimTime;
@@ -93,6 +94,8 @@ export class Simulation {
   private queue: QueuedEvent[] = [];
   private queueSeq = 0;
   private apiLog: { at: SimTime; method: string; path: string; status: number }[] = [];
+  /** Restaurants operated by a person in the restaurant dashboard; the simulator leaves them alone. */
+  readonly manualRestaurants = new Set<Id>();
 
   constructor(opts: SimOptions, restore?: SimSnapshot) {
     this.seed = opts.seed;
@@ -117,6 +120,7 @@ export class Simulation {
       this.nextArrival = restore.nextArrival;
       this.queue = restore.queue;
       this.queueSeq = restore.queueSeq;
+      for (const id of restore.manualRestaurants ?? []) this.manualRestaurants.add(id);
     }
     this.engine.on((e) => this.onEngineEvent(e));
   }
@@ -143,6 +147,7 @@ export class Simulation {
   serialize(): SimSnapshot {
     return {
       version: 1,
+      manualRestaurants: [...this.manualRestaurants],
       seed: this.seed,
       strategy: this.engine.strategyId,
       startAt: this.startAt,
@@ -156,6 +161,12 @@ export class Simulation {
       config: structuredClone(this.engine.config),
       store: this.store.serialize(),
     };
+  }
+
+  /** Everything but the store, for tabs that keep their own copy of the store. */
+  serializeState(): Omit<SimSnapshot, 'store'> {
+    const { store: _store, ...rest } = this.serialize();
+    return rest;
   }
 
   static restore(snapshot: SimSnapshot, router?: Router): Simulation {
@@ -285,6 +296,8 @@ export class Simulation {
 
   private handle(ev: SimEvent): void {
     const order = this.store.get('orders', ev.type === 'offer_response' ? undefined : ev.orderId);
+    const manualKitchen = order !== undefined && this.manualRestaurants.has(order.restaurantId);
+    if (manualKitchen && (ev.type === 'accept' || ev.type === 'start_prep' || ev.type === 'announce' || ev.type === 'ready')) return;
     switch (ev.type) {
       case 'accept': {
         if (!order || order.status !== 'created' || this.engine.isDuplicatePending(order)) return;
@@ -425,7 +438,9 @@ export class Simulation {
             d.leg = this.makeLeg(d, stop.location, stop.id);
             this.updateFutureCoords(d, stop);
           }
-          if (this.advance(d)) e.arriveAtStop(d.id);
+          const arrived = d.leg.progress >= d.leg.seconds || this.advance(d);
+          // a person in the driver app confirms arrival with a button (DECISIONS D-16)
+          if (arrived && !d.manual) e.arriveAtStop(d.id);
           continue;
         }
         // arrived: handover

@@ -6,6 +6,7 @@ import { KpiBar } from '../components/KpiBar';
 import { MapView } from '../components/MapView';
 import { OrderDetail, OrderList } from '../components/OrderPanel';
 import { SimControls } from '../components/SimControls';
+import { useRole } from '../hooks/useRole';
 import { useMirror } from '../state/mirror';
 
 type Tab = 'orders' | 'drivers' | 'config';
@@ -15,6 +16,7 @@ export function DispatchPage() {
   const [orderId, setOrderId] = useState<Id | null>(null);
   const [driverId, setDriverId] = useState<Id | null>(null);
   const [showDone, setShowDone] = useState(false);
+  const role = useRole();
   const counts = useMirror((m) => ({
     open: m.store.all('orders').filter((o) => !['delivered', 'cancelled', 'rejected', 'failed'].includes(o.status)).length,
     drivers: m.store.all('drivers').filter((d) => d.status !== 'offline').length,
@@ -27,6 +29,14 @@ export function DispatchPage() {
           <span className="logo">L</span> Liefo <span className="muted">Dispatcher</span>
         </a>
         <SimControls />
+        <span className={`badge ${role === 'leader' ? 'ok' : 'warn'}`} title="Ein Tab rechnet die Simulation, alle anderen spiegeln sie" data-testid="role">
+          {role === 'leader' ? 'rechnet' : 'gespiegelt'}
+        </span>
+        <nav className="toplinks">
+          <a href="#/driver" target="_blank" rel="noreferrer">Fahrer-App</a>
+          <a href="#/restaurant/rst_burgerwerk" target="_blank" rel="noreferrer">Restaurant</a>
+          <a href="#/pos" target="_blank" rel="noreferrer">Kasse</a>
+        </nav>
       </header>
       <KpiBar />
       <main className="dispatch-main">
