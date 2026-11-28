@@ -42,11 +42,16 @@ export interface LiveInfo {
   demandScale: number;
 }
 
-/** Row `main` of engine_state: which console owns the live session, and its clock. */
+export type LoadLevel = 'normal' | 'busy' | 'overload';
+
+/** Row `main` of engine_state: which console owns the live session, its clock and the current load (D-56). */
 export interface ConsoleState {
   consoleId: string;
   live?: LiveInfo;
+  capacity?: { level: LoadLevel; extraMin: number };
 }
+
+const LOAD_LEVELS = new Set<string>(['normal', 'busy', 'overload']);
 
 export interface InboxEntry {
   restaurantId: string;
@@ -356,8 +361,16 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
     }
     if (body.sim !== undefined) await db.putSimState(body.sim);
     const live = obj(body.live);
+    const cap = obj(body.capacity);
+    const capacity = LOAD_LEVELS.has(String(cap.level))
+      ? { level: cap.level as LoadLevel, extraMin: Math.max(0, Math.min(600, Math.round(Number(cap.extraMin) || 0))) }
+      : state.capacity;
     if (typeof live.epochMs === 'number') {
-      await db.putConsoleState({ consoleId: state.consoleId, live: { epochMs: live.epochMs, demandScale: Number(live.demandScale) || 0 } });
+      await db.putConsoleState({
+        consoleId: state.consoleId,
+        live: { epochMs: live.epochMs, demandScale: Number(live.demandScale) || 0 },
+        ...(capacity ? { capacity } : {}),
+      });
     } else {
       await db.touchConsoleState();
     }
@@ -648,10 +661,14 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
   async function clockInfo() {
     const s = await db.consoleState();
     const live = s?.data.live;
+    const online = !!s && deps.now() - s.updatedAt < CONSOLE_STALE_MS;
+    const cap = online ? s?.data.capacity : undefined;
     return {
       now: live ? (deps.now() - live.epochMs) / 1000 : null,
       epoch_ms: live?.epochMs ?? null,
-      console_online: !!s && deps.now() - s.updatedAt < CONSOLE_STALE_MS,
+      console_online: online,
+      // load as the console last saw it, for the customer notice (D-56); unknown while no console runs
+      capacity: cap ? { level: cap.level, extra_min: cap.extraMin } : null,
     };
   }
 

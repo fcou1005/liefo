@@ -343,6 +343,19 @@ describe('driver phone', () => {
     expect((await h.handle(req('/track?token=unknown99'))).status).toBe(404);
   });
 
+  it('tells the tracking page how busy dispatch is, as long as the console runs (D-56)', async () => {
+    const track = async () => (await (await h.handle(req('/track?token=tok222222'))).json()).capacity;
+    const live = { epochMs: h.now.t - 11 * 3600_000, demandScale: 1 };
+    await h.handle(consoleReq('/console/push', { live, capacity: { level: 'overload', extraMin: 25.4, backlog: 30 } }));
+    expect(await track()).toEqual({ level: 'overload', extra_min: 25 });
+    await h.handle(consoleReq('/console/push', { live, capacity: { level: 'panic', extraMin: 5 } }));
+    expect(await track()).toEqual({ level: 'overload', extra_min: 25 });
+    await h.handle(consoleReq('/console/push', { live, capacity: { level: 'normal', extraMin: 0 } }));
+    expect(await track()).toEqual({ level: 'normal', extra_min: 0 });
+    h.now.t += 60_000;
+    expect(await track()).toBeNull();
+  });
+
   it('limits PIN guessing per address and lets other addresses in (D-45)', async () => {
     const from = (ip: string, pin: string) =>
       h.handle(req('/driver/login', { method: 'POST', headers: { 'X-Forwarded-For': `${ip}, 10.0.0.1` }, json: { pin } }));

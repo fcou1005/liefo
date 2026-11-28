@@ -5,6 +5,7 @@ import { ProofPhoto } from '../components/ProofPhoto';
 import { remote } from '../live/remote';
 import { simClient } from '../sim/client';
 import { useMirror } from '../state/mirror';
+import { busyNotice } from '../ui/busy';
 import { clock } from '../ui/format';
 
 const STEPS: { key: string; label: string }[] = [
@@ -34,6 +35,7 @@ export function TrackingPage({ token }: { token: string }) {
         driverLeg: order.status === 'picked_up' && driver?.leg ? driver.leg.coords : undefined,
         events,
         now: m.meta?.now ?? null,
+        capacity: m.meta?.capacity ?? null,
       };
     },
     [token],
@@ -46,9 +48,10 @@ export function TrackingPage({ token }: { token: string }) {
       </div>
     );
   }
-  const { order, restaurant, customer, driverName, driverPos, driverLeg, events, now } = data;
+  const { order, restaurant, customer, driverName, driverPos, driverLeg, events, now, capacity } = data;
   const reached = new Map(events.map((e) => [e.to, e.at]));
   const final = order.status === 'cancelled' || order.status === 'rejected' || order.status === 'failed';
+  const busy = busyNotice(capacity, !final && !driverName && ['created', 'accepted', 'preparing', 'ready'].includes(order.status));
   const points: MiniPoint[] = [];
   if (restaurant) points.push({ at: restaurant.location, color: '#14181f' });
   if (customer) points.push({ at: customer.location, color: '#e0453a' });
@@ -67,6 +70,11 @@ export function TrackingPage({ token }: { token: string }) {
           {order.currentEta && now !== null && order.currentEta.to > now && (
             <span className="muted"> · noch etwa {Math.max(1, Math.round(((order.currentEta.from + order.currentEta.to) / 2 - now) / 60))} min</span>
           )}
+        </p>
+      )}
+      {busy && (
+        <p className="busy-box" data-testid="busy-notice">
+          {busy}
         </p>
       )}
       {driverName && !final && order.status !== 'delivered' && (

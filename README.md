@@ -100,7 +100,7 @@ Im Live-Modus rechnet die Dispatcher-Konsole weiter im Browser, mit derselben, u
 
 Einrichtung, einmalig: auf `#/admin/keys` einen Token erzeugen, den angezeigten Hash in `console_tokens` eintragen lassen, dann in der Konsole „Live starten“. Der Workflow `keepalive.yml` liest alle 3 Tage, damit das Free-Projekt nicht pausiert.
 
-Im Reiter „Live“ liegen Testwerkzeuge: ein Lastgenerator, der echte Bestellungen über die API schickt (Presets leicht bis Dauerlast), „+10 Fahrer“ und je Handy-Fahrer „Fahrt beenden“ und „Essen fertig“. Am Stopp meldet die App nach 10 s selbst „angekommen“ (D-42).
+Im Reiter „Live“ liegen Testwerkzeuge: ein Lastgenerator, der echte Bestellungen über die API schickt (Presets leicht bis Dauerlast), „+10 Fahrer“ (bis 100 Fahrer insgesamt) und je Handy-Fahrer „Fahrt beenden“ und „Essen fertig“. Am Stopp meldet die App nach 10 s selbst „angekommen“ (D-42).
 
 Grenzen: Ist die Konsole zu, antwortet die API mit 503. Die Fahrerbewegung bleibt simuliert. Nächster Schritt ist der Dispatch-Takt als Edge Function mit `pg_cron` (DECISIONS.md, „Nächster Schritt“).
 

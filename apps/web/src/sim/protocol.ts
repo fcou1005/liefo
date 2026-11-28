@@ -15,6 +15,15 @@ import type {
 
 export type Speed = 1 | 5 | 20;
 
+/** Upper limit for drivers incl. the extra test drivers (60 until D-56). */
+export const MAX_TEST_DRIVERS = 100;
+
+/** Result of the "add drivers" test tool as a sentence. */
+export function addDriversText(r: CallResult, asked: number): string {
+  if (r.ok) return `${asked} zusätzliche Fahrer sind im Dienst.`;
+  return r.error === 'max_drivers' ? `Testgrenze von ${MAX_TEST_DRIVERS} Fahrern erreicht.` : `Nicht möglich: ${r.error}`;
+}
+
 export interface SimMeta {
   now: SimTime;
   running: boolean;

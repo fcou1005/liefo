@@ -917,6 +917,14 @@ pre.code,
 .eta-box.warn {
   background: #fdecea;
 }
+.busy-box {
+  background: #fff4dc;
+  border-left: 4px solid #e8a317;
+  border-radius: 8px;
+  padding: 10px 12px;
+  font-size: 14px;
+  margin: 8px 0 0;
+}
 .code-box {
   font-size: 14px;
 }

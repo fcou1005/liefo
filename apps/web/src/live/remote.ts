@@ -1,4 +1,4 @@
-import { cloneDispatchConfig, NORMAL_CAPACITY, type Id, type SerializedStore } from '@liefo/engine';
+import { cloneDispatchConfig, NORMAL_CAPACITY, type CapacityState, type Id, type SerializedStore } from '@liefo/engine';
 import { useSyncExternalStore } from 'react';
 import type { CallResult, DriverAction, SimMeta } from '../sim/protocol';
 import { mirror } from '../state/mirror';
@@ -31,6 +31,7 @@ interface StateResponse {
   now: number | null;
   epoch_ms: number | null;
   console_online: boolean;
+  capacity?: { level: CapacityState['level']; extra_min: number } | null;
   topic?: string;
   tables: Record<string, unknown[]>;
 }
@@ -41,7 +42,7 @@ interface Session {
   topic: string;
 }
 
-function metaFor(now: number, epochMs: number): SimMeta {
+function metaFor(now: number, epochMs: number, load?: StateResponse['capacity']): SimMeta {
   return {
     now,
     running: true,
@@ -56,7 +57,7 @@ function metaFor(now: number, epochMs: number): SimMeta {
     config: cloneDispatchConfig(),
     manualRestaurants: [],
     earlyReady: {},
-    capacity: { ...NORMAL_CAPACITY },
+    capacity: load ? { ...NORMAL_CAPACITY, level: load.level, extraMin: load.extra_min } : { ...NORMAL_CAPACITY },
     live: { epochMs, demandScale: 0 },
   };
 }
@@ -171,7 +172,7 @@ class Remote {
       this.serverNow = r.body.now;
       this.fetchedAt = Date.now();
       const store: SerializedStore = storeFromRows(r.body.tables, 0);
-      mirror.applySnapshot(store, metaFor(r.body.now ?? 0, this.epochMs));
+      mirror.applySnapshot(store, metaFor(r.body.now ?? 0, this.epochMs, r.body.capacity));
     } finally {
       this.loading = false;
       this.bump();

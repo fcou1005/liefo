@@ -426,6 +426,8 @@ class LiveBridge {
         customer,
         ...(sim ? { sim } : {}),
         ...(mirror.meta?.live ? { live: mirror.meta.live } : {}),
+        // for the busy notice on customer tracking pages (D-56)
+        ...(mirror.meta?.capacity ? { capacity: { level: mirror.meta.capacity.level, extraMin: mirror.meta.capacity.extraMin } } : {}),
       });
       if (r.status === 409) return this.lost();
       if (r.status !== 200) throw new Error(errorText(r));

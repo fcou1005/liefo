@@ -4,6 +4,7 @@ import { useRole } from '../hooks/useRole';
 import { useBridge } from '../live/bridge';
 import { percentile, useLoadTest, type LoadConfig } from '../live/load';
 import { simClient } from '../sim/client';
+import { addDriversText, MAX_TEST_DRIVERS } from '../sim/protocol';
 import { useMirror } from '../state/mirror';
 import { DRIVER_LABELS } from '../ui/format';
 
@@ -43,11 +44,13 @@ export function LiveTools() {
         };
       });
     const offline = drivers.filter((d) => !d.manual && d.status === 'offline').map((d) => d.id);
+    const total = drivers.length;
     const orders = m.store.all('orders');
     const open = orders.filter((o) => !['delivered', 'cancelled', 'rejected', 'failed'].includes(o.status));
     return {
       phone,
       offline,
+      total,
       onShift: drivers.filter((d) => d.status !== 'offline').length,
       open: open.length,
       waiting: open.filter((o) => ['accepted', 'preparing', 'ready'].includes(o.status) && !m.store.get('assignments', `a_${o.id}`)?.driverId).length,
@@ -64,6 +67,7 @@ export function LiveTools() {
     setMsg(`${results.filter((r) => r.ok).length} simulierte Fahrer eingestempelt.`);
   };
 
+  const room = Math.max(0, MAX_TEST_DRIVERS - data.total);
   const s = load.stats;
   const elapsedMin = load.startedAt ? Math.max(0, (Math.min(Date.now(), load.endsAt) - load.startedAt) / 60_000) : 0;
 
@@ -90,13 +94,20 @@ export function LiveTools() {
             {data.offline.length} simulierte Fahrer jetzt einstempeln
           </button>
         )}
-        <button
-          className="btn small"
-          onClick={() => void run(simClient.call({ kind: 'test_add_drivers', count: 10 }), '10 zusätzliche Fahrer sind im Dienst.')}
-          data-testid="add-drivers"
-        >
-          +10 Fahrer (sofort im Dienst)
-        </button>
+        {room > 0 ? (
+          <button
+            className="btn small"
+            onClick={async () => setMsg(addDriversText(await simClient.call({ kind: 'test_add_drivers', count: Math.min(10, room) }), Math.min(10, room)))}
+            data-testid="add-drivers"
+          >
+            +{Math.min(10, room)} Fahrer (sofort im Dienst)
+          </button>
+        ) : (
+          <span className="muted small">Testgrenze erreicht.</span>
+        )}
+        <span className="muted small">
+          {data.total} von {MAX_TEST_DRIVERS} Fahrern
+        </span>
       </div>
       {data.phone.length > 0 && (
         <ul className="phone-drivers small">

@@ -1,5 +1,7 @@
 import { expectedReadyAt, RISK, riskScore, type Driver, type Id, type Order, type RiskSignal } from '@liefo/engine';
+import { useState } from 'react';
 import { simClient } from '../sim/client';
+import { addDriversText, MAX_TEST_DRIVERS } from '../sim/protocol';
 import { useMeta, useMirror } from '../state/mirror';
 import { clock } from '../ui/format';
 
@@ -103,8 +105,11 @@ export function useAlerts(): { alerts: Alert[]; risky: { d: Driver; score: numbe
 export function SituationPanel({ onOrder, onDriver }: { onOrder(id: Id): void; onDriver(id: Id): void }) {
   const meta = useMeta();
   const { alerts, risky } = useAlerts();
+  const totalDrivers = useMirror((m) => m.store.all('drivers').length);
+  const [addMsg, setAddMsg] = useState('');
   const c = meta?.capacity;
   if (!meta || !c) return null;
+  const add = Math.min(10, c.driversNeeded, Math.max(0, MAX_TEST_DRIVERS - totalDrivers));
   return (
     <div className="situation pad" data-testid="situation">
       <div className={`cap-box ${c.level}`} data-testid="capacity">
@@ -122,14 +127,21 @@ export function SituationPanel({ onOrder, onDriver }: { onOrder(id: Id): void; o
           </div>
         )}
         {c.level !== 'normal' && c.driversNeeded > 0 && meta.live && (
-          <button
-            className="btn small"
-            onClick={() => void simClient.call({ kind: 'test_add_drivers', count: Math.min(10, c.driversNeeded) })}
-            data-testid="add-drivers"
-          >
-            {Math.min(10, c.driversNeeded)} Fahrer in den Dienst holen (Test)
-          </button>
+          add > 0 ? (
+            <button
+              className="btn small"
+              onClick={async () => setAddMsg(addDriversText(await simClient.call({ kind: 'test_add_drivers', count: add }), add))}
+              data-testid="add-drivers"
+            >
+              {add} Fahrer in den Dienst holen (Test)
+            </button>
+          ) : (
+            <div className="small">
+              Testgrenze von {MAX_TEST_DRIVERS} Fahrern erreicht. Entlasten: Stresstest im Reiter „Live“ stoppen.
+            </div>
+          )
         )}
+        {addMsg && <div className="small">{addMsg}</div>}
       </div>
 
       <h4>Hinweise {alerts.length > 0 && <span className="count">{alerts.length}</span>}</h4>

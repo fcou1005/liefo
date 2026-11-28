@@ -15,7 +15,7 @@ import {
   type TableName,
 } from '@liefo/engine';
 import { applyWebhookResults, attachLive, AutoArrival } from '../live/engine';
-import type { Call, CallResult, FromWorker, LiveInfo, SimMeta, Speed, ToWorker, WebhookSend } from './protocol';
+import { MAX_TEST_DRIVERS, type Call, type CallResult, type FromWorker, type LiveInfo, type SimMeta, type Speed, type ToWorker, type WebhookSend } from './protocol';
 
 /**
  * Runs simulation, dispatch and routing off the UI thread (DECISIONS D-04).
@@ -35,7 +35,7 @@ const MAX_STEPS_PER_TICK = 200;
 /** Not needed by the UI; kept in the engine only. Live mode also syncs idempotency keys to the database. */
 const HIDDEN: TableName[] = ['driverLocations', 'idempotency'];
 const LIVE_HIDDEN: TableName[] = ['driverLocations'];
-const MAX_DRIVERS = 60;
+const MAX_DRIVERS = MAX_TEST_DRIVERS;
 const EXTRA_VEHICLES = ['ebike', 'bike', 'ebike', 'car'];
 const EXTRA_NAMES = ['Jonas', 'Sara', 'Emre', 'Lina', 'Tobias', 'Mia', 'Ali', 'Hannah', 'Luca', 'Nora', 'Finn', 'Aylin', 'Max', 'Zoe', 'Paul', 'Elif', 'Ben', 'Lara', 'Noah', 'Ida'];
 /** Live mode catches up at most this many sim seconds per tick (after a restore or a sleeping tab). */
@@ -223,7 +223,8 @@ function handleCall(call: Call): CallResult {
         s.store.put('drivers', {
           ...structuredClone(template),
           id,
-          firstName: EXTRA_NAMES[(n - 1) % EXTRA_NAMES.length] as string,
+          // initial so that extra drivers do not share a name with each other or the seeded ones
+          firstName: `${EXTRA_NAMES[(n - 1) % EXTRA_NAMES.length] as string} ${'BKMSWZ'[Math.floor((n - 1) / EXTRA_NAMES.length)] ?? 'X'}.`,
           pin: String(1000 + n),
           vehicleId: `veh_${num}`,
           status: 'offline',
