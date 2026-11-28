@@ -37,7 +37,10 @@ test('restaurant sees when its own kitchen falls behind plan', async ({ context 
   await expect(dispatch.getByTestId('role')).toHaveText('rechnet');
   const restaurant = await context.newPage();
   await restaurant.goto('./#/restaurant/rst_burgerwerk');
-  await restaurant.getByLabel(/Küche selbst bedienen/).check();
+  // the box follows the simulation state, which answers once the console tab has loaded the city graph
+  const ownKitchen = restaurant.getByLabel(/Küche selbst bedienen/);
+  await ownKitchen.click();
+  await expect(ownKitchen).toBeChecked({ timeout: 20_000 });
 
   const pos = await context.newPage();
   await pos.goto('./#/pos');
