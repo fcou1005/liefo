@@ -1,12 +1,19 @@
 import { expect, test } from '@playwright/test';
 
-test('live secrets are generated in the browser in the formats Supabase and Web Push expect', async ({ page }) => {
+test('the console token is created in the browser and only its hash is shown', async ({ page }) => {
   await page.goto('./#/admin/keys');
+  await expect(page.getByTestId('token-state')).toContainText('noch kein');
   await page.getByTestId('generate').click();
-  await expect(page.getByTestId('secret-DISPATCH_TOKEN')).toHaveValue(/^[A-Za-z0-9_-]{43}$/);
-  // uncompressed P-256 point (65 bytes) and private scalar (32 bytes), base64url
-  await expect(page.getByTestId('secret-VAPID_PUBLIC_KEY')).toHaveValue(/^B[A-Za-z0-9_-]{86}$/);
-  await expect(page.getByTestId('secret-VAPID_PRIVATE_KEY')).toHaveValue(/^[A-Za-z0-9_-]{43}$/);
+  await expect(page.getByTestId('token-state')).toContainText('ist ein Konsolen-Token gespeichert');
+  await expect(page.getByTestId('token-hash')).toHaveValue(/^[0-9a-f]{64}$/);
+  const hash = await page.getByTestId('token-hash').inputValue();
+  await expect(page.getByTestId('token-sql')).toContainText(`values ('${hash}', 'Laptop')`);
+  const token = await page.evaluate(() => localStorage.getItem('liefo-dispatch-token'));
+  expect(token).toMatch(/^[A-Za-z0-9_-]{43}$/);
+  // the token itself never appears on the page
+  expect(await page.content()).not.toContain(token as string);
+  await page.goto('./#/dispatch?live=1');
+  await expect(page.getByTestId('live-start')).toBeEnabled();
 });
 
 test('the live tab of the console asks for the dispatch token before it can start', async ({ page }) => {

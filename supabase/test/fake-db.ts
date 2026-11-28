@@ -27,6 +27,8 @@ export class FakeDb implements Db {
   subs = new Map<string, { endpoint: string; driverId: string; subscription: PushSubscriptionJson }>();
   pushSent = new Set<string>();
   inbox: InboxEntry[] = [];
+  consoleTokens = new Set<string>();
+  secrets = new Map<string, string>();
   private seq = 0;
 
   constructor(private clock: () => number) {}
@@ -105,6 +107,16 @@ export class FakeDb implements Db {
   }
   async restaurantForKey(keyHash: string) {
     return this.apiKeys.get(keyHash) ?? null;
+  }
+
+  async consoleTokenKnown(tokenHash: string) {
+    return this.consoleTokens.has(tokenHash);
+  }
+  async getSecret(name: string) {
+    return this.secrets.get(name) ?? null;
+  }
+  async putSecret(name: string, value: string) {
+    if (!this.secrets.has(name)) this.secrets.set(name, value);
   }
 
   async createSession(s: { tokenHash: string; driverId: string; topic: string }) {

@@ -79,7 +79,7 @@ export function LivePanel() {
         Echte Bestell-API, Fahrer-Handys mit Web Push und signierte Webhooks über Supabase. Der Dispatch-Takt läuft in diesem Tab; ist er zu,
         antwortet die API mit 503.
         {health === 'error' && ' Backend nicht erreichbar.'}
-        {health && health !== 'error' && !health.push_configured && ' Web Push ist im Backend noch nicht eingerichtet.'}
+        {health && health !== 'error' && !health.push_configured && ' Web Push ist im Backend gerade nicht verfügbar.'}
       </p>
 
       {role !== 'leader' ? (
@@ -107,7 +107,7 @@ export function LivePanel() {
             </p>
           )}
           <p className="muted small">
-            Der Token ist das Supabase-Secret <code>DISPATCH_TOKEN</code>. Erzeugen: <a href="#/admin/keys">#/admin/keys</a>.
+            Token für diesen Browser erzeugen und seinen Hash registrieren: <a href="#/admin/keys">#/admin/keys</a>.
           </p>
 
           {b.status !== 'on' && b.status !== 'connecting' && (

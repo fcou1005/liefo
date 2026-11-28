@@ -108,6 +108,17 @@ export function supabaseDb(url: string, serviceKey: string): Db {
       check(await sb.from('api_keys').delete().neq('key_hash', ''));
       check(await sb.from('api_keys').insert(keys.map((k) => ({ key_hash: k.keyHash, restaurant_id: k.restaurantId }))));
     },
+    async consoleTokenKnown(tokenHash) {
+      const r = check(await sb.from('console_tokens').select('token_hash').eq('token_hash', tokenHash).maybeSingle());
+      return r !== null;
+    },
+    async getSecret(name) {
+      const r = check(await sb.rpc('liefo_get_secret', { p_name: name }));
+      return typeof r === 'string' ? r : null;
+    },
+    async putSecret(name, value) {
+      check(await sb.rpc('liefo_put_secret', { p_name: name, p_secret: value }));
+    },
     async restaurantForKey(keyHash) {
       const r = check(await sb.from('api_keys').select('restaurant_id').eq('key_hash', keyHash).maybeSingle());
       return (r as { restaurant_id: string } | null)?.restaurant_id ?? null;

@@ -214,7 +214,7 @@ Gemessen werden Bestellungen, die im Messfenster eingehen. Danach läuft die Sim
 | `#/kpi` | Benchmark-Vergleich und Verlauf über die Commits |
 | `#/dispatch?live=1` | Reiter „Live“: Dispatch-Token, Live starten/fortsetzen/übernehmen, API-Keys der Sitzung, curl-Beispiel, empfangene Webhooks |
 | `#/driver?live=1`, `#/t/:token?live=1` | Fahrer-Handy und Kunden-Tracking im Live-Modus: lesen über die Edge Function statt aus der Simulation, Web-Push-Opt-in |
-| `#/admin/keys` | Erzeugt `DISPATCH_TOKEN` und VAPID-Schlüssel im Browser für die Supabase-Secrets |
+| `#/admin/keys` | Erzeugt den Konsolen-Token im Browser und zeigt nur dessen Hash zum Registrieren (D-40) |
 
 Meldet sich ein Mensch in der Fahrer-PWA an, übernimmt er die Entscheidungen dieses Fahrers (Angebote, Status-Buttons). Die Bewegung bleibt simuliert (D-16).
 
@@ -263,7 +263,8 @@ sequenceDiagram
 - **Projekt:** Supabase `liefo` (`ypzqwdewnzuebpzjokcz`, eu-central-1, Free). Migrationen in `supabase/migrations/`, Function in `supabase/functions/liefo/` (Tests mit vitest und einer In-Memory-Datenbank).
 - **Routen der Function:** `/api/v1/…` (Bestell-API nach `api/openapi.yaml`), `/console/{claim,pull,push,snapshot,reset,keys,status}` (`X-Dispatch-Token`), `/driver/{login,state,act,logout,subscribe,vapid}` (`X-Driver-Token`), `/track?token=`, `/sink/<restaurant>` (eingebauter Webhook-Empfänger), `/health`.
 - **Datenschutz der Lesewege:** Das Handy bekommt eigenen Fahrer, offene Angebote und die zugehörigen Stopps, ohne PIN, Zustell-Codes, Tracking-Tokens und Restaurant-Secrets. Das Tracking zeigt den Vornamen und die Position erst ab Abholung.
-- **Neu starten oder fortsetzen:** D-39. Entscheidungen: D-34 bis D-39.
+- **Zugang ohne Eintippen von Secrets:** Konsolen-Token nur im Browser, in `console_tokens` steht sein Hash. VAPID-Schlüssel erzeugt die Function selbst im Supabase Vault (D-40).
+- **Neu starten oder fortsetzen:** D-39. Entscheidungen: D-34 bis D-40.
 
 ## 13. Tests (vitest, Playwright)
 

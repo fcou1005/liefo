@@ -1,11 +1,14 @@
 import { supabaseDb } from './db.ts';
 import { createHandler } from './handler.ts';
+import { vapidLoader } from './vapid.ts';
 
 /**
  * Supabase Edge Function `liefo` (deployed with verify_jwt = false; every route checks its own credential:
  * X-Api-Key for restaurants, X-Dispatch-Token for the console, X-Driver-Token for phones).
  *
- * Secrets: DISPATCH_TOKEN, VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY (optional VAPID_SUBJECT, APP_URL).
+ * No secret has to be typed in (DECISIONS D-40): console tokens are registered as SHA-256 in console_tokens,
+ * the VAPID key pair is generated on first use and kept in Supabase Vault. Optional overrides as Edge Function
+ * secrets: DISPATCH_TOKEN, VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY, VAPID_SUBJECT, APP_URL.
  * SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY are provided by the platform.
  */
 
@@ -13,9 +16,14 @@ const env = (k: string) => Deno.env.get(k) || undefined;
 
 const url = env('SUPABASE_URL') as string;
 const serviceKey = env('SUPABASE_SERVICE_ROLE_KEY') as string;
-const vapidPublic = env('VAPID_PUBLIC_KEY');
-const vapidPrivate = env('VAPID_PRIVATE_KEY');
 const appUrl = env('APP_URL') ?? 'https://fcou1005.github.io/liefo/';
+const db = supabaseDb(url, serviceKey);
+const vapid = vapidLoader({
+  subject: env('VAPID_SUBJECT') ?? appUrl,
+  fromEnv: { publicKey: env('VAPID_PUBLIC_KEY'), privateKey: env('VAPID_PRIVATE_KEY') },
+  load: () => db.getSecret('liefo_vapid'),
+  store: (value) => db.putSecret('liefo_vapid', value),
+});
 
 async function broadcast(topics: string[], event: string): Promise<void> {
   const res = await fetch(`${url}/realtime/v1/api/broadcast`, {
@@ -28,12 +36,9 @@ async function broadcast(topics: string[], event: string): Promise<void> {
 
 Deno.serve(
   createHandler({
-    db: supabaseDb(url, serviceKey),
-    env: {
-      dispatchToken: env('DISPATCH_TOKEN'),
-      vapid: vapidPublic && vapidPrivate ? { publicKey: vapidPublic, privateKey: vapidPrivate, subject: env('VAPID_SUBJECT') ?? appUrl } : undefined,
-      appUrl,
-    },
+    db,
+    env: { dispatchToken: env('DISPATCH_TOKEN'), appUrl },
+    vapid,
     broadcast,
     fetch: (input, init) => fetch(input, init),
     now: () => Date.now(),

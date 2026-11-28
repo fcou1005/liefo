@@ -113,3 +113,47 @@ describe('util', () => {
     expect(routePath('/liefo')).toBe('/');
   });
 });
+
+describe('VAPID keys without typing (D-40)', () => {
+  it('generates the pair once, keeps it in the store and signs verifiable JWTs', async () => {
+    const { vapidLoader } = await import('../functions/liefo/vapid.ts');
+    const store = new Map<string, string>();
+    const backing = {
+      load: async () => store.get('liefo_vapid') ?? null,
+      store: async (v: string) => {
+        if (!store.has('liefo_vapid')) store.set('liefo_vapid', v);
+      },
+    };
+    const a = vapidLoader({ subject: 'https://app.test/', ...backing });
+    const b = vapidLoader({ subject: 'https://app.test/', ...backing });
+    const [k1, k2] = await Promise.all([a(), a()]);
+    const k3 = await b();
+    expect(k1).toEqual(k2);
+    expect(k3).toEqual(k1);
+    expect(store.size).toBe(1);
+    expect(k1.publicKey).toMatch(/^B[A-Za-z0-9_-]{86}$/);
+
+    const header = await vapidAuthorization('https://push.example.test/x', k1, 1_800_000_000);
+    const [, h, c, s] = /^vapid t=([^.]+)\.([^.]+)\.([^,]+), k=/.exec(header) as RegExpExecArray;
+    const pub = await crypto.subtle.importKey('raw', fromB64url(k1.publicKey), { name: 'ECDSA', namedCurve: 'P-256' }, false, ['verify']);
+    expect(await crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, pub, fromB64url(s as string), new TextEncoder().encode(`${h}.${c}`))).toBe(true);
+  });
+
+  it('prefers keys from the environment and retries after a failed load', async () => {
+    const { vapidLoader } = await import('../functions/liefo/vapid.ts');
+    const env = vapidLoader({ subject: 's', fromEnv: { publicKey: 'P', privateKey: 'D' }, load: async () => null, store: async () => undefined });
+    expect(await env()).toEqual({ publicKey: 'P', privateKey: 'D', subject: 's' });
+    let fail = true;
+    const flaky = vapidLoader({
+      subject: 's',
+      load: async () => {
+        if (fail) throw new Error('db down');
+        return JSON.stringify({ publicKey: 'P2', privateKey: 'D2' });
+      },
+      store: async () => undefined,
+    });
+    await expect(flaky()).rejects.toThrow('db down');
+    fail = false;
+    expect(await flaky()).toEqual({ publicKey: 'P2', privateKey: 'D2', subject: 's' });
+  });
+});

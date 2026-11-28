@@ -96,9 +96,9 @@ Im Live-Modus rechnet die Dispatcher-Konsole weiter im Browser, mit derselben, u
 | Konsole | [#/dispatch?live=1](https://fcou1005.github.io/liefo/#/dispatch?live=1), Reiter „Live“ |
 | Fahrer-Handy | [#/driver?live=1](https://fcou1005.github.io/liefo/#/driver?live=1), PIN 1001–1015, „Benachrichtigungen aktivieren“ (iPhone: erst zum Home-Bildschirm hinzufügen) |
 | Bestell-API | `https://ypzqwdewnzuebpzjokcz.supabase.co/functions/v1/liefo/api/v1/orders`, Vertrag wie [/api/](https://fcou1005.github.io/liefo/api/). Die API-Keys erzeugt jede Live-Sitzung neu, die Demo-Keys gelten nicht |
-| Secrets | `DISPATCH_TOKEN`, `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` als Edge-Function-Secrets. [#/admin/keys](https://fcou1005.github.io/liefo/#/admin/keys) erzeugt sie im Browser |
+| Zugang | Konsolen-Token aus [#/admin/keys](https://fcou1005.github.io/liefo/#/admin/keys), er bleibt im Browser. In Supabase steht nur sein Hash. Die VAPID-Schlüssel erzeugt die Function selbst im Vault (D-40) |
 
-Einrichtung, einmalig: Secrets erzeugen und in Supabase eintragen, den Dispatch-Token im Konsolen-Browser speichern (Knopf auf `#/admin/keys`), dann „Live starten“. Der Workflow `keepalive.yml` liest alle 3 Tage, damit das Free-Projekt nicht pausiert.
+Einrichtung, einmalig: auf `#/admin/keys` einen Token erzeugen, den angezeigten Hash in `console_tokens` eintragen lassen, dann in der Konsole „Live starten“. Der Workflow `keepalive.yml` liest alle 3 Tage, damit das Free-Projekt nicht pausiert.
 
 Grenzen: Ist die Konsole zu, antwortet die API mit 503. Die Fahrerbewegung bleibt simuliert. Nächster Schritt ist der Dispatch-Takt als Edge Function mit `pg_cron` (DECISIONS.md, „Nächster Schritt“).
 

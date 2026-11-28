@@ -75,6 +75,10 @@ export interface Db {
 
   setApiKeys(keys: { keyHash: string; restaurantId: string }[]): Promise<void>;
   restaurantForKey(keyHash: string): Promise<string | null>;
+  /** Console tokens registered by their SHA-256 (DECISIONS D-40). */
+  consoleTokenKnown(tokenHash: string): Promise<boolean>;
+  getSecret(name: string): Promise<string | null>;
+  putSecret(name: string, value: string): Promise<void>;
 
   createSession(s: { tokenHash: string; driverId: string; topic: string }): Promise<void>;
   session(tokenHash: string): Promise<{ driverId: string; topic: string } | null>;
@@ -94,7 +98,10 @@ export interface Db {
 
 export interface Deps {
   db: Db;
-  env: { dispatchToken?: string; vapid?: VapidKeys; appUrl: string };
+  /** `dispatchToken`: optional legacy Edge Function secret; registered token hashes work without it. */
+  env: { dispatchToken?: string; appUrl: string };
+  /** VAPID keys for Web Push; rejects or resolves undefined when push is not available. */
+  vapid(): Promise<VapidKeys | undefined>;
   /** Content-free wake-up over Realtime broadcast (public topics, so no data in the payload). */
   broadcast(topics: string[], event: string): Promise<void>;
   fetch: typeof fetch;
@@ -133,6 +140,11 @@ const str = (v: unknown): string | undefined => (typeof v === 'string' ? v : und
 
 export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
   const { db } = deps;
+  const vapid = () =>
+    deps.vapid().catch((e) => {
+      console.error('[liefo] vapid', e);
+      return undefined;
+    });
 
   async function aliveConsole() {
     const s = await db.consoleState();
@@ -180,9 +192,11 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
   // ------------------------------------------------------------------ console
 
   async function consoleRoute(req: Request, path: string): Promise<Response> {
-    const token = deps.env.dispatchToken;
-    if (!token) return problem(503, 'not_configured', 'Secret DISPATCH_TOKEN ist nicht gesetzt.');
-    if (!safeEqual(req.headers.get('x-dispatch-token') ?? '', token)) return problem(401, 'unauthorized', 'Dispatch-Token falsch');
+    const given = req.headers.get('x-dispatch-token') ?? '';
+    const envToken = deps.env.dispatchToken;
+    const authorized =
+      given.length >= 20 && ((!!envToken && safeEqual(given, envToken)) || (await db.consoleTokenKnown(await sha256Hex(given))));
+    if (!authorized) return problem(401, 'unauthorized', 'Dispatch-Token unbekannt (Hash registrieren: #/admin/keys)');
     if (req.method !== 'POST') return problem(405, 'method_not_allowed', req.method);
     const b = await readBody(req, MAX_PUSH_BODY);
     if (b instanceof Response) return b;
@@ -198,7 +212,7 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
         other_console_active: ownerAlive && state?.data.consoleId !== consoleId,
         live: state?.data.live ?? null,
         state_age_ms: state ? deps.now() - state.updatedAt : null,
-        push_configured: !!deps.env.vapid,
+        push_configured: !!(await vapid()),
         subscriptions: await db.countSubscriptions(),
       });
     }
@@ -330,8 +344,9 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
   }
 
   async function notifyOffers(offers: Record<string, unknown>[]) {
-    const vapid = deps.env.vapid;
-    if (!vapid || offers.length === 0) return { sent: 0, failed: 0 };
+    if (offers.length === 0) return { sent: 0, failed: 0 };
+    const keys = await vapid();
+    if (!keys) return { sent: 0, failed: 0 };
     const fresh = new Set(await db.claimPush(offers.map((o) => String(o.id))));
     const todo = offers.filter((o) => fresh.has(String(o.id)));
     const subs = await db.subscriptionsFor([...new Set(todo.map((o) => String(o.driverId)))]);
@@ -348,7 +363,7 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
               tag: String(o.id),
               url: `${deps.env.appUrl}#/driver?live=1`,
             },
-            vapid,
+            keys,
             { fetch: deps.fetch, ttlSec: 60, nowSec: Math.floor(deps.now() / 1000) },
           );
           if (status === 404 || status === 410) await db.deleteSubscription(s.endpoint);
@@ -366,7 +381,8 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
 
   async function driverRoute(req: Request, path: string): Promise<Response> {
     if (path === '/driver/vapid') {
-      return deps.env.vapid ? json(200, { public_key: deps.env.vapid.publicKey }) : problem(404, 'push_not_configured', 'VAPID-Secrets fehlen');
+      const keys = await vapid();
+      return keys ? json(200, { public_key: keys.publicKey }) : problem(503, 'push_not_configured', 'Web Push ist nicht verfügbar');
     }
     if (req.method !== 'POST' && path !== '/driver/state') return problem(405, 'method_not_allowed', req.method);
     const b = await readBody(req);
@@ -515,7 +531,7 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
     try {
       if (path === '/health') {
         const clock = await clockInfo();
-        return json(200, { ok: true, console_online: clock.console_online, push_configured: !!deps.env.vapid });
+        return json(200, { ok: true, console_online: clock.console_online, push_configured: !!(await vapid()) });
       }
       if (path.startsWith('/api/v1/')) return await api(req, path);
       if (path.startsWith('/console/')) return await consoleRoute(req, path);

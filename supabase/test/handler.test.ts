@@ -7,6 +7,7 @@ import { FakeDb } from './fake-db.ts';
 const BASE = 'https://ref.supabase.co/functions/v1/liefo';
 const TOKEN = 'dispatch-secret-token';
 const CONSOLE = 'console_aaaa1111';
+const TOKEN_HASH = await sha256Hex(TOKEN);
 
 interface Harness {
   db: FakeDb;
@@ -22,6 +23,7 @@ interface Harness {
 function harness(): Harness {
   const now = { t: Date.UTC(2026, 10, 28, 11, 0, 0) };
   const db = new FakeDb(() => now.t);
+  db.consoleTokens.add(TOKEN_HASH);
   const h: Harness = {
     db,
     now,
@@ -33,7 +35,8 @@ function harness(): Harness {
   };
   const deps: Deps = {
     db,
-    env: { dispatchToken: TOKEN, appUrl: 'https://fcou1005.github.io/liefo/' },
+    env: { appUrl: 'https://fcou1005.github.io/liefo/' },
+    vapid: async () => undefined,
     broadcast: async (topics, event) => {
       h.broadcasts.push({ topics, event });
     },
@@ -118,10 +121,25 @@ describe('order API proxy', () => {
 });
 
 describe('console', () => {
-  it('needs the dispatch token', async () => {
+  it('accepts only registered token hashes (or the optional environment token)', async () => {
     const h = harness();
-    const res = await h.handle(req('/console/pull', { method: 'POST', headers: { 'X-Dispatch-Token': 'wrong' }, json: { consoleId: CONSOLE } }));
-    expect(res.status).toBe(401);
+    const pull = (token: string) => h.handle(req('/console/claim', { method: 'POST', headers: { 'X-Dispatch-Token': token }, json: { consoleId: CONSOLE } }));
+    expect((await pull('wrong')).status).toBe(401);
+    expect((await pull('not-registered-but-long-enough-token')).status).toBe(401);
+    expect((await pull(TOKEN)).status).toBe(200);
+    h.db.consoleTokens.clear();
+    expect((await pull(TOKEN)).status).toBe(401);
+    const withEnv = createHandler({
+      db: h.db,
+      env: { dispatchToken: 'env-token-from-edge-function-secret', appUrl: 'https://app.test/' },
+      vapid: async () => undefined,
+      broadcast: async () => undefined,
+      fetch,
+      now: () => h.now.t,
+      sleep: async () => undefined,
+    });
+    const r = await withEnv(req('/console/claim', { method: 'POST', headers: { 'X-Dispatch-Token': 'env-token-from-edge-function-secret' }, json: { consoleId: CONSOLE } }));
+    expect(r.status).toBe(200);
   });
 
   it('keeps a second console out unless it takes over', async () => {
@@ -304,7 +322,8 @@ describe('driver phone', () => {
     const fetched: string[] = [];
     const handle = createHandler({
       db,
-      env: { dispatchToken: TOKEN, appUrl: 'https://app.test/', vapid: { publicKey: b64url(pub), privateKey: d, subject: 'https://app.test/' } },
+      env: { appUrl: 'https://app.test/' },
+      vapid: async () => ({ publicKey: b64url(pub), privateKey: d, subject: 'https://app.test/' }),
       broadcast: async () => undefined,
       fetch: (async (url: string) => {
         fetched.push(String(url));
