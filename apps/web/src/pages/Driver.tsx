@@ -70,6 +70,14 @@ function Login({ onLogin }: { onLogin(id: Id): void }) {
   const [pin, setPin] = useState('');
   const [err, setErr] = useState('');
   const drivers = useMirror((m) => m.store.all('drivers'));
+  const [waiting, setWaiting] = useState<string | null>(null);
+  useEffect(() => {
+    if (waiting && drivers.length > 0) {
+      setWaiting(null);
+      setErr('');
+      void submit(waiting);
+    }
+  }, [waiting, drivers.length]);
   const submit = async (p: string) => {
     if (isLive()) {
       const r = await remote.login(p);
@@ -78,6 +86,12 @@ function Login({ onLogin }: { onLogin(id: Id): void }) {
         setErr(r.error);
         setPin('');
       }
+      return;
+    }
+    if (drivers.length === 0) {
+      // the console tab is still loading the city; log in as soon as the drivers arrive
+      setErr('Simulation startet noch, Anmeldung folgt gleich …');
+      setWaiting(p);
       return;
     }
     const d = drivers.find((x) => x.pin === p);

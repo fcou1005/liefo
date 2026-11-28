@@ -37,7 +37,8 @@ test('driver app: PIN login and shift start', async ({ context }) => {
   const app = await context.newPage();
   await app.goto('./#/driver');
   for (const d of '1012') await app.getByRole('button', { name: d, exact: true }).click();
-  await expect(app.getByTestId('driver-app')).toContainText('Lea');
+  // the console tab may still be loading the city graph on a slow CI runner
+  await expect(app.getByTestId('driver-app')).toContainText('Lea', { timeout: 20_000 });
   await app.getByTestId('start-shift').click();
   await expect(app.getByTestId('driver-app')).toContainText(/frei|Angebot offen|zum Restaurant/);
 });
