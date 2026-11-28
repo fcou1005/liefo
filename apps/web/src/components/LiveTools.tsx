@@ -7,6 +7,7 @@ import { simClient } from '../sim/client';
 import { addDriversText, MAX_TEST_DRIVERS } from '../sim/protocol';
 import { useMirror } from '../state/mirror';
 import { DRIVER_LABELS } from '../ui/format';
+import { atDoorSince } from '../ui/stops';
 
 const PRESETS: { label: string; config: LoadConfig }[] = [
   { label: 'leicht · 2/min · 10 min', config: { perMinute: 2, minutes: 10, prepMin: 3, prepMax: 8 } },
@@ -33,6 +34,7 @@ export function LiveTools() {
         const plan = m.store.get('routePlans', d.routePlanId);
         const stops = (plan?.stopIds ?? []).map((id) => m.store.get('routeStops', id)).filter((s) => s && (s.status === 'pending' || s.status === 'arrived'));
         const pickup = stops.find((s) => s?.kind === 'pickup' && m.store.get('orders', s.orderId)?.status !== 'ready');
+        const door = atDoorSince(m.store, d);
         return {
           id: d.id,
           name: d.firstName,
@@ -41,6 +43,8 @@ export function LiveTools() {
           minutesLeft: d.leg ? Math.ceil((d.leg.seconds - d.leg.progress) / 60) : 0,
           pickupOrder: pickup?.orderId ?? null,
           pickupName: pickup ? (m.store.get('restaurants', pickup.restaurantId)?.name ?? '') : '',
+          doorOrder: door?.stop.orderId ?? null,
+          doorMin: door ? Math.round(((m.meta?.now ?? 0) - door.since) / 60) : 0,
         };
       });
     const offline = drivers.filter((d) => !d.manual && d.status === 'offline').map((d) => d.id);
@@ -117,6 +121,15 @@ export function LiveTools() {
               {d.driving && (
                 <button className="btn small" onClick={() => void run(simClient.call({ kind: 'test_skip_leg', driverId: d.id }), `${d.name} ist angekommen.`)}>
                   Fahrt beenden ({d.minutesLeft} min übrig)
+                </button>
+              )}
+              {d.doorOrder && (
+                <button
+                  className="btn small"
+                  onClick={() => void run(simClient.call({ kind: 'confirm_dropoff', orderId: d.doorOrder as Id }), `${d.name}: zugestellt.`)}
+                  data-testid="confirm-door"
+                >
+                  Zustellung bestätigen ({d.doorMin} min an der Tür)
                 </button>
               )}
               {d.pickupOrder && (

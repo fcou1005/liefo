@@ -4,6 +4,7 @@ import { simClient } from '../sim/client';
 import { addDriversText, MAX_TEST_DRIVERS } from '../sim/protocol';
 import { useMeta, useMirror } from '../state/mirror';
 import { clock } from '../ui/format';
+import { atDoorSince } from '../ui/stops';
 
 export const LOAD_LABELS = { normal: 'normal', busy: 'hoch', overload: 'Überlast' } as const;
 
@@ -80,6 +81,18 @@ export function useAlerts(): { alerts: Alert[]; risky: { d: Driver; score: numbe
             level: 'warn',
             text: `${e.event === 'photo_reused' ? 'Foto doppelt verwendet' : 'Foto ähnelt einer anderen Zustellung'} ${clock(e.at)}${o ? `: ${label(o)}` : ''}`,
             orderId: e.orderId,
+          });
+        }
+      }
+      for (const d of s.values('drivers')) {
+        const door = atDoorSince(s, d);
+        if (door && now - door.since > 10 * 60) {
+          const o = s.get('orders', door.stop.orderId);
+          alerts.push({
+            key: `door-${d.id}`,
+            level: 'warn',
+            text: `${d.firstName} steht seit ${Math.round((now - door.since) / 60)} min beim Kunden${o ? `: ${label(o)}` : ''}${d.manual ? ' · App-Fahrer' : ''}`,
+            orderId: door.stop.orderId,
           });
         }
       }

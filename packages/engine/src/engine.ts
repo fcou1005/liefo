@@ -964,9 +964,23 @@ export class Engine {
     return { ok: true };
   }
 
-  private finishDropoff(d: Driver, stop: RouteStop, order: Order): void {
-    this.orderTransition(order, 'deliver', 'driver');
-    this.assignmentTransition(this.assignmentOf(order.id), 'deliver', 'driver');
+  /**
+   * Dispatcher closes a handover the app cannot finish: the customer confirmed on the phone, or the driver
+   * has no working app. Only while the driver stands at this customer (D-57).
+   */
+  confirmDropoffByDispatcher(orderId: Id): ActionResult {
+    const order = this.store.get('orders', orderId);
+    if (!order) return { ok: false, error: 'unknown_order' };
+    const d = this.store.get('drivers', this.store.get('assignments', assignmentId(order.id))?.driverId ?? '');
+    const stop = d ? this.currentStop(d) : undefined;
+    if (!d || !stop || stop.kind !== 'dropoff' || stop.orderId !== order.id || stop.status !== 'arrived') return { ok: false, error: 'not_at_customer' };
+    this.finishDropoff(d, stop, order, 'dispatcher');
+    return { ok: true };
+  }
+
+  private finishDropoff(d: Driver, stop: RouteStop, order: Order, actor: 'driver' | 'dispatcher' = 'driver'): void {
+    this.orderTransition(order, 'deliver', actor);
+    this.assignmentTransition(this.assignmentOf(order.id), 'deliver', actor);
     stop.status = 'done';
     stop.doneAt = this.now;
     this.store.touch('routeStops', stop.id);

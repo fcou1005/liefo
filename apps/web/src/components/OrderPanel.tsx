@@ -4,6 +4,7 @@ import { ProofPhoto } from './ProofPhoto';
 import { simClient } from '../sim/client';
 import { useMeta, useMirror } from '../state/mirror';
 import { ASSIGNMENT_LABELS, clock, DRIVER_COLORS, euro, ORDER_COLORS, ORDER_LABELS } from '../ui/format';
+import { atDoorSince } from '../ui/stops';
 
 const FINAL = ['delivered', 'cancelled', 'rejected', 'failed'];
 
@@ -187,6 +188,7 @@ export function OrderDetail({ id, onClose }: { id: Id; onClose(): void }) {
           {items.map((i) => `${i.qty}× ${i.name}`).join(', ')} · {euro(order.totalCents)} · {order.volume} · {order.paid ? 'bezahlt' : 'offen'}
         </dd>
       </dl>
+      <ConfirmDropoff order={order} />
       <Reassign order={order} />
       <h4>Warum dieser Fahrer?</h4>
       {decisions.length === 0 && <p className="muted">Noch keine Dispatch-Entscheidung.</p>}
@@ -232,6 +234,37 @@ export function OrderDetail({ id, onClose }: { id: Id; onClose(): void }) {
       ))}
       <h4>Verlauf</h4>
       <Timeline order={order} />
+    </div>
+  );
+}
+
+/** Driver stands at the customer and the handover does not happen in the app: the dispatcher can close it (D-57). */
+function ConfirmDropoff({ order }: { order: Order }) {
+  const [msg, setMsg] = useState('');
+  const now = useMeta()?.now ?? 0;
+  const since = useMirror(
+    (m) => {
+      const asg = m.store.get('assignments', assignmentId(order.id));
+      const d = asg?.driverId ? m.store.get('drivers', asg.driverId) : undefined;
+      const door = d ? atDoorSince(m.store, d) : null;
+      return door && door.stop.orderId === order.id ? door.since : null;
+    },
+    [order.id],
+  );
+  if (since === null) return null;
+  return (
+    <div className="hint small" data-testid="confirm-dropoff">
+      Der Fahrer steht seit {Math.max(0, Math.round((now - since) / 60))} min beim Kunden.{' '}
+      <button
+        className="btn small"
+        onClick={async () => {
+          const r = await simClient.call({ kind: 'confirm_dropoff', orderId: order.id });
+          setMsg(r.ok ? 'Als zugestellt gebucht.' : `Nicht möglich: ${r.error}`);
+        }}
+      >
+        Zustellung bestätigen (Kunde telefonisch erreicht)
+      </button>
+      {msg && <span className="muted"> {msg}</span>}
     </div>
   );
 }

@@ -205,6 +205,8 @@ function handleCall(call: Call): CallResult {
     case 'restaurant_early':
       s.setEarlyReady(call.restaurantId, call.minutes);
       return { ok: true };
+    case 'confirm_dropoff':
+      return fromAction(e.confirmDropoffByDispatcher(call.orderId));
     case 'test_add_drivers': {
       // extra drivers for load tests: own vehicle, home at a hotspot, on shift at once (4 h ad-hoc shift)
       const all = s.store.all('drivers');

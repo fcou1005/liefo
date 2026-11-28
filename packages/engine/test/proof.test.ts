@@ -87,4 +87,16 @@ describe('delivery proof (D-44, D-45)', () => {
     expect(validateCreateOrder({ ...base, dropoff: 'leave_at_door' })).toEqual([]);
     expect(validateCreateOrder({ ...base, dropoff: 'roof' })).toContain('dropoff must be handover or leave_at_door');
   });
+
+  it('lets the dispatcher close a handover only while the driver stands at that customer (D-57)', () => {
+    const sim = newSim();
+    const { d, order } = nextDoor(sim);
+    const other = sim.store.all('orders').find((o) => o.id !== order.id && o.status !== 'delivered') as Order;
+    expect(sim.engine.confirmDropoffByDispatcher(other.id)).toEqual({ ok: false, error: 'not_at_customer' });
+    expect(sim.engine.confirmDropoffByDispatcher(order.id)).toEqual({ ok: true });
+    expect(order.status).toBe('delivered');
+    expect(sim.store.all('orderEvents').some((e) => e.orderId === order.id && e.to === 'delivered' && e.actor === 'dispatcher')).toBe(true);
+    expect(d.ordersInShift).toBeGreaterThan(0);
+    expect(sim.engine.confirmDropoffByDispatcher(order.id)).toEqual({ ok: false, error: 'not_at_customer' });
+  });
 });

@@ -97,6 +97,7 @@ export type Call =
   | { kind: 'test_skip_leg'; driverId: Id }
   | { kind: 'test_ready'; orderId: Id }
   | { kind: 'test_add_drivers'; count: number }
+  | { kind: 'confirm_dropoff'; orderId: Id }
   | { kind: 'restaurant_early'; restaurantId: Id; minutes: number }
   /** A made-up customer on a real residential street near the restaurant (POS, load test). */
   | { kind: 'sample_customer'; restaurantId: Id }
