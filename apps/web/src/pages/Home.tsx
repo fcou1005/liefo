@@ -1,9 +1,9 @@
 import { useMirror } from '../state/mirror';
 
 const ROLES = [
-  { href: '#/dispatch', title: 'Dispatcher-Konsole', text: 'Karte, Bündel, KPIs, Simulator-Steuerung und „Warum dieser Fahrer?“', ready: true },
-  { href: '#/driver', title: 'Fahrer-App (PWA)', text: 'PIN-Login (1001–1015), Angebote mit 45-s-Countdown, Stoppliste, Navi-Links, Zustellcode', ready: true },
-  { href: '#/restaurant/rst_burgerwerk', title: 'Restaurant-Dashboard', text: 'Bestellungen annehmen, Zubereitungszeit, Fertigmeldung, Fahrer-ETA, Webhook-Log', ready: true },
+  { href: '#/dispatch', title: 'Dispatcher-Konsole', text: 'Karte, Bündel, KPIs, Lage mit Auslastung und Warnungen, „Warum dieser Fahrer?“, Live-Modus', ready: true },
+  { href: '#/driver', title: 'Fahrer-App (PWA)', text: 'PIN-Login (1001–1015), Angebote mit 45-s-Countdown, Stoppliste, Bon-Check, Zustellcode oder Foto, GPS', ready: true },
+  { href: '#/restaurant/rst_burgerwerk', title: 'Restaurant-Dashboard', text: 'Bestellungen annehmen, Fertigmeldung, wartende Fahrer und Verzug, Bewertungen, Webhook-Log', ready: true },
   { href: '#/pos', title: 'Mock-Kasse', text: 'Bestellung von Hand über den API-Vertrag anlegen, Idempotenz ausprobieren', ready: true },
   { href: '#/kpi', title: 'KPI-Vergleich', text: 'naive vs. greedy vs. optimized aus dem Benchmark (Seed 42, 180 min), Verlauf über die Commits', ready: true },
 ];
@@ -40,7 +40,8 @@ export function HomePage() {
         Dispatcher bei jeder Bestellung.
       </p>
       <p className="muted small">
-        Die Simulation läuft im Browser (Web Worker), ohne Backend. {orders > 0 ? `${orders} Bestellungen bisher.` : ''} Alle Personen und Restaurants sind fiktiv.{' '}
+        Die Demo läuft im Browser (Web Worker), ohne Backend. {orders > 0 ? `${orders} Bestellungen bisher.` : ''} Der Live-Modus mit echter API, Fahrer-Handys
+        und Push startet in der Konsole im Reiter „Live“. Alle Personen und Restaurants sind fiktiv.{' '}
         <a href="api/">API-Doku (OpenAPI)</a> · <a href="https://github.com/fcou1005/liefo">Quellcode auf GitHub</a>
       </p>
     </div>

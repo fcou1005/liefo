@@ -819,6 +819,14 @@ pre.code,
 .rcard.ready {
   border-left-color: var(--ok);
 }
+.rcard.urgent {
+  border-left-color: #c0392b;
+  background: #fff6f5;
+}
+.rcard .late {
+  color: #c0392b;
+  font-weight: 600;
+}
 .rcard-head,
 .rcard-driver {
   display: flex;

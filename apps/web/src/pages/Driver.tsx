@@ -588,7 +588,7 @@ export function DriverPage() {
         </div>
       )}
       <p className="muted small pad">
-        {d.ordersInShift} Aufträge in dieser Schicht · {(d.metersTotal / 1000).toFixed(1)} km gefahren
+        {d.ordersInShift} {d.ordersInShift === 1 ? 'Auftrag' : 'Aufträge'} in dieser Schicht · {(d.metersTotal / 1000).toFixed(1).replace('.', ',')} km gefahren
       </p>
     </div>
   );

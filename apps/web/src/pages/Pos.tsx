@@ -1,5 +1,5 @@
 import { demoApiKey, destination, toIso, DEFAULT_EPOCH_MS, type Volume } from '@liefo/engine';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { liveBridge } from '../live/bridge';
 import { FUNCTION_URL } from '../live/config';
 import { callFn, errorText } from '../live/http';
@@ -32,6 +32,26 @@ export function PosPage() {
   const [sentBody, setSentBody] = useState<unknown>(null);
   const [viaLive, setViaLive] = useState(true);
   const [netError, setNetError] = useState('');
+
+  // start with a made-up customer on a real street near the restaurant, until the user types their own
+  const edited = useRef(false);
+  const graphReady = meta?.graph.status === 'ready' || !!meta?.live;
+  useEffect(() => {
+    if (edited.current || !graphReady || !restaurant) return;
+    void simClient.call({ kind: 'sample_customer', restaurantId: restaurant.id }).then((r) => {
+      const c = r.ok ? (r.data as SampledCustomer | undefined) : undefined;
+      if (!c || edited.current) return;
+      setName(c.name);
+      setPhone(c.phone);
+      setAddress(c.address);
+      setLat(c.location[1]);
+      setLon(c.location[0]);
+    });
+  }, [restaurant?.id, graphReady]);
+  const own = <T,>(set: (v: T) => void) => (v: T) => {
+    edited.current = true;
+    set(v);
+  };
 
   const items = useMemo(
     () => (restaurant ? restaurant.menu.filter((m) => (qty[m.name] ?? 0) > 0).map((m) => ({ name: m.name, qty: qty[m.name] as number, unit_price_cents: m.priceCents })) : []),
@@ -132,13 +152,13 @@ export function PosPage() {
             </div>
           ))}
           <h4>Kunde (fiktiv)</h4>
-          <label className="frow">Name<input value={name} onChange={(e) => setName(e.target.value)} /></label>
-          <label className="frow">Telefon<input value={phone} onChange={(e) => setPhone(e.target.value)} /></label>
-          <label className="frow">Adresse<input value={address} onChange={(e) => setAddress(e.target.value)} /></label>
+          <label className="frow">Name<input value={name} onChange={(e) => own(setName)(e.target.value)} /></label>
+          <label className="frow">Telefon<input value={phone} onChange={(e) => own(setPhone)(e.target.value)} /></label>
+          <label className="frow">Adresse<input value={address} onChange={(e) => own(setAddress)(e.target.value)} /></label>
           <div className="frow">
             Koordinate
-            <input type="number" step="0.0001" value={lat} onChange={(e) => setLat(Number(e.target.value))} aria-label="Breite" />
-            <input type="number" step="0.0001" value={lon} onChange={(e) => setLon(Number(e.target.value))} aria-label="Länge" />
+            <input type="number" step="0.0001" value={lat} onChange={(e) => own(setLat)(Number(e.target.value))} aria-label="Breite" />
+            <input type="number" step="0.0001" value={lon} onChange={(e) => own(setLon)(Number(e.target.value))} aria-label="Länge" />
             <button className="btn small" onClick={() => void randomAddress()} data-testid="pos-random-customer">
               Zufälliger Kunde (echte Straße)
             </button>

@@ -6,6 +6,8 @@ import { useMeta, useMirror } from '../state/mirror';
 import { ASSIGNMENT_LABELS, clock, euro, ORDER_LABELS } from '../ui/format';
 
 const slugOf = (restaurantId: Id) => restaurantId.replace(/^rst_/, '');
+/** From this many minutes at the counter the card turns red. */
+const LONG_WAIT_MIN = 3;
 
 function useApi(restaurantId: Id) {
   const [last, setLast] = useState<string>('');
@@ -34,9 +36,16 @@ function OrderCard({ o, restaurantId, api }: { o: Order; restaurantId: Id; api: 
     },
     [o.id],
   );
+  const now = useMeta()?.now ?? null;
   const base = `/api/v1/orders/${o.id}`;
+  // the kitchen is behind plan, or a driver stands at the counter: say so, with minutes
+  const overdueMin =
+    now !== null && o.plannedReadyAt != null && (o.status === 'accepted' || o.status === 'preparing') ? Math.floor((now - o.plannedReadyAt) / 60) : 0;
+  const waitingMin =
+    now !== null && info.pickup?.status === 'arrived' && info.pickup.arrivedAt != null ? Math.floor((now - info.pickup.arrivedAt) / 60) : -1;
+  const urgent = overdueMin > 0 || waitingMin >= LONG_WAIT_MIN;
   return (
-    <div className={`rcard ${o.status}`} data-testid={`rorder-${o.externalId}`}>
+    <div className={`rcard ${o.status}${urgent ? ' urgent' : ''}`} data-testid={`rorder-${o.externalId}`}>
       <div className="rcard-head">
         <b>{o.externalId}</b>
         <span className="pill">{ORDER_LABELS[o.status]}</span>
@@ -74,7 +83,15 @@ function OrderCard({ o, restaurantId, api }: { o: Order; restaurantId: Id; api: 
       )}
       {(o.status === 'accepted' || o.status === 'preparing') && (
         <div className="row-btns">
-          <span className="small">fertig geplant {o.plannedReadyAt ? clock(o.plannedReadyAt) : '–'}</span>
+          <span className="small">
+            fertig geplant {o.plannedReadyAt ? clock(o.plannedReadyAt) : '–'}
+            {overdueMin > 0 && (
+              <b className="late" data-testid="overdue">
+                {' '}
+                · {overdueMin} min überfällig
+              </b>
+            )}
+          </span>
           <button className="btn small" onClick={() => void api.call('PATCH', `${base}/prep-time`, { prep_min: o.estPrepMin + 5 })}>
             +5 min
           </button>
@@ -89,7 +106,11 @@ function OrderCard({ o, restaurantId, api }: { o: Order; restaurantId: Id; api: 
           <span>
             Fahrer <b>{info.driver.firstName}</b>
             {info.pickup && info.pickup.status === 'pending' && info.pickup.eta ? ` · Ankunft ca. ${clock(info.pickup.eta)}` : ''}
-            {info.pickup?.status === 'arrived' ? ' · ist da' : ''}
+            {waitingMin >= 0 && (
+              <span className={waitingMin >= LONG_WAIT_MIN ? 'late' : ''} data-testid="driver-waiting">
+                {waitingMin < 1 ? ' · ist da' : ` · wartet seit ${waitingMin} min`}
+              </span>
+            )}
           </span>
         ) : (
           <span className="muted">noch kein Fahrer</span>

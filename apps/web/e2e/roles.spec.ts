@@ -31,6 +31,28 @@ test('tabs stay in sync: an order from the mock POS appears in the dispatcher an
   await expect(pos.getByTestId('eta')).toContainText(/\d\d:\d\d–\d\d:\d\d/);
 });
 
+test('restaurant sees when its own kitchen falls behind plan', async ({ context }) => {
+  const dispatch = await context.newPage();
+  await dispatch.goto('./#/dispatch?speed=20');
+  await expect(dispatch.getByTestId('role')).toHaveText('rechnet');
+  const restaurant = await context.newPage();
+  await restaurant.goto('./#/restaurant/rst_burgerwerk');
+  await restaurant.getByLabel(/Küche selbst bedienen/).check();
+
+  const pos = await context.newPage();
+  await pos.goto('./#/pos');
+  await pos.getByLabel('Menge Classic Burger').fill('1');
+  await pos.getByTestId('pos-send').click();
+  await expect(pos.getByTestId('pos-status')).toContainText('HTTP 201');
+  const externalId = await pos.getByLabel('Externe ID').inputValue();
+
+  const card = restaurant.getByTestId(`rorder-${externalId}`);
+  await expect(card).toBeVisible({ timeout: 10_000 });
+  await card.getByLabel(/Zubereitung/).fill('1');
+  await card.getByRole('button', { name: 'Annehmen' }).click();
+  await expect(card.getByTestId('overdue')).toContainText('überfällig', { timeout: 30_000 });
+});
+
 test('driver app: PIN login and shift start', async ({ context }) => {
   const leader = await context.newPage();
   await leader.goto('./#/dispatch');
