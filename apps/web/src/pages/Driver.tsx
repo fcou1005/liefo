@@ -13,6 +13,13 @@ const KEY = 'liefo-driver';
 const isLive = () => remote.kind === 'driver';
 const driverCall = (action: DriverAction): Promise<CallResult> => (isLive() ? remote.act(action) : simClient.driver(action));
 
+/** Demo and live mode are chosen at app start (main.tsx), so switching needs a reload. */
+function switchMode(e: { currentTarget: HTMLAnchorElement; preventDefault(): void }) {
+  e.preventDefault();
+  location.hash = e.currentTarget.getAttribute('href') ?? '#/driver';
+  location.reload();
+}
+
 function storedDriver(): Id | null {
   if (isLive()) return remote.session?.driverId ?? null;
   try {
@@ -94,6 +101,11 @@ function Login({ onLogin }: { onLogin(id: Id): void }) {
       <h1>Fahrer-App</h1>
       <p className="muted">
         {isLive() ? 'Live-Modus: Anmeldung über das Backend.' : 'Demo-Login mit PIN.'} Die PINs der 15 Demo-Fahrer lauten 1001 bis 1015.
+      </p>
+      <p className="small">
+        <a href={isLive() ? '#/driver' : '#/driver?live=1'} onClick={switchMode} data-testid="mode-switch">
+          {isLive() ? 'Demo ohne Backend öffnen' : 'Live-Modus (echtes Backend, Push)'}
+        </a>
       </p>
       <div className="pin" data-testid="pin">
         {[0, 1, 2, 3].map((i) => (

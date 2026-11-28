@@ -9,7 +9,7 @@ Die Demo läuft vollständig im Browser, ohne Backend. Restaurants, Fahrer und K
 | Ansicht | Link | Hinweis |
 |---|---|---|
 | Dispatcher-Konsole | [#/dispatch](https://fcou1005.github.io/liefo/#/dispatch) | Karte, KPIs, Strategie, Zeitraffer, Regeln, „Warum dieser Fahrer?“, manuelles Umzuweisen |
-| Fahrer-App (PWA) | [#/driver](https://fcou1005.github.io/liefo/#/driver) | Demo-PINs 1001–1015, Angebot mit 45-s-Countdown, Ton + Vibration |
+| Fahrer-App (PWA) | [#/driver](https://fcou1005.github.io/liefo/#/driver) | Demo-PINs 1001–1015, Angebot mit 45-s-Countdown, Ton + Vibration. Als App installiert startet sie im Live-Modus |
 | Restaurant-Dashboard | [#/restaurant/rst_burgerwerk](https://fcou1005.github.io/liefo/#/restaurant/rst_burgerwerk) | „Küche selbst bedienen“ schaltet den Simulator für dieses Restaurant ab |
 | Mock-Kasse | [#/pos](https://fcou1005.github.io/liefo/#/pos) | Bestellung über den API-Vertrag, Idempotenz zum Ausprobieren |
 | Kunden-Tracking | `#/t/<token>` | Link aus der Kasse oder der Bestelldetailansicht |
