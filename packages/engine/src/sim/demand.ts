@@ -8,6 +8,15 @@ import { RESTAURANTS, restaurantId, type RestaurantSeed } from './world';
 /** Orders per hour per restaurant at profile 1 and popularity 1. */
 export const BASE_RATE_PER_HOUR = 2.4;
 
+/** Opening hours of the simulated restaurants: their orders arrive only in between (D-68). */
+export const SERVICE_HOURS = { openSec: 11 * 3600, closeSec: 23 * 3600 } as const;
+
+/** Whether a time (on any day) lies in the opening hours. */
+export function inService(t: SimTime): boolean {
+  const s = ((t % 86_400) + 86_400) % 86_400;
+  return s >= SERVICE_HOURS.openSec && s < SERVICE_HOURS.closeSec;
+}
+
 /**
  * Daily demand profile with lunch peak (11:30–13:30) and dinner peak (18:00–21:00).
  * Returns a multiplier for the base rate.

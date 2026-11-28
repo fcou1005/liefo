@@ -18,13 +18,14 @@ import {
   quoteMinutes,
   randomPoint,
   REJECT_PROBABILITY,
+  SERVICE_HOURS,
   type Arrival,
   type OrderDraw,
 } from './demand';
 import { demoApiKey, RESTAURANTS, seedWorld } from './world';
 
 export const DEFAULT_START = 11 * 3600;
-export const DAY_END = 23 * 3600;
+export const DAY_END = SERVICE_HOURS.closeSec;
 
 type SimEvent =
   | { type: 'accept'; orderId: Id; draw: Pick<OrderDraw, 'actualPrepSec' | 'prepStartDelaySec' | 'announceAfterSec'> }
@@ -128,7 +129,8 @@ export class Simulation {
     });
     this.api = new OrderApi(this.engine);
     if (!restore) seedWorld(store, this.seed);
-    this.arrivals = generateArrivals(this.seed, this.startAt, this.arrivalsUntil, this.demandScale);
+    // a live session started before opening gets its first orders at opening time (D-68)
+    this.arrivals = generateArrivals(this.seed, Math.max(this.startAt, SERVICE_HOURS.openSec), this.arrivalsUntil, this.demandScale);
     if (restore) {
       this.nextArrival = restore.nextArrival;
       this.queue = restore.queue;

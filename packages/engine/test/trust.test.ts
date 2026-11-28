@@ -45,6 +45,12 @@ describe('capacity guard (D-46)', () => {
     expect(c.level).toBe('normal');
   });
 
+  it('counts waiting food with nobody on shift as overload (D-68)', () => {
+    const c = assessCapacity(NORMAL_CAPACITY, { now: 0, backlog: 1, driversOnShift: 0, driversFree: 0, oldestWaitSec: 0 });
+    expect(c.level).toBe('overload');
+    expect(assessCapacity(NORMAL_CAPACITY, { now: 0, backlog: 0, driversOnShift: 0, driversFree: 0, oldestWaitSec: 0 }).level).toBe('normal');
+  });
+
   it('refuses new orders in overload only when the operator chose so', () => {
     const sim = newSim();
     sim.run(60);

@@ -54,8 +54,10 @@ export function assessCapacity(
 ): CapacityState {
   const pressure = m.backlog / Math.max(1, m.driversOnShift);
   const enough = m.backlog >= CAPACITY.minBacklog;
+  // food waits and nobody is on shift at all (D-68)
+  const stranded = m.backlog > 0 && m.driversOnShift === 0;
   const raw: LoadLevel =
-    enough && (pressure >= CAPACITY.overloadPressure || m.oldestWaitSec >= CAPACITY.overloadWaitSec)
+    stranded || (enough && (pressure >= CAPACITY.overloadPressure || m.oldestWaitSec >= CAPACITY.overloadWaitSec))
       ? 'overload'
       : enough && (pressure >= CAPACITY.busyPressure || m.oldestWaitSec >= CAPACITY.busyWaitSec)
         ? 'busy'

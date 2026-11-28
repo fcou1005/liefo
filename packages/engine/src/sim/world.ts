@@ -186,10 +186,10 @@ export const DRIVERS: DriverSeed[] = [
   { firstName: 'Mia', vehicle: 'ebike', shift: [11.5, 16], hotspot: 1 },
   { firstName: 'Elias', vehicle: 'bike', shift: [11, 20], hotspot: 1 },
   { firstName: 'Emre', vehicle: 'ebike', shift: [11, 20], hotspot: 0 },
-  { firstName: 'Lea', vehicle: 'car', shift: [15, 22], hotspot: 2 },
-  { firstName: 'Finn', vehicle: 'bike', shift: [17, 22], hotspot: 1 },
-  { firstName: 'Zeynep', vehicle: 'ebike', shift: [17, 22], hotspot: 0 },
-  { firstName: 'Paul', vehicle: 'car', shift: [17, 22], hotspot: 1 },
+  { firstName: 'Lea', vehicle: 'car', shift: [15, 23.5], hotspot: 2 },
+  { firstName: 'Finn', vehicle: 'bike', shift: [17, 23.5], hotspot: 1 },
+  { firstName: 'Zeynep', vehicle: 'ebike', shift: [17, 23.5], hotspot: 0 },
+  { firstName: 'Paul', vehicle: 'car', shift: [17, 23.5], hotspot: 1 },
 ];
 
 export const driverId = (i: number) => `drv_${String(i + 1).padStart(2, '0')}`;

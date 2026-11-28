@@ -184,3 +184,20 @@ describe('demand forecast and shift check (D-64)', () => {
     expect(f.factor).toBeLessThan(FORECAST.maxFactor);
   });
 });
+
+describe('opening hours (D-68)', () => {
+  it('sends simulated orders only between 11:00 and 23:00 and plans drivers until after closing', () => {
+    const early = new Simulation({ seed: 42, strategy: 'optimized', startAt: 9 * 3600 });
+    early.run(2 * 3600 - 60);
+    expect(early.store.count('orders')).toBe(0);
+    early.run(30 * 60);
+    expect(early.store.count('orders')).toBeGreaterThan(0);
+
+    const late = new Simulation({ seed: 42, strategy: 'optimized', startAt: 22 * 3600 });
+    const f = forecast(late.store, late.now);
+    const at = (h: number) => f.hours.find((x) => x.from === h * 3600) as { orders: number; driversPlanned: number };
+    expect(at(22).orders).toBeGreaterThan(0);
+    expect(at(22).driversPlanned).toBeGreaterThan(0);
+    for (const h of [23, 24, 25, 26]) expect(at(h).orders).toBe(0);
+  });
+});

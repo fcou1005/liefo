@@ -1,4 +1,4 @@
-import { BASE_RATE_PER_HOUR, demandProfile } from '../sim/demand';
+import { BASE_RATE_PER_HOUR, demandProfile, inService } from '../sim/demand';
 import type { Store } from '../store';
 import type { SimTime } from '../types';
 
@@ -39,11 +39,14 @@ export interface Forecast {
   hours: ForecastHour[];
 }
 
-/** Expected orders of one restaurant between two times at profile scale 1. */
+/** Expected orders of one restaurant between two times at profile scale 1; none outside the opening hours (D-68). */
 function expected(popularity: number, from: SimTime, to: SimTime): number {
   let sum = 0;
   const step = 300;
-  for (let t = from; t < to; t += step) sum += (BASE_RATE_PER_HOUR * popularity * demandProfile(t + step / 2) * Math.min(step, to - t)) / 3600;
+  for (let t = from; t < to; t += step) {
+    if (!inService(t + step / 2)) continue;
+    sum += (BASE_RATE_PER_HOUR * popularity * demandProfile(t + step / 2) * Math.min(step, to - t)) / 3600;
+  }
   return sum;
 }
 
