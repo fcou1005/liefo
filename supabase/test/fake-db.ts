@@ -1,0 +1,147 @@
+import type { ConsoleState, Db, InboxEntry, Row, RpcItem } from '../functions/liefo/handler.ts';
+import type { DbTable } from '../functions/liefo/util.ts';
+import type { PushSubscriptionJson } from '../functions/liefo/webpush.ts';
+
+/** Generated columns of the migrations: db column → entity field. */
+const GENERATED: Record<string, string> = {
+  api_key_hash: 'apiKeyHash',
+  status: 'status',
+  restaurant_id: 'restaurantId',
+  tracking_token: 'trackingToken',
+  external_id: 'externalId',
+  order_id: 'orderId',
+  pin: 'pin',
+  driver_id: 'driverId',
+  response: 'response',
+  route_plan_id: 'routePlanId',
+};
+
+/** In-memory Db with the semantics of supabase/functions/liefo/db.ts, for handler tests. */
+export class FakeDb implements Db {
+  tables = new Map<string, Map<string, Row>>();
+  console: { data: ConsoleState; updatedAt: number } | null = null;
+  sim: unknown = null;
+  rpc: (RpcItem & { response: unknown | null })[] = [];
+  apiKeys = new Map<string, string>();
+  sessions = new Map<string, { driverId: string; topic: string }>();
+  subs = new Map<string, { endpoint: string; driverId: string; subscription: PushSubscriptionJson }>();
+  pushSent = new Set<string>();
+  inbox: InboxEntry[] = [];
+  private seq = 0;
+
+  constructor(private clock: () => number) {}
+
+  private table(t: string) {
+    let m = this.tables.get(t);
+    if (!m) this.tables.set(t, (m = new Map()));
+    return m;
+  }
+
+  async consoleState() {
+    return this.console ? structuredClone(this.console) : null;
+  }
+  async putConsoleState(data: ConsoleState) {
+    this.console = { data: structuredClone(data), updatedAt: this.clock() };
+  }
+  async touchConsoleState() {
+    if (this.console) this.console.updatedAt = this.clock();
+  }
+  async putSimState(data: unknown) {
+    this.sim = structuredClone(data);
+  }
+  async readAll() {
+    const tables: Record<string, Row[]> = {};
+    for (const [t, m] of this.tables) tables[t] = [...m.values()];
+    return { tables, sim: this.sim };
+  }
+  async reset() {
+    this.tables.clear();
+    this.rpc = [];
+    this.inbox = [];
+    this.pushSent.clear();
+    this.apiKeys.clear();
+    this.sim = null;
+  }
+
+  async countOpenRpc() {
+    return this.rpc.filter((r) => r.response === null).length;
+  }
+  async enqueueRpc(kind: RpcItem['kind'], payload: unknown) {
+    const id = ++this.seq;
+    this.rpc.push({ id, kind, payload: structuredClone(payload), createdAt: this.clock(), response: null });
+    return id;
+  }
+  async rpcResponse(id: number) {
+    return this.rpc.find((r) => r.id === id)?.response ?? null;
+  }
+  async openRpc(limit: number) {
+    return this.rpc.filter((r) => r.response === null).slice(0, limit).map(({ response: _r, ...item }) => item);
+  }
+  async answerRpc(answers: { id: number; response: unknown }[]) {
+    for (const a of answers) {
+      const r = this.rpc.find((x) => x.id === a.id);
+      if (r && r.response === null) r.response = structuredClone(a.response);
+    }
+  }
+  async pruneRpc(beforeMs: number) {
+    this.rpc = this.rpc.filter((r) => r.response === null || r.createdAt >= beforeMs);
+  }
+
+  async upsert(table: DbTable, rows: Row[]) {
+    for (const r of rows) this.table(table).set(r.id, structuredClone(r));
+  }
+  async remove(table: DbTable, ids: string[]) {
+    for (const id of ids) this.table(table).delete(id);
+  }
+  async rows(table: DbTable, column: string, values: string[]) {
+    const field = column === 'id' ? 'id' : GENERATED[column];
+    if (!field) throw new Error(`no column ${column}`);
+    const set = new Set(values);
+    return [...this.table(table).values()].filter((r) => set.has(String(r[field]))).map((r) => structuredClone(r));
+  }
+
+  async setApiKeys(keys: { keyHash: string; restaurantId: string }[]) {
+    this.apiKeys = new Map(keys.map((k) => [k.keyHash, k.restaurantId]));
+  }
+  async restaurantForKey(keyHash: string) {
+    return this.apiKeys.get(keyHash) ?? null;
+  }
+
+  async createSession(s: { tokenHash: string; driverId: string; topic: string }) {
+    this.sessions.set(s.tokenHash, { driverId: s.driverId, topic: s.topic });
+  }
+  async session(tokenHash: string) {
+    return this.sessions.get(tokenHash) ?? null;
+  }
+  async deleteSession(tokenHash: string) {
+    this.sessions.delete(tokenHash);
+  }
+  async topicsFor(driverIds: string[]) {
+    return [...this.sessions.values()].filter((s) => driverIds.includes(s.driverId)).map((s) => s.topic);
+  }
+
+  async saveSubscription(endpoint: string, driverId: string, subscription: PushSubscriptionJson) {
+    this.subs.set(endpoint, { endpoint, driverId, subscription });
+  }
+  async subscriptionsFor(driverIds: string[]) {
+    return [...this.subs.values()].filter((s) => driverIds.includes(s.driverId));
+  }
+  async deleteSubscription(endpoint: string) {
+    this.subs.delete(endpoint);
+  }
+  async countSubscriptions() {
+    return this.subs.size;
+  }
+  async claimPush(offerIds: string[]) {
+    const fresh = offerIds.filter((id) => !this.pushSent.has(id));
+    for (const id of fresh) this.pushSent.add(id);
+    return fresh;
+  }
+
+  async addInbox(e: InboxEntry) {
+    this.inbox.push(structuredClone(e));
+  }
+  async inboxTail(n: number) {
+    return this.inbox.slice(-n).reverse();
+  }
+}

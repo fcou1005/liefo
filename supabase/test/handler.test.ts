@@ -1,0 +1,357 @@
+import { Engine, Store, seedWorld, sha256Hex as engineSha256 } from '@liefo/engine';
+import { beforeEach, describe, expect, it } from 'vitest';
+import { createHandler, type Deps } from '../functions/liefo/handler.ts';
+import { b64url, sha256Hex, verifySignature } from '../functions/liefo/util.ts';
+import { FakeDb } from './fake-db.ts';
+
+const BASE = 'https://ref.supabase.co/functions/v1/liefo';
+const TOKEN = 'dispatch-secret-token';
+const CONSOLE = 'console_aaaa1111';
+
+interface Harness {
+  db: FakeDb;
+  handle: (req: Request) => Promise<Response>;
+  now: { t: number };
+  broadcasts: { topics: string[]; event: string }[];
+  fetched: { url: string; init: RequestInit }[];
+  /** Plays the console: answers queued calls whenever the function waits. */
+  answer: (kind: 'api' | 'driver', payload: unknown) => unknown;
+  fetchStatus: number;
+}
+
+function harness(): Harness {
+  const now = { t: Date.UTC(2026, 10, 28, 11, 0, 0) };
+  const db = new FakeDb(() => now.t);
+  const h: Harness = {
+    db,
+    now,
+    broadcasts: [],
+    fetched: [],
+    answer: () => ({ ok: true }),
+    fetchStatus: 200,
+    handle: async () => new Response(),
+  };
+  const deps: Deps = {
+    db,
+    env: { dispatchToken: TOKEN, appUrl: 'https://fcou1005.github.io/liefo/' },
+    broadcast: async (topics, event) => {
+      h.broadcasts.push({ topics, event });
+    },
+    fetch: (async (url: string, init: RequestInit) => {
+      h.fetched.push({ url: String(url), init });
+      return new Response('ok', { status: h.fetchStatus });
+    }) as unknown as typeof fetch,
+    now: () => now.t,
+    sleep: async (ms) => {
+      now.t += ms;
+      const open = await db.openRpc(100);
+      await db.answerRpc(open.map((r) => ({ id: r.id, response: h.answer(r.kind, r.payload) })));
+    },
+  };
+  h.handle = createHandler(deps);
+  return h;
+}
+
+const req = (path: string, init: RequestInit & { json?: unknown } = {}) =>
+  new Request(`${BASE}${path}`, {
+    ...init,
+    headers: { 'Content-Type': 'application/json', ...(init.headers as Record<string, string>) },
+    body: init.json !== undefined ? JSON.stringify(init.json) : init.body,
+  });
+
+const consoleReq = (path: string, body: Record<string, unknown> = {}) =>
+  req(path, { method: 'POST', headers: { 'X-Dispatch-Token': TOKEN }, json: { consoleId: CONSOLE, ...body } });
+
+async function startConsole(h: Harness) {
+  expect((await h.handle(consoleReq('/console/claim'))).status).toBe(200);
+  await h.handle(consoleReq('/console/push', { live: { epochMs: h.now.t - 11 * 3600_000, demandScale: 1 } }));
+}
+
+describe('order API proxy', () => {
+  let h: Harness;
+  beforeEach(async () => {
+    h = harness();
+    await startConsole(h);
+    await h.handle(consoleReq('/console/keys', { keys: [{ keyHash: await sha256Hex('lk_live_burger'), restaurantId: 'rst_burgerwerk' }] }));
+  });
+
+  it('rejects missing, demo and unknown keys', async () => {
+    expect((await h.handle(req('/api/v1/orders', { method: 'POST', json: {} }))).status).toBe(401);
+    const demo = await h.handle(req('/api/v1/orders', { method: 'POST', headers: { 'X-Api-Key': 'demo_burgerwerk' }, json: {} }));
+    expect(demo.status).toBe(401);
+    expect(await demo.json()).toMatchObject({ error: { code: 'unauthorized' } });
+  });
+
+  it('queues the call with the restaurant of the key and returns the console answer', async () => {
+    let seen: unknown = null;
+    h.answer = (kind, payload) => {
+      seen = { kind, payload };
+      return { status: 201, headers: { 'content-type': 'application/json' }, body: { id: 'ord_1', status: 'created' } };
+    };
+    const res = await h.handle(
+      req('/api/v1/orders', { method: 'POST', headers: { 'X-Api-Key': 'lk_live_burger', 'Idempotency-Key': 'k1' }, json: { external_id: 'A1' } }),
+    );
+    expect(res.status).toBe(201);
+    expect(res.headers.get('access-control-allow-origin')).toBe('*');
+    expect(await res.json()).toEqual({ id: 'ord_1', status: 'created' });
+    expect(seen).toEqual({
+      kind: 'api',
+      payload: { restaurantId: 'rst_burgerwerk', request: { method: 'POST', path: '/api/v1/orders', headers: { 'Idempotency-Key': 'k1' }, body: { external_id: 'A1' } } },
+    });
+    expect(h.broadcasts[0]).toEqual({ topics: ['liefo-console'], event: 'rpc' });
+  });
+
+  it('answers 503 while no console is open and 504 if it does not answer', async () => {
+    h.now.t += 60_000;
+    const offline = await h.handle(req('/api/v1/orders/ord_1', { headers: { 'X-Api-Key': 'lk_live_burger' } }));
+    expect(offline.status).toBe(503);
+    await h.handle(consoleReq('/console/pull'));
+    h.answer = () => null;
+    const slow = await h.handle(req('/api/v1/orders/ord_1', { headers: { 'X-Api-Key': 'lk_live_burger' } }));
+    expect(slow.status).toBe(504);
+  });
+
+  it('rejects bodies that are not JSON', async () => {
+    const res = await h.handle(req('/api/v1/orders', { method: 'POST', headers: { 'X-Api-Key': 'lk_live_burger' }, body: '{nope' }));
+    expect(res.status).toBe(400);
+  });
+});
+
+describe('console', () => {
+  it('needs the dispatch token', async () => {
+    const h = harness();
+    const res = await h.handle(req('/console/pull', { method: 'POST', headers: { 'X-Dispatch-Token': 'wrong' }, json: { consoleId: CONSOLE } }));
+    expect(res.status).toBe(401);
+  });
+
+  it('keeps a second console out unless it takes over', async () => {
+    const h = harness();
+    await startConsole(h);
+    const other = (path: string, extra = {}) =>
+      req(path, { method: 'POST', headers: { 'X-Dispatch-Token': TOKEN }, json: { consoleId: 'console_bbbb2222', ...extra } });
+    expect((await h.handle(other('/console/claim'))).status).toBe(409);
+    expect((await h.handle(other('/console/push'))).status).toBe(409);
+    expect((await h.handle(other('/console/claim', { takeover: true }))).status).toBe(200);
+    expect((await h.handle(consoleReq('/console/push'))).status).toBe(409);
+  });
+
+  it('stores pushed rows, answers calls and wakes logged-in drivers', async () => {
+    const h = harness();
+    await startConsole(h);
+    const id = await h.db.enqueueRpc('driver', { driverId: 'drv_01', action: 'accept' });
+    const pulled = await (await h.handle(consoleReq('/console/pull'))).json();
+    expect(pulled.rpc.map((r: { id: number }) => r.id)).toEqual([id]);
+    await h.db.createSession({ tokenHash: 'x', driverId: 'drv_01', topic: 'drv-topic1' });
+    const res = await h.handle(
+      consoleReq('/console/push', {
+        answers: [{ id, response: { ok: true } }],
+        upserts: { drivers: [{ id: 'drv_01', firstName: 'Lea', pin: '1001', status: 'idle' }] },
+        deletes: { offers: ['off_1'] },
+        sim: { now: 40000 },
+        wake: ['drv_01'],
+      }),
+    );
+    expect(res.status).toBe(200);
+    expect(await h.db.rpcResponse(id)).toEqual({ ok: true });
+    expect((await h.db.rows('drivers', 'pin', ['1001']))[0]?.firstName).toBe('Lea');
+    expect(h.db.sim).toEqual({ now: 40000 });
+    expect(h.broadcasts.at(-1)).toEqual({ topics: ['drv-topic1'], event: 'state' });
+    const unknown = await h.handle(consoleReq('/console/push', { upserts: { secrets: [{ id: 'x' }] } }));
+    expect(unknown.status).toBe(400);
+  });
+
+  it('expires calls older than a minute instead of handing them out', async () => {
+    const h = harness();
+    await startConsole(h);
+    const id = await h.db.enqueueRpc('api', { restaurantId: 'rst_x', request: {} });
+    h.now.t += 61_000;
+    const pulled = await (await h.handle(consoleReq('/console/pull'))).json();
+    expect(pulled.rpc).toEqual([]);
+    expect(await h.db.rpcResponse(id)).toMatchObject({ status: 504 });
+  });
+
+  it('delivers webhooks over HTTPS and reports the status codes', async () => {
+    const h = harness();
+    await startConsole(h);
+    h.fetchStatus = 503;
+    const res = await h.handle(
+      consoleReq('/console/push', {
+        webhooks: [
+          { id: 'wh_1', attempt: 1, url: 'https://shop.example.test/hook', event: 'order.status_changed', payload: '{"a":1}', signature: 't=1,v1=ab' },
+          { id: 'wh_2', attempt: 2, url: 'http://insecure.example.test/hook', event: 'x', payload: '{}', signature: 't=1,v1=ab' },
+        ],
+      }),
+    );
+    const body = await res.json();
+    expect(body.webhook_results).toEqual([
+      { id: 'wh_1', attempt: 1, status: 503 },
+      { id: 'wh_2', attempt: 2, status: 0 },
+    ]);
+    expect(h.fetched).toHaveLength(1);
+    const headers = h.fetched[0]?.init.headers as Record<string, string>;
+    expect(headers['X-Liefo-Signature']).toBe('t=1,v1=ab');
+    expect(h.fetched[0]?.init.body).toBe('{"a":1}');
+  });
+
+  it('resets the live tables', async () => {
+    const h = harness();
+    await startConsole(h);
+    await h.db.upsert('orders', [{ id: 'ord_1' }]);
+    await h.handle(consoleReq('/console/reset'));
+    expect(await h.db.rows('orders', 'id', ['ord_1'])).toEqual([]);
+    expect((await h.db.consoleState())?.data.consoleId).toBe(CONSOLE);
+  });
+});
+
+describe('driver phone', () => {
+  let h: Harness;
+  beforeEach(async () => {
+    h = harness();
+    await startConsole(h);
+    await h.db.upsert('drivers', [{ id: 'drv_01', firstName: 'Lea', pin: '1001', status: 'idle', vehicleId: 'veh_01', routePlanId: 'rp_1' }]);
+    await h.db.upsert('vehicles', [{ id: 'veh_01', type: 'ebike' }]);
+    await h.db.upsert('offers', [
+      { id: 'off_1', driverId: 'drv_01', routePlanId: 'rp_2', response: null },
+      { id: 'off_0', driverId: 'drv_01', routePlanId: 'rp_0', response: 'accepted' },
+    ]);
+    await h.db.upsert('route_plans', [
+      { id: 'rp_1', stopIds: ['st_1', 'st_2'] },
+      { id: 'rp_2', stopIds: ['st_3'] },
+    ]);
+    await h.db.upsert('route_stops', [
+      { id: 'st_1', routePlanId: 'rp_1', orderId: 'ord_1', restaurantId: 'rst_a', kind: 'pickup' },
+      { id: 'st_2', routePlanId: 'rp_1', orderId: 'ord_1', restaurantId: 'rst_a', kind: 'dropoff' },
+      { id: 'st_3', routePlanId: 'rp_2', orderId: 'ord_2', restaurantId: 'rst_a', kind: 'pickup' },
+    ]);
+    await h.db.upsert('orders', [
+      { id: 'ord_1', customerId: 'cus_1', deliveryCode: '4711', trackingToken: 'tok111111', status: 'picked_up', restaurantId: 'rst_a' },
+      { id: 'ord_2', customerId: 'cus_1', deliveryCode: '0815', trackingToken: 'tok222222', status: 'ready', restaurantId: 'rst_a' },
+    ]);
+    await h.db.upsert('customers', [{ id: 'cus_1', name: 'Mira', address: 'Lindenweg 12', location: [9.16, 48.77], phone: '+49', note: '' }]);
+    await h.db.upsert('restaurants', [{ id: 'rst_a', name: 'Burgerwerk', apiKeyHash: 'h', webhookSecret: 'whsec_live', location: [9.17, 48.77] }]);
+  });
+
+  async function login() {
+    const res = await h.handle(req('/driver/login', { method: 'POST', json: { pin: '1001' } }));
+    expect(res.status).toBe(200);
+    return (await res.json()) as { token: string; driver_id: string; topic: string };
+  }
+
+  it('logs in by PIN through the console and stores only the token hash', async () => {
+    let call: unknown;
+    h.answer = (_k, p) => {
+      call = p;
+      return { ok: true };
+    };
+    const s = await login();
+    expect(s.driver_id).toBe('drv_01');
+    expect(call).toEqual({ driverId: 'drv_01', action: 'login' });
+    expect([...h.db.sessions.keys()]).toEqual([await sha256Hex(s.token)]);
+    expect((await h.handle(req('/driver/login', { method: 'POST', json: { pin: '9999' } }))).status).toBe(401);
+  });
+
+  it('shows the own tour and offers without PIN, codes, tracking tokens or restaurant secrets', async () => {
+    const s = await login();
+    const res = await h.handle(req('/driver/state', { headers: { 'X-Driver-Token': s.token } }));
+    const body = await res.json();
+    expect(body.now).toBeCloseTo(11 * 3600, 0);
+    expect(body.tables.offers.map((o: { id: string }) => o.id)).toEqual(['off_1']);
+    expect(body.tables.routeStops.map((x: { id: string }) => x.id).sort()).toEqual(['st_1', 'st_2', 'st_3']);
+    const text = JSON.stringify(body);
+    for (const secret of ['1001', '4711', '0815', 'tok111111', 'whsec_live', 'apiKeyHash', '+49']) expect(text).not.toContain(secret);
+  });
+
+  it('acts only as the logged-in driver', async () => {
+    const s = await login();
+    let call: unknown;
+    h.answer = (_k, p) => {
+      call = p;
+      return { ok: true };
+    };
+    const res = await h.handle(
+      req('/driver/act', { method: 'POST', headers: { 'X-Driver-Token': s.token }, json: { action: 'accept', offerId: 'off_1', driverId: 'drv_09' } }),
+    );
+    expect(res.status).toBe(200);
+    expect(call).toEqual({ driverId: 'drv_01', action: 'accept', offerId: 'off_1' });
+    expect((await h.handle(req('/driver/act', { method: 'POST', headers: { 'X-Driver-Token': s.token }, json: { action: 'login' } }))).status).toBe(400);
+    expect((await h.handle(req('/driver/state', { headers: { 'X-Driver-Token': 'forged' } }))).status).toBe(401);
+  });
+
+  it('tracking shows the driver position only after pickup', async () => {
+    await h.db.upsert('assignments', [
+      { id: 'a_ord_1', orderId: 'ord_1', driverId: 'drv_01', status: 'accepted' },
+      { id: 'a_ord_2', orderId: 'ord_2', driverId: 'drv_01', status: 'accepted' },
+    ]);
+    await h.db.upsert('drivers', [{ id: 'drv_01', firstName: 'Lea', pin: '1001', status: 'to_customer', location: [9.1, 48.7], leg: null }]);
+    const picked = await (await h.handle(req('/track?token=tok111111'))).json();
+    expect(picked.tables.drivers).toEqual([{ id: 'drv_01', firstName: 'Lea', status: 'to_customer', location: [9.1, 48.7], leg: null }]);
+    expect(picked.tables.orders[0].deliveryCode).toBe('4711');
+    const ready = await (await h.handle(req('/track?token=tok222222'))).json();
+    expect(ready.tables.drivers[0].location).toBeUndefined();
+    expect(JSON.stringify(ready)).not.toContain('1001');
+    expect((await h.handle(req('/track?token=unknown99'))).status).toBe(404);
+  });
+
+  it('sends one Web Push per offer to subscribed drivers', async () => {
+    const pair = (await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign'])) as CryptoKeyPair;
+    const pub = new Uint8Array(await crypto.subtle.exportKey('raw', pair.publicKey));
+    const d = (await crypto.subtle.exportKey('jwk', pair.privateKey)).d as string;
+    const ua = (await crypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, true, ['deriveBits'])) as CryptoKeyPair;
+    const p256dh = b64url(new Uint8Array(await crypto.subtle.exportKey('raw', ua.publicKey)));
+    const sub = { endpoint: 'https://push.example.test/e1', keys: { p256dh, auth: b64url(crypto.getRandomValues(new Uint8Array(16))) } };
+    const now = { t: h.now.t };
+    const db = h.db;
+    const fetched: string[] = [];
+    const handle = createHandler({
+      db,
+      env: { dispatchToken: TOKEN, appUrl: 'https://app.test/', vapid: { publicKey: b64url(pub), privateKey: d, subject: 'https://app.test/' } },
+      broadcast: async () => undefined,
+      fetch: (async (url: string) => {
+        fetched.push(String(url));
+        return new Response(null, { status: 201 });
+      }) as unknown as typeof fetch,
+      now: () => now.t,
+      sleep: async () => undefined,
+    });
+    const s = await login();
+    expect((await handle(req('/driver/subscribe', { method: 'POST', headers: { 'X-Driver-Token': s.token }, json: { subscription: sub } }))).status).toBe(200);
+    const offers = [{ id: 'off_1', driverId: 'drv_01', kind: 'new', text: '1 Bestellung · Burgerwerk' }];
+    const first = await (await handle(consoleReq('/console/push', { offers }))).json();
+    const again = await (await handle(consoleReq('/console/push', { offers }))).json();
+    expect(first.pushes).toEqual({ sent: 1, failed: 0 });
+    expect(again.pushes).toEqual({ sent: 0, failed: 0 });
+    expect(fetched).toEqual(['https://push.example.test/e1']);
+  });
+});
+
+describe('webhook receiver', () => {
+  it('accepts deliveries signed by the engine with the restaurant secret', async () => {
+    const h = harness();
+    const store = new Store();
+    seedWorld(store, 42);
+    const r = store.must('restaurants', 'rst_burgerwerk');
+    r.webhookSecret = 'whsec_live_test';
+    const epochMs = h.now.t - 11 * 3600_000;
+    const engine = new Engine({ seed: 42, now: 11 * 3600, store, clock: { epochMs } });
+    const wh = engine.enqueueWebhook(r.id, 'order.status_changed', { order_id: 'ord_1' });
+    await h.db.upsert('restaurants', [r as unknown as { id: string }]);
+
+    const send = (signature: string) =>
+      h.handle(
+        req(`/sink/${r.id}`, {
+          method: 'POST',
+          headers: { 'X-Liefo-Signature': signature, 'X-Liefo-Delivery': wh.id, 'X-Liefo-Event': wh.event },
+          body: wh.payload,
+        }),
+      );
+    expect((await send(wh.signature)).status).toBe(200);
+    expect((await send(wh.signature.replace(/.$/, '0'))).status).toBe(401);
+    expect(h.db.inbox.map((e) => e.signatureValid)).toEqual([true, false]);
+    expect(h.db.inbox[0]).toMatchObject({ restaurantId: r.id, deliveryId: wh.id, event: 'order.status_changed' });
+    expect(await verifySignature(wh.signature, wh.payload, 'whsec_live_test', Math.floor(h.now.t / 1000))).toBe(true);
+  });
+
+  it('hashes API keys like the engine', async () => {
+    expect(await sha256Hex('demo_burgerwerk')).toBe(engineSha256('demo_burgerwerk'));
+  });
+});

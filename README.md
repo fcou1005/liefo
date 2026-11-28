@@ -4,7 +4,7 @@ Prototyp einer Liefer-Dispatch-Plattform nach dem Prinzip von Uber Eats, Wolt un
 
 **Demo:** https://fcou1005.github.io/liefo/ · **KPI-Vergleich:** [#/kpi](https://fcou1005.github.io/liefo/#/kpi) · **API-Doku:** [/api/](https://fcou1005.github.io/liefo/api/)
 
-Alles läuft im Browser, ohne Backend. Restaurants, Fahrer und Kunden sind fiktiv.
+Die Demo läuft vollständig im Browser, ohne Backend. Restaurants, Fahrer und Kunden sind fiktiv. Der [Live-Modus](#live-modus-m7) hängt dieselbe Engine an Supabase: echte Bestell-API, Fahrer-Handys mit Web Push, signierte Webhooks.
 
 | Ansicht | Link | Hinweis |
 |---|---|---|
@@ -79,13 +79,28 @@ Voraussetzung: Node 22 und pnpm 10.
 pnpm i
 pnpm dev            # http://localhost:5173/liefo/
 pnpm graph:fetch    # optional: Straßengraph aus dem Release laden, sonst Luftlinie × 1,35
-pnpm test           # vitest: Engine, Graph-Build, Benchmark
+pnpm test           # vitest: Engine, Graph-Build, Benchmark, Live-Sync, Edge Function
 pnpm typecheck
 pnpm build && pnpm e2e   # Playwright-Smoke gegen vite preview unter /liefo/
 pnpm benchmark --seed 42 --minutes 180 --strategy naive,greedy,optimized
 ```
 
 `pnpm benchmark` gibt eine Tabelle aus und schreibt `benchmark.json` und `benchmark.csv` (Ziel mit `--out <dir>`, mehrere Seeds mit `--seeds 42,7,3`).
+
+## Live-Modus (M7)
+
+Im Live-Modus rechnet die Dispatcher-Konsole weiter im Browser, mit derselben, unveränderten Engine. Eine Supabase Edge Function nimmt die Bestell-API und die Aktionen der Fahrer-Handys an, legt sie in eine Warteschlange und wartet auf die Antwort der Konsole. Die Konsole schreibt ihren Zustand in Postgres, die Function verschickt daraus Webhooks und Web Push (Ablauf in [PLAN.md §12](PLAN.md#12-live-modus-m7), Entscheidungen D-34 bis D-39).
+
+| | |
+|---|---|
+| Konsole | [#/dispatch?live=1](https://fcou1005.github.io/liefo/#/dispatch?live=1), Reiter „Live“ |
+| Fahrer-Handy | [#/driver?live=1](https://fcou1005.github.io/liefo/#/driver?live=1), PIN 1001–1015, „Benachrichtigungen aktivieren“ (iPhone: erst zum Home-Bildschirm hinzufügen) |
+| Bestell-API | `https://ypzqwdewnzuebpzjokcz.supabase.co/functions/v1/liefo/api/v1/orders`, Vertrag wie [/api/](https://fcou1005.github.io/liefo/api/). Die API-Keys erzeugt jede Live-Sitzung neu, die Demo-Keys gelten nicht |
+| Secrets | `DISPATCH_TOKEN`, `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` als Edge-Function-Secrets. [#/admin/keys](https://fcou1005.github.io/liefo/#/admin/keys) erzeugt sie im Browser |
+
+Einrichtung, einmalig: Secrets erzeugen und in Supabase eintragen, den Dispatch-Token im Konsolen-Browser speichern (Knopf auf `#/admin/keys`), dann „Live starten“. Der Workflow `keepalive.yml` liest alle 3 Tage, damit das Free-Projekt nicht pausiert.
+
+Grenzen: Ist die Konsole zu, antwortet die API mit 503. Die Fahrerbewegung bleibt simuliert. Nächster Schritt ist der Dispatch-Takt als Edge Function mit `pg_cron` (DECISIONS.md, „Nächster Schritt“).
 
 ## Wie der Dispatch funktioniert
 
@@ -117,7 +132,7 @@ Jede Entscheidung landet mit Kandidaten, Kostenaufschlüsselung und Grund im Log
 | M4 Bündelung, Einfügen in laufende Touren, Stoppreihenfolge | ✅ |
 | M5 Fahrer-PWA, Restaurant-Dashboard mit Webhook-Log, Mock-Kasse, Kunden-Tracking, Tab-Sync | ✅ |
 | M6 Benchmark-CLI, Benchmark im CI, KPI-Dashboard, README | ✅ |
-| M7 Live-Modus mit Supabase (Postgres, RLS, Edge Functions, Web Push) | offen, erst nach OK |
+| M7 Live-Modus: Supabase-Projekt, Migrationen mit RLS, Edge Function (Bestell-API, Webhooks, Fahrer, Tracking), Realtime, Web Push, Keep-alive | ✅ gebaut; Abnahme „Push aufs echte Handy“ nach dem Eintragen der Secrets |
 
 Architektur, Datenmodell und Meilensteine: [PLAN.md](PLAN.md). Annahmen und verworfene Alternativen: [DECISIONS.md](DECISIONS.md).
 

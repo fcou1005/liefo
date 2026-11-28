@@ -212,6 +212,9 @@ Gemessen werden Bestellungen, die im Messfenster eingehen. Danach läuft die Sim
 | `#/driver` | PWA: PIN-Login, Schicht, Angebot mit 45-s-Countdown (Ton + Vibration), Stoppliste, Navi-Links (Apple Maps / Google Maps / OsmAnd), Status-Buttons, 4-stelliger Kunden-Code |
 | `#/t/:token` | Kunden-Tracking: Zeitleiste, ETA-Fenster, Fahrerposition erst ab Abholung, nur Vorname |
 | `#/kpi` | Benchmark-Vergleich und Verlauf über die Commits |
+| `#/dispatch?live=1` | Reiter „Live“: Dispatch-Token, Live starten/fortsetzen/übernehmen, API-Keys der Sitzung, curl-Beispiel, empfangene Webhooks |
+| `#/driver?live=1`, `#/t/:token?live=1` | Fahrer-Handy und Kunden-Tracking im Live-Modus: lesen über die Edge Function statt aus der Simulation, Web-Push-Opt-in |
+| `#/admin/keys` | Erzeugt `DISPATCH_TOKEN` und VAPID-Schlüssel im Browser für die Supabase-Secrets |
 
 Meldet sich ein Mensch in der Fahrer-PWA an, übernimmt er die Entscheidungen dieses Fahrers (Angebote, Status-Buttons). Die Bewegung bleibt simuliert (D-16).
 
@@ -219,7 +222,7 @@ Meldet sich ein Mensch in der Fahrer-PWA an, übernimmt er die Entscheidungen di
 
 - **`deploy.yml`** (Push auf `main`): `pnpm i` → Typecheck → vitest → Graph-Asset laden (falls vorhanden) → Benchmark (Seed 42, 180 min, alle Strategien) → `benchmark-history.json` der Live-Seite laden und anhängen (D-06) → Vite-Build mit `base=/liefo/` → Redoc-Build → Playwright-Smoke gegen `vite preview` unter `/liefo/` → `actions/upload-pages-artifact` → `actions/deploy-pages`.
 - **`graph.yml`** (manuell + monatlich am 1.): Graph bauen, Größe prüfen, Release `graph-latest` ersetzen.
-- **`keepalive.yml`** (ab M7, alle 3 Tage): Leseabfrage gegen Supabase.
+- **`keepalive.yml`** (alle 3 Tage, 05:17 UTC): Leseabfrage auf `keepalive` mit dem Publishable Key und `GET /health` der Function.
 
 ## 11. Meilensteine
 
@@ -235,7 +238,34 @@ Jeder Meilenstein endet lauffähig, mit grünen Tests, 5 Sim-Minuten Probelauf, 
 | **M6** Auswertung | Benchmark-CLI, Benchmark in `deploy.yml`, KPI-Dashboard mit Verlauf, README (Mermaid, Start, Algorithmus) | optimized schlägt naive messbar bei Seed 42; stabile Benchmark-Werte im Test |
 | **M7** Live (nach OK) | Supabase, Migrationen, RLS, Edge Functions (API, Webhooks), Realtime, Web Push (VAPID), Keep-alive | echtes Handy bekommt ein Angebot per Push |
 
-## 12. Tests (vitest, Playwright)
+## 12. Live-Modus (M7)
+
+```mermaid
+sequenceDiagram
+  participant R as Restaurant / Kasse
+  participant F as Edge Function liefo
+  participant DB as Postgres (RLS)
+  participant K as Dispatcher-Konsole (Browser, Engine)
+  participant H as Fahrer-Handy
+  R->>F: POST /api/v1/orders (X-Api-Key)
+  F->>DB: rpc_queue
+  F-->>K: Realtime-Weckruf
+  K->>F: /console/pull
+  K->>K: Engine: Bestellung, Dispatch, Angebot
+  K->>F: /console/push (Antwort, Store-Delta, Webhooks, Angebote)
+  F->>DB: Antwort, Tabellen
+  F-->>R: 201 (wartete auf die Antwort)
+  F->>R: Webhook mit X-Liefo-Signature
+  F->>H: Web Push „Neuer Auftrag“
+  H->>F: /driver/state, /driver/act (X-Driver-Token)
+```
+
+- **Projekt:** Supabase `liefo` (`ypzqwdewnzuebpzjokcz`, eu-central-1, Free). Migrationen in `supabase/migrations/`, Function in `supabase/functions/liefo/` (Tests mit vitest und einer In-Memory-Datenbank).
+- **Routen der Function:** `/api/v1/…` (Bestell-API nach `api/openapi.yaml`), `/console/{claim,pull,push,snapshot,reset,keys,status}` (`X-Dispatch-Token`), `/driver/{login,state,act,logout,subscribe,vapid}` (`X-Driver-Token`), `/track?token=`, `/sink/<restaurant>` (eingebauter Webhook-Empfänger), `/health`.
+- **Datenschutz der Lesewege:** Das Handy bekommt eigenen Fahrer, offene Angebote und die zugehörigen Stopps, ohne PIN, Zustell-Codes, Tracking-Tokens und Restaurant-Secrets. Das Tracking zeigt den Vornamen und die Position erst ab Abholung.
+- **Neu starten oder fortsetzen:** D-39. Entscheidungen: D-34 bis D-39.
+
+## 13. Tests (vitest, Playwright)
 
 | Test | Ort | ab |
 |---|---|---|

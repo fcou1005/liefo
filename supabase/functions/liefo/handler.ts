@@ -1,0 +1,532 @@
+import {
+  CORS_HEADERS,
+  isEngineTable,
+  json,
+  problem,
+  publicCustomer,
+  publicDriver,
+  publicRestaurant,
+  randomToken,
+  routePath,
+  safeEqual,
+  sha256Hex,
+  TABLE_MAP,
+  verifySignature,
+  type DbTable,
+} from './util.ts';
+import { isPushSubscription, sendWebPush, type PushSubscriptionJson, type VapidKeys } from './webpush.ts';
+
+/**
+ * Live backend of Liefo (M7, PLAN.md §12). The dispatcher console in the browser runs the unchanged engine
+ * and is the only writer of the domain state (DECISIONS D-35). This function
+ *   - accepts order API calls and driver actions, queues them for the console and waits for its answer,
+ *   - stores the state the console pushes, sends webhooks and Web Push, wakes clients over Realtime,
+ *   - serves driver phones and customer tracking pages from the stored state.
+ */
+
+export type Row = Record<string, unknown> & { id: string };
+
+export interface RpcItem {
+  id: number;
+  kind: 'api' | 'driver';
+  payload: unknown;
+  createdAt: number;
+}
+
+export interface LiveInfo {
+  epochMs: number;
+  demandScale: number;
+}
+
+/** Row `main` of engine_state: which console owns the live session, and its clock. */
+export interface ConsoleState {
+  consoleId: string;
+  live?: LiveInfo;
+}
+
+export interface InboxEntry {
+  restaurantId: string;
+  deliveryId: string | null;
+  event: string | null;
+  signatureValid: boolean;
+  body: unknown;
+  receivedAt?: string;
+}
+
+export interface Db {
+  consoleState(): Promise<{ data: ConsoleState; updatedAt: number } | null>;
+  putConsoleState(data: ConsoleState): Promise<void>;
+  touchConsoleState(): Promise<void>;
+  putSimState(data: unknown): Promise<void>;
+  readAll(): Promise<{ tables: Record<string, Row[]>; sim: unknown | null }>;
+  reset(): Promise<void>;
+
+  countOpenRpc(): Promise<number>;
+  enqueueRpc(kind: RpcItem['kind'], payload: unknown): Promise<number>;
+  rpcResponse(id: number): Promise<unknown | null>;
+  openRpc(limit: number): Promise<RpcItem[]>;
+  answerRpc(answers: { id: number; response: unknown }[]): Promise<void>;
+  pruneRpc(beforeMs: number): Promise<void>;
+
+  upsert(table: DbTable, rows: Row[]): Promise<void>;
+  remove(table: DbTable, ids: string[]): Promise<void>;
+  /** Rows of an entity table whose column (id or a generated column) is one of `values`. */
+  rows(table: DbTable, column: string, values: string[]): Promise<Row[]>;
+
+  setApiKeys(keys: { keyHash: string; restaurantId: string }[]): Promise<void>;
+  restaurantForKey(keyHash: string): Promise<string | null>;
+
+  createSession(s: { tokenHash: string; driverId: string; topic: string }): Promise<void>;
+  session(tokenHash: string): Promise<{ driverId: string; topic: string } | null>;
+  deleteSession(tokenHash: string): Promise<void>;
+  topicsFor(driverIds: string[]): Promise<string[]>;
+
+  saveSubscription(endpoint: string, driverId: string, sub: PushSubscriptionJson): Promise<void>;
+  subscriptionsFor(driverIds: string[]): Promise<{ endpoint: string; driverId: string; subscription: PushSubscriptionJson }[]>;
+  deleteSubscription(endpoint: string): Promise<void>;
+  countSubscriptions(): Promise<number>;
+  /** Inserts offer ids into push_sent and returns those that were not there yet. */
+  claimPush(offerIds: string[]): Promise<string[]>;
+
+  addInbox(e: InboxEntry): Promise<void>;
+  inboxTail(n: number): Promise<InboxEntry[]>;
+}
+
+export interface Deps {
+  db: Db;
+  env: { dispatchToken?: string; vapid?: VapidKeys; appUrl: string };
+  /** Content-free wake-up over Realtime broadcast (public topics, so no data in the payload). */
+  broadcast(topics: string[], event: string): Promise<void>;
+  fetch: typeof fetch;
+  now(): number;
+  sleep(ms: number): Promise<void>;
+}
+
+export const CONSOLE_TOPIC = 'liefo-console';
+export const CONSOLE_STALE_MS = 30_000;
+export const RPC_WAIT_MS = 8_000;
+const RPC_POLL_MS = 200;
+const RPC_MAX_AGE_MS = 60_000;
+const MAX_OPEN_RPC = 50;
+const MAX_BODY = 64 * 1024;
+const MAX_PUSH_BODY = 8 * 1024 * 1024;
+const WEBHOOK_TIMEOUT_MS = 5_000;
+/** Webhooks are signed once and retried for ~36 min (WEBHOOK_RETRY_DELAYS), so the receiver allows 1 h. */
+const SINK_TOLERANCE_SEC = 3600;
+const DRIVER_ACTIONS = new Set(['start_shift', 'end_shift', 'accept', 'reject', 'arrive', 'pickup', 'dropoff']);
+
+type Body = { value: unknown };
+
+async function readBody(req: Request, max = MAX_BODY): Promise<Body | Response> {
+  const text = await req.text();
+  if (text.length > max) return problem(413, 'payload_too_large', `höchstens ${max} Bytes`);
+  if (text.trim() === '') return { value: undefined };
+  try {
+    return { value: JSON.parse(text) };
+  } catch {
+    return problem(400, 'invalid_json', 'Body ist kein gültiges JSON');
+  }
+}
+
+const obj = (v: unknown): Record<string, unknown> => (typeof v === 'object' && v !== null ? (v as Record<string, unknown>) : {});
+const str = (v: unknown): string | undefined => (typeof v === 'string' ? v : undefined);
+
+export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
+  const { db } = deps;
+
+  async function aliveConsole() {
+    const s = await db.consoleState();
+    return s && deps.now() - s.updatedAt < CONSOLE_STALE_MS ? s : null;
+  }
+
+  /** Queues a call for the console and waits for its answer (DECISIONS D-35). */
+  async function rpc(kind: RpcItem['kind'], payload: unknown): Promise<{ response: unknown } | Response> {
+    if (!(await aliveConsole())) {
+      return problem(503, 'console_offline', 'Die Dispatcher-Konsole ist nicht geöffnet (Live-Modus: #/dispatch, Reiter „Live“).');
+    }
+    if ((await db.countOpenRpc()) >= MAX_OPEN_RPC) return problem(429, 'queue_full', 'Zu viele offene Anfragen, bitte kurz warten.');
+    const id = await db.enqueueRpc(kind, payload);
+    await deps.broadcast([CONSOLE_TOPIC], 'rpc').catch(() => undefined);
+    const until = deps.now() + RPC_WAIT_MS;
+    while (deps.now() < until) {
+      await deps.sleep(RPC_POLL_MS);
+      const r = await db.rpcResponse(id);
+      if (r !== null) return { response: r };
+    }
+    return problem(504, 'console_timeout', 'Die Konsole hat nicht rechtzeitig geantwortet. Mit demselben Idempotency-Key erneut senden.');
+  }
+
+  // ------------------------------------------------------------------ order API
+
+  async function api(req: Request, path: string): Promise<Response> {
+    const method = req.method.toUpperCase();
+    if (method !== 'GET' && method !== 'POST' && method !== 'PATCH') return problem(405, 'method_not_allowed', method);
+    const key = req.headers.get('x-api-key');
+    if (!key) return problem(401, 'unauthorized', 'X-Api-Key fehlt');
+    const restaurantId = await db.restaurantForKey(await sha256Hex(key));
+    if (!restaurantId) return problem(401, 'unauthorized', 'X-Api-Key ungültig (Demo-Keys gelten im Live-Modus nicht)');
+    const body = await readBody(req);
+    if (body instanceof Response) return body;
+    const idem = req.headers.get('idempotency-key');
+    const r = await rpc('api', {
+      restaurantId,
+      request: { method, path, headers: idem ? { 'Idempotency-Key': idem } : {}, body: body.value },
+    });
+    if (r instanceof Response) return r;
+    const res = obj(r.response);
+    return json(typeof res.status === 'number' ? res.status : 502, res.body ?? null, (res.headers as Record<string, string>) ?? {});
+  }
+
+  // ------------------------------------------------------------------ console
+
+  async function consoleRoute(req: Request, path: string): Promise<Response> {
+    const token = deps.env.dispatchToken;
+    if (!token) return problem(503, 'not_configured', 'Secret DISPATCH_TOKEN ist nicht gesetzt.');
+    if (!safeEqual(req.headers.get('x-dispatch-token') ?? '', token)) return problem(401, 'unauthorized', 'Dispatch-Token falsch');
+    if (req.method !== 'POST') return problem(405, 'method_not_allowed', req.method);
+    const b = await readBody(req, MAX_PUSH_BODY);
+    if (b instanceof Response) return b;
+    const body = obj(b.value);
+    const consoleId = str(body.consoleId) ?? '';
+    if (!/^[A-Za-z0-9_-]{6,64}$/.test(consoleId)) return problem(400, 'validation_failed', 'consoleId fehlt');
+    const state = await db.consoleState();
+    const ownerAlive = !!state && deps.now() - state.updatedAt < CONSOLE_STALE_MS;
+
+    if (path === '/console/status') {
+      return json(200, {
+        owner_is_me: state?.data.consoleId === consoleId,
+        other_console_active: ownerAlive && state?.data.consoleId !== consoleId,
+        live: state?.data.live ?? null,
+        state_age_ms: state ? deps.now() - state.updatedAt : null,
+        push_configured: !!deps.env.vapid,
+        subscriptions: await db.countSubscriptions(),
+      });
+    }
+    if (path === '/console/claim') {
+      if (ownerAlive && state?.data.consoleId !== consoleId && body.takeover !== true) {
+        return problem(409, 'console_conflict', 'Eine andere Konsole ist gerade aktiv.');
+      }
+      await db.putConsoleState({ ...(state?.data ?? {}), consoleId });
+      return json(200, { ok: true });
+    }
+    if (!state || state.data.consoleId !== consoleId) {
+      return problem(409, 'console_conflict', 'Diese Konsole ist nicht mehr die aktive. Im Reiter „Live“ übernehmen.');
+    }
+
+    switch (path) {
+      case '/console/pull': {
+        await db.pruneRpc(deps.now() - 10 * 60_000);
+        const open = await db.openRpc(100);
+        const stale = open.filter((r) => deps.now() - r.createdAt > RPC_MAX_AGE_MS);
+        if (stale.length) {
+          await db.answerRpc(
+            stale.map((r) => ({
+              id: r.id,
+              response:
+                r.kind === 'api'
+                  ? { status: 504, headers: {}, body: { error: { code: 'console_timeout', message: 'expired' } } }
+                  : { ok: false, error: 'expired' },
+            })),
+          );
+        }
+        await db.touchConsoleState();
+        return json(200, {
+          rpc: open.filter((r) => !stale.includes(r)),
+          inbox: await db.inboxTail(10),
+          subscriptions: await db.countSubscriptions(),
+          server_time: deps.now(),
+        });
+      }
+      case '/console/snapshot': {
+        const all = await db.readAll();
+        return json(200, { tables: all.tables, sim: all.sim, live: state.data.live ?? null });
+      }
+      case '/console/reset': {
+        await db.reset();
+        await db.putConsoleState({ consoleId });
+        return json(200, { ok: true });
+      }
+      case '/console/keys': {
+        const keys = Array.isArray(body.keys) ? body.keys.map(obj) : [];
+        const valid = keys.filter((k) => /^[0-9a-f]{64}$/.test(String(k.keyHash)) && /^rst_[a-z0-9_-]+$/.test(String(k.restaurantId)));
+        if (valid.length !== keys.length || keys.length === 0) return problem(400, 'validation_failed', 'keys: [{keyHash, restaurantId}]');
+        await db.setApiKeys(valid.map((k) => ({ keyHash: String(k.keyHash), restaurantId: String(k.restaurantId) })));
+        return json(200, { ok: true, count: valid.length });
+      }
+      case '/console/push':
+        return push(body, state.data);
+    }
+    return problem(404, 'not_found', path);
+  }
+
+  async function push(body: Record<string, unknown>, state: ConsoleState): Promise<Response> {
+    const answers = (Array.isArray(body.answers) ? body.answers : []).map(obj).filter((a) => Number.isInteger(a.id));
+    if (answers.length) await db.answerRpc(answers.map((a) => ({ id: a.id as number, response: a.response ?? null })));
+
+    for (const [t, rows] of Object.entries(obj(body.upserts))) {
+      if (!isEngineTable(t) || !Array.isArray(rows)) return problem(400, 'validation_failed', `unbekannte Tabelle ${t}`);
+      const valid = rows.map(obj).filter((r): r is Row => typeof r.id === 'string');
+      if (valid.length) await db.upsert(TABLE_MAP[t], valid);
+    }
+    for (const [t, ids] of Object.entries(obj(body.deletes))) {
+      if (!isEngineTable(t) || !Array.isArray(ids)) return problem(400, 'validation_failed', `unbekannte Tabelle ${t}`);
+      const valid = ids.filter((id): id is string => typeof id === 'string');
+      if (valid.length) await db.remove(TABLE_MAP[t], valid);
+    }
+    if (body.sim !== undefined) await db.putSimState(body.sim);
+    const live = obj(body.live);
+    if (typeof live.epochMs === 'number') {
+      await db.putConsoleState({ consoleId: state.consoleId, live: { epochMs: live.epochMs, demandScale: Number(live.demandScale) || 0 } });
+    } else {
+      await db.touchConsoleState();
+    }
+
+    const webhookResults = await deliverWebhooks(Array.isArray(body.webhooks) ? body.webhooks.map(obj) : []);
+    const pushes = await notifyOffers(Array.isArray(body.offers) ? body.offers.map(obj) : []);
+    const wake = (Array.isArray(body.wake) ? body.wake : []).filter((d): d is string => typeof d === 'string');
+    if (wake.length) {
+      const topics = await db.topicsFor([...new Set(wake)]);
+      if (topics.length) await deps.broadcast(topics, 'state').catch(() => undefined);
+    }
+    return json(200, { ok: true, webhook_results: webhookResults, pushes });
+  }
+
+  /** Real HTTP delivery; the console feeds the status codes back into the engine's retry logic (DECISIONS D-37). */
+  async function deliverWebhooks(items: Record<string, unknown>[]) {
+    return Promise.all(
+      items.slice(0, 50).map(async (w) => {
+        const id = String(w.id);
+        const attempt = Number(w.attempt);
+        const url = str(w.url) ?? '';
+        let status = 0;
+        if (/^https:\/\//.test(url)) {
+          const ctrl = new AbortController();
+          const timer = setTimeout(() => ctrl.abort(), WEBHOOK_TIMEOUT_MS);
+          try {
+            const res = await deps.fetch(url, {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                'User-Agent': 'Liefo-Webhooks/1.0',
+                'X-Liefo-Signature': String(w.signature),
+                'X-Liefo-Event': String(w.event),
+                'X-Liefo-Delivery': id,
+              },
+              body: String(w.payload),
+              signal: ctrl.signal,
+              redirect: 'manual',
+            });
+            status = res.status;
+            await res.body?.cancel();
+          } catch {
+            status = 0;
+          } finally {
+            clearTimeout(timer);
+          }
+        }
+        return { id, attempt, status };
+      }),
+    );
+  }
+
+  async function notifyOffers(offers: Record<string, unknown>[]) {
+    const vapid = deps.env.vapid;
+    if (!vapid || offers.length === 0) return { sent: 0, failed: 0 };
+    const fresh = new Set(await db.claimPush(offers.map((o) => String(o.id))));
+    const todo = offers.filter((o) => fresh.has(String(o.id)));
+    const subs = await db.subscriptionsFor([...new Set(todo.map((o) => String(o.driverId)))]);
+    let sent = 0;
+    let failed = 0;
+    for (const o of todo) {
+      for (const s of subs.filter((x) => x.driverId === o.driverId)) {
+        try {
+          const status = await sendWebPush(
+            s.subscription,
+            {
+              title: o.kind === 'insert' ? 'Zusatzauftrag für deine Tour' : 'Neuer Auftrag',
+              body: String(o.text ?? 'Jetzt in der Fahrer-App annehmen oder ablehnen.'),
+              tag: String(o.id),
+              url: `${deps.env.appUrl}#/driver?live=1`,
+            },
+            vapid,
+            { fetch: deps.fetch, ttlSec: 60, nowSec: Math.floor(deps.now() / 1000) },
+          );
+          if (status === 404 || status === 410) await db.deleteSubscription(s.endpoint);
+          if (status >= 200 && status < 300) sent++;
+          else failed++;
+        } catch {
+          failed++;
+        }
+      }
+    }
+    return { sent, failed };
+  }
+
+  // ------------------------------------------------------------------ driver phones
+
+  async function driverRoute(req: Request, path: string): Promise<Response> {
+    if (path === '/driver/vapid') {
+      return deps.env.vapid ? json(200, { public_key: deps.env.vapid.publicKey }) : problem(404, 'push_not_configured', 'VAPID-Secrets fehlen');
+    }
+    if (req.method !== 'POST' && path !== '/driver/state') return problem(405, 'method_not_allowed', req.method);
+    const b = await readBody(req);
+    if (b instanceof Response) return b;
+    const body = obj(b.value);
+
+    if (path === '/driver/login') {
+      const pin = String(body.pin ?? '');
+      if (!/^\d{4}$/.test(pin)) return problem(400, 'validation_failed', 'Die PIN hat 4 Ziffern.');
+      const [driver] = await db.rows('drivers', 'pin', [pin]);
+      if (!driver) return problem(401, 'pin_unknown', 'PIN unbekannt');
+      const r = await rpc('driver', { driverId: driver.id, action: 'login' });
+      if (r instanceof Response) return r;
+      const res = obj(r.response);
+      if (res.ok !== true) return problem(409, 'login_failed', String(res.error ?? 'Anmeldung abgelehnt'));
+      const token = randomToken(32);
+      const topic = `drv-${randomToken(12)}`;
+      await db.createSession({ tokenHash: await sha256Hex(token), driverId: driver.id, topic });
+      return json(200, { token, driver_id: driver.id, first_name: driver.firstName, topic });
+    }
+
+    const token = req.headers.get('x-driver-token');
+    const tokenHash = token ? await sha256Hex(token) : '';
+    const session = token ? await db.session(tokenHash) : null;
+    if (!session) return problem(401, 'unauthorized', 'Nicht angemeldet');
+
+    switch (path) {
+      case '/driver/state':
+        return json(200, { ...(await driverState(session.driverId)), topic: session.topic });
+      case '/driver/act': {
+        const action = String(body.action ?? '');
+        if (!DRIVER_ACTIONS.has(action)) return problem(400, 'validation_failed', `unbekannte Aktion ${action}`);
+        const r = await rpc('driver', {
+          driverId: session.driverId,
+          action,
+          ...(str(body.offerId) ? { offerId: str(body.offerId) } : {}),
+          ...(str(body.code) ? { code: str(body.code) } : {}),
+        });
+        return r instanceof Response ? r : json(200, r.response);
+      }
+      case '/driver/logout': {
+        const r = await rpc('driver', { driverId: session.driverId, action: 'logout' });
+        await db.deleteSession(tokenHash);
+        return json(200, r instanceof Response ? { ok: true, console: 'offline' } : r.response);
+      }
+      case '/driver/subscribe': {
+        if (!isPushSubscription(body.subscription)) return problem(400, 'validation_failed', 'subscription fehlt');
+        await db.saveSubscription(body.subscription.endpoint, session.driverId, body.subscription);
+        return json(200, { ok: true });
+      }
+    }
+    return problem(404, 'not_found', path);
+  }
+
+  async function clockInfo() {
+    const s = await db.consoleState();
+    const live = s?.data.live;
+    return {
+      now: live ? (deps.now() - live.epochMs) / 1000 : null,
+      epoch_ms: live?.epochMs ?? null,
+      console_online: !!s && deps.now() - s.updatedAt < CONSOLE_STALE_MS,
+    };
+  }
+
+  /** What the driver app shows: own driver, open offers, current and offered tours. No delivery codes. */
+  async function driverState(driverId: string) {
+    const clock = await clockInfo();
+    const [driver] = await db.rows('drivers', 'id', [driverId]);
+    if (!driver) return { ...clock, tables: {} };
+    const vehicles = driver.vehicleId ? await db.rows('vehicles', 'id', [String(driver.vehicleId)]) : [];
+    const offers = (await db.rows('offers', 'driver_id', [driverId])).filter((o) => o.response === null);
+    const planIds = [driver.routePlanId, ...offers.map((o) => o.routePlanId)].filter((x): x is string => typeof x === 'string');
+    const plans = planIds.length ? await db.rows('route_plans', 'id', planIds) : [];
+    const stopIds = plans.flatMap((p) => (Array.isArray(p.stopIds) ? (p.stopIds as string[]) : []));
+    const stops = stopIds.length ? await db.rows('route_stops', 'id', stopIds) : [];
+    const orderIds = [...new Set(stops.map((s) => String(s.orderId)))];
+    const orders = (orderIds.length ? await db.rows('orders', 'id', orderIds) : []).map((o) => {
+      const { deliveryCode: _code, trackingToken: _token, ...rest } = o;
+      return rest as Row;
+    });
+    const customerIds = [...new Set(orders.map((o) => String(o.customerId)))];
+    const customers = customerIds.length ? (await db.rows('customers', 'id', customerIds)).map(publicCustomer) : [];
+    const restaurantIds = [...new Set(stops.map((s) => String(s.restaurantId)))];
+    const restaurants = restaurantIds.length ? (await db.rows('restaurants', 'id', restaurantIds)).map(publicRestaurant) : [];
+    return {
+      ...clock,
+      tables: { drivers: [publicDriver(driver)], vehicles, offers, routePlans: plans, routeStops: stops, orders, customers, restaurants },
+    };
+  }
+
+  // ------------------------------------------------------------------ customer tracking
+
+  async function track(token: string): Promise<Response> {
+    if (!/^[A-Za-z0-9_-]{6,64}$/.test(token)) return problem(404, 'not_found', 'Bestellung nicht gefunden');
+    const [order] = await db.rows('orders', 'tracking_token', [token]);
+    if (!order) return problem(404, 'not_found', 'Bestellung nicht gefunden');
+    const [asg] = await db.rows('assignments', 'order_id', [order.id]);
+    const drivers: Record<string, unknown>[] = [];
+    if (asg?.driverId && asg.status !== 'offered') {
+      const [d] = await db.rows('drivers', 'id', [String(asg.driverId)]);
+      // first name only; position only while the food is on its way (PLAN.md §9)
+      if (d) drivers.push({ id: d.id, firstName: d.firstName, status: d.status, ...(order.status === 'picked_up' ? { location: d.location, leg: d.leg } : {}) });
+    }
+    const restaurants = (await db.rows('restaurants', 'id', [String(order.restaurantId)])).map(publicRestaurant);
+    const customers = (await db.rows('customers', 'id', [String(order.customerId)])).map(publicCustomer);
+    const orderEvents = await db.rows('order_events', 'order_id', [order.id]);
+    return json(200, { ...(await clockInfo()), tables: { orders: [order], assignments: asg ? [asg] : [], drivers, restaurants, customers, orderEvents } });
+  }
+
+  // ------------------------------------------------------------------ built-in webhook receiver
+
+  async function webhookSink(req: Request, restaurantId: string): Promise<Response> {
+    const raw = await req.text();
+    if (raw.length > MAX_BODY) return problem(413, 'payload_too_large', '');
+    const [r] = await db.rows('restaurants', 'id', [restaurantId]);
+    if (!r) return problem(404, 'not_found', 'Restaurant unbekannt');
+    const valid = await verifySignature(
+      req.headers.get('x-liefo-signature'),
+      raw,
+      String(r.webhookSecret ?? ''),
+      Math.floor(deps.now() / 1000),
+      SINK_TOLERANCE_SEC,
+    );
+    let parsed: unknown = null;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      parsed = null;
+    }
+    await db.addInbox({
+      restaurantId,
+      deliveryId: req.headers.get('x-liefo-delivery'),
+      event: req.headers.get('x-liefo-event'),
+      signatureValid: valid,
+      body: parsed,
+    });
+    return valid ? json(200, { ok: true }) : problem(401, 'invalid_signature', 'X-Liefo-Signature ungültig');
+  }
+
+  // ------------------------------------------------------------------ router
+
+  return async (req: Request): Promise<Response> => {
+    if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: CORS_HEADERS });
+    const url = new URL(req.url);
+    const path = routePath(url.pathname);
+    try {
+      if (path === '/health') {
+        const clock = await clockInfo();
+        return json(200, { ok: true, console_online: clock.console_online, push_configured: !!deps.env.vapid });
+      }
+      if (path.startsWith('/api/v1/')) return await api(req, path);
+      if (path.startsWith('/console/')) return await consoleRoute(req, path);
+      if (path.startsWith('/driver/')) return await driverRoute(req, path);
+      if (path === '/track') return await track(url.searchParams.get('token') ?? '');
+      const sink = /^\/sink\/(rst_[a-z0-9_-]+)$/.exec(path);
+      if (sink && req.method === 'POST') return await webhookSink(req, sink[1] as string);
+      return problem(404, 'not_found', `keine Route für ${req.method} ${path}`);
+    } catch (e) {
+      console.error('[liefo]', e);
+      return problem(500, 'internal_error', e instanceof Error ? e.message : String(e));
+    }
+  };
+}

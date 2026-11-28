@@ -1,4 +1,4 @@
-import type { ApiRequest, ApiResponse, DispatchConfig, SimSnapshot, SimTime, StrategyId } from '@liefo/engine';
+import { TABLES, type ApiRequest, type ApiResponse, type DispatchConfig, type SimSnapshot, type SimTime, type StrategyId } from '@liefo/engine';
 import { mirror } from '../state/mirror';
 import type { Call, CallResult, DriverAction, FromWorker, Speed, TabMessage, ToWorker } from './protocol';
 
@@ -6,6 +6,8 @@ export const DEMO_START: SimTime = 12 * 3600;
 const DEFAULT_SEED = 42;
 const CHANNEL = 'liefo-v1';
 const LOCK = 'liefo-leader';
+/** Ids created after the last mirrored sequence number must not be handed out twice after a takeover. */
+const SEQ_MARGIN = 100_000;
 
 export type Role = 'starting' | 'leader' | 'follower';
 
@@ -21,7 +23,11 @@ class SimClient {
   private seq = 0;
   private pending = new Map<string, (r: CallResult) => void>();
   private lastState: Omit<SimSnapshot, 'store'> | null = null;
+  private lastStoreSeq = 0;
   private roleListeners = new Set<() => void>();
+  /** Listeners for messages of this tab's own worker (leader only), e.g. the live bridge. */
+  private taps = new Set<(msg: FromWorker) => void>();
+  private leaderListeners = new Set<(tookOver: boolean) => void>();
   lastError: string | null = null;
 
   start() {
@@ -49,6 +55,23 @@ class SimClient {
     return () => this.roleListeners.delete(cb);
   }
 
+  /** Observe messages of the worker in this tab (only fires in the leader tab). */
+  tap(cb: (msg: FromWorker) => void) {
+    this.taps.add(cb);
+    return () => this.taps.delete(cb);
+  }
+
+  /** Called once this tab runs the worker; `tookOver` = it continues the state of a closed leader tab. */
+  onLeader(cb: (tookOver: boolean) => void) {
+    this.leaderListeners.add(cb);
+    return () => this.leaderListeners.delete(cb);
+  }
+
+  /** Raw command to the simulation (sent to the leader's worker). */
+  command(msg: ToWorker) {
+    this.send(msg);
+  }
+
   private setRole(r: Role) {
     this.role = r;
     for (const l of this.roleListeners) l();
@@ -59,15 +82,24 @@ class SimClient {
     this.worker = new Worker(new URL('./worker.ts', import.meta.url), { type: 'module', name: 'liefo-sim' });
     this.worker.onmessage = (ev: MessageEvent<FromWorker>) => {
       this.handle(ev.data);
-      this.channel?.postMessage({ type: 'from-leader', msg: ev.data } satisfies TabMessage);
+      if (ev.data.type !== 'webhook_send') this.channel?.postMessage({ type: 'from-leader', msg: ev.data } satisfies TabMessage);
+      for (const t of this.taps) t(ev.data);
     };
     const meta = mirror.meta;
     if (this.lastState && meta && mirror.store.count('drivers') > 0) {
       // take over from a closed leader tab with the last mirrored state
-      const snapshot: SimSnapshot = { ...this.lastState, store: mirror.store.serialize() };
-      this.worker.postMessage({ type: 'restore', snapshot, running: meta.running, speed: meta.speed } satisfies ToWorker);
+      const store = mirror.store.serialize();
+      store.seq = Math.max(store.seq, this.lastStoreSeq, mirror.store.serialize(TABLES).seq) + SEQ_MARGIN;
+      const snapshot: SimSnapshot = { ...this.lastState, store };
+      this.worker.postMessage(
+        meta.live
+          ? ({ type: 'live_restore', snapshot, epochMs: meta.live.epochMs, demandScale: meta.live.demandScale } satisfies ToWorker)
+          : ({ type: 'restore', snapshot, running: meta.running, speed: meta.speed } satisfies ToWorker),
+      );
+      for (const l of this.leaderListeners) l(true);
       return;
     }
+    for (const l of this.leaderListeners) l(false);
     const params = new URLSearchParams(location.hash.split('?')[1] ?? '');
     const seed = Number(params.get('seed') ?? DEFAULT_SEED) || DEFAULT_SEED;
     const strategy = (['naive', 'greedy', 'optimized'] as StrategyId[]).find((s) => s === params.get('strategy')) ?? 'optimized';
@@ -93,6 +125,9 @@ class SimClient {
         return;
       case 'simstate':
         this.lastState = msg.state;
+        this.lastStoreSeq = msg.storeSeq;
+        return;
+      case 'webhook_send':
         return;
       case 'result': {
         const cb = this.pending.get(msg.reqId);

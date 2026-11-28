@@ -15,6 +15,30 @@ export interface SimMeta {
   kpis: Kpis | null;
   config: DispatchConfig;
   manualRestaurants: Id[];
+  /** Set while the worker runs the live session in real time (M7, DECISIONS D-35). */
+  live: LiveInfo | null;
+}
+
+export interface LiveInfo {
+  /** Unix ms of local midnight (Europe/Berlin) of the live day; sim time counts from here. */
+  epochMs: number;
+  demandScale: number;
+}
+
+/** A real webhook attempt the Edge Function should make (DECISIONS D-37). */
+export interface WebhookSend {
+  id: Id;
+  attempt: number;
+  url: string;
+  event: string;
+  payload: string;
+  signature: string;
+}
+
+export interface WebhookResult {
+  id: Id;
+  attempt: number;
+  status: number;
 }
 
 export type DriverAction =
@@ -47,13 +71,20 @@ export type ToWorker =
   | { type: 'reset'; seed: number; strategy: StrategyId; startAt: SimTime }
   | { type: 'config'; config: DispatchConfig }
   | { type: 'snapshot' }
-  | { type: 'call'; reqId: string; call: Call };
+  | { type: 'call'; reqId: string; call: Call }
+  /** Start a new live session at the current wall-clock time. */
+  | { type: 'live_start'; seed: number; epochMs: number; demandScale: number; webhookBase: string; secrets: Record<Id, string> }
+  /** Continue a live session from the database or from a closed leader tab. */
+  | { type: 'live_restore'; snapshot: SimSnapshot; epochMs: number; demandScale: number }
+  | { type: 'live_stop' }
+  | { type: 'webhook_results'; results: WebhookResult[] };
 
 export type FromWorker =
   | { type: 'snapshot'; store: SerializedStore; meta: SimMeta }
   | { type: 'delta'; delta: Delta; meta: SimMeta }
   /** Simulation state without the store, so another tab can take over (DECISIONS D-03). */
-  | { type: 'simstate'; state: Omit<SimSnapshot, 'store'> }
+  | { type: 'simstate'; state: Omit<SimSnapshot, 'store'>; storeSeq: number }
+  | { type: 'webhook_send'; items: WebhookSend[] }
   | { type: 'result'; reqId: string; result: CallResult }
   | { type: 'error'; message: string };
 

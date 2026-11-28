@@ -1,7 +1,7 @@
 import { assignmentId, type Id, type Order } from '@liefo/engine';
 import { useState } from 'react';
 import { simClient } from '../sim/client';
-import { useMirror } from '../state/mirror';
+import { useMeta, useMirror } from '../state/mirror';
 import { ASSIGNMENT_LABELS, clock, DRIVER_COLORS, euro, ORDER_COLORS, ORDER_LABELS } from '../ui/format';
 
 const FINAL = ['delivered', 'cancelled', 'rejected', 'failed'];
@@ -101,6 +101,7 @@ function Reassign({ order }: { order: Order }) {
 }
 
 export function OrderDetail({ id, onClose }: { id: Id; onClose(): void }) {
+  const meta = useMeta();
   const data = useMirror(
     (m) => {
       const s = m.store;
@@ -161,7 +162,7 @@ export function OrderDetail({ id, onClose }: { id: Id; onClose(): void }) {
         </dd>
         <dt>Tracking</dt>
         <dd>
-          <a href={`#/t/${order.trackingToken}`} target="_blank" rel="noreferrer">
+          <a href={`#/t/${order.trackingToken}${meta?.live ? '?live=1' : ''}`} target="_blank" rel="noreferrer">
             Kundenansicht öffnen
           </a>{' '}
           · Code {order.deliveryCode}

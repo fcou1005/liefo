@@ -105,6 +105,8 @@ function OrderCard({ o, restaurantId, api }: { o: Order; restaurantId: Id; api: 
 
 function WebhookLog({ restaurantId }: { restaurantId: Id }) {
   const [open, setOpen] = useState<Id | null>(null);
+  const live = useMeta()?.live;
+  const restaurant = useMirror((m) => m.store.get('restaurants', restaurantId), [restaurantId]);
   const hooks = useMirror(
     (m) =>
       m.store
@@ -117,17 +119,25 @@ function WebhookLog({ restaurantId }: { restaurantId: Id }) {
   return (
     <div className="whlog" data-testid="webhook-log">
       <h3>Webhook-Log</h3>
-      <p className="muted small">
-        Im Live-Modus gingen diese Requests per POST an die Webhook-URL des Restaurants, signiert mit <code>X-Liefo-Signature</code> (HMAC-SHA256). In der Demo
-        schlagen 5 % der Versuche fehl, damit die Wiederholungen nach 10 s, 1 min, 5 min und 30 min sichtbar werden.
-      </p>
+      {live ? (
+        <p className="muted small">
+          Live: jeder Eintrag geht per POST an <code>{restaurant?.webhookUrl}</code>, signiert mit <code>X-Liefo-Signature</code> (HMAC-SHA256). Status und
+          HTTP-Code kommen von der echten Zustellung; Fehlversuche wiederholt die Engine nach 10 s, 1 min, 5 min und 30 min.
+        </p>
+      ) : (
+        <p className="muted small">
+          Im Live-Modus gehen diese Requests per POST an die Webhook-URL des Restaurants, signiert mit <code>X-Liefo-Signature</code> (HMAC-SHA256). In der Demo
+          schlagen 5 % der Versuche fehl, damit die Wiederholungen nach 10 s, 1 min, 5 min und 30 min sichtbar werden.
+        </p>
+      )}
       <ul>
         {hooks.map((w) => (
           <li key={w.id} onClick={() => setOpen(open === w.id ? null : w.id)}>
             <span className="t">{clock(w.createdAt, true)}</span>
             <code>{w.event}</code>
             <span className={`pill ${w.status === 'delivered' ? '' : 'warn'}`}>
-              {w.status}
+              {w.lastStatusCode === 102 ? 'wird zugestellt' : w.status}
+              {live && w.lastStatusCode !== null && w.lastStatusCode !== 102 ? ` · ${w.lastStatusCode ? `HTTP ${w.lastStatusCode}` : 'kein Kontakt'}` : ''}
               {w.attempts > 1 ? ` · ${w.attempts} Versuche` : ''}
             </span>
             {open === w.id && (

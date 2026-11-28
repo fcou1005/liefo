@@ -31,6 +31,8 @@ info:
     Fehlversuche (kein 2xx) werden nach 10 s, 1 min, 5 min und 30 min wiederholt, danach gilt die Zustellung als `dead`.
     Im Demo-Modus erscheinen die Zustellungen stattdessen im Webhook-Log der Oberfläche.
 servers:
+  - url: https://ypzqwdewnzuebpzjokcz.supabase.co/functions/v1/liefo
+    description: Live (Supabase Edge Function, API-Keys aus dem Reiter „Live“ der Konsole)
   - url: https://fcou1005.github.io/liefo
     description: Demo (In-Browser-Adapter, kein echter HTTP-Server)
 security:

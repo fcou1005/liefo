@@ -1,0 +1,141 @@
+import { demoApiKey, Simulation, Store, type Delta } from '@liefo/engine';
+import { describe, expect, it } from 'vitest';
+import type { WebhookSend } from '../sim/protocol';
+import { applyWebhookResults, attachLive, IN_FLIGHT } from './engine';
+import { berlinMidnight, DeltaBuffer, maxIdSeq, phoneTargets, storeFromRows } from './sync';
+
+const LIVE_DAY = Date.UTC(2026, 10, 27, 23, 0, 0); // 2026-11-28 00:00 Europe/Berlin
+
+describe('DeltaBuffer', () => {
+  it('keeps the latest row and lets deletes cancel upserts', () => {
+    const b = new DeltaBuffer();
+    b.add({ upserts: { orders: [{ id: 'ord_1', status: 'created' } as never] }, deletes: {} });
+    b.add({ upserts: { orders: [{ id: 'ord_1', status: 'accepted' } as never, { id: 'ord_2' } as never] }, deletes: { offers: ['off_1'] } });
+    b.add({ upserts: {}, deletes: { orders: ['ord_2'] } });
+    const d = b.take();
+    expect(d.upserts.orders).toEqual([{ id: 'ord_1', status: 'accepted' }]);
+    expect(d.deletes).toEqual({ offers: ['off_1'], orders: ['ord_2'] });
+    expect(b.size).toBe(0);
+  });
+
+  it('puts a failed push back without overwriting newer changes', () => {
+    const b = new DeltaBuffer();
+    const failed: Delta = { upserts: { orders: [{ id: 'ord_1', status: 'created' } as never, { id: 'ord_3' } as never] }, deletes: { offers: ['off_9'] } };
+    b.add({ upserts: { orders: [{ id: 'ord_1', status: 'ready' } as never] }, deletes: {} });
+    b.putBack(failed);
+    const d = b.take();
+    expect(d.upserts.orders).toEqual([{ id: 'ord_1', status: 'ready' }, { id: 'ord_3' }]);
+    expect(d.deletes.offers).toEqual(['off_9']);
+  });
+});
+
+describe('live clock', () => {
+  it('starts the live day at midnight Europe/Berlin, winter and summer time', () => {
+    expect(berlinMidnight(Date.UTC(2026, 10, 28, 10, 30))).toBe(LIVE_DAY);
+    expect(berlinMidnight(Date.UTC(2026, 10, 27, 23, 30))).toBe(LIVE_DAY);
+    expect(berlinMidnight(Date.UTC(2026, 6, 1, 8, 0))).toBe(Date.UTC(2026, 5, 30, 22, 0));
+  });
+});
+
+describe('resume from database rows', () => {
+  it('finds the highest id sequence so restored ids do not collide', () => {
+    const store = storeFromRows({ orders: [{ id: 'ord_1z' }, { id: 'ord_a' }], restaurants: [{ id: 'rst_burgerwerk' }], drivers: [{ id: 'drv_01' }] }, 0);
+    expect(maxIdSeq(store)).toBe(parseInt('1z', 36));
+    expect(store.webhooks).toEqual([]);
+  });
+});
+
+function liveSim(sent: WebhookSend[]) {
+  const sim = new Simulation({ seed: 7, strategy: 'optimized', startAt: 11 * 3600, demandScale: 0 });
+  for (const r of sim.store.values('restaurants')) {
+    r.webhookUrl = `https://fn.test/sink/${r.id}`;
+    r.webhookSecret = `whsec_live_${r.id}`;
+  }
+  attachLive(sim, { epochMs: LIVE_DAY, demandScale: 0 }, (items) => sent.push(...items));
+  return sim;
+}
+
+function order(sim: Simulation, externalId: string) {
+  return sim.api.handle({
+    method: 'POST',
+    path: '/api/v1/orders',
+    headers: { 'X-Api-Key': demoApiKey('burgerwerk'), 'Idempotency-Key': externalId },
+    body: {
+      external_id: externalId,
+      customer: { name: 'Mira Test', phone: '+49 711 0', address: 'Lindenweg 12, 70176 Stuttgart', location: { lat: 48.7705, lon: 9.1615 } },
+      items: [{ name: 'Classic Burger', qty: 1, unit_price_cents: 1090 }],
+      volume: 'S',
+      // real wall-clock timestamps of the live day (11:00 in Stuttgart)
+      ordered_at: '2026-11-28T10:00:00.000Z',
+      promised_at: '2026-11-28T10:40:00.000Z',
+      est_prep_min: 15,
+      paid: true,
+    },
+  });
+}
+
+describe('live engine instance', () => {
+  it('reads real timestamps of the live day and hands out unguessable tracking tokens', () => {
+    const a = liveSim([]);
+    const b = liveSim([]);
+    const ra = order(a, 'LIVE-1');
+    const rb = order(b, 'LIVE-1');
+    expect(ra.status).toBe(201);
+    const oa = a.store.all('orders')[0];
+    const ob = b.store.all('orders')[0];
+    expect(oa?.orderedAt).toBe(11 * 3600);
+    expect(oa?.promisedAt).toBe(11 * 3600 + 40 * 60);
+    expect(oa?.trackingToken).toHaveLength(12);
+    // same seed, same order id: in the demo both tokens and codes would be equal
+    expect(oa?.trackingToken).not.toBe(ob?.trackingToken);
+    expect(oa?.deliveryCode).toMatch(/^\d{4}$/);
+  });
+
+  it('sends webhooks through the Edge Function and applies the real status codes', () => {
+    const sent: WebhookSend[] = [];
+    const sim = liveSim(sent);
+    order(sim, 'LIVE-2');
+    sim.run(5);
+    expect(sent.length).toBeGreaterThan(0);
+    const first = sent[0] as WebhookSend;
+    expect(first.url).toBe('https://fn.test/sink/rst_burgerwerk');
+    expect(first.signature).toMatch(/^t=\d+,v1=[0-9a-f]{64}$/);
+    expect(Number(/t=(\d+)/.exec(first.signature)?.[1])).toBe(Math.floor(LIVE_DAY / 1000) + 11 * 3600);
+    const d = sim.store.must('webhooks', first.id);
+    expect(d.lastStatusCode).toBe(IN_FLIGHT);
+    applyWebhookResults(sim, [{ id: first.id, attempt: 1, status: 200 }]);
+    expect(d.status).toBe('delivered');
+
+    order(sim, 'LIVE-3');
+    sim.run(5);
+    const other = sent.find((x) => x.id !== first.id) as WebhookSend;
+    const failed = sim.store.must('webhooks', other.id);
+    const retryAt = failed.nextAttemptAt;
+    expect(retryAt).not.toBeNull();
+    applyWebhookResults(sim, [{ id: other.id, attempt: 1, status: 503 }]);
+    expect(failed.status).toBe('retrying');
+    expect(failed.lastStatusCode).toBe(503);
+    expect(failed.nextAttemptAt).toBe(retryAt);
+    // a late answer for an attempt the engine already retried is ignored
+    applyWebhookResults(sim, [{ id: other.id, attempt: 7, status: 200 }]);
+    expect(failed.status).toBe('retrying');
+  });
+});
+
+describe('phone targets', () => {
+  it('wakes only drivers on a phone and announces their new offers', () => {
+    const store = new Store();
+    store.put('drivers', { id: 'drv_01', manual: true } as never);
+    store.put('drivers', { id: 'drv_02', manual: false } as never);
+    store.put('restaurants', { id: 'rst_a', name: 'Burgerwerk' } as never);
+    store.put('routeStops', { id: 'st_1', routePlanId: 'rp_1', kind: 'pickup', restaurantId: 'rst_a' } as never);
+    store.put('routePlans', { id: 'rp_1', driverId: 'drv_01', stopIds: ['st_1'] } as never);
+    const offer = { id: 'off_1', driverId: 'drv_01', orderIds: ['ord_1'], routePlanId: 'rp_1', kind: 'new', sentAt: 0, expiresAt: 45, response: null };
+    const t = phoneTargets(
+      { upserts: { offers: [offer as never, { ...offer, id: 'off_2', driverId: 'drv_02' } as never], drivers: [{ id: 'drv_02', manual: false } as never] }, deletes: {} },
+      store,
+    );
+    expect(t.wake).toEqual(['drv_01']);
+    expect(t.offers).toEqual([{ id: 'off_1', driverId: 'drv_01', kind: 'new', text: '1 Bestellung · Burgerwerk · 45 s Zeit' }]);
+  });
+});

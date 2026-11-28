@@ -1,0 +1,189 @@
+import { createClient } from 'npm:@supabase/supabase-js@2.119.2';
+import type { ConsoleState, Db, InboxEntry, Row, RpcItem } from './handler.ts';
+import { ENGINE_TABLES, TABLE_MAP, type DbTable } from './util.ts';
+import type { PushSubscriptionJson } from './webpush.ts';
+
+const CHUNK = 500;
+const IN_CHUNK = 150;
+const PAGE = 1000;
+
+function check<T>(r: { data: T; error: { message: string } | null }): T {
+  if (r.error) throw new Error(r.error.message);
+  return r.data;
+}
+
+function chunks<T>(xs: T[], n: number): T[][] {
+  const out: T[][] = [];
+  for (let i = 0; i < xs.length; i += n) out.push(xs.slice(i, i + n));
+  return out;
+}
+
+/** Db on Supabase (PostgREST with the service role; RLS blocks every other role). */
+export function supabaseDb(url: string, serviceKey: string): Db {
+  const sb = createClient(url, serviceKey, { auth: { persistSession: false, autoRefreshToken: false } });
+  const nowIso = () => new Date().toISOString();
+
+  return {
+    async consoleState() {
+      const r = check(await sb.from('engine_state').select('data, updated_at').eq('id', 'main').maybeSingle());
+      return r ? { data: r.data as ConsoleState, updatedAt: Date.parse(r.updated_at as string) } : null;
+    },
+    async putConsoleState(data) {
+      check(await sb.from('engine_state').upsert({ id: 'main', data, updated_at: nowIso() }));
+    },
+    async touchConsoleState() {
+      check(await sb.from('engine_state').update({ updated_at: nowIso() }).eq('id', 'main'));
+    },
+    async putSimState(data) {
+      check(await sb.from('engine_state').upsert({ id: 'sim', data, updated_at: nowIso() }));
+    },
+    async readAll() {
+      const tables: Record<string, Row[]> = {};
+      for (const t of ENGINE_TABLES) {
+        const rows: Row[] = [];
+        for (let from = 0; ; from += PAGE) {
+          const page = check(await sb.from(TABLE_MAP[t]).select('data').order('id').range(from, from + PAGE - 1)) as { data: Row }[];
+          for (const p of page) rows.push(p.data);
+          if (page.length < PAGE) break;
+        }
+        tables[t] = rows;
+      }
+      const sim = check(await sb.from('engine_state').select('data').eq('id', 'sim').maybeSingle());
+      return { tables, sim: sim?.data ?? null };
+    },
+    async reset() {
+      for (const t of Object.values(TABLE_MAP)) check(await sb.from(t).delete().neq('id', ''));
+      check(await sb.from('rpc_queue').delete().gte('id', 0));
+      check(await sb.from('webhook_inbox').delete().gte('id', 0));
+      check(await sb.from('push_sent').delete().neq('offer_id', ''));
+      check(await sb.from('api_keys').delete().neq('key_hash', ''));
+      check(await sb.from('engine_state').delete().eq('id', 'sim'));
+    },
+
+    async countOpenRpc() {
+      const r = await sb.from('rpc_queue').select('id', { count: 'exact', head: true }).is('response', null);
+      if (r.error) throw new Error(r.error.message);
+      return r.count ?? 0;
+    },
+    async enqueueRpc(kind, payload) {
+      const r = check(await sb.from('rpc_queue').insert({ kind, payload }).select('id').single());
+      return (r as { id: number }).id;
+    },
+    async rpcResponse(id) {
+      const r = check(await sb.from('rpc_queue').select('response').eq('id', id).maybeSingle());
+      return (r as { response: unknown } | null)?.response ?? null;
+    },
+    async openRpc(limit) {
+      const rows = check(
+        await sb.from('rpc_queue').select('id, kind, payload, created_at').is('response', null).order('id').limit(limit),
+      ) as { id: number; kind: RpcItem['kind']; payload: unknown; created_at: string }[];
+      return rows.map((r) => ({ id: r.id, kind: r.kind, payload: r.payload, createdAt: Date.parse(r.created_at) }));
+    },
+    async answerRpc(answers) {
+      await Promise.all(
+        answers.map(async (a) => check(await sb.from('rpc_queue').update({ response: a.response, responded_at: nowIso() }).eq('id', a.id).is('response', null))),
+      );
+    },
+    async pruneRpc(beforeMs) {
+      check(await sb.from('rpc_queue').delete().not('response', 'is', null).lt('created_at', new Date(beforeMs).toISOString()));
+    },
+
+    async upsert(table: DbTable, rows: Row[]) {
+      const at = nowIso();
+      for (const part of chunks(rows, CHUNK)) check(await sb.from(table).upsert(part.map((r) => ({ id: r.id, data: r, updated_at: at }))));
+    },
+    async remove(table: DbTable, ids: string[]) {
+      for (const part of chunks(ids, IN_CHUNK)) check(await sb.from(table).delete().in('id', part));
+    },
+    async rows(table: DbTable, column: string, values: string[]) {
+      const out: Row[] = [];
+      for (const part of chunks([...new Set(values)], IN_CHUNK)) {
+        const rows = check(await sb.from(table).select('data').in(column, part)) as { data: Row }[];
+        for (const r of rows) out.push(r.data);
+      }
+      return out;
+    },
+
+    async setApiKeys(keys) {
+      check(await sb.from('api_keys').delete().neq('key_hash', ''));
+      check(await sb.from('api_keys').insert(keys.map((k) => ({ key_hash: k.keyHash, restaurant_id: k.restaurantId }))));
+    },
+    async restaurantForKey(keyHash) {
+      const r = check(await sb.from('api_keys').select('restaurant_id').eq('key_hash', keyHash).maybeSingle());
+      return (r as { restaurant_id: string } | null)?.restaurant_id ?? null;
+    },
+
+    async createSession(s) {
+      check(await sb.from('driver_sessions').insert({ token_hash: s.tokenHash, driver_id: s.driverId, topic: s.topic }));
+    },
+    async session(tokenHash) {
+      const r = check(await sb.from('driver_sessions').select('driver_id, topic').eq('token_hash', tokenHash).maybeSingle()) as {
+        driver_id: string;
+        topic: string;
+      } | null;
+      return r ? { driverId: r.driver_id, topic: r.topic } : null;
+    },
+    async deleteSession(tokenHash) {
+      check(await sb.from('driver_sessions').delete().eq('token_hash', tokenHash));
+    },
+    async topicsFor(driverIds) {
+      if (driverIds.length === 0) return [];
+      const r = check(await sb.from('driver_sessions').select('topic').in('driver_id', driverIds)) as { topic: string }[];
+      return r.map((x) => x.topic);
+    },
+
+    async saveSubscription(endpoint, driverId, sub) {
+      check(await sb.from('push_subscriptions').upsert({ endpoint, driver_id: driverId, subscription: sub }));
+    },
+    async subscriptionsFor(driverIds) {
+      if (driverIds.length === 0) return [];
+      const r = check(await sb.from('push_subscriptions').select('endpoint, driver_id, subscription').in('driver_id', driverIds)) as {
+        endpoint: string;
+        driver_id: string;
+        subscription: PushSubscriptionJson;
+      }[];
+      return r.map((x) => ({ endpoint: x.endpoint, driverId: x.driver_id, subscription: x.subscription }));
+    },
+    async deleteSubscription(endpoint) {
+      check(await sb.from('push_subscriptions').delete().eq('endpoint', endpoint));
+    },
+    async countSubscriptions() {
+      const r = await sb.from('push_subscriptions').select('endpoint', { count: 'exact', head: true });
+      if (r.error) throw new Error(r.error.message);
+      return r.count ?? 0;
+    },
+    async claimPush(offerIds) {
+      if (offerIds.length === 0) return [];
+      const r = check(
+        await sb.from('push_sent').upsert(offerIds.map((id) => ({ offer_id: id })), { onConflict: 'offer_id', ignoreDuplicates: true }).select('offer_id'),
+      ) as { offer_id: string }[];
+      return r.map((x) => x.offer_id);
+    },
+
+    async addInbox(e: InboxEntry) {
+      check(
+        await sb.from('webhook_inbox').insert({
+          restaurant_id: e.restaurantId,
+          delivery_id: e.deliveryId,
+          event: e.event,
+          signature_valid: e.signatureValid,
+          body: e.body,
+        }),
+      );
+      check(await sb.from('webhook_inbox').delete().lt('received_at', new Date(Date.now() - 24 * 3600_000).toISOString()));
+    },
+    async inboxTail(n) {
+      const r = check(
+        await sb.from('webhook_inbox').select('restaurant_id, delivery_id, event, signature_valid, received_at').order('id', { ascending: false }).limit(n),
+      ) as { restaurant_id: string; delivery_id: string | null; event: string | null; signature_valid: boolean; received_at: string }[];
+      return r.map((x) => ({
+        restaurantId: x.restaurant_id,
+        deliveryId: x.delivery_id,
+        event: x.event,
+        signatureValid: x.signature_valid,
+        body: null,
+        receivedAt: x.received_at,
+      }));
+    },
+  };
+}

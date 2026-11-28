@@ -1,3 +1,4 @@
+import { AdminKeysPage } from './pages/AdminKeys';
 import { DispatchPage } from './pages/Dispatch';
 import { DriverPage } from './pages/Driver';
 import { HomePage } from './pages/Home';
@@ -14,6 +15,7 @@ export function App() {
   if (path === '/driver') return <DriverPage />;
   if (path === '/pos') return <PosPage />;
   if (path === '/kpi') return <KpiPage />;
+  if (path === '/admin/keys') return <AdminKeysPage />;
   const r = match('/restaurant/:id', path);
   if (r) return <RestaurantPage id={r.id as string} />;
   const t = match('/t/:token', path);

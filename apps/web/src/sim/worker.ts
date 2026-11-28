@@ -5,11 +5,13 @@ import {
   GraphRouter,
   isGzip,
   Simulation,
+  TABLES,
   type ActionResult,
   type Kpis,
   type TableName,
 } from '@liefo/engine';
-import type { Call, CallResult, FromWorker, SimMeta, Speed, ToWorker } from './protocol';
+import { applyWebhookResults, attachLive } from '../live/engine';
+import type { Call, CallResult, FromWorker, LiveInfo, SimMeta, Speed, ToWorker, WebhookSend } from './protocol';
 
 /**
  * Runs simulation, dispatch and routing off the UI thread (DECISIONS D-04).
@@ -26,8 +28,11 @@ const PUBLISH_MS = 250;
 const KPI_MS = 1000;
 const STATE_MS = 3000;
 const MAX_STEPS_PER_TICK = 200;
-/** Not needed by the UI; kept in the engine only. */
+/** Not needed by the UI; kept in the engine only. Live mode also syncs idempotency keys to the database. */
 const HIDDEN: TableName[] = ['driverLocations', 'idempotency'];
+const LIVE_HIDDEN: TableName[] = ['driverLocations'];
+/** Live mode catches up at most this many sim seconds per tick (after a restore or a sleeping tab). */
+const MAX_LIVE_STEPS_PER_TICK = 300;
 
 let sim: Simulation | null = null;
 let running = false;
@@ -37,6 +42,17 @@ let lastKpiAt = 0;
 let kpis: Kpis | null = null;
 let graphRouter: GraphRouter | null = null;
 let graphStatus: SimMeta['graph']['status'] = 'loading';
+let live: LiveInfo | null = null;
+let webhookOut: WebhookSend[] = [];
+
+const hidden = () => (live ? LIVE_HIDDEN : HIDDEN);
+
+function setupLive(s: Simulation, info: LiveInfo) {
+  live = attachLive(s, info, (items) => webhookOut.push(...items));
+  running = true;
+  speed = 1;
+  carry = 0;
+}
 
 /** Street graph from the Pages site (same origin, DECISIONS D-05). Falls back to straight lines if missing. */
 async function loadGraph() {
@@ -78,6 +94,7 @@ function meta(): SimMeta {
     kpis,
     config: s.engine.config,
     manualRestaurants: [...s.manualRestaurants],
+    live,
   };
 }
 
@@ -93,19 +110,34 @@ function snapshot() {
   if (!sim) return;
   sim.store.takeDelta();
   refreshKpis(true);
-  post({ type: 'snapshot', store: sim.store.serialize(HIDDEN), meta: meta() });
-  post({ type: 'simstate', state: sim.serializeState() });
+  post({ type: 'snapshot', store: sim.store.serialize(hidden()), meta: meta() });
+  postState();
+}
+
+function postState() {
+  if (!sim) return;
+  post({ type: 'simstate', state: sim.serializeState(), storeSeq: sim.store.serialize(TABLES).seq });
 }
 
 function publish() {
   if (!sim) return;
   refreshKpis();
-  const delta = sim.store.takeDelta(HIDDEN);
+  const delta = sim.store.takeDelta(hidden());
   post({ type: 'delta', delta, meta: meta() });
+  if (webhookOut.length) {
+    post({ type: 'webhook_send', items: webhookOut });
+    webhookOut = [];
+  }
 }
 
 setInterval(() => {
   if (!sim || !running) return;
+  if (live) {
+    // real time: sim time follows the wall clock of the live day
+    const target = Math.floor((Date.now() - live.epochMs) / 1000);
+    for (let steps = 0; sim.now < target && steps < MAX_LIVE_STEPS_PER_TICK; steps++) sim.step();
+    return;
+  }
   carry += (speed * TICK_MS) / 1000;
   let steps = 0;
   while (carry >= 1 && steps < MAX_STEPS_PER_TICK) {
@@ -116,9 +148,7 @@ setInterval(() => {
 }, TICK_MS);
 
 setInterval(publish, PUBLISH_MS);
-setInterval(() => {
-  if (sim) post({ type: 'simstate', state: sim.serializeState() });
-}, STATE_MS);
+setInterval(postState, STATE_MS);
 
 const fromAction = (r: ActionResult): CallResult => (r.ok ? { ok: true } : { ok: false, error: r.error });
 
@@ -172,10 +202,44 @@ function handleCall(call: Call): CallResult {
   }
 }
 
+/** Commands that would break the real-time live session. */
+const NOT_IN_LIVE = new Set<ToWorker['type']>(['init', 'reset', 'restore', 'start', 'pause', 'speed']);
+
 ctx.onmessage = (ev: MessageEvent<ToWorker>) => {
   const msg = ev.data;
   try {
+    if (live && NOT_IN_LIVE.has(msg.type)) {
+      publish();
+      return;
+    }
     switch (msg.type) {
+      case 'live_start': {
+        const startAt = Math.floor((Date.now() - msg.epochMs) / 1000);
+        const s = new Simulation({ seed: msg.seed, strategy: 'optimized', startAt, demandScale: msg.demandScale, router: graphRouter ?? undefined });
+        for (const r of s.store.values('restaurants')) {
+          r.webhookUrl = `${msg.webhookBase}/sink/${r.id}`;
+          r.webhookSecret = msg.secrets[r.id] ?? r.webhookSecret;
+        }
+        sim = s;
+        setupLive(s, { epochMs: msg.epochMs, demandScale: msg.demandScale });
+        snapshot();
+        return;
+      }
+      case 'live_restore': {
+        const s = Simulation.restore(msg.snapshot, graphRouter ?? undefined);
+        sim = s;
+        setupLive(s, { epochMs: msg.epochMs, demandScale: msg.demandScale });
+        snapshot();
+        return;
+      }
+      case 'live_stop':
+        live = null;
+        running = false;
+        webhookOut = [];
+        break;
+      case 'webhook_results':
+        if (sim) applyWebhookResults(sim, msg.results);
+        break;
       case 'init':
       case 'reset':
         sim = new Simulation({ seed: msg.seed, strategy: msg.strategy, startAt: msg.startAt, router: graphRouter ?? undefined });

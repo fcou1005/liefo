@@ -1,5 +1,8 @@
 import { demoApiKey, destination, toIso, DEFAULT_EPOCH_MS, type Volume } from '@liefo/engine';
 import { useMemo, useState } from 'react';
+import { liveBridge } from '../live/bridge';
+import { FUNCTION_URL } from '../live/config';
+import { callFn, errorText } from '../live/http';
 import { simClient } from '../sim/client';
 import { useMeta, useMirror } from '../state/mirror';
 
@@ -25,6 +28,8 @@ export function PosPage() {
   const [idemKey, setIdemKey] = useState(uuid);
   const [result, setResult] = useState<{ status: number; body: unknown; replayed: boolean } | null>(null);
   const [sentBody, setSentBody] = useState<unknown>(null);
+  const [viaLive, setViaLive] = useState(true);
+  const [netError, setNetError] = useState('');
 
   const items = useMemo(
     () => (restaurant ? restaurant.menu.filter((m) => (qty[m.name] ?? 0) > 0).map((m) => ({ name: m.name, qty: qty[m.name] as number, unit_price_cents: m.priceCents })) : []),
@@ -34,7 +39,10 @@ export function PosPage() {
   const volume: Volume = units <= 2 ? 'S' : units <= 4 ? 'M' : 'L';
 
   if (!restaurant || !meta) return <div className="home">Lade …</div>;
-  const clockRef = { epochMs: DEFAULT_EPOCH_MS };
+  const clockRef = { epochMs: meta.live?.epochMs ?? DEFAULT_EPOCH_MS };
+  const liveKey = meta.live ? liveBridge.keys[restaurant.id] : undefined;
+  const useLive = viaLive && !!liveKey;
+  const apiKey = useLive ? (liveKey as string) : demoApiKey(restaurant.id.replace(/^rst_/, ''));
   const body = {
     external_id: externalId,
     restaurant_id: restaurant.id,
@@ -49,6 +57,15 @@ export function PosPage() {
   /** `again` resends the exact body of the last request, as a retrying POS would. */
   const send = async (again = false) => {
     const payload = again && sentBody ? sentBody : body;
+    setNetError('');
+    if (useLive) {
+      // real HTTP request to the Edge Function (M7)
+      const r = await callFn<unknown>('/api/v1/orders', { body: payload, headers: { 'X-Api-Key': apiKey, 'Idempotency-Key': idemKey } });
+      setSentBody(payload);
+      if (r.status === 0) setNetError(errorText(r));
+      setResult({ status: r.status, body: r.body, replayed: r.status === 200 });
+      return;
+    }
     const res = await simClient.api({
       method: 'POST',
       path: '/api/v1/orders',
@@ -64,7 +81,8 @@ export function PosPage() {
     setLat(p[1]);
     setAddress(`Kastanienallee ${Math.floor(Math.random() * 90 + 1)}, 70178 Stuttgart`);
   };
-  const tracking = result && result.status < 300 ? (result.body as { tracking_path?: string }).tracking_path : undefined;
+  const trackingPath = result && result.status < 300 ? (result.body as { tracking_path?: string }).tracking_path : undefined;
+  const tracking = trackingPath && meta.live ? `${trackingPath}?live=1` : trackingPath;
 
   return (
     <div className="page" data-testid="pos-page">
@@ -138,13 +156,20 @@ export function PosPage() {
         </section>
         <section className="card-plain">
           <h4>Request</h4>
-          <pre className="code">{`POST /api/v1/orders\nX-Api-Key: ${demoApiKey(restaurant.id.replace(/^rst_/, ''))}\nIdempotency-Key: ${idemKey}\n\n${JSON.stringify(sentBody ?? body, null, 2)}`}</pre>
+          {meta.live && (
+            <label className="toggle" data-testid="pos-live">
+              <input type="checkbox" checked={useLive} disabled={!liveKey} onChange={(e) => setViaLive(e.target.checked)} /> über die Live-API senden (HTTP an
+              Supabase){liveKey ? '' : ' – Keys nur im Browser, der Live gestartet hat'}
+            </label>
+          )}
+          <pre className="code">{`POST ${useLive ? FUNCTION_URL : ''}/api/v1/orders\nX-Api-Key: ${useLive ? `${apiKey.slice(0, 14)}…` : apiKey}\nIdempotency-Key: ${idemKey}\n\n${JSON.stringify(sentBody ?? body, null, 2)}`}</pre>
           <h4>Response</h4>
           {result ? (
             <>
               <p data-testid="pos-status">
                 <b>HTTP {result.status}</b> {result.replayed ? '· Idempotent-Replayed: true (keine zweite Bestellung)' : ''}
               </p>
+              {netError && <p className="err">{netError}</p>}
               {tracking && (
                 <p>
                   Tracking für den Kunden: <a href={tracking}>{tracking}</a>

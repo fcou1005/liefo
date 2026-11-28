@@ -1,13 +1,20 @@
 import { haversine, type Driver, type Id, type LonLat, type Offer, type RouteStop } from '@liefo/engine';
 import { useEffect, useRef, useState } from 'react';
 import { MiniMap } from '../components/MiniMap';
+import { remote, useRemote } from '../live/remote';
 import { simClient } from '../sim/client';
+import type { CallResult, DriverAction } from '../sim/protocol';
 import { useMeta, useMirror } from '../state/mirror';
 import { clock, DRIVER_COLORS, DRIVER_LABELS, VEHICLE_ICONS, VEHICLE_LABELS } from '../ui/format';
 
 const KEY = 'liefo-driver';
 
+/** Phone in live mode (#/driver?live=1): actions go to the Edge Function instead of the local simulation. */
+const isLive = () => remote.kind === 'driver';
+const driverCall = (action: DriverAction): Promise<CallResult> => (isLive() ? remote.act(action) : simClient.driver(action));
+
 function storedDriver(): Id | null {
+  if (isLive()) return remote.session?.driverId ?? null;
   try {
     return sessionStorage.getItem(KEY);
   } catch {
@@ -57,13 +64,22 @@ function Login({ onLogin }: { onLogin(id: Id): void }) {
   const [err, setErr] = useState('');
   const drivers = useMirror((m) => m.store.all('drivers'));
   const submit = async (p: string) => {
+    if (isLive()) {
+      const r = await remote.login(p);
+      if (r.ok) onLogin(r.driverId);
+      else {
+        setErr(r.error);
+        setPin('');
+      }
+      return;
+    }
     const d = drivers.find((x) => x.pin === p);
     if (!d) {
       setErr('PIN unbekannt');
       setPin('');
       return;
     }
-    await simClient.driver({ action: 'login', driverId: d.id });
+    await driverCall({ action: 'login', driverId: d.id });
     onLogin(d.id);
   };
   const press = (k: string) => {
@@ -76,7 +92,9 @@ function Login({ onLogin }: { onLogin(id: Id): void }) {
   return (
     <div className="drv-login">
       <h1>Fahrer-App</h1>
-      <p className="muted">Demo-Login mit PIN. Die PINs der 15 Demo-Fahrer lauten 1001 bis 1015.</p>
+      <p className="muted">
+        {isLive() ? 'Live-Modus: Anmeldung über das Backend.' : 'Demo-Login mit PIN.'} Die PINs der 15 Demo-Fahrer lauten 1001 bis 1015.
+      </p>
       <div className="pin" data-testid="pin">
         {[0, 1, 2, 3].map((i) => (
           <span key={i} className={pin.length > i ? 'on' : ''} />
@@ -94,7 +112,7 @@ function Login({ onLogin }: { onLogin(id: Id): void }) {
           ),
         )}
       </div>
-      <details className="muted small">
+      {!isLive() && <details className="muted small">
         <summary>Fahrer-Liste</summary>
         <ul>
           {drivers.map((d) => (
@@ -103,7 +121,7 @@ function Login({ onLogin }: { onLogin(id: Id): void }) {
             </li>
           ))}
         </ul>
-      </details>
+      </details>}
     </div>
   );
 }
@@ -138,10 +156,10 @@ function OfferCard({ offer, driver }: { offer: Offer; driver: Driver }) {
         Restaurant (Luftlinie)
       </p>
       <div className="row-btns">
-        <button className="btn-big ok" onClick={() => void simClient.driver({ action: 'accept', driverId: driver.id, offerId: offer.id })}>
+        <button className="btn-big ok" onClick={() => void driverCall({ action: 'accept', driverId: driver.id, offerId: offer.id })}>
           Annehmen
         </button>
-        <button className="btn-big no" onClick={() => void simClient.driver({ action: 'reject', driverId: driver.id, offerId: offer.id })}>
+        <button className="btn-big no" onClick={() => void driverCall({ action: 'reject', driverId: driver.id, offerId: offer.id })}>
           Ablehnen
         </button>
       </div>
@@ -175,7 +193,7 @@ function StopAction({ driver, stop, car }: { driver: Driver; stop: RouteStop; ca
         ))}
       </div>
       {stop.status === 'pending' && (
-        <button className="btn-big" disabled={!!onLeg} onClick={() => void run(simClient.driver({ action: 'arrive', driverId: driver.id }))}>
+        <button className="btn-big" disabled={!!onLeg} onClick={() => void run(driverCall({ action: 'arrive', driverId: driver.id }))}>
           {onLeg
             ? `unterwegs · noch ${Math.ceil(((driver.leg?.seconds ?? 0) - (driver.leg?.progress ?? 0)) / 60)} min`
             : stop.kind === 'pickup'
@@ -184,7 +202,7 @@ function StopAction({ driver, stop, car }: { driver: Driver; stop: RouteStop; ca
         </button>
       )}
       {stop.status === 'arrived' && stop.kind === 'pickup' && (
-        <button className="btn-big ok" disabled={order?.status !== 'ready'} onClick={() => void run(simClient.driver({ action: 'pickup', driverId: driver.id }))}>
+        <button className="btn-big ok" disabled={order?.status !== 'ready'} onClick={() => void run(driverCall({ action: 'pickup', driverId: driver.id }))}>
           {order?.status === 'ready' ? 'Abgeholt' : `Essen noch nicht fertig${order?.plannedReadyAt ? ` (ca. ${clock(order.plannedReadyAt)})` : ''}`}
         </button>
       )}
@@ -198,12 +216,13 @@ function StopAction({ driver, stop, car }: { driver: Driver; stop: RouteStop; ca
             onChange={(e) => setCode(e.target.value.replace(/\D/g, ''))}
             data-testid="code"
           />
-          <button className="btn-big ok" disabled={code.length !== 4} onClick={() => void run(simClient.driver({ action: 'dropoff', driverId: driver.id, code }))}>
+          <button className="btn-big ok" disabled={code.length !== 4} onClick={() => void run(driverCall({ action: 'dropoff', driverId: driver.id, code }))}>
             Zugestellt
           </button>
         </div>
       )}
-      {stop.kind === 'dropoff' && order && (
+      {stop.kind === 'dropoff' && order && isLive() && <p className="muted small">Den 4-stelligen Code nennt der Kunde, er steht auf seiner Tracking-Seite.</p>}
+      {stop.kind === 'dropoff' && order && !isLive() && (
         <p className="muted small">
           Den 4-stelligen Code nennt der Kunde. In der Demo steht er auf der{' '}
           <a href={`#/t/${order.trackingToken}`} target="_blank" rel="noreferrer">
@@ -254,8 +273,31 @@ function Tour({ driver }: { driver: Driver }) {
   );
 }
 
+/** Live mode: console state and Web Push opt-in (needs a tap; on iPhone only in the installed app). */
+function LiveStatus() {
+  const r = useRemote();
+  const [msg, setMsg] = useState('');
+  return (
+    <div className="drv-live" data-testid="live-status">
+      {!r.consoleOnline && <p className="hint warn">Dispatcher-Konsole offline – neue Aufträge kommen erst, wenn sie wieder läuft.</p>}
+      {r.error && <p className="err">{r.error}</p>}
+      {r.push !== 'on' && r.push !== 'unsupported' && (
+        <button className="btn small" disabled={r.push === 'busy' || r.push === 'denied'} onClick={() => void r.enablePush().then((e) => setMsg(e ?? ''))}>
+          {r.push === 'denied' ? 'Benachrichtigungen blockiert (Browser-Einstellungen)' : 'Benachrichtigungen für neue Aufträge aktivieren'}
+        </button>
+      )}
+      {r.push === 'unsupported' && <p className="muted small">Push: auf dem iPhone die App erst „Zum Home-Bildschirm“ hinzufügen und von dort öffnen.</p>}
+      {r.push === 'on' && <p className="muted small">Push aktiv · {r.realtime ? 'Echtzeit verbunden' : 'Abfrage alle 3 s'}</p>}
+      {msg && <p className="muted small">{msg}</p>}
+    </div>
+  );
+}
+
 export function DriverPage() {
-  const [driverId, setDriverId] = useState<Id | null>(storedDriver());
+  const [localDriverId, setDriverId] = useState<Id | null>(storedDriver());
+  const live = useRemote();
+  // live: the backend session decides who is logged in (it can expire)
+  const driverId = isLive() ? (live.session?.driverId ?? null) : localDriverId;
   const meta = useMeta();
   const data = useMirror(
     (m) => {
@@ -276,10 +318,18 @@ export function DriverPage() {
     lastOffer.current = id;
   }, [data?.offer?.id]);
   useEffect(() => {
-    // re-assert manual control after a reload or a leader switch
-    if (driverId && data && !data.d.manual) void simClient.driver({ action: 'login', driverId });
+    // re-assert manual control after a reload or a leader switch (live: the console keeps it)
+    if (!isLive() && driverId && data && !data.d.manual) void driverCall({ action: 'login', driverId });
   }, [driverId, data?.d.manual]);
 
+  if (isLive() && driverId && !data) {
+    return (
+      <div className="drv">
+        <p className="pad muted">Lade Fahrerdaten …</p>
+        <LiveStatus />
+      </div>
+    );
+  }
   if (!driverId || !data) {
     return (
       <div className="drv">
@@ -294,7 +344,8 @@ export function DriverPage() {
   }
   const { d, offer, vehicle, stops } = data;
   const logout = async () => {
-    await simClient.driver({ action: 'logout', driverId: d.id });
+    if (isLive()) await remote.logout();
+    else await driverCall({ action: 'logout', driverId: d.id });
     storeDriver(null);
     setDriverId(null);
   };
@@ -312,6 +363,7 @@ export function DriverPage() {
           Abmelden
         </button>
       </header>
+      {isLive() && <LiveStatus />}
       {meta && meta.speed > 1 && <p className="hint">Zeitraffer {meta.speed}×: 45 s Angebotszeit vergehen in {Math.round(45 / meta.speed)} s. Für die Fahrer-App 1× einstellen.</p>}
       <MiniMap
         testId="driver-map"
@@ -320,7 +372,7 @@ export function DriverPage() {
       />
       {offer && <OfferCard offer={offer} driver={d} />}
       {d.status === 'offline' && (
-        <button className="btn-big ok" onClick={() => void simClient.driver({ action: 'start_shift', driverId: d.id })} data-testid="start-shift">
+        <button className="btn-big ok" onClick={() => void driverCall({ action: 'start_shift', driverId: d.id })} data-testid="start-shift">
           Schicht starten
         </button>
       )}
@@ -328,7 +380,7 @@ export function DriverPage() {
       {(d.status === 'idle' || d.status === 'returning') && !offer && (
         <div className="drv-wait">
           <p>Warte auf Aufträge … GPS-Position wird im Demo-Modus simuliert.</p>
-          <button className="btn small" onClick={() => void simClient.driver({ action: 'end_shift', driverId: d.id })}>
+          <button className="btn small" onClick={() => void driverCall({ action: 'end_shift', driverId: d.id })}>
             Schicht beenden
           </button>
         </div>

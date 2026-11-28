@@ -1,0 +1,228 @@
+import { RESTAURANTS, toIso } from '@liefo/engine';
+import { useEffect, useState } from 'react';
+import { useRole } from '../hooks/useRole';
+import { useBridge, type BridgeStatus } from '../live/bridge';
+import { appUrl, FUNCTION_URL } from '../live/config';
+import { callFn } from '../live/http';
+import { useMeta } from '../state/mirror';
+
+const STATUS: Record<BridgeStatus, { label: string; cls: string }> = {
+  off: { label: 'aus', cls: '' },
+  connecting: { label: 'verbindet', cls: 'warn' },
+  on: { label: 'live', cls: 'ok' },
+  conflict: { label: 'andere Konsole aktiv', cls: 'warn' },
+  error: { label: 'Fehler', cls: 'warn' },
+};
+
+function Copy({ text, label = 'kopieren' }: { text: string; label?: string }) {
+  const [done, setDone] = useState(false);
+  return (
+    <button
+      className="btn small"
+      onClick={() =>
+        void navigator.clipboard?.writeText(text).then(() => {
+          setDone(true);
+          setTimeout(() => setDone(false), 1200);
+        })
+      }
+    >
+      {done ? 'kopiert' : label}
+    </button>
+  );
+}
+
+/** Console side of the live mode (M7): token, start/stop, phone links, API keys, real webhooks. */
+export function LivePanel() {
+  const b = useBridge();
+  const role = useRole();
+  const meta = useMeta();
+  const [token, setToken] = useState('');
+  const [demand, setDemand] = useState(1);
+  const [fresh, setFresh] = useState(false);
+  const [health, setHealth] = useState<{ console_online: boolean; push_configured: boolean } | 'error' | null>(null);
+
+  useEffect(() => {
+    let alive = true;
+    void callFn<{ console_online: boolean; push_configured: boolean }>('/health').then((r) => {
+      if (alive) setHealth(r.status === 200 ? r.body : 'error');
+    });
+    return () => {
+      alive = false;
+    };
+  }, [b.status]);
+
+  const st = STATUS[b.status];
+  const keys = b.keys;
+  const driverUrl = `${appUrl()}#/driver?live=1`;
+  const burgerKey = keys.rst_burgerwerk;
+  const epochMs = meta?.live?.epochMs ?? 0;
+  const example =
+    burgerKey && meta?.live
+      ? `curl -X POST '${FUNCTION_URL}/api/v1/orders' \\
+  -H 'X-Api-Key: ${burgerKey}' \\
+  -H "Idempotency-Key: $(date +%s)" \\
+  -H 'Content-Type: application/json' \\
+  -d '{"external_id":"CURL-1","customer":{"name":"Mira Test","phone":"+49 711 0000","address":"Lindenweg 12, 70176 Stuttgart","location":{"lat":48.7705,"lon":9.1615}},"items":[{"name":"Classic Burger","qty":1,"unit_price_cents":1090}],"volume":"S","ordered_at":"${toIso({ epochMs }, meta.now)}","promised_at":"${toIso({ epochMs }, meta.now + 2400)}","est_prep_min":15,"paid":true}'`
+      : '';
+
+  return (
+    <div className="live-panel pad" data-testid="live-panel">
+      <div className="live-head">
+        <h3>Live-Modus</h3>
+        <span className={`badge ${st.cls}`} data-testid="live-status">
+          {st.label}
+        </span>
+        {b.status === 'on' && <span className="muted small">{b.realtime ? 'Echtzeit verbunden' : 'Abfrage alle 3 s'}</span>}
+      </div>
+      {b.message && <p className={b.status === 'error' || b.status === 'conflict' ? 'err' : 'muted small'}>{b.message}</p>}
+      <p className="muted small">
+        Echte Bestell-API, Fahrer-Handys mit Web Push und signierte Webhooks über Supabase. Der Dispatch-Takt läuft in diesem Tab; ist er zu,
+        antwortet die API mit 503.
+        {health === 'error' && ' Backend nicht erreichbar.'}
+        {health && health !== 'error' && !health.push_configured && ' Web Push ist im Backend noch nicht eingerichtet.'}
+      </p>
+
+      {role !== 'leader' ? (
+        <p className="hint">
+          Dieser Tab spiegelt nur. Live wird im Tab mit dem Badge „rechnet“ gesteuert.
+          {meta?.live ? ' Die Live-Sitzung läuft dort.' : ''}
+        </p>
+      ) : (
+        <>
+          {!b.token ? (
+            <div className="frow">
+              <input type="password" placeholder="Dispatch-Token" value={token} onChange={(e) => setToken(e.target.value)} data-testid="live-token" />
+              <button className="btn" disabled={!token.trim()} onClick={() => b.setToken(token)}>
+                Speichern
+              </button>
+            </div>
+          ) : (
+            <p className="small">
+              Dispatch-Token ist in diesem Browser gespeichert.{' '}
+              {b.status !== 'on' && (
+                <button className="btn small" onClick={() => b.setToken('')}>
+                  entfernen
+                </button>
+              )}
+            </p>
+          )}
+          <p className="muted small">
+            Der Token ist das Supabase-Secret <code>DISPATCH_TOKEN</code>. Erzeugen: <a href="#/admin/keys">#/admin/keys</a>.
+          </p>
+
+          {b.status !== 'on' && b.status !== 'connecting' && (
+            <div className="live-start">
+              <label className="field">
+                <span>Simulierte Bestellungen</span>
+                <select value={demand} onChange={(e) => setDemand(Number(e.target.value))}>
+                  <option value={1}>normal</option>
+                  <option value={0.5}>halb so viele</option>
+                  <option value={0}>keine (nur echte API)</option>
+                </select>
+              </label>
+              <label className="toggle">
+                <input type="checkbox" checked={fresh} onChange={(e) => setFresh(e.target.checked)} /> neu beginnen statt fortsetzen
+              </label>
+              <div className="row-btns">
+                {b.status === 'conflict' ? (
+                  <button className="btn btn-primary" disabled={!b.token} onClick={() => void b.start({ takeover: true, demandScale: demand, fresh })}>
+                    Übernehmen
+                  </button>
+                ) : (
+                  <button className="btn btn-primary" disabled={!b.token} onClick={() => void b.start({ demandScale: demand, fresh })} data-testid="live-start">
+                    Live starten
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+          {b.status === 'on' && (
+            <div className="row-btns">
+              <button className="btn" onClick={() => void b.stop()} data-testid="live-stop">
+                Live beenden
+              </button>
+            </div>
+          )}
+        </>
+      )}
+
+      {meta?.live && (
+        <>
+          <h4>Fahrer-Handys</h4>
+          <p className="small">
+            <a href={driverUrl} target="_blank" rel="noreferrer">
+              {driverUrl}
+            </a>{' '}
+            <Copy text={driverUrl} />
+          </p>
+          <p className="muted small">
+            Anmeldung mit PIN 1001–1015. Push braucht einen Tipp auf „Benachrichtigungen aktivieren“, auf dem iPhone erst „Zum Home-Bildschirm“.
+            Tracking-Links für Kunden stehen in der Bestellung.
+          </p>
+          {b.status === 'on' && (
+            <dl className="kv small">
+              <dt>API-Aufrufe und Fahreraktionen</dt>
+              <dd>{b.stats.calls}</dd>
+              <dt>Syncs zur Datenbank</dt>
+              <dd>
+                {b.stats.pushes}
+                {b.stats.pushErrors ? ` · ${b.stats.pushErrors} Fehler` : ''}
+              </dd>
+              <dt>Webhook-Zustellungen</dt>
+              <dd>{b.stats.webhooks}</dd>
+              <dt>Push-Abos · gesendet</dt>
+              <dd>
+                {b.stats.subscriptions} · {b.stats.notifications}
+              </dd>
+            </dl>
+          )}
+
+          <h4>API-Keys dieser Live-Sitzung</h4>
+          {Object.keys(keys).length === 0 ? (
+            <p className="muted small">Die Keys liegen nur im Browser, der die Sitzung gestartet hat. „Neu beginnen“ erzeugt neue.</p>
+          ) : (
+            <table className="keys small" data-testid="live-keys">
+              <tbody>
+                {RESTAURANTS.map((r) => {
+                  const k = keys[`rst_${r.slug}`];
+                  return k ? (
+                    <tr key={r.slug}>
+                      <td>{r.name}</td>
+                      <td>
+                        <code>{k.slice(0, 14)}…</code>
+                      </td>
+                      <td>
+                        <Copy text={k} />
+                      </td>
+                    </tr>
+                  ) : null;
+                })}
+              </tbody>
+            </table>
+          )}
+          {example && (
+            <>
+              <p className="muted small">
+                Basis-URL <code>{FUNCTION_URL}</code> · Demo-Keys gelten hier nicht · <a href="#/pos">Mock-Kasse</a> sendet wahlweise über die Live-API.
+              </p>
+              <pre className="code small">{example}</pre>
+              <Copy text={example} label="curl kopieren" />
+            </>
+          )}
+
+          <h4>Empfangene Webhooks</h4>
+          <p className="muted small">Standard-Ziel jedes Restaurants ist der eingebaute Empfänger der Function; er prüft X-Liefo-Signature.</p>
+          <ul className="inbox small" data-testid="live-inbox">
+            {b.inbox.length === 0 && <li className="muted">noch keine</li>}
+            {b.inbox.map((e, i) => (
+              <li key={`${e.deliveryId}-${i}`}>
+                <span className="t">{e.receivedAt ? new Date(e.receivedAt).toLocaleTimeString('de-DE') : ''}</span> <code>{e.event}</code>{' '}
+                {e.restaurantId.replace(/^rst_/, '')} <span className={`pill ${e.signatureValid ? '' : 'warn'}`}>{e.signatureValid ? 'Signatur ok' : 'Signatur falsch'}</span>
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+    </div>
+  );
+}

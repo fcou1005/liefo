@@ -3,16 +3,18 @@ import { useState } from 'react';
 import { ConfigPanel } from '../components/ConfigPanel';
 import { DriverList, Legend } from '../components/DriverPanel';
 import { KpiBar } from '../components/KpiBar';
+import { LivePanel } from '../components/LivePanel';
 import { MapView } from '../components/MapView';
 import { OrderDetail, OrderList } from '../components/OrderPanel';
 import { SimControls } from '../components/SimControls';
 import { useRole } from '../hooks/useRole';
-import { useMirror } from '../state/mirror';
+import { useMeta, useMirror } from '../state/mirror';
 
-type Tab = 'orders' | 'drivers' | 'config';
+type Tab = 'orders' | 'drivers' | 'config' | 'live';
 
 export function DispatchPage() {
-  const [tab, setTab] = useState<Tab>('orders');
+  const [tab, setTab] = useState<Tab>(() => (/[?&]live=1/.test(location.hash) ? 'live' : 'orders'));
+  const live = useMeta()?.live;
   const [orderId, setOrderId] = useState<Id | null>(null);
   const [driverId, setDriverId] = useState<Id | null>(null);
   const [showDone, setShowDone] = useState(false);
@@ -68,6 +70,9 @@ export function DispatchPage() {
             <button className={tab === 'config' ? 'on' : ''} onClick={() => setTab('config')}>
               Regeln
             </button>
+            <button className={tab === 'live' ? 'on' : ''} onClick={() => setTab('live')} data-testid="tab-live">
+              Live{live ? ' ●' : ''}
+            </button>
           </div>
           {tab === 'orders' && orderId && <OrderDetail id={orderId} onClose={() => setOrderId(null)} />}
           {tab === 'orders' && !orderId && (
@@ -79,6 +84,7 @@ export function DispatchPage() {
             </>
           )}
           {tab === 'config' && <ConfigPanel />}
+          {tab === 'live' && <LivePanel />}
           {tab === 'drivers' && <DriverList selected={driverId} onSelect={(id) => setDriverId(id === driverId ? null : id)} />}
         </aside>
       </main>

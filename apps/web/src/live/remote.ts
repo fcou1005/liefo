@@ -1,0 +1,247 @@
+import { cloneDispatchConfig, type Id, type SerializedStore } from '@liefo/engine';
+import { useSyncExternalStore } from 'react';
+import type { CallResult, DriverAction, SimMeta } from '../sim/protocol';
+import { mirror } from '../state/mirror';
+import { fromB64url } from './b64';
+import { callFn, errorText } from './http';
+import { listen } from './realtime';
+import { storeFromRows } from './sync';
+
+/**
+ * Phones in live mode (`#/driver?live=1`, `#/t/<token>?live=1`) run no simulation. They read their slice of the
+ * state from the Edge Function into the same mirror the pages already use, and send actions to the function.
+ */
+
+const SESSION_KEY = 'liefo-live-driver';
+const POLL_MS = 3000;
+const POLL_MS_REALTIME = 8000;
+
+export type RemoteKind = 'driver' | 'track';
+
+export function remoteKind(hash = location.hash): RemoteKind | null {
+  const [path, query] = hash.replace(/^#/, '').split('?');
+  if (new URLSearchParams(query ?? '').get('live') !== '1') return null;
+  if (path === '/driver') return 'driver';
+  if (path?.startsWith('/t/')) return 'track';
+  return null;
+}
+
+interface StateResponse {
+  now: number | null;
+  epoch_ms: number | null;
+  console_online: boolean;
+  topic?: string;
+  tables: Record<string, unknown[]>;
+}
+
+interface Session {
+  token: string;
+  driverId: Id;
+  topic: string;
+}
+
+function metaFor(now: number, epochMs: number): SimMeta {
+  return {
+    now,
+    running: true,
+    speed: 1,
+    strategy: 'optimized',
+    available: [],
+    seed: 0,
+    startAt: 0,
+    router: 'graph',
+    graph: { status: 'ready', vertices: 0 },
+    kpis: null,
+    config: cloneDispatchConfig(),
+    manualRestaurants: [],
+    live: { epochMs, demandScale: 0 },
+  };
+}
+
+class Remote {
+  kind: RemoteKind | null = null;
+  consoleOnline = true;
+  error = '';
+  realtime = false;
+  push: 'unsupported' | 'off' | 'on' | 'denied' | 'busy' = 'off';
+  private version = 0;
+  private listeners = new Set<() => void>();
+  private serverNow: number | null = null;
+  private epochMs = 0;
+  private fetchedAt = 0;
+  private timer: number | null = null;
+  private stopRealtime: (() => void) | null = null;
+  private trackToken = '';
+  private loading = false;
+
+  subscribe = (l: () => void) => {
+    this.listeners.add(l);
+    return () => this.listeners.delete(l);
+  };
+  getVersion = () => this.version;
+  private bump() {
+    this.version++;
+    for (const l of this.listeners) l();
+  }
+
+  get session(): Session | null {
+    try {
+      const s = JSON.parse(localStorage.getItem(SESSION_KEY) ?? 'null') as Session | null;
+      return s?.token ? s : null;
+    } catch {
+      return null;
+    }
+  }
+  private saveSession(s: Session | null) {
+    try {
+      if (s) localStorage.setItem(SESSION_KEY, JSON.stringify(s));
+      else localStorage.removeItem(SESSION_KEY);
+    } catch {
+      /* ignore */
+    }
+  }
+
+  start(kind: RemoteKind) {
+    this.kind = kind;
+    if (kind === 'track') this.trackToken = location.hash.replace(/^#\/t\//, '').split('?')[0] ?? '';
+    if (typeof Notification === 'undefined' || !('serviceWorker' in navigator) || !('PushManager' in window)) this.push = 'unsupported';
+    else if (Notification.permission === 'denied') this.push = 'denied';
+    // sim clock between two polls: live mode runs 1:1 with the wall clock
+    window.setInterval(() => {
+      if (this.serverNow === null || !mirror.meta) return;
+      mirror.applyDelta({ upserts: {}, deletes: {} }, { ...mirror.meta, now: this.serverNow + (Date.now() - this.fetchedAt) / 1000 });
+    }, 1000);
+    if (kind === 'track' || this.session) this.connect();
+    else this.bump();
+  }
+
+  private connect() {
+    this.stopRealtime?.();
+    const topic = this.kind === 'driver' ? this.session?.topic : null;
+    if (topic) {
+      this.stopRealtime = listen(
+        topic,
+        'state',
+        () => void this.refresh(),
+        (ok) => {
+          this.realtime = ok;
+          this.bump();
+        },
+      );
+    }
+    if (this.timer !== null) window.clearInterval(this.timer);
+    let last = 0;
+    this.timer = window.setInterval(() => {
+      if (Date.now() - last >= (this.realtime ? POLL_MS_REALTIME : POLL_MS)) {
+        last = Date.now();
+        void this.refresh();
+      }
+    }, 1000);
+    void this.refresh();
+  }
+
+  async refresh() {
+    if (this.loading) return;
+    this.loading = true;
+    try {
+      const s = this.session;
+      const r =
+        this.kind === 'track'
+          ? await callFn<StateResponse>(`/track?token=${encodeURIComponent(this.trackToken)}`)
+          : s
+            ? await callFn<StateResponse>('/driver/state', { headers: { 'X-Driver-Token': s.token } })
+            : null;
+      if (!r) return;
+      if (r.status === 401 && this.kind === 'driver') {
+        this.saveSession(null);
+        mirror.applySnapshot(storeFromRows({}, 0), metaFor(0, 0));
+        this.error = 'Sitzung abgelaufen, bitte neu anmelden.';
+        return;
+      }
+      if (r.status !== 200) {
+        this.error = r.status === 404 ? 'Keine Bestellung mit diesem Link gefunden.' : errorText(r);
+        return;
+      }
+      this.error = '';
+      this.consoleOnline = r.body.console_online;
+      this.epochMs = r.body.epoch_ms ?? 0;
+      this.serverNow = r.body.now;
+      this.fetchedAt = Date.now();
+      const store: SerializedStore = storeFromRows(r.body.tables, 0);
+      mirror.applySnapshot(store, metaFor(r.body.now ?? 0, this.epochMs));
+    } finally {
+      this.loading = false;
+      this.bump();
+    }
+  }
+
+  async login(pin: string): Promise<{ ok: true; driverId: Id } | { ok: false; error: string }> {
+    const r = await callFn<{ token: string; driver_id: Id; topic: string }>('/driver/login', { body: { pin } });
+    if (r.status !== 200) return { ok: false, error: r.status === 401 ? 'PIN unbekannt' : errorText(r) };
+    this.saveSession({ token: r.body.token, driverId: r.body.driver_id, topic: r.body.topic });
+    this.connect();
+    return { ok: true, driverId: r.body.driver_id };
+  }
+
+  async logout() {
+    const s = this.session;
+    if (s) await callFn('/driver/logout', { body: {}, headers: { 'X-Driver-Token': s.token } });
+    this.saveSession(null);
+    this.stopRealtime?.();
+    mirror.applySnapshot(storeFromRows({}, 0), metaFor(0, 0));
+    this.bump();
+  }
+
+  async act(action: DriverAction): Promise<CallResult> {
+    const s = this.session;
+    if (!s) return { ok: false, error: 'nicht angemeldet' };
+    const { driverId: _d, ...rest } = action;
+    const r = await callFn<CallResult>('/driver/act', { body: rest, headers: { 'X-Driver-Token': s.token } });
+    void this.refresh();
+    if (r.status !== 200) return { ok: false, error: errorText(r) };
+    return r.body;
+  }
+
+  /** Web Push needs a click (permission prompt); on iPhone only from the app on the home screen. */
+  async enablePush(): Promise<string | null> {
+    const s = this.session;
+    if (!s || this.push === 'unsupported') return 'Push wird von diesem Browser nicht unterstützt.';
+    this.push = 'busy';
+    this.bump();
+    try {
+      const permission = await Notification.requestPermission();
+      if (permission !== 'granted') {
+        this.push = permission === 'denied' ? 'denied' : 'off';
+        return 'Benachrichtigungen wurden nicht erlaubt.';
+      }
+      const key = await callFn<{ public_key: string }>('/driver/vapid');
+      if (key.status !== 200) {
+        this.push = 'off';
+        return `Push ist im Backend nicht eingerichtet (${errorText(key)}).`;
+      }
+      const reg = await navigator.serviceWorker.ready;
+      const sub =
+        (await reg.pushManager.getSubscription()) ??
+        (await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: fromB64url(key.body.public_key) }));
+      const r = await callFn('/driver/subscribe', { body: { subscription: sub.toJSON() }, headers: { 'X-Driver-Token': s.token } });
+      if (r.status !== 200) {
+        this.push = 'off';
+        return errorText(r);
+      }
+      this.push = 'on';
+      return null;
+    } catch (e) {
+      this.push = 'off';
+      return e instanceof Error ? e.message : String(e);
+    } finally {
+      this.bump();
+    }
+  }
+}
+
+export const remote = new Remote();
+
+export function useRemote(): Remote {
+  useSyncExternalStore(remote.subscribe, remote.getVersion);
+  return remote;
+}
