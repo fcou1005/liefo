@@ -11,6 +11,8 @@ test('dispatcher console: map renders and the simulation advances', async ({ pag
   page.on('pageerror', (e) => errors.push(e.message));
   await page.goto('./#/dispatch?speed=20');
   await expect(page.getByTestId('map').locator('canvas')).toBeVisible({ timeout: 20_000 });
+  // the container keeps its height after maplibre's own CSS loads (a canvas inside a 0 px box still counts as visible)
+  expect((await page.getByTestId('map').boundingBox())?.height ?? 0).toBeGreaterThan(200);
   const clock = page.getByTestId('sim-clock');
   await expect(clock).toHaveText(/\d\d:\d\d:\d\d/);
   const t0 = await clock.textContent();

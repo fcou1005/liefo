@@ -247,7 +247,8 @@ code {
   position: relative;
   min-height: 300px;
 }
-.map {
+/* stronger than .maplibregl-map { position: relative }, whose CSS now loads after this file (D-67) */
+.map-wrap > .map {
   position: absolute;
   inset: 0;
 }
