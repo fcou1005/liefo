@@ -68,7 +68,7 @@ class LiveBridge {
   status: BridgeStatus = 'off';
   message = '';
   realtime = false;
-  stats = { calls: 0, pushes: 0, pushErrors: 0, lastPushAt: 0, webhooks: 0, notifications: 0, subscriptions: 0 };
+  stats = { calls: 0, pushes: 0, pushErrors: 0, lastPushAt: 0, lastPushMs: 0, maxPushMs: 0, webhooks: 0, notifications: 0, subscriptions: 0 };
   inbox: InboxItem[] = [];
   private version = 0;
   private listeners = new Set<() => void>();
@@ -318,6 +318,7 @@ class LiveBridge {
     this.wake.clear();
     const sim = this.simDirty ? this.sim : null;
     this.simDirty = false;
+    const t0 = performance.now();
     try {
       const r = await this.post<{ webhook_results?: WebhookResult[]; pushes?: { sent: number; failed: number } }>('/console/push', {
         upserts: delta.upserts,
@@ -338,6 +339,8 @@ class LiveBridge {
       if (r.status !== 200) throw new Error(errorText(r));
       this.stats.pushes++;
       this.stats.lastPushAt = Date.now();
+      this.stats.lastPushMs = performance.now() - t0;
+      this.stats.maxPushMs = Math.max(this.stats.maxPushMs, this.stats.lastPushMs);
       for (const a of answers) this.inflight.delete(a.id);
       const results = r.body.webhook_results ?? [];
       if (results.length) simClient.command({ type: 'webhook_results', results });

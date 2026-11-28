@@ -57,7 +57,11 @@ export type Call =
   | { kind: 'api'; request: ApiRequest }
   | ({ kind: 'driver' } & DriverAction)
   | { kind: 'restaurant_manual'; restaurantId: Id; manual: boolean }
-  | { kind: 'reassign'; orderId: Id; driverId: Id };
+  | { kind: 'reassign'; orderId: Id; driverId: Id }
+  /** Live test tools (Live tab): end a drive at once, make food ready now. */
+  | { kind: 'test_skip_leg'; driverId: Id }
+  | { kind: 'test_ready'; orderId: Id }
+  | { kind: 'test_add_drivers'; count: number };
 
 export type CallResult = { ok: true; response?: ApiResponse } | { ok: false; error: string; response?: ApiResponse };
 

@@ -5,6 +5,7 @@ import { useBridge, type BridgeStatus } from '../live/bridge';
 import { appUrl, FUNCTION_URL } from '../live/config';
 import { callFn } from '../live/http';
 import { useMeta } from '../state/mirror';
+import { LiveTools } from './LiveTools';
 
 const STATUS: Record<BridgeStatus, { label: string; cls: string }> = {
   off: { label: 'aus', cls: '' },
@@ -148,6 +149,8 @@ export function LivePanel() {
 
       {meta?.live && (
         <>
+          <LiveTools />
+
           <h4>Fahrer-Handys</h4>
           <p className="small">
             <a href={driverUrl} target="_blank" rel="noreferrer">

@@ -1191,3 +1191,19 @@ figcaption .muted {
   font-family: ui-monospace, monospace;
   font-size: 12px;
 }
+.live-tools .phone-drivers {
+  list-style: none;
+  padding: 0;
+  margin: 8px 0;
+  display: grid;
+  gap: 6px;
+}
+.live-tools .phone-drivers li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.live-tools select {
+  min-width: 200px;
+}
