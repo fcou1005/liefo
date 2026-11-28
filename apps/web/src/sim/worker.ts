@@ -265,7 +265,13 @@ function handleCall(call: Call): CallResult {
         case 'pickup':
           return fromAction(e.completePickup(call.driverId));
         case 'dropoff':
+          // people always need the code; only simulated drivers deliver without one (D-45)
+          if (typeof call.code !== 'string' || !/^\d{4}$/.test(call.code)) return { ok: false, error: 'code_required' };
           return fromAction(e.completeDropoff(call.driverId, call.code));
+        case 'dropoff_photo':
+          return fromAction(
+            e.completeDropoffWithPhoto(call.driverId, { id: String(call.photoId ?? ''), hash: String(call.photoHash ?? '') }, call.reason === 'leave_at_door' ? 'leave_at_door' : 'customer_unreachable'),
+          );
         case 'report_not_ready':
           return fromAction(e.reportNotReady(call.driverId));
       }

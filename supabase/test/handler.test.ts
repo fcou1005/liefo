@@ -1,7 +1,7 @@
 import { Engine, Store, seedWorld, sha256Hex as engineSha256 } from '@liefo/engine';
 import { beforeEach, describe, expect, it } from 'vitest';
-import { createHandler, type Deps } from '../functions/liefo/handler.ts';
-import { b64url, sha256Hex, verifySignature } from '../functions/liefo/util.ts';
+import { createHandler, LOGIN_MAX_FAILS_IP, LOGIN_WINDOW_MS, PHOTO_MAX_BYTES, SESSION_MAX_AGE_MS, type Deps } from '../functions/liefo/handler.ts';
+import { b64url, sha256Hex, sha256HexBytes as sha256HexOf, verifySignature } from '../functions/liefo/util.ts';
 import { FakeDb } from './fake-db.ts';
 
 const BASE = 'https://ref.supabase.co/functions/v1/liefo';
@@ -310,6 +310,66 @@ describe('driver phone', () => {
     expect(ready.tables.drivers[0].location).toBeUndefined();
     expect(JSON.stringify(ready)).not.toContain('1001');
     expect((await h.handle(req('/track?token=unknown99'))).status).toBe(404);
+  });
+
+  it('limits PIN guessing per address and lets other addresses in (D-45)', async () => {
+    const from = (ip: string, pin: string) =>
+      h.handle(req('/driver/login', { method: 'POST', headers: { 'X-Forwarded-For': `${ip}, 10.0.0.1` }, json: { pin } }));
+    for (let i = 0; i < LOGIN_MAX_FAILS_IP; i++) expect((await from('1.2.3.4', String(2000 + i))).status).toBe(401);
+    const blocked = await from('1.2.3.4', '1001');
+    expect(blocked.status).toBe(429);
+    expect((await blocked.json()).error.code).toBe('too_many_attempts');
+    expect((await from('5.6.7.8', '1001')).status).toBe(200);
+    h.now.t += LOGIN_WINDOW_MS + 1000;
+    await startConsole(h);
+    expect((await from('1.2.3.4', '1001')).status).toBe(200);
+  });
+
+  it('ends driver sessions after a week', async () => {
+    const s = await login();
+    expect((await h.handle(req('/driver/state', { headers: { 'X-Driver-Token': s.token } }))).status).toBe(200);
+    h.now.t += SESSION_MAX_AGE_MS + 1000;
+    const res = await h.handle(req('/driver/state', { headers: { 'X-Driver-Token': s.token } }));
+    expect(res.status).toBe(401);
+    expect((await res.json()).error.code).toBe('session_expired');
+    expect(h.db.sessions.size).toBe(0);
+  });
+
+  it('stores a delivery photo under its hash and lets the console decide (D-44)', async () => {
+    const s = await login();
+    let call: Record<string, unknown> = {};
+    h.answer = (_k, p) => {
+      call = p as Record<string, unknown>;
+      return { ok: true };
+    };
+    const jpeg = new Uint8Array(5000);
+    jpeg.set([0xff, 0xd8, 0xff, 0xe0]);
+    const photo = (body: Uint8Array<ArrayBuffer>, reason = 'leave_at_door') =>
+      h.handle(req(`/driver/photo?reason=${reason}`, { method: 'POST', headers: { 'X-Driver-Token': s.token, 'Content-Type': 'image/jpeg' }, body }));
+    const res = await photo(jpeg);
+    expect(res.status).toBe(200);
+    const hash = await sha256HexOf(jpeg);
+    const path = `drv_01/${hash}.jpg`;
+    expect(call).toEqual({ driverId: 'drv_01', action: 'dropoff_photo', photoId: path, photoHash: hash, reason: 'leave_at_door' });
+    expect(h.db.photos.get(path)?.contentType).toBe('image/jpeg');
+
+    expect((await photo(new Uint8Array(5000))).status).toBe(415);
+    expect((await photo(new Uint8Array(PHOTO_MAX_BYTES + 10).fill(0xff))).status).toBe(413);
+    expect((await photo(jpeg, 'roof')).status).toBe(400);
+    // the hash comes from the function, never from the phone
+    const forged = await h.handle(
+      req('/driver/act', { method: 'POST', headers: { 'X-Driver-Token': s.token }, json: { action: 'dropoff_photo', photoId: path, photoHash: hash } }),
+    );
+    expect(forged.status).toBe(400);
+
+    // customer (tracking token) and console get a short-lived link, nobody else
+    await h.db.upsert('orders', [{ id: 'ord_1', customerId: 'cus_1', trackingToken: 'tok111111', status: 'delivered', restaurantId: 'rst_a', proof: { photoId: path } }]);
+    const track = await h.handle(req('/track/photo?token=tok111111'));
+    expect(track.status).toBe(200);
+    expect((await track.json()).url).toContain(path);
+    expect((await h.handle(req('/track/photo?token=tok222222'))).status).toBe(404);
+    expect((await h.handle(consoleReq('/console/photo', { photoId: path }))).status).toBe(200);
+    expect((await h.handle(consoleReq('/console/photo', { photoId: '../secrets' }))).status).toBe(400);
   });
 
   it('sends one Web Push per offer to subscribed drivers', async () => {

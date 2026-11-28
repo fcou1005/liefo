@@ -145,6 +145,27 @@ export interface Order {
   totalCents: number;
   /** Drivers that reported the food missing although the order was marked ready (D-41). */
   notReadyReports?: number;
+  /** Customer wish: hand over with code (default) or leave at the door with a photo (D-44). */
+  dropoffMode?: DropoffMode;
+  /** Wrong delivery codes entered; locked after MAX_CODE_ATTEMPTS (D-45). */
+  codeAttempts?: number;
+  /** How the delivery was proven when it was not handed over with the code (D-44). */
+  proof?: DeliveryProof | null;
+}
+
+export type DropoffMode = 'handover' | 'leave_at_door';
+
+/** Photo proof of an unattended delivery (D-44). The image itself lives outside the store. */
+export interface DeliveryProof {
+  kind: 'photo';
+  reason: 'leave_at_door' | 'customer_unreachable';
+  /** Demo: IndexedDB key; live: path in the Supabase Storage bucket. */
+  photoId: string;
+  /** SHA-256 of the image bytes, to catch a photo used for two orders. */
+  photoHash: string;
+  at: SimTime;
+  /** Driver's distance to the customer when the photo was taken. */
+  distanceM: number;
 }
 
 export interface OrderItem {

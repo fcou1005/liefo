@@ -1,7 +1,8 @@
-import { haversine, type Driver, type Id, type LonLat, type Offer, type RouteStop } from '@liefo/engine';
+import { haversine, MAX_CODE_ATTEMPTS, UNREACHABLE_WAIT_SEC, type Driver, type Id, type LonLat, type Offer, type Order, type RouteStop } from '@liefo/engine';
 import { useEffect, useRef, useState } from 'react';
 import { MiniMap } from '../components/MiniMap';
 import { remote, useRemote } from '../live/remote';
+import { preparePhoto, putLocalPhoto, sha256OfBlob } from '../photos';
 import { simClient } from '../sim/client';
 import type { CallResult, DriverAction } from '../sim/protocol';
 import { useMeta, useMirror } from '../state/mirror';
@@ -193,6 +194,126 @@ function OfferCard({ offer, driver }: { offer: Offer; driver: Driver }) {
   );
 }
 
+const DRIVER_ERRORS: Record<string, string> = {
+  wrong_code: 'Code falsch.',
+  code_locked: `Code ${MAX_CODE_ATTEMPTS}× falsch und deshalb gesperrt. Öffnet niemand, nach der Wartezeit mit Foto abstellen.`,
+  code_required: 'Bitte den 4-stelligen Code eingeben.',
+  wait_longer: `Bitte erst ${UNREACHABLE_WAIT_SEC / 60} Minuten an der Tür warten.`,
+  too_far: 'Du bist zu weit von der Kundenadresse entfernt.',
+  photo_reused: 'Dieses Foto wurde schon für eine andere Bestellung verwendet.',
+  handover_required: 'Diese Bestellung wird persönlich mit Code übergeben.',
+  invalid_photo: 'Das Foto ist ungültig.',
+};
+const errText = (e: string) => DRIVER_ERRORS[e] ?? e;
+
+/** Handover with the code, or unattended with a photo (contactless, or nobody opened for 5 min; D-44, D-45). */
+function Dropoff(props: {
+  driver: Driver;
+  stop: RouteStop;
+  order: Order;
+  code: string;
+  setCode(c: string): void;
+  onResult(r: CallResult): void;
+}) {
+  const { driver, stop, order, code, setCode, onResult } = props;
+  const meta = useMeta();
+  const fileRef = useRef<HTMLInputElement>(null);
+  const [photo, setPhoto] = useState<{ blob: Blob; url: string } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const contactless = order.dropoffMode === 'leave_at_door';
+  const locked = (order.codeAttempts ?? 0) >= MAX_CODE_ATTEMPTS;
+  const waited = meta && stop.arrivedAt !== null ? meta.now - stop.arrivedAt : 0;
+  const waitLeft = Math.max(0, Math.ceil(UNREACHABLE_WAIT_SEC - waited));
+  const reason = contactless ? 'leave_at_door' : 'customer_unreachable';
+  const photoAllowed = contactless || waitLeft === 0;
+  const drop = () => {
+    if (photo) URL.revokeObjectURL(photo.url);
+    setPhoto(null);
+  };
+  const pick = async (f: File) => {
+    try {
+      const blob = await preparePhoto(f, `${order.externalId} · ${meta ? clock(meta.now) : ''}`);
+      drop();
+      setPhoto({ blob, url: URL.createObjectURL(blob) });
+    } catch (e) {
+      onResult({ ok: false, error: e instanceof Error ? e.message : String(e) });
+    }
+  };
+  const send = async () => {
+    if (!photo) return;
+    setBusy(true);
+    let r: CallResult;
+    if (isLive()) r = await remote.dropoffPhoto(photo.blob, reason);
+    else {
+      const hash = await sha256OfBlob(photo.blob);
+      const id = `ph_${hash.slice(0, 24)}`;
+      await putLocalPhoto(id, photo.blob);
+      r = await driverCall({ action: 'dropoff_photo', driverId: driver.id, photoId: id, photoHash: hash, reason });
+    }
+    setBusy(false);
+    onResult(r);
+    if (r.ok) drop();
+  };
+  return (
+    <>
+      {!contactless && !locked && (
+        <div className="code-row">
+          <input
+            inputMode="numeric"
+            placeholder="Kunden-Code"
+            value={code}
+            maxLength={4}
+            onChange={(e) => setCode(e.target.value.replace(/\D/g, ''))}
+            data-testid="code"
+          />
+          <button className="btn-big ok" disabled={code.length !== 4} onClick={() => void driverCall({ action: 'dropoff', driverId: driver.id, code }).then(onResult)}>
+            Zugestellt
+          </button>
+        </div>
+      )}
+      {locked && !contactless && <p className="err">{DRIVER_ERRORS.code_locked}</p>}
+      {!contactless && (
+        <p className="muted small" data-testid="unreachable">
+          {waitLeft > 0
+            ? `Kunde nicht erreichbar? Abstellen mit Foto geht in ${Math.floor(waitLeft / 60)}:${String(waitLeft % 60).padStart(2, '0')} min.`
+            : 'Kunde nicht erreichbar? Essen abstellen und ein Foto machen.'}
+        </p>
+      )}
+      {photoAllowed && !photo && (
+        <button className={contactless ? 'btn-big ok' : 'btn'} onClick={() => fileRef.current?.click()} data-testid="photo-button">
+          Foto machen
+        </button>
+      )}
+      <input
+        ref={fileRef}
+        type="file"
+        accept="image/*"
+        capture="environment"
+        hidden
+        data-testid="photo-input"
+        onChange={(e) => {
+          const f = e.target.files?.[0];
+          e.target.value = '';
+          if (f) void pick(f);
+        }}
+      />
+      {photo && (
+        <div className="photo-preview">
+          <img src={photo.url} alt="Abstellfoto" />
+          <div className="row-btns">
+            <button className="btn-big ok" disabled={busy} onClick={() => void send()} data-testid="photo-send">
+              {busy ? 'Sende …' : 'Abgestellt, Foto senden'}
+            </button>
+            <button className="btn" disabled={busy} onClick={drop}>
+              Neu aufnehmen
+            </button>
+          </div>
+        </div>
+      )}
+    </>
+  );
+}
+
 function StopAction({ driver, stop, car }: { driver: Driver; stop: RouteStop; car: boolean }) {
   const [code, setCode] = useState('');
   const [msg, setMsg] = useState('');
@@ -206,7 +327,7 @@ function StopAction({ driver, stop, car }: { driver: Driver; stop: RouteStop; ca
   const onLeg = driver.leg && driver.leg.stopId === stop.id && driver.leg.progress < driver.leg.seconds;
   const run = async (p: Promise<{ ok: boolean; error?: string }>) => {
     const r = await p;
-    setMsg(r.ok ? '' : `Nicht möglich: ${(r as { error: string }).error}`);
+    setMsg(r.ok ? '' : `Nicht möglich: ${errText((r as { error: string }).error)}`);
   };
   const order = info.order;
   return (
@@ -245,23 +366,16 @@ function StopAction({ driver, stop, car }: { driver: Driver; stop: RouteStop; ca
       {stop.kind === 'pickup' && order?.notReadyReports ? (
         <p className="muted small">Gemeldet: Das Essen war noch nicht da. Restaurant und Disposition sind informiert.</p>
       ) : null}
-      {stop.status === 'arrived' && stop.kind === 'dropoff' && (
-        <div className="code-row">
-          <input
-            inputMode="numeric"
-            placeholder="Kunden-Code"
-            value={code}
-            maxLength={4}
-            onChange={(e) => setCode(e.target.value.replace(/\D/g, ''))}
-            data-testid="code"
-          />
-          <button className="btn-big ok" disabled={code.length !== 4} onClick={() => void run(driverCall({ action: 'dropoff', driverId: driver.id, code }))}>
-            Zugestellt
-          </button>
-        </div>
+      {stop.kind === 'dropoff' && order?.dropoffMode === 'leave_at_door' && (
+        <p className="hint-box" data-testid="contactless">Kontaktlose Zustellung: Essen an der Tür abstellen und ein Foto machen, kein Code nötig.</p>
       )}
-      {stop.kind === 'dropoff' && order && isLive() && <p className="muted small">Den 4-stelligen Code nennt der Kunde, er steht auf seiner Tracking-Seite.</p>}
-      {stop.kind === 'dropoff' && order && !isLive() && (
+      {stop.status === 'arrived' && stop.kind === 'dropoff' && order && (
+        <Dropoff driver={driver} stop={stop} order={order} code={code} setCode={setCode} onResult={(r) => void run(Promise.resolve(r))} />
+      )}
+      {stop.kind === 'dropoff' && order && order.dropoffMode !== 'leave_at_door' && isLive() && (
+        <p className="muted small">Den 4-stelligen Code nennt der Kunde, er steht auf seiner Tracking-Seite.</p>
+      )}
+      {stop.kind === 'dropoff' && order && order.dropoffMode !== 'leave_at_door' && !isLive() && (
         <p className="muted small">
           Den 4-stelligen Code nennt der Kunde. In der Demo steht er auf der{' '}
           <a href={`#/t/${order.trackingToken}`} target="_blank" rel="noreferrer">

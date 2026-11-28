@@ -4,6 +4,7 @@ import { ENGINE_TABLES, TABLE_MAP, type DbTable } from './util.ts';
 import type { PushSubscriptionJson } from './webpush.ts';
 
 const CHUNK = 500;
+const PHOTO_BUCKET = 'delivery-photos';
 const IN_CHUNK = 150;
 const PAGE = 1000;
 
@@ -128,11 +129,24 @@ export function supabaseDb(url: string, serviceKey: string): Db {
       check(await sb.from('driver_sessions').insert({ token_hash: s.tokenHash, driver_id: s.driverId, topic: s.topic }));
     },
     async session(tokenHash) {
-      const r = check(await sb.from('driver_sessions').select('driver_id, topic').eq('token_hash', tokenHash).maybeSingle()) as {
+      const r = check(await sb.from('driver_sessions').select('driver_id, topic, created_at').eq('token_hash', tokenHash).maybeSingle()) as {
         driver_id: string;
         topic: string;
+        created_at: string;
       } | null;
-      return r ? { driverId: r.driver_id, topic: r.topic } : null;
+      return r ? { driverId: r.driver_id, topic: r.topic, createdAt: Date.parse(r.created_at) } : null;
+    },
+    async failedLogins(ip, sinceMs) {
+      const since = new Date(sinceMs).toISOString();
+      const mine = await sb.from('login_attempts').select('id', { count: 'exact', head: true }).eq('ip', ip).gte('at', since);
+      if (mine.error) throw new Error(mine.error.message);
+      const all = await sb.from('login_attempts').select('id', { count: 'exact', head: true }).gte('at', since);
+      if (all.error) throw new Error(all.error.message);
+      return { ip: mine.count ?? 0, all: all.count ?? 0 };
+    },
+    async recordFailedLogin(ip) {
+      check(await sb.from('login_attempts').insert({ ip }));
+      check(await sb.from('login_attempts').delete().lt('at', new Date(Date.now() - 24 * 3600_000).toISOString()));
     },
     async deleteSession(tokenHash) {
       check(await sb.from('driver_sessions').delete().eq('token_hash', tokenHash));
@@ -182,6 +196,25 @@ export function supabaseDb(url: string, serviceKey: string): Db {
         }),
       );
       check(await sb.from('webhook_inbox').delete().lt('received_at', new Date(Date.now() - 24 * 3600_000).toISOString()));
+    },
+    async savePhoto(p) {
+      const up = await sb.storage.from(PHOTO_BUCKET).upload(p.path, p.bytes, { contentType: p.contentType, upsert: true });
+      if (up.error) throw new Error(up.error.message);
+      check(await sb.from('delivery_photos').upsert({ path: p.path, driver_id: p.driverId, sha256: p.sha256 }));
+    },
+    async signedPhotoUrl(path, expiresSec) {
+      const r = await sb.storage.from(PHOTO_BUCKET).createSignedUrl(path, expiresSec);
+      return r.error ? null : r.data.signedUrl;
+    },
+    async prunePhotos(beforeMs) {
+      const old = check(
+        await sb.from('delivery_photos').select('path').lt('created_at', new Date(beforeMs).toISOString()).limit(100),
+      ) as { path: string }[];
+      if (old.length === 0) return;
+      const paths = old.map((o) => o.path);
+      const rm = await sb.storage.from(PHOTO_BUCKET).remove(paths);
+      if (rm.error) throw new Error(rm.error.message);
+      check(await sb.from('delivery_photos').delete().in('path', paths));
     },
     async inboxTail(n) {
       const r = check(

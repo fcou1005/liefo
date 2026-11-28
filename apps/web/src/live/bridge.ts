@@ -20,7 +20,7 @@ const HEARTBEAT_MS = 10_000;
 /** A session from today is continued if its last saved state is at most this old. */
 const RESUME_MAX_GAP_SEC = 30 * 60;
 const SEQ_MARGIN = 100_000;
-const DRIVER_CALLS = new Set(['login', 'logout', 'start_shift', 'end_shift', 'accept', 'reject', 'arrive', 'pickup', 'dropoff', 'report_not_ready']);
+const DRIVER_CALLS = new Set(['login', 'logout', 'start_shift', 'end_shift', 'accept', 'reject', 'arrive', 'pickup', 'dropoff', 'report_not_ready', 'dropoff_photo']);
 
 export type BridgeStatus = 'off' | 'connecting' | 'on' | 'conflict' | 'error';
 
@@ -144,6 +144,12 @@ class LiveBridge {
     this.status = status;
     this.message = message;
     this.bump();
+  }
+
+  /** Short-lived signed URL of a delivery photo in the private bucket (D-44). */
+  async photoUrl(photoId: string): Promise<string | null> {
+    const r = await this.post<{ url: string }>('/console/photo', { photoId });
+    return r.status === 200 ? r.body.url : null;
   }
 
   private post<T>(path: string, body: Record<string, unknown>): Promise<FnResult<T>> {

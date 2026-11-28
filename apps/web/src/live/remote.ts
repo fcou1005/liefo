@@ -3,7 +3,8 @@ import { useSyncExternalStore } from 'react';
 import type { CallResult, DriverAction, SimMeta } from '../sim/protocol';
 import { mirror } from '../state/mirror';
 import { fromB64url } from './b64';
-import { callFn, errorText } from './http';
+import { FUNCTION_URL } from './config';
+import { callFn, errorText, type FnResult } from './http';
 import { listen } from './realtime';
 import { storeFromRows } from './sync';
 
@@ -198,6 +199,26 @@ class Remote {
     if (!s) return { ok: false, error: 'nicht angemeldet' };
     const { driverId: _d, ...rest } = action;
     const r = await callFn<CallResult>('/driver/act', { body: rest, headers: { 'X-Driver-Token': s.token } });
+    void this.refresh();
+    if (r.status !== 200) return { ok: false, error: errorText(r) };
+    return r.body;
+  }
+
+  /** Uploads the delivery photo; the function stores it, hashes it and asks the console to deliver (D-44). */
+  async dropoffPhoto(photo: Blob, reason: 'leave_at_door' | 'customer_unreachable'): Promise<CallResult> {
+    const s = this.session;
+    if (!s) return { ok: false, error: 'nicht angemeldet' };
+    let r: FnResult<CallResult>;
+    try {
+      const res = await fetch(`${FUNCTION_URL}/driver/photo?reason=${reason}`, {
+        method: 'POST',
+        headers: { 'X-Driver-Token': s.token, 'Content-Type': photo.type || 'image/jpeg' },
+        body: photo,
+      });
+      r = { status: res.status, body: (await res.json().catch(() => null)) as CallResult };
+    } catch (e) {
+      r = { status: 0, body: { ok: false, error: e instanceof Error ? e.message : String(e) } };
+    }
     void this.refresh();
     if (r.status !== 200) return { ok: false, error: errorText(r) };
     return r.body;

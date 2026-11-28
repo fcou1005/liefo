@@ -23,7 +23,9 @@ export class FakeDb implements Db {
   sim: unknown = null;
   rpc: (RpcItem & { response: unknown | null })[] = [];
   apiKeys = new Map<string, string>();
-  sessions = new Map<string, { driverId: string; topic: string }>();
+  sessions = new Map<string, { driverId: string; topic: string; createdAt: number }>();
+  failed: { ip: string; at: number }[] = [];
+  photos = new Map<string, { driverId: string; sha256: string; bytes: Uint8Array; contentType: string; createdAt: number }>();
   subs = new Map<string, { endpoint: string; driverId: string; subscription: PushSubscriptionJson }>();
   pushSent = new Set<string>();
   inbox: InboxEntry[] = [];
@@ -120,10 +122,26 @@ export class FakeDb implements Db {
   }
 
   async createSession(s: { tokenHash: string; driverId: string; topic: string }) {
-    this.sessions.set(s.tokenHash, { driverId: s.driverId, topic: s.topic });
+    this.sessions.set(s.tokenHash, { driverId: s.driverId, topic: s.topic, createdAt: this.clock() });
   }
   async session(tokenHash: string) {
     return this.sessions.get(tokenHash) ?? null;
+  }
+  async failedLogins(ip: string, sinceMs: number) {
+    const recent = this.failed.filter((f) => f.at >= sinceMs);
+    return { ip: recent.filter((f) => f.ip === ip).length, all: recent.length };
+  }
+  async recordFailedLogin(ip: string) {
+    this.failed.push({ ip, at: this.clock() });
+  }
+  async savePhoto(p: { path: string; driverId: string; sha256: string; bytes: Uint8Array; contentType: string }) {
+    this.photos.set(p.path, { driverId: p.driverId, sha256: p.sha256, bytes: p.bytes, contentType: p.contentType, createdAt: this.clock() });
+  }
+  async signedPhotoUrl(path: string, expiresSec: number) {
+    return this.photos.has(path) ? `https://storage.test/sign/${path}?exp=${expiresSec}` : null;
+  }
+  async prunePhotos(beforeMs: number) {
+    for (const [k, v] of this.photos) if (v.createdAt < beforeMs) this.photos.delete(k);
   }
   async deleteSession(tokenHash: string) {
     this.sessions.delete(tokenHash);

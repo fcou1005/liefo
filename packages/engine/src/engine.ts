@@ -27,6 +27,7 @@ import { computeKpis } from './kpi/kpi';
 import { FallbackRouter, type Router } from './routing/router';
 import { Store } from './store';
 import type {
+  DeliveryProof,
   Assignment,
   Driver,
   Id,
@@ -74,6 +75,12 @@ const MAX_WEBHOOKS = 400;
 const MAX_LOCATIONS = 15 * 360;
 const MAX_DECISIONS = 3000;
 const MAX_KPI_SNAPSHOTS = 600;
+/** Wrong delivery codes before the code is locked and only a photo proof is possible (D-45). */
+export const MAX_CODE_ATTEMPTS = 5;
+/** Waiting time at the door before the driver may leave the food with a photo (D-44). */
+export const UNREACHABLE_WAIT_SEC = 5 * 60;
+/** A photo proof must be taken this close to the customer (D-44). */
+export const PROOF_MAX_DISTANCE_M = 150;
 /** A driver needs at least this much shift left to get a new tour. */
 export const MIN_SHIFT_LEFT_SEC = 15 * 60;
 /** A driver that declined an order is not offered it again for this long. */
@@ -731,13 +738,55 @@ export class Engine {
     return { ok: true };
   }
 
+  /** Handover with the customer's code. `code` undefined means a simulated driver (no check). */
   completeDropoff(driverId: Id, code?: string): ActionResult {
     const d = this.store.must('drivers', driverId);
     const stop = this.currentStop(d);
     if (!stop || stop.kind !== 'dropoff') return { ok: false, error: 'no_dropoff' };
     if (stop.status !== 'arrived') return { ok: false, error: 'not_arrived' };
     const order = this.store.must('orders', stop.orderId);
-    if (code !== undefined && code !== order.deliveryCode) return { ok: false, error: 'wrong_code' };
+    if (code !== undefined) {
+      // a 4-digit code must not be guessable by trying (D-45)
+      if ((order.codeAttempts ?? 0) >= MAX_CODE_ATTEMPTS) return { ok: false, error: 'code_locked' };
+      if (code !== order.deliveryCode) {
+        order.codeAttempts = (order.codeAttempts ?? 0) + 1;
+        this.store.touch('orders', order.id);
+        this.logEvent(order.id, 'order', order.status, order.status, 'wrong_code', 'driver');
+        return { ok: false, error: order.codeAttempts >= MAX_CODE_ATTEMPTS ? 'code_locked' : 'wrong_code' };
+      }
+    }
+    this.finishDropoff(d, stop, order);
+    return { ok: true };
+  }
+
+  /**
+   * Unattended delivery with a photo (D-44): the customer asked to leave it at the door, or did not open
+   * for UNREACHABLE_WAIT_SEC. The driver must be at the customer; a photo already used for another order
+   * is refused.
+   */
+  completeDropoffWithPhoto(driverId: Id, photo: { id: string; hash: string }, reason: DeliveryProof['reason']): ActionResult {
+    const d = this.store.must('drivers', driverId);
+    const stop = this.currentStop(d);
+    if (!stop || stop.kind !== 'dropoff') return { ok: false, error: 'no_dropoff' };
+    if (stop.status !== 'arrived') return { ok: false, error: 'not_arrived' };
+    const order = this.store.must('orders', stop.orderId);
+    if (!/^[0-9a-f]{64}$/.test(photo.hash) || !photo.id || photo.id.length > 200) return { ok: false, error: 'invalid_photo' };
+    if (reason === 'leave_at_door' && order.dropoffMode !== 'leave_at_door') return { ok: false, error: 'handover_required' };
+    if (reason === 'customer_unreachable' && this.now - (stop.arrivedAt ?? this.now) < UNREACHABLE_WAIT_SEC) return { ok: false, error: 'wait_longer' };
+    const customer = this.store.must('customers', order.customerId);
+    const distanceM = Math.round(haversine(d.location, customer.location));
+    if (distanceM > PROOF_MAX_DISTANCE_M) return { ok: false, error: 'too_far' };
+    const reused = [...this.store.values('orders')].find((o) => o.id !== order.id && o.proof?.photoHash === photo.hash);
+    if (reused) {
+      this.logEvent(order.id, 'order', order.status, order.status, 'photo_reused', 'driver');
+      return { ok: false, error: 'photo_reused' };
+    }
+    order.proof = { kind: 'photo', reason, photoId: photo.id, photoHash: photo.hash, at: this.now, distanceM };
+    this.finishDropoff(d, stop, order);
+    return { ok: true };
+  }
+
+  private finishDropoff(d: Driver, stop: RouteStop, order: Order): void {
     this.orderTransition(order, 'deliver', 'driver');
     this.assignmentTransition(this.assignmentOf(order.id), 'deliver', 'driver');
     stop.status = 'done';
@@ -746,7 +795,6 @@ export class Engine {
     d.ordersInShift += 1;
     d.handoverStartedAt = null;
     this.syncDriverToPlan(d);
-    return { ok: true };
   }
 
   /** Aligns the driver status with the next open stop; skips stops of cancelled orders. */
@@ -846,6 +894,7 @@ export class Engine {
       assignment_status: asg?.status ?? 'unassigned',
       driver: driver && asg?.status !== 'offered' ? { first_name: driver.firstName } : null,
       eta: eta ? { from: toIso(this.clock, eta.from), to: toIso(this.clock, eta.to) } : null,
+      ...(order.proof ? { proof: { kind: order.proof.kind, reason: order.proof.reason, at: toIso(this.clock, order.proof.at) } } : {}),
     });
   }
 

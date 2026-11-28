@@ -34,6 +34,24 @@ export async function sha256Hex(text: string): Promise<string> {
   return hex(await crypto.subtle.digest('SHA-256', enc.encode(text)));
 }
 
+export async function sha256HexBytes(bytes: Bytes): Promise<string> {
+  return hex(await crypto.subtle.digest('SHA-256', bytes));
+}
+
+/** JPEG or WebP by magic bytes; anything else is refused before it reaches storage. */
+export function imageType(b: Uint8Array): 'image/jpeg' | 'image/webp' | null {
+  if (b.length > 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return 'image/jpeg';
+  const ascii = (from: number, to: number) => String.fromCharCode(...b.subarray(from, to));
+  if (b.length > 12 && ascii(0, 4) === 'RIFF' && ascii(8, 12) === 'WEBP') return 'image/webp';
+  return null;
+}
+
+/** Client address as the Supabase edge forwards it. */
+export function clientIp(req: Request): string {
+  const fwd = req.headers.get('x-forwarded-for')?.split(',')[0]?.trim();
+  return (fwd || req.headers.get('cf-connecting-ip') || req.headers.get('x-real-ip') || 'unknown').slice(0, 64);
+}
+
 export async function hmacSha256(key: Bytes, data: Bytes): Promise<Bytes> {
   const k = await crypto.subtle.importKey('raw', key, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
   return new Uint8Array(await crypto.subtle.sign('HMAC', k, data));

@@ -1,5 +1,6 @@
 import { assignmentId, demoApiKey, type Id, type Order } from '@liefo/engine';
 import { useState } from 'react';
+import { ProofPhoto } from '../components/ProofPhoto';
 import { simClient } from '../sim/client';
 import { useMeta, useMirror } from '../state/mirror';
 import { ASSIGNMENT_LABELS, clock, euro, ORDER_LABELS } from '../ui/format';
@@ -93,12 +94,14 @@ function OrderCard({ o, restaurantId, api }: { o: Order; restaurantId: Id; api: 
         ) : (
           <span className="muted">noch kein Fahrer</span>
         )}
+        {o.dropoffMode === 'leave_at_door' && <span className="pill light">kontaktlos</span>}
         {['created', 'accepted', 'preparing', 'ready'].includes(o.status) && (
           <button className="btn small right" onClick={() => void api.call('POST', `${base}/cancel`, { reason: 'Kunde storniert' })}>
             Storno
           </button>
         )}
       </div>
+      <ProofPhoto order={o} compact />
     </div>
   );
 }

@@ -265,8 +265,8 @@ sequenceDiagram
 - **Routen der Function:** `/api/v1/…` (Bestell-API nach `api/openapi.yaml`), `/console/{claim,pull,push,snapshot,reset,keys,status}` (`X-Dispatch-Token`), `/driver/{login,state,act,logout,subscribe,vapid}` (`X-Driver-Token`), `/track?token=`, `/sink/<restaurant>` (eingebauter Webhook-Empfänger), `/health`.
 - **Datenschutz der Lesewege:** Das Handy bekommt eigenen Fahrer, offene Angebote und die zugehörigen Stopps, ohne PIN, Zustell-Codes, Tracking-Tokens und Restaurant-Secrets. Das Tracking zeigt den Vornamen und die Position erst ab Abholung.
 - **Zugang ohne Eintippen von Secrets:** Konsolen-Token nur im Browser, in `console_tokens` steht sein Hash. VAPID-Schlüssel erzeugt die Function selbst im Supabase Vault (D-40).
-- **Neu starten oder fortsetzen:** D-39. Entscheidungen: D-34 bis D-43.
-- **Nach M7 ergänzt:** Abgleich Fertigmeldung gegen Übergabe mit Flag (D-41), automatische Ankunft nach 10 s am Stopp (D-42), Schnellspur für API-Antworten (D-43). Testwerkzeuge im Reiter „Live“: Lastgenerator mit Presets bis Dauerlast, „+10 Fahrer“, je Handy-Fahrer „Fahrt beenden“ und „Essen fertig“.
+- **Neu starten oder fortsetzen:** D-39. Entscheidungen: D-34 bis D-45.
+- **Nach M7 ergänzt:** Abgleich Fertigmeldung gegen Übergabe mit Flag (D-41), automatische Ankunft nach 10 s am Stopp (D-42), Schnellspur für API-Antworten (D-43), Foto als Zustellnachweis (D-44), Schutz gegen PIN- und Code-Raten (D-45). Zusätzliche Routen: `/driver/photo`, `/track/photo`, `/console/photo`. Testwerkzeuge im Reiter „Live“: Lastgenerator mit Presets bis Dauerlast, „+10 Fahrer“, je Handy-Fahrer „Fahrt beenden“ und „Essen fertig“.
 
 ## 13. Tests (vitest, Playwright)
 

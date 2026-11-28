@@ -183,6 +183,8 @@ class LoadTest {
       promised_at: toIso(clock, meta.now + 40 * 60),
       est_prep_min: Math.max(1, Math.round(prepMin)),
       paid: true,
+      // every fourth customer wants contactless delivery with a photo (D-44)
+      ...(Math.random() < 0.25 ? { dropoff: 'leave_at_door' as const } : {}),
     };
     this.stats.sent++;
     const res = await this.call('/api/v1/orders', key, body, uuid());

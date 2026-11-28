@@ -1,5 +1,6 @@
 import { assignmentId, type LonLat } from '@liefo/engine';
 import { MiniMap, type MiniPoint } from '../components/MiniMap';
+import { ProofPhoto } from '../components/ProofPhoto';
 import { useMirror } from '../state/mirror';
 import { clock } from '../ui/format';
 
@@ -67,11 +68,15 @@ export function TrackingPage({ token }: { token: string }) {
           {order.status !== 'picked_up' && <span className="muted"> · Position siehst du ab der Abholung</span>}
         </p>
       )}
-      {!final && order.status !== 'delivered' && (
+      {!final && order.status !== 'delivered' && order.dropoffMode === 'leave_at_door' && (
+        <p className="code-box">Kontaktlose Lieferung: Der Fahrer stellt dein Essen an der Tür ab und schickt ein Foto.</p>
+      )}
+      {!final && order.status !== 'delivered' && order.dropoffMode !== 'leave_at_door' && (
         <p className="code-box">
           Dein Übergabe-Code: <b>{order.deliveryCode}</b>
         </p>
       )}
+      <ProofPhoto order={order} />
       <ol className="steps">
         {STEPS.map((s) => (
           <li key={s.key} className={reached.has(s.key) ? 'done' : ''}>

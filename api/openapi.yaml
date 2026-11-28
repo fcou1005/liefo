@@ -296,6 +296,11 @@ components:
         promised_at: { type: string, format: date-time, description: Dem Kunden zugesagte Lieferzeit }
         est_prep_min: { type: number, minimum: 1, maximum: 180 }
         paid: { type: boolean }
+        dropoff:
+          type: string
+          enum: [handover, leave_at_door]
+          default: handover
+          description: 'handover: Übergabe mit 4-stelligem Code. leave_at_door: kontaktlos, der Fahrer stellt ab und macht ein Foto als Nachweis'
     Order:
       type: object
       properties:
@@ -324,6 +329,9 @@ components:
           properties:
             from: { type: string, format: date-time }
             to: { type: string, format: date-time }
+        dropoff: { type: string, enum: [handover, leave_at_door] }
+        proof:
+          $ref: '#/components/schemas/Proof'
     CreatedOrder:
       allOf:
         - $ref: '#/components/schemas/Order'
@@ -331,6 +339,13 @@ components:
           properties:
             tracking_token: { type: string }
             tracking_path: { type: string, example: '#/t/k3j9x0a1b2c4' }
+    Proof:
+      type: [object, 'null']
+      description: Zustellnachweis, wenn nicht mit Code übergeben wurde. Das Foto selbst sieht der Kunde über seinen Tracking-Link.
+      properties:
+        kind: { type: string, enum: [photo] }
+        reason: { type: string, enum: [leave_at_door, customer_unreachable] }
+        at: { type: string, format: date-time }
     WebhookEvent:
       type: object
       properties:
@@ -345,6 +360,8 @@ components:
             status: { type: string }
             assignment_status: { type: string }
             reported_ready_at: { type: string, format: date-time, description: 'nur bei order.ready_disputed: der Fahrer steht am Tresen, das Essen ist trotz Fertigmeldung nicht da' }
+            proof:
+              $ref: '#/components/schemas/Proof'
             message: { type: string }
             driver:
               type: [object, 'null']

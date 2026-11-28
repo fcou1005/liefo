@@ -54,7 +54,9 @@ export type DriverAction =
   | { action: 'pickup'; driverId: Id }
   | { action: 'dropoff'; driverId: Id; code: string }
   /** The order is marked ready, but the food is not on the counter (D-41). */
-  | { action: 'report_not_ready'; driverId: Id };
+  | { action: 'report_not_ready'; driverId: Id }
+  /** Unattended delivery with a photo (D-44). Live: only via /driver/photo, the function supplies id and hash. */
+  | { action: 'dropoff_photo'; driverId: Id; photoId: string; photoHash: string; reason: 'leave_at_door' | 'customer_unreachable' };
 
 /** Request/response calls into the simulation. */
 export type Call =

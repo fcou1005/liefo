@@ -1,5 +1,6 @@
-import { assignmentId, type Id, type Order } from '@liefo/engine';
+import { assignmentId, MAX_CODE_ATTEMPTS, type Id, type Order } from '@liefo/engine';
 import { useState } from 'react';
+import { ProofPhoto } from './ProofPhoto';
 import { simClient } from '../sim/client';
 import { useMeta, useMirror } from '../state/mirror';
 import { ASSIGNMENT_LABELS, clock, DRIVER_COLORS, euro, ORDER_COLORS, ORDER_LABELS } from '../ui/format';
@@ -142,6 +143,13 @@ export function OrderDetail({ id, onClose }: { id: Id; onClose(): void }) {
         </p>
       )}
       {order.notReadyReports ? <p className="hint warn small">Fahrer meldet: Als fertig gemeldet, aber das Essen war noch nicht da.</p> : null}
+      {order.dropoffMode === 'leave_at_door' && <p className="hint small">Kontaktlos: Der Fahrer stellt ab und macht ein Foto.</p>}
+      {(order.codeAttempts ?? 0) > 0 && (
+        <p className="hint warn small" data-testid="code-attempts">
+          {order.codeAttempts}× falscher Übergabe-Code eingegeben{(order.codeAttempts ?? 0) >= MAX_CODE_ATTEMPTS ? ', Code gesperrt' : ''}.
+        </p>
+      )}
+      <ProofPhoto order={order} />
       <dl className="facts">
         <dt>Status</dt>
         <dd>

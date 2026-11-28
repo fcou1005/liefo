@@ -89,7 +89,7 @@ pnpm benchmark --seed 42 --minutes 180 --strategy naive,greedy,optimized
 
 ## Live-Modus (M7)
 
-Im Live-Modus rechnet die Dispatcher-Konsole weiter im Browser, mit derselben, unveränderten Engine. Eine Supabase Edge Function nimmt die Bestell-API und die Aktionen der Fahrer-Handys an, legt sie in eine Warteschlange und wartet auf die Antwort der Konsole. Die Konsole schreibt ihren Zustand in Postgres, die Function verschickt daraus Webhooks und Web Push (Ablauf in [PLAN.md §12](PLAN.md#12-live-modus-m7), Entscheidungen D-34 bis D-43).
+Im Live-Modus rechnet die Dispatcher-Konsole weiter im Browser, mit derselben, unveränderten Engine. Eine Supabase Edge Function nimmt die Bestell-API und die Aktionen der Fahrer-Handys an, legt sie in eine Warteschlange und wartet auf die Antwort der Konsole. Die Konsole schreibt ihren Zustand in Postgres, die Function verschickt daraus Webhooks und Web Push (Ablauf in [PLAN.md §12](PLAN.md#12-live-modus-m7), Entscheidungen D-34 bis D-45).
 
 | | |
 |---|---|
@@ -124,6 +124,8 @@ Jede Entscheidung landet mit Kandidaten, Kostenaufschlüsselung und Grund im Log
 
 **ETA:** Zubereitungszeit aus gleitendem Mittel und Streuung je Restaurant, Fahrzeit aus dem Graphen, 3 min Übergabe bei der Abholung und 2 min bei der Zustellung. Das Kundenfenster (z. B. 19:42–19:50) wird laufend neu berechnet. Die Abweichung von der ersten Zusage ist ein KPI.
 
+**Zustellung:** Übergabe mit dem 4-stelligen Code des Kunden, nach 5 Fehlversuchen gesperrt. Kontaktlose Bestellungen (`dropoff: leave_at_door`) stellt der Fahrer ab und macht ein Foto. Öffnet bei normaler Übergabe niemand, darf er nach 5 min Warten ebenfalls mit Foto abstellen. Das Foto sehen Kunde, Restaurant und Disposition (D-44, D-45).
+
 **Fertigmeldung prüfen:** Meldet ein Restaurant „fertig“, bevor das Essen da ist, misst die Engine den Verzug bei jeder Übergabe und plant ihn ab 3 Abholungen ein. Fahrer können „Als fertig gemeldet, aber nichts da“ melden. Ab Ø 2,5 min Verzug oder 2 Meldungen wird das Restaurant geflaggt, im Dashboard sichtbar und per Webhook `order.ready_disputed` informiert (D-41).
 
 ## Stand
@@ -138,6 +140,7 @@ Jede Entscheidung landet mit Kandidaten, Kostenaufschlüsselung und Grund im Log
 | M6 Benchmark-CLI, Benchmark im CI, KPI-Dashboard, README | ✅ |
 | M7 Live-Modus: Supabase-Projekt, Migrationen mit RLS, Edge Function (Bestell-API, Webhooks, Fahrer, Tracking), Realtime, Web Push, Keep-alive | ✅ live, Stresstest 0 Fehler; Abnahme „Push aufs echte iPhone“ offen |
 | Nach M7: Abgleich Fertigmeldung mit Flag, automatische Ankunft, Schnellspur für Antworten | ✅ |
+| Nach M7: Foto als Zustellnachweis, Sperre gegen PIN- und Code-Raten | ✅ |
 
 Architektur, Datenmodell und Meilensteine: [PLAN.md](PLAN.md). Annahmen und verworfene Alternativen: [DECISIONS.md](DECISIONS.md).
 

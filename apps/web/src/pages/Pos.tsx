@@ -24,6 +24,7 @@ export function PosPage() {
   const [prep, setPrep] = useState(15);
   const [promise, setPromise] = useState(35);
   const [paid, setPaid] = useState(true);
+  const [contactless, setContactless] = useState(false);
   const [externalId, setExternalId] = useState(() => `POS-${Math.floor(Math.random() * 90000 + 10000)}`);
   const [idemKey, setIdemKey] = useState(uuid);
   const [result, setResult] = useState<{ status: number; body: unknown; replayed: boolean } | null>(null);
@@ -53,6 +54,7 @@ export function PosPage() {
     promised_at: toIso(clockRef, meta.now + promise * 60),
     est_prep_min: prep,
     paid,
+    ...(contactless ? { dropoff: 'leave_at_door' } : {}),
   };
   /** `again` resends the exact body of the last request, as a retrying POS would. */
   const send = async (again = false) => {
@@ -139,6 +141,10 @@ export function PosPage() {
           <label className="frow">Zubereitung (min)<input type="number" value={prep} onChange={(e) => setPrep(Number(e.target.value))} /></label>
           <label className="frow">Lieferzusage (min)<input type="number" value={promise} onChange={(e) => setPromise(Number(e.target.value))} /></label>
           <label className="frow">Bezahlt<input type="checkbox" checked={paid} onChange={(e) => setPaid(e.target.checked)} /></label>
+          <label className="frow">
+            Kontaktlos (an der Tür abstellen, Foto)
+            <input type="checkbox" checked={contactless} onChange={(e) => setContactless(e.target.checked)} data-testid="pos-contactless" />
+          </label>
           <div className="frow">
             Idempotency-Key <code className="small">{idemKey}</code>
             <button className="btn small" onClick={() => { setIdemKey(uuid()); setExternalId(`POS-${Math.floor(Math.random() * 90000 + 10000)}`); setResult(null); setSentBody(null); }}>

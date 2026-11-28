@@ -6,10 +6,14 @@ import {
   publicCustomer,
   publicDriver,
   publicRestaurant,
+  clientIp,
+  imageType,
   randomToken,
   routePath,
   safeEqual,
   sha256Hex,
+  sha256HexBytes,
+  type Bytes,
   TABLE_MAP,
   verifySignature,
   type DbTable,
@@ -81,7 +85,10 @@ export interface Db {
   putSecret(name: string, value: string): Promise<void>;
 
   createSession(s: { tokenHash: string; driverId: string; topic: string }): Promise<void>;
-  session(tokenHash: string): Promise<{ driverId: string; topic: string } | null>;
+  session(tokenHash: string): Promise<{ driverId: string; topic: string; createdAt: number } | null>;
+  /** Failed PIN logins since `sinceMs`: from this address and from everywhere (D-45). */
+  failedLogins(ip: string, sinceMs: number): Promise<{ ip: number; all: number }>;
+  recordFailedLogin(ip: string): Promise<void>;
   deleteSession(tokenHash: string): Promise<void>;
   topicsFor(driverIds: string[]): Promise<string[]>;
 
@@ -94,6 +101,12 @@ export interface Db {
 
   addInbox(e: InboxEntry): Promise<void>;
   inboxTail(n: number): Promise<InboxEntry[]>;
+
+  /** Delivery photos in the private bucket (D-44). */
+  savePhoto(p: { path: string; driverId: string; sha256: string; bytes: Bytes; contentType: string }): Promise<void>;
+  signedPhotoUrl(path: string, expiresSec: number): Promise<string | null>;
+  /** Deletes photos older than `beforeMs` from bucket and table. */
+  prunePhotos(beforeMs: number): Promise<void>;
 }
 
 export interface Deps {
@@ -120,6 +133,18 @@ const MAX_PUSH_BODY = 8 * 1024 * 1024;
 const WEBHOOK_TIMEOUT_MS = 5_000;
 /** Webhooks are signed once and retried for ~36 min (WEBHOOK_RETRY_DELAYS), so the receiver allows 1 h. */
 const SINK_TOLERANCE_SEC = 3600;
+/** PIN guessing (D-45): failed logins per address and in total within the window. */
+export const LOGIN_WINDOW_MS = 15 * 60_000;
+export const LOGIN_MAX_FAILS_IP = 5;
+export const LOGIN_MAX_FAILS_ALL = 100;
+/** Driver sessions end after a week. */
+export const SESSION_MAX_AGE_MS = 7 * 24 * 3600_000;
+/** Delivery photos (D-44). */
+export const PHOTO_MAX_BYTES = 400_000;
+const PHOTO_MIN_BYTES = 1_000;
+const PHOTO_KEEP_MS = 7 * 24 * 3600_000;
+const PHOTO_URL_SEC = 600;
+const PHOTO_PATH = /^[A-Za-z0-9_-]{1,64}\/[0-9a-f]{64}\.(jpg|webp)$/;
 const DRIVER_ACTIONS = new Set(['start_shift', 'end_shift', 'accept', 'reject', 'arrive', 'pickup', 'dropoff', 'report_not_ready']);
 
 type Body = { value: unknown };
@@ -215,6 +240,12 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
         push_configured: !!(await vapid()),
         subscriptions: await db.countSubscriptions(),
       });
+    }
+    if (path === '/console/photo') {
+      const photoId = str(body.photoId) ?? '';
+      if (!PHOTO_PATH.test(photoId)) return problem(400, 'validation_failed', 'photoId ungültig');
+      const url = await db.signedPhotoUrl(photoId, PHOTO_URL_SEC);
+      return url ? json(200, { url }) : problem(404, 'not_found', 'Foto nicht gefunden');
     }
     if (path === '/console/claim') {
       if (ownerAlive && state?.data.consoleId !== consoleId && body.takeover !== true) {
@@ -385,6 +416,7 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
       return keys ? json(200, { public_key: keys.publicKey }) : problem(503, 'push_not_configured', 'Web Push ist nicht verfügbar');
     }
     if (req.method !== 'POST' && path !== '/driver/state') return problem(405, 'method_not_allowed', req.method);
+    if (path === '/driver/photo') return photoUpload(req);
     const b = await readBody(req);
     if (b instanceof Response) return b;
     const body = obj(b.value);
@@ -392,8 +424,17 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
     if (path === '/driver/login') {
       const pin = String(body.pin ?? '');
       if (!/^\d{4}$/.test(pin)) return problem(400, 'validation_failed', 'Die PIN hat 4 Ziffern.');
+      // a 4-digit PIN falls to trying within minutes, so failures are limited per address and in total (D-45)
+      const ip = clientIp(req);
+      const fails = await db.failedLogins(ip, deps.now() - LOGIN_WINDOW_MS);
+      if (fails.ip >= LOGIN_MAX_FAILS_IP || fails.all >= LOGIN_MAX_FAILS_ALL) {
+        return problem(429, 'too_many_attempts', 'Zu viele falsche PINs. Bitte 15 Minuten warten.');
+      }
       const [driver] = await db.rows('drivers', 'pin', [pin]);
-      if (!driver) return problem(401, 'pin_unknown', 'PIN unbekannt');
+      if (!driver) {
+        await db.recordFailedLogin(ip);
+        return problem(401, 'pin_unknown', 'PIN unbekannt');
+      }
       const r = await rpc('driver', { driverId: driver.id, action: 'login' });
       if (r instanceof Response) return r;
       const res = obj(r.response);
@@ -404,10 +445,9 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
       return json(200, { token, driver_id: driver.id, first_name: driver.firstName, topic });
     }
 
-    const token = req.headers.get('x-driver-token');
-    const tokenHash = token ? await sha256Hex(token) : '';
-    const session = token ? await db.session(tokenHash) : null;
-    if (!session) return problem(401, 'unauthorized', 'Nicht angemeldet');
+    const auth = await driverSession(req);
+    if (auth instanceof Response) return auth;
+    const { session, tokenHash } = auth;
 
     switch (path) {
       case '/driver/state':
@@ -435,6 +475,51 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
       }
     }
     return problem(404, 'not_found', path);
+  }
+
+  async function driverSession(req: Request) {
+    const token = req.headers.get('x-driver-token');
+    const tokenHash = token ? await sha256Hex(token) : '';
+    const session = token ? await db.session(tokenHash) : null;
+    if (!session) return problem(401, 'unauthorized', 'Nicht angemeldet');
+    if (deps.now() - session.createdAt > SESSION_MAX_AGE_MS) {
+      await db.deleteSession(tokenHash);
+      return problem(401, 'session_expired', 'Sitzung abgelaufen, bitte neu anmelden');
+    }
+    return { session, tokenHash };
+  }
+
+  /**
+   * Photo of an unattended delivery (D-44): stored in the private bucket under the SHA-256 of its bytes,
+   * then the console decides (driver at the door, waiting time, photo not used for another order).
+   */
+  async function photoUpload(req: Request): Promise<Response> {
+    const auth = await driverSession(req);
+    if (auth instanceof Response) return auth;
+    const reason = new URL(req.url).searchParams.get('reason');
+    if (reason !== 'leave_at_door' && reason !== 'customer_unreachable') return problem(400, 'validation_failed', 'reason fehlt');
+    const declared = Number(req.headers.get('content-length') ?? 0);
+    if (declared > PHOTO_MAX_BYTES) return problem(413, 'payload_too_large', `höchstens ${PHOTO_MAX_BYTES} Bytes`);
+    const bytes = new Uint8Array(await req.arrayBuffer());
+    if (bytes.length > PHOTO_MAX_BYTES) return problem(413, 'payload_too_large', `höchstens ${PHOTO_MAX_BYTES} Bytes`);
+    const type = imageType(bytes);
+    if (!type || bytes.length < PHOTO_MIN_BYTES) return problem(415, 'unsupported_media_type', 'Nur JPEG- oder WebP-Fotos');
+    if (!(await aliveConsole())) return problem(503, 'console_offline', 'Die Dispatcher-Konsole ist nicht geöffnet.');
+    const sha256 = await sha256HexBytes(bytes);
+    const path = `${auth.session.driverId}/${sha256}.${type === 'image/webp' ? 'webp' : 'jpg'}`;
+    await db.savePhoto({ path, driverId: auth.session.driverId, sha256, bytes, contentType: type });
+    await db.prunePhotos(deps.now() - PHOTO_KEEP_MS).catch((e) => console.error('[liefo] prune photos', e));
+    const r = await rpc('driver', { driverId: auth.session.driverId, action: 'dropoff_photo', photoId: path, photoHash: sha256, reason });
+    return r instanceof Response ? r : json(200, r.response);
+  }
+
+  async function trackPhoto(token: string): Promise<Response> {
+    if (!/^[A-Za-z0-9_-]{6,64}$/.test(token)) return problem(404, 'not_found', 'Bestellung nicht gefunden');
+    const [order] = await db.rows('orders', 'tracking_token', [token]);
+    const photoId = str(obj(order?.proof).photoId) ?? '';
+    if (!order || !PHOTO_PATH.test(photoId)) return problem(404, 'not_found', 'Kein Foto zu dieser Bestellung');
+    const url = await db.signedPhotoUrl(photoId, PHOTO_URL_SEC);
+    return url ? json(200, { url }) : problem(404, 'not_found', 'Foto nicht gefunden');
   }
 
   async function clockInfo() {
@@ -537,6 +622,7 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
       if (path.startsWith('/console/')) return await consoleRoute(req, path);
       if (path.startsWith('/driver/')) return await driverRoute(req, path);
       if (path === '/track') return await track(url.searchParams.get('token') ?? '');
+      if (path === '/track/photo') return await trackPhoto(url.searchParams.get('token') ?? '');
       const sink = /^\/sink\/(rst_[a-z0-9_-]+)$/.exec(path);
       if (sink && req.method === 'POST') return await webhookSink(req, sink[1] as string);
       return problem(404, 'not_found', `keine Route für ${req.method} ${path}`);

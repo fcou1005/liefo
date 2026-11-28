@@ -130,6 +130,17 @@ Verworfen: Token beim ersten Aufruf automatisch übernehmen („wer zuerst kommt
 
 **D-43 Schnellspur für Antworten.** Unter Last wartete eine API-Antwort, bis der laufende Zustands-Sync der Konsole fertig war. Die Konsole schickt Antworten auf Aufrufe aus `rpc_queue` jetzt sofort in einem eigenen kleinen Push. Der Zustand folgt im nächsten regulären Sync.
 
+**D-44 Foto als Zustellnachweis.** Felix' Idee: Stellt der Fahrer das Essen ab, macht er ein Foto. Zwei Fälle:
+- **Kontaktlos:** Der Kunde wählt beim Bestellen „an der Tür abstellen“ (`dropoff: leave_at_door` in der API, Häkchen in der Kasse). Statt Code gibt es ein Foto, die Tracking-Seite zeigt keinen Code.
+- **Kunde nicht erreichbar:** Bei normaler Übergabe darf der Fahrer nach 5 min Warten an der Tür mit Foto abstellen. Die App zählt die Zeit herunter.
+
+Die Engine nimmt das Foto nur an, wenn der Fahrer am Zustellstopp angekommen ist und höchstens 150 m von der Adresse entfernt steht. Ein Foto, dessen SHA-256 schon zu einer anderen Bestellung gehört, lehnt sie ab und vermerkt `photo_reused`. Die App verkleinert das Bild auf höchstens 1280 px, brennt Bestellnummer und Uhrzeit ein und bleibt unter 350 KB. Gespeichert wird in der Demo in IndexedDB, live im privaten Storage-Bucket `delivery-photos` unter `<Fahrer>/<sha256>.jpg`. Den Hash rechnet die Function aus den empfangenen Bytes, nicht das Handy. Lesen geht nur über kurzlebige signierte Links (10 min): für den Kunden über seinen Tracking-Token, für Restaurant und Disposition über den Konsolen-Token. Nach 7 Tagen werden Fotos gelöscht. Der Webhook `order.status_changed` mit `delivered` trägt `proof` (Art, Grund, Zeit), aber kein Bild.
+
+**D-45 Raten von PIN und Übergabe-Code verhindern.** Bei der Durchsicht fielen drei Lücken auf:
+- Eine Zustellung ohne Code ging durch, wenn das Handy den Code einfach wegließ. Jetzt brauchen Menschen immer den Code, nur simulierte Fahrer liefern ohne.
+- Der 4-stellige Code ließ sich beliebig oft probieren. Nach 5 Fehlversuchen ist er gesperrt, dann bleibt nur der Foto-Nachweis nach der Wartezeit. Jeder Fehlversuch steht im Bestellverlauf, die Disposition sieht die Zahl.
+- Die Fahrer-PIN (4 Ziffern, 60 Fahrer) war über `/driver/login` in Minuten zu erraten. Jetzt gilt: höchstens 5 falsche PINs je Adresse und 100 insgesamt in 15 min, danach 429. Fahrer-Sitzungen enden nach 7 Tagen.
+
 ### Nächster Schritt: Dispatch-Takt in eine Edge Function
 
 Die Engine ist DOM-frei und läuft in Deno. Eine Function `liefo-tick` lädt den Zustand aus `engine_state` und den Tabellen, führt die anstehenden Aufrufe aus `rpc_queue` und die Sim-Sekunden seit dem letzten Takt aus und schreibt die Änderungen zurück. `pg_cron` ruft sie alle 5 s auf (`select cron.schedule('liefo-tick', '5 seconds', …)` mit `net.http_post`). Die Konsole wird dann zur reinen Ansicht. Offene Punkte: Laufzeit pro Takt bei vollem Store (Graph-Laden pro Kaltstart, 3,6 MB) und eine Sperre, damit sich zwei Takte nicht überholen (`pg_try_advisory_lock`).

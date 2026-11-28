@@ -39,6 +39,8 @@ export interface CreateOrderBody {
   promised_at: string;
   est_prep_min: number;
   paid: boolean;
+  /** `leave_at_door`: contactless, the driver leaves the food and takes a photo (D-44). Default `handover`. */
+  dropoff?: 'handover' | 'leave_at_door';
 }
 
 export const IDEMPOTENCY_TTL_SEC = 24 * 3600;
@@ -110,6 +112,7 @@ export function validateCreateOrder(body: unknown): string[] {
   if (!str(b.promised_at) || Number.isNaN(Date.parse(b.promised_at as string))) errs.push('promised_at must be an ISO timestamp');
   if (typeof b.est_prep_min !== 'number' || b.est_prep_min <= 0 || b.est_prep_min > 180) errs.push('est_prep_min must be 1–180');
   if (typeof b.paid !== 'boolean') errs.push('paid must be boolean');
+  if (b.dropoff !== undefined && b.dropoff !== 'handover' && b.dropoff !== 'leave_at_door') errs.push('dropoff must be handover or leave_at_door');
   return errs;
 }
 
@@ -256,6 +259,7 @@ export class OrderApi {
       firstEta: null,
       currentEta: null,
       totalCents: items.reduce((a, i) => a + i.qty * i.unitPriceCents, 0),
+      ...(body.dropoff === 'leave_at_door' ? { dropoffMode: 'leave_at_door' as const } : {}),
     };
     this.store.put('orders', order);
     for (const i of items) this.store.put('orderItems', i);
@@ -346,6 +350,8 @@ export class OrderApi {
         ? { first_name: driver.firstName, eta_at_restaurant: pickup && pickup.status === 'pending' ? iso(pickup.eta) : null }
         : null,
       eta: order.currentEta ? { from: iso(order.currentEta.from), to: iso(order.currentEta.to) } : null,
+      dropoff: order.dropoffMode ?? 'handover',
+      proof: order.proof ? { kind: order.proof.kind, reason: order.proof.reason, at: iso(order.proof.at) } : null,
     };
   }
 }
