@@ -1,6 +1,14 @@
 import { Engine, Store, seedWorld, sha256Hex as engineSha256 } from '@liefo/engine';
 import { beforeEach, describe, expect, it } from 'vitest';
-import { createHandler, LOGIN_MAX_FAILS_IP, LOGIN_WINDOW_MS, PHOTO_MAX_BYTES, SESSION_MAX_AGE_MS, type Deps } from '../functions/liefo/handler.ts';
+import {
+  createHandler,
+  LOGIN_MAX_FAILS_IP,
+  LOGIN_WINDOW_MS,
+  MAX_OPEN_RPC_RESTAURANT,
+  PHOTO_MAX_BYTES,
+  SESSION_MAX_AGE_MS,
+  type Deps,
+} from '../functions/liefo/handler.ts';
 import { b64url, sha256Hex, sha256HexBytes as sha256HexOf, verifySignature } from '../functions/liefo/util.ts';
 import { FakeDb } from './fake-db.ts';
 
@@ -16,7 +24,7 @@ interface Harness {
   broadcasts: { topics: string[]; event: string }[];
   fetched: { url: string; init: RequestInit }[];
   /** Plays the console: answers queued calls whenever the function waits. */
-  answer: (kind: 'api' | 'driver', payload: unknown) => unknown;
+  answer: (kind: 'api' | 'driver' | 'customer', payload: unknown) => unknown;
   fetchStatus: number;
 }
 
@@ -112,6 +120,29 @@ describe('order API proxy', () => {
     h.answer = () => null;
     const slow = await h.handle(req('/api/v1/orders/ord_1', { headers: { 'X-Api-Key': 'lk_live_burger' } }));
     expect(slow.status).toBe(504);
+  });
+
+  it('keeps new orders while no console is open and creates them when one comes back (D-52)', async () => {
+    h.now.t += 60_000;
+    const post = (k?: string) =>
+      h.handle(req('/api/v1/orders', { method: 'POST', headers: { 'X-Api-Key': 'lk_live_burger', ...(k ? { 'Idempotency-Key': k } : {}) }, json: { external_id: 'Q1' } }));
+    expect((await post()).status).toBe(400);
+    const queued = await post('kq1');
+    expect(queued.status).toBe(202);
+    expect(await queued.json()).toMatchObject({ status: 'queued' });
+    // the console comes back after 10 minutes: the order is still handed out, not expired
+    h.now.t += 10 * 60_000;
+    const pulled = await (await h.handle(consoleReq('/console/pull'))).json();
+    expect(pulled.rpc.map((r: { payload: { deferred?: boolean; request: { body: unknown } } }) => [r.payload.deferred, r.payload.request.body])).toEqual([
+      [true, { external_id: 'Q1' }],
+    ]);
+  });
+
+  it('limits open calls per restaurant so one cannot block the others (D-52)', async () => {
+    for (let i = 0; i < MAX_OPEN_RPC_RESTAURANT; i++) await h.db.enqueueRpc('api', { restaurantId: 'rst_burgerwerk', request: {} });
+    const res = await h.handle(req('/api/v1/orders/ord_1', { headers: { 'X-Api-Key': 'lk_live_burger' } }));
+    expect(res.status).toBe(429);
+    expect((await res.json()).error.code).toBe('queue_full_restaurant');
   });
 
   it('rejects bodies that are not JSON', async () => {
@@ -370,6 +401,68 @@ describe('driver phone', () => {
     expect((await h.handle(req('/track/photo?token=tok222222'))).status).toBe(404);
     expect((await h.handle(consoleReq('/console/photo', { photoId: path }))).status).toBe(200);
     expect((await h.handle(consoleReq('/console/photo', { photoId: '../secrets' }))).status).toBe(400);
+  });
+
+  it('passes positions and the bag check to the console as numbers and short strings', async () => {
+    const s = await login();
+    let call: unknown;
+    h.answer = (_k, p) => {
+      call = p;
+      return { ok: true };
+    };
+    const act = (json: unknown) => h.handle(req('/driver/act', { method: 'POST', headers: { 'X-Driver-Token': s.token }, json }));
+    expect((await act({ action: 'position', lat: 48.77, lon: 9.17, accuracy: 12, extra: 'x' })).status).toBe(200);
+    expect(call).toEqual({ driverId: 'drv_01', action: 'position', lat: 48.77, lon: 9.17, accuracy: 12 });
+    await act({ action: 'pickup', check: 'abc123456789' });
+    expect(call).toEqual({ driverId: 'drv_01', action: 'pickup', check: 'abc12345' });
+  });
+
+  it('takes the customer rating through the console and push subscriptions only for running orders (D-48, D-50)', async () => {
+    let call: unknown;
+    h.answer = (kind, p) => {
+      call = { kind, p };
+      return { ok: true };
+    };
+    const fb = (token: string, rating: string) => h.handle(req(`/track/feedback?token=${token}`, { method: 'POST', json: { rating } }));
+    expect((await fb('tok111111', 'not_arrived')).status).toBe(200);
+    expect(call).toEqual({ kind: 'customer', p: { token: 'tok111111', rating: 'not_arrived' } });
+    expect((await fb('tok111111', 'great')).status).toBe(400);
+    expect((await fb('unknown99', 'ok')).status).toBe(404);
+    const sub = { endpoint: 'https://push.example.test/c1', keys: { p256dh: 'x', auth: 'y' } };
+    const subscribe = (token: string) => h.handle(req(`/track/subscribe?token=${token}`, { method: 'POST', json: { subscription: sub } }));
+    expect((await subscribe('tok111111')).status).toBe(200);
+    expect(h.db.customerPush.get(sub.endpoint)?.orderId).toBe('ord_1');
+    await h.db.upsert('orders', [{ id: 'ord_2', customerId: 'cus_1', trackingToken: 'tok222222', status: 'delivered', restaurantId: 'rst_a' }]);
+    expect((await subscribe('tok222222')).status).toBe(404);
+  });
+
+  it('notifies customers on pickup, at the door and on delivery, then forgets the subscription (D-50)', async () => {
+    const pair = (await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign'])) as CryptoKeyPair;
+    const pub = new Uint8Array(await crypto.subtle.exportKey('raw', pair.publicKey));
+    const d = (await crypto.subtle.exportKey('jwk', pair.privateKey)).d as string;
+    const ua = (await crypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, true, ['deriveBits'])) as CryptoKeyPair;
+    const p256dh = b64url(new Uint8Array(await crypto.subtle.exportKey('raw', ua.publicKey)));
+    const sub = { endpoint: 'https://push.example.test/c2', keys: { p256dh, auth: b64url(crypto.getRandomValues(new Uint8Array(16))) } };
+    const fetched: string[] = [];
+    const handle = createHandler({
+      db: h.db,
+      env: { appUrl: 'https://app.test/' },
+      vapid: async () => ({ publicKey: b64url(pub), privateKey: d, subject: 'https://app.test/' }),
+      broadcast: async () => undefined,
+      fetch: (async (url: string) => {
+        fetched.push(String(url));
+        return new Response(null, { status: 201 });
+      }) as unknown as typeof fetch,
+      now: () => h.now.t,
+      sleep: async () => undefined,
+    });
+    await h.db.saveCustomerSubscription('ord_1', sub);
+    const picked = await (await handle(consoleReq('/console/push', { customer: [{ orderId: 'ord_1', kind: 'picked_up' }] }))).json();
+    expect(picked.customer_pushes).toEqual({ sent: 1, failed: 0 });
+    const done = await (await handle(consoleReq('/console/push', { customer: [{ orderId: 'ord_1', kind: 'delivered' }, { orderId: 'ord_x', kind: 'bogus' }] }))).json();
+    expect(done.customer_pushes).toEqual({ sent: 1, failed: 0 });
+    expect(fetched).toEqual([sub.endpoint, sub.endpoint]);
+    expect(h.db.customerPush.size).toBe(0);
   });
 
   it('sends one Web Push per offer to subscribed drivers', async () => {

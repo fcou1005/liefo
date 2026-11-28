@@ -169,6 +169,29 @@ function ReadyFlag({ restaurantId }: { restaurantId: Id }) {
   );
 }
 
+/** Fleet load and customer ratings for this restaurant (D-46, D-48). */
+function CapacityAndRatings({ restaurantId }: { restaurantId: Id }) {
+  const meta = useMeta();
+  const fb = useMirror((m) => m.store.get('restaurants', restaurantId)?.feedback, [restaurantId]);
+  const c = meta?.capacity;
+  const total = fb ? Object.values(fb).reduce((a, b) => a + (b ?? 0), 0) : 0;
+  return (
+    <>
+      {c && c.level !== 'normal' && (
+        <p className={`hint ${c.level === 'overload' ? 'warn' : ''}`} data-testid="restaurant-capacity">
+          {c.level === 'overload' ? 'Überlast bei den Fahrern' : 'Hohe Auslastung bei den Fahrern'}: bitte Kunden etwa {c.extraMin} min mehr Lieferzeit
+          zusagen.{meta?.config.overloadStop && c.level === 'overload' ? ' Neue Bestellungen werden gerade abgelehnt.' : ''}
+        </p>
+      )}
+      {total > 0 && fb && (
+        <p className="muted small" data-testid="restaurant-ratings">
+          Kundenbewertungen: {fb.ok ?? 0}× alles gut · {fb.missing ?? 0}× etwas fehlt · {fb.cold ?? 0}× kalt · {fb.not_arrived ?? 0}× nicht angekommen
+        </p>
+      )}
+    </>
+  );
+}
+
 export function RestaurantPage({ id }: { id: Id }) {
   const meta = useMeta();
   const api = useApi(id);
@@ -212,6 +235,7 @@ export function RestaurantPage({ id }: { id: Id }) {
       <main className="rgrid">
         <section>
           <ReadyFlag restaurantId={id} />
+          <CapacityAndRatings restaurantId={id} />
           <h3>
             Offene Bestellungen <span className="count">{open.length}</span>
           </h3>

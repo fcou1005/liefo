@@ -43,8 +43,8 @@ export function applyWebhookResults(s: Simulation, results: WebhookResult[]): vo
 
 /**
  * Automatic check-in at restaurant and customer (D-42): a driver in the app who has reached the stop
- * (end of the route leg, within 100 m) for 10 s is marked as arrived. Today the position is the simulated
- * one; with phone GPS the same rule applies to the reported position.
+ * (end of the route leg, within 100 m) for 10 s is marked as arrived. With phone GPS (D-49) only the
+ * reported position counts.
  */
 export class AutoArrival {
   constructor(
@@ -61,13 +61,14 @@ export class AutoArrival {
         continue;
       }
       const stop = e.currentStop(d);
+      // with real GPS only the distance counts, widened by the fix accuracy up to 50 m (D-49)
+      const gps = e.gpsFresh(d);
+      const radius = gps ? this.radiusM + Math.min(50, d.gps?.accuracy ?? 50) : this.radiusM;
       const atStop =
         !!stop &&
         stop.status === 'pending' &&
-        !!d.leg &&
-        d.leg.stopId === stop.id &&
-        d.leg.progress >= d.leg.seconds &&
-        haversine(d.location, stop.location) <= this.radiusM;
+        (gps || (!!d.leg && d.leg.stopId === stop.id && d.leg.progress >= d.leg.seconds)) &&
+        haversine(d.location, stop.location) <= radius;
       if (!atStop || !stop) {
         this.since.delete(d.id);
         continue;

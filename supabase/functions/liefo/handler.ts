@@ -32,7 +32,7 @@ export type Row = Record<string, unknown> & { id: string };
 
 export interface RpcItem {
   id: number;
-  kind: 'api' | 'driver';
+  kind: 'api' | 'driver' | 'customer';
   payload: unknown;
   createdAt: number;
 }
@@ -66,6 +66,8 @@ export interface Db {
   reset(): Promise<void>;
 
   countOpenRpc(): Promise<number>;
+  /** Open calls of one restaurant (D-52). */
+  countOpenRpcFor(restaurantId: string): Promise<number>;
   enqueueRpc(kind: RpcItem['kind'], payload: unknown): Promise<number>;
   rpcResponse(id: number): Promise<unknown | null>;
   openRpc(limit: number): Promise<RpcItem[]>;
@@ -107,6 +109,12 @@ export interface Db {
   signedPhotoUrl(path: string, expiresSec: number): Promise<string | null>;
   /** Deletes photos older than `beforeMs` from bucket and table. */
   prunePhotos(beforeMs: number): Promise<void>;
+
+  /** Customer notifications per order (D-50). */
+  saveCustomerSubscription(orderId: string, sub: PushSubscriptionJson): Promise<void>;
+  customerSubscriptions(orderIds: string[]): Promise<{ endpoint: string; orderId: string; subscription: PushSubscriptionJson }[]>;
+  countCustomerSubscriptions(orderId: string): Promise<number>;
+  deleteCustomerSubscriptions(endpoints: string[]): Promise<void>;
 }
 
 export interface Deps {
@@ -120,6 +128,8 @@ export interface Deps {
   fetch: typeof fetch;
   now(): number;
   sleep(ms: number): Promise<void>;
+  /** Difference hash of a JPEG for look-alike photos (D-47); null if it cannot be decoded. */
+  photoHash?(bytes: Uint8Array): Promise<string | null>;
 }
 
 export const CONSOLE_TOPIC = 'liefo-console';
@@ -127,7 +137,12 @@ export const CONSOLE_STALE_MS = 30_000;
 export const RPC_WAIT_MS = 8_000;
 const RPC_POLL_MS = 200;
 const RPC_MAX_AGE_MS = 60_000;
-const MAX_OPEN_RPC = 50;
+const MAX_OPEN_RPC = 80;
+/** One restaurant cannot fill the queue for everybody else (D-52). */
+export const MAX_OPEN_RPC_RESTAURANT = 15;
+/** Orders accepted while no console is open wait this long for it (D-52). */
+export const DEFERRED_MAX_AGE_MS = 6 * 3600_000;
+const MAX_CUSTOMER_SUBSCRIPTIONS = 5;
 const MAX_BODY = 64 * 1024;
 const MAX_PUSH_BODY = 8 * 1024 * 1024;
 const WEBHOOK_TIMEOUT_MS = 5_000;
@@ -145,7 +160,8 @@ const PHOTO_MIN_BYTES = 1_000;
 const PHOTO_KEEP_MS = 7 * 24 * 3600_000;
 const PHOTO_URL_SEC = 600;
 const PHOTO_PATH = /^[A-Za-z0-9_-]{1,64}\/[0-9a-f]{64}\.(jpg|webp)$/;
-const DRIVER_ACTIONS = new Set(['start_shift', 'end_shift', 'accept', 'reject', 'arrive', 'pickup', 'dropoff', 'report_not_ready']);
+const DRIVER_ACTIONS = new Set(['start_shift', 'end_shift', 'accept', 'reject', 'arrive', 'pickup', 'dropoff', 'report_not_ready', 'position', 'abandon_pickup']);
+const FEEDBACK = new Set(['ok', 'missing', 'cold', 'not_arrived']);
 
 type Body = { value: unknown };
 
@@ -177,11 +193,12 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
   }
 
   /** Queues a call for the console and waits for its answer (DECISIONS D-35). */
-  async function rpc(kind: RpcItem['kind'], payload: unknown): Promise<{ response: unknown } | Response> {
+  async function rpc(kind: RpcItem['kind'], payload: unknown, restaurantId?: string): Promise<{ response: unknown } | Response> {
     if (!(await aliveConsole())) {
       return problem(503, 'console_offline', 'Die Dispatcher-Konsole ist nicht geöffnet (Live-Modus: #/dispatch, Reiter „Live“).');
     }
-    if ((await db.countOpenRpc()) >= MAX_OPEN_RPC) return problem(429, 'queue_full', 'Zu viele offene Anfragen, bitte kurz warten.');
+    const full = await queueFull(restaurantId);
+    if (full) return full;
     const id = await db.enqueueRpc(kind, payload);
     await deps.broadcast([CONSOLE_TOPIC], 'rpc').catch(() => undefined);
     const until = deps.now() + RPC_WAIT_MS;
@@ -191,6 +208,14 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
       if (r !== null) return { response: r };
     }
     return problem(504, 'console_timeout', 'Die Konsole hat nicht rechtzeitig geantwortet. Mit demselben Idempotency-Key erneut senden.');
+  }
+
+  async function queueFull(restaurantId?: string): Promise<Response | null> {
+    if ((await db.countOpenRpc()) >= MAX_OPEN_RPC) return problem(429, 'queue_full', 'Zu viele offene Anfragen, bitte kurz warten.');
+    if (restaurantId && (await db.countOpenRpcFor(restaurantId)) >= MAX_OPEN_RPC_RESTAURANT) {
+      return problem(429, 'queue_full_restaurant', 'Zu viele offene Anfragen dieses Restaurants, bitte kurz warten.');
+    }
+    return null;
   }
 
   // ------------------------------------------------------------------ order API
@@ -205,10 +230,20 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
     const body = await readBody(req);
     if (body instanceof Response) return body;
     const idem = req.headers.get('idempotency-key');
-    const r = await rpc('api', {
-      restaurantId,
-      request: { method, path, headers: idem ? { 'Idempotency-Key': idem } : {}, body: body.value },
-    });
+    const request = { method, path, headers: idem ? { 'Idempotency-Key': idem } : {}, body: body.value };
+    // new orders are not lost while no console is open: queued, created when one comes back (D-52)
+    if (method === 'POST' && path.replace(/\/+$/, '') === '/api/v1/orders' && !(await aliveConsole())) {
+      if (!idem) return problem(400, 'idempotency_key_required', 'Idempotency-Key header (1–200 chars) is required');
+      const full = await queueFull(restaurantId);
+      if (full) return full;
+      const queueId = await db.enqueueRpc('api', { restaurantId, request, deferred: true });
+      return json(202, {
+        status: 'queued',
+        queue_id: queueId,
+        message: 'Die Disposition ist gerade nicht erreichbar. Die Bestellung wird angelegt, sobald sie wieder läuft; order.created kommt dann per Webhook.',
+      });
+    }
+    const r = await rpc('api', { restaurantId, request }, restaurantId);
     if (r instanceof Response) return r;
     const res = obj(r.response);
     return json(typeof res.status === 'number' ? res.status : 502, res.body ?? null, (res.headers as Record<string, string>) ?? {});
@@ -262,7 +297,8 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
       case '/console/pull': {
         await db.pruneRpc(deps.now() - 10 * 60_000);
         const open = await db.openRpc(100);
-        const stale = open.filter((r) => deps.now() - r.createdAt > RPC_MAX_AGE_MS);
+        const deferred = (r: RpcItem) => obj(r.payload).deferred === true;
+        const stale = open.filter((r) => deps.now() - r.createdAt > (deferred(r) ? DEFERRED_MAX_AGE_MS : RPC_MAX_AGE_MS));
         if (stale.length) {
           await db.answerRpc(
             stale.map((r) => ({
@@ -328,12 +364,56 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
 
     const webhookResults = await deliverWebhooks(Array.isArray(body.webhooks) ? body.webhooks.map(obj) : []);
     const pushes = await notifyOffers(Array.isArray(body.offers) ? body.offers.map(obj) : []);
+    const customerPushes = await notifyCustomers(Array.isArray(body.customer) ? body.customer.map(obj) : []);
     const wake = (Array.isArray(body.wake) ? body.wake : []).filter((d): d is string => typeof d === 'string');
     if (wake.length) {
       const topics = await db.topicsFor([...new Set(wake)]);
       if (topics.length) await deps.broadcast(topics, 'state').catch(() => undefined);
     }
-    return json(200, { ok: true, webhook_results: webhookResults, pushes });
+    return json(200, { ok: true, webhook_results: webhookResults, pushes, customer_pushes: customerPushes });
+  }
+
+  /** Picked up, driver at the door, delivered: Web Push to customers who asked for it (D-50). */
+  async function notifyCustomers(events: Record<string, unknown>[]) {
+    const valid = events.filter((e) => typeof e.orderId === 'string' && ['picked_up', 'arrived', 'delivered'].includes(String(e.kind))).slice(0, 50);
+    if (valid.length === 0) return { sent: 0, failed: 0 };
+    const subs = await db.customerSubscriptions([...new Set(valid.map((e) => String(e.orderId)))]);
+    if (subs.length === 0) return { sent: 0, failed: 0 };
+    const keys = await vapid();
+    if (!keys) return { sent: 0, failed: 0 };
+    const orders = new Map((await db.rows('orders', 'id', [...new Set(subs.map((s) => s.orderId))])).map((o) => [o.id, o]));
+    const gone: string[] = [];
+    let sent = 0;
+    let failed = 0;
+    for (const e of valid) {
+      const order = orders.get(String(e.orderId));
+      if (!order) continue;
+      const photo = !!obj(order.proof).photoId;
+      const text =
+        e.kind === 'picked_up'
+          ? { title: 'Dein Essen ist unterwegs', body: 'Der Fahrer hat deine Bestellung abgeholt.' }
+          : e.kind === 'arrived'
+            ? { title: 'Dein Fahrer ist da', body: 'Er steht vor deiner Tür.' }
+            : { title: 'Zugestellt', body: photo ? 'Abgestellt an der Tür, das Foto siehst du in der Sendungsverfolgung.' : 'Guten Appetit!' };
+      for (const s of subs.filter((x) => x.orderId === order.id)) {
+        try {
+          const status = await sendWebPush(
+            s.subscription,
+            { ...text, tag: `${order.id}-${String(e.kind)}`, url: `${deps.env.appUrl}#/t/${String(order.trackingToken)}?live=1` },
+            keys,
+            { fetch: deps.fetch, ttlSec: 300, nowSec: Math.floor(deps.now() / 1000) },
+          );
+          if (status === 404 || status === 410) gone.push(s.endpoint);
+          if (status >= 200 && status < 300) sent++;
+          else failed++;
+        } catch {
+          failed++;
+        }
+        if (e.kind === 'delivered') gone.push(s.endpoint);
+      }
+    }
+    if (gone.length) await db.deleteCustomerSubscriptions([...new Set(gone)]);
+    return { sent, failed };
   }
 
   /** Real HTTP delivery; the console feeds the status codes back into the engine's retry logic (DECISIONS D-37). */
@@ -459,7 +539,9 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
           driverId: session.driverId,
           action,
           ...(str(body.offerId) ? { offerId: str(body.offerId) } : {}),
-          ...(str(body.code) ? { code: str(body.code) } : {}),
+          ...(str(body.code) ? { code: str(body.code)?.slice(0, 8) } : {}),
+          ...(str(body.check) ? { check: str(body.check)?.slice(0, 8) } : {}),
+          ...(action === 'position' ? position(body) : {}),
         });
         return r instanceof Response ? r : json(200, r.response);
       }
@@ -475,6 +557,11 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
       }
     }
     return problem(404, 'not_found', path);
+  }
+
+  function position(body: Record<string, unknown>) {
+    const n = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : NaN);
+    return { lat: n(body.lat), lon: n(body.lon), accuracy: n(body.accuracy) };
   }
 
   async function driverSession(req: Request) {
@@ -509,8 +596,44 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
     const path = `${auth.session.driverId}/${sha256}.${type === 'image/webp' ? 'webp' : 'jpg'}`;
     await db.savePhoto({ path, driverId: auth.session.driverId, sha256, bytes, contentType: type });
     await db.prunePhotos(deps.now() - PHOTO_KEEP_MS).catch((e) => console.error('[liefo] prune photos', e));
-    const r = await rpc('driver', { driverId: auth.session.driverId, action: 'dropoff_photo', photoId: path, photoHash: sha256, reason });
+    const phash = type === 'image/jpeg' && deps.photoHash ? await deps.photoHash(bytes).catch(() => null) : null;
+    const r = await rpc('driver', {
+      driverId: auth.session.driverId,
+      action: 'dropoff_photo',
+      photoId: path,
+      photoHash: sha256,
+      reason,
+      ...(phash ? { phash } : {}),
+    });
     return r instanceof Response ? r : json(200, r.response);
+  }
+
+  /** The customer's rating, decided by the console (once per order, within a day; D-48). */
+  async function trackFeedback(req: Request, token: string): Promise<Response> {
+    if (!/^[A-Za-z0-9_-]{6,64}$/.test(token)) return problem(404, 'not_found', 'Bestellung nicht gefunden');
+    const b = await readBody(req);
+    if (b instanceof Response) return b;
+    const rating = String(obj(b.value).rating ?? '');
+    if (!FEEDBACK.has(rating)) return problem(400, 'validation_failed', 'rating: ok, missing, cold oder not_arrived');
+    const [order] = await db.rows('orders', 'tracking_token', [token]);
+    if (!order) return problem(404, 'not_found', 'Bestellung nicht gefunden');
+    const r = await rpc('customer', { token, rating });
+    return r instanceof Response ? r : json(200, r.response);
+  }
+
+  async function trackSubscribe(req: Request, token: string): Promise<Response> {
+    if (!/^[A-Za-z0-9_-]{6,64}$/.test(token)) return problem(404, 'not_found', 'Bestellung nicht gefunden');
+    const b = await readBody(req);
+    if (b instanceof Response) return b;
+    const sub = obj(b.value).subscription;
+    if (!isPushSubscription(sub)) return problem(400, 'validation_failed', 'subscription fehlt');
+    const [order] = await db.rows('orders', 'tracking_token', [token]);
+    if (!order || ['delivered', 'cancelled', 'rejected', 'failed'].includes(String(order.status))) {
+      return problem(404, 'not_found', 'Keine laufende Bestellung zu diesem Link');
+    }
+    if ((await db.countCustomerSubscriptions(order.id)) >= MAX_CUSTOMER_SUBSCRIPTIONS) return problem(429, 'too_many', 'Zu viele Geräte für diese Bestellung');
+    await db.saveCustomerSubscription(order.id, sub);
+    return json(200, { ok: true });
   }
 
   async function trackPhoto(token: string): Promise<Response> {
@@ -623,6 +746,8 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
       if (path.startsWith('/driver/')) return await driverRoute(req, path);
       if (path === '/track') return await track(url.searchParams.get('token') ?? '');
       if (path === '/track/photo') return await trackPhoto(url.searchParams.get('token') ?? '');
+      if (path === '/track/feedback' && req.method === 'POST') return await trackFeedback(req, url.searchParams.get('token') ?? '');
+      if (path === '/track/subscribe' && req.method === 'POST') return await trackSubscribe(req, url.searchParams.get('token') ?? '');
       const sink = /^\/sink\/(rst_[a-z0-9_-]+)$/.exec(path);
       if (sink && req.method === 'POST') return await webhookSink(req, sink[1] as string);
       return problem(404, 'not_found', `keine Route für ${req.method} ${path}`);

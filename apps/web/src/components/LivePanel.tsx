@@ -13,6 +13,7 @@ const STATUS: Record<BridgeStatus, { label: string; cls: string }> = {
   on: { label: 'live', cls: 'ok' },
   conflict: { label: 'andere Konsole aktiv', cls: 'warn' },
   error: { label: 'Fehler', cls: 'warn' },
+  standby: { label: 'Bereitschaft', cls: '' },
 };
 
 function Copy({ text, label = 'kopieren' }: { text: string; label?: string }) {
@@ -111,7 +112,11 @@ export function LivePanel() {
             Token für diesen Browser erzeugen und seinen Hash registrieren: <a href="#/admin/keys">#/admin/keys</a>.
           </p>
 
-          {b.status !== 'on' && b.status !== 'connecting' && (
+          <label className="toggle" title="Für einen zweiten Rechner: übernimmt die Live-Sitzung, wenn die aktive Konsole ausfällt (D-51)">
+            <input type="checkbox" checked={b.standby} onChange={(e) => b.setStandby(e.target.checked)} data-testid="live-standby" /> Bereitschaft: automatisch
+            übernehmen, wenn die aktive Konsole 30 s nichts meldet
+          </label>
+          {b.status !== 'on' && b.status !== 'connecting' && b.status !== 'standby' && (
             <div className="live-start">
               <label className="field">
                 <span>Simulierte Bestellungen</span>

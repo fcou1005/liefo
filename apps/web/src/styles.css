@@ -1252,3 +1252,77 @@ figcaption .muted {
 .detail .proof {
   margin: 8px 12px;
 }
+
+/* capacity guard, alerts, driver risk (D-46, D-47) */
+.cap-box {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 8px 10px;
+  margin: 8px 0;
+  background: #eef7f1;
+}
+.cap-box.busy {
+  background: #fff7e6;
+  border-color: #ffe2a8;
+}
+.cap-box.overload {
+  background: #fdecea;
+  border-color: #f5c2bd;
+}
+.badge.cap {
+  border: 0;
+  cursor: pointer;
+  font: inherit;
+  font-size: 12px;
+}
+.badge.cap.busy {
+  background: #fff1d1;
+  color: #8a5a00;
+}
+.badge.cap.overload {
+  background: #fdecea;
+  color: #b0281c;
+}
+.count.warn {
+  background: #e0453a;
+  color: #fff;
+}
+.alerts {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+.alerts li {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--line);
+  font-size: 13px;
+}
+.alerts li.warn {
+  border-left: 3px solid #e0453a;
+}
+.alerts li.info {
+  border-left: 3px solid #c9821a;
+}
+.pill.warn {
+  background: #fdecea;
+  color: #b0281c;
+}
+.situation h4 {
+  margin: 14px 0 6px;
+}
+/* phone GPS (D-49) and customer feedback (D-48) */
+.gps-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  padding: 4px 12px;
+  font-size: 13px;
+}
+.feedback {
+  margin: 12px 0;
+}

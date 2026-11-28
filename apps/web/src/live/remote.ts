@@ -1,4 +1,4 @@
-import { cloneDispatchConfig, type Id, type SerializedStore } from '@liefo/engine';
+import { cloneDispatchConfig, NORMAL_CAPACITY, type Id, type SerializedStore } from '@liefo/engine';
 import { useSyncExternalStore } from 'react';
 import type { CallResult, DriverAction, SimMeta } from '../sim/protocol';
 import { mirror } from '../state/mirror';
@@ -56,6 +56,7 @@ function metaFor(now: number, epochMs: number): SimMeta {
     config: cloneDispatchConfig(),
     manualRestaurants: [],
     earlyReady: {},
+    capacity: { ...NORMAL_CAPACITY },
     live: { epochMs, demandScale: 0 },
   };
 }
@@ -222,6 +223,33 @@ class Remote {
     void this.refresh();
     if (r.status !== 200) return { ok: false, error: errorText(r) };
     return r.body;
+  }
+
+  /** Customer rating from the tracking page (D-48). */
+  async feedback(rating: string): Promise<CallResult> {
+    const r = await callFn<CallResult>(`/track/feedback?token=${encodeURIComponent(this.trackToken ?? '')}`, { body: { rating } });
+    void this.refresh();
+    if (r.status !== 200) return { ok: false, error: errorText(r) };
+    return r.body;
+  }
+
+  /** Push for the customer: picked up, driver at the door, delivered (D-50). */
+  async enableCustomerPush(): Promise<string | null> {
+    if (!('serviceWorker' in navigator) || !('PushManager' in window)) return 'Push wird von diesem Browser nicht unterstützt.';
+    try {
+      const permission = await Notification.requestPermission();
+      if (permission !== 'granted') return 'Benachrichtigungen wurden nicht erlaubt.';
+      const key = await callFn<{ public_key: string }>('/driver/vapid');
+      if (key.status !== 200) return `Push ist im Backend nicht eingerichtet (${errorText(key)}).`;
+      const reg = await navigator.serviceWorker.ready;
+      const sub =
+        (await reg.pushManager.getSubscription()) ??
+        (await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: fromB64url(key.body.public_key) }));
+      const r = await callFn(`/track/subscribe?token=${encodeURIComponent(this.trackToken ?? '')}`, { body: { subscription: sub.toJSON() } });
+      return r.status === 200 ? null : errorText(r);
+    } catch (e) {
+      return e instanceof Error ? e.message : String(e);
+    }
   }
 
   /** Web Push needs a click (permission prompt); on iPhone only from the app on the home screen. */

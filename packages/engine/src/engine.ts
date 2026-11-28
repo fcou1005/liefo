@@ -3,6 +3,7 @@ import { getStrategy } from './dispatch/strategies';
 import type { DispatchContext, DispatchPlan, DispatchStrategy, OfferProposal, WaitLog } from './dispatch/types';
 import {
   computeEta,
+  expectedReadyAt,
   evaluateSequence,
   prepEstimateSec,
   recordNotReadyReport,
@@ -28,6 +29,8 @@ import { FallbackRouter, type Router } from './routing/router';
 import { Store } from './store';
 import type {
   DeliveryProof,
+  FeedbackRating,
+  LonLat,
   Assignment,
   Driver,
   Id,
@@ -42,6 +45,8 @@ import type {
   WebhookDelivery,
 } from './types';
 import { haversine } from './util/geo';
+import { assessCapacity, CAPACITY, NORMAL_CAPACITY, type CapacityState, type LoadLevel } from './trust/capacity';
+import { addRiskSignal, reviewRisk, type RiskSignal } from './trust/risk';
 import { hash01, hashString } from './util/rng';
 import { hmacSha256Hex } from './util/sha256';
 import { DEFAULT_EPOCH_MS, toIso, unixSeconds, type SimClock } from './util/time';
@@ -51,7 +56,9 @@ export type EngineEvent =
   | { type: 'offer_closed'; offerId: Id; driverId: Id; response: OfferResponse }
   | { type: 'order_status'; orderId: Id; status: Order['status'] }
   | { type: 'tour_done'; driverId: Id }
-  | { type: 'restaurant_flagged'; restaurantId: Id };
+  | { type: 'restaurant_flagged'; restaurantId: Id }
+  | { type: 'driver_flagged'; driverId: Id }
+  | { type: 'capacity_changed'; level: LoadLevel };
 
 /** Returns an HTTP status code for a webhook delivery attempt. */
 export type WebhookTransport = (delivery: WebhookDelivery, attempt: number) => number;
@@ -81,6 +88,22 @@ export const MAX_CODE_ATTEMPTS = 5;
 export const UNREACHABLE_WAIT_SEC = 5 * 60;
 /** A photo proof must be taken this close to the customer (D-44). */
 export const PROOF_MAX_DISTANCE_M = 150;
+/** "Arrived" further away than this from the stop (with real GPS) is refused (D-49). */
+export const ARRIVE_MAX_M = 300;
+/** A phone position older than this no longer replaces the simulated movement (D-49). */
+export const GPS_FRESH_SEC = 60;
+/** Faster than this between two fixes is a jump, not a ride (D-49). */
+export const GPS_MAX_SPEED_MS = 45;
+/** Customers can rate a delivery for this long (D-48). */
+export const FEEDBACK_WINDOW_SEC = 24 * 3600;
+/** Hamming distance of two photo hashes at which they count as the same scene (D-47). */
+export const PHOTO_SIMILAR_BITS = 5;
+/** An app driver may stop waiting this long after the planned ready time (D-55). */
+export const PICKUP_RELEASE_SEC = 10 * 60;
+/** Simulated drivers stop waiting this long after the planned ready time (D-55). */
+export const PICKUP_GIVE_UP_SEC = 20 * 60;
+/** But everybody waits at least this long at the counter, even when arriving late (D-55). */
+export const MIN_COUNTER_WAIT_SEC = 5 * 60;
 /** A driver needs at least this much shift left to get a new tour. */
 export const MIN_SHIFT_LEFT_SEC = 15 * 60;
 /** A driver that declined an order is not offered it again for this long. */
@@ -103,6 +126,8 @@ export class Engine {
   private listeners = new Set<(e: EngineEvent) => void>();
   private lastWaitLog = new Map<Id, SimTime>();
   webhookTransport: WebhookTransport;
+  /** Fleet load, reassessed every 30 s (D-46). Not part of the store, it is derived. */
+  capacity: CapacityState = { ...NORMAL_CAPACITY };
 
   constructor(opts: EngineOptions) {
     this.seed = opts.seed;
@@ -483,6 +508,7 @@ export class Engine {
     const pendingOrders: Order[] = [];
     for (const o of this.store.values('orders')) {
       if (!ORDER_DISPATCHABLE.includes(o.status) || this.isDuplicatePending(o)) continue;
+      if (o.holdUntilReady && o.status !== 'ready') continue;
       if (this.assignmentOf(o.id).status === 'unassigned') pendingOrders.push(o);
     }
     pendingOrders.sort((a, b) => a.orderedAt - b.orderedAt || (a.id < b.id ? -1 : 1));
@@ -514,6 +540,37 @@ export class Engine {
   }
 
   /** Runs the strategy if its tick is due (or when forced). */
+  /** Reassesses whether the fleet keeps up (D-46). Reads only, so the benchmark is unaffected. */
+  updateCapacity(): CapacityState {
+    const window = this.now + CAPACITY.dueWindowSec;
+    let backlog = 0;
+    let oldest = 0;
+    for (const o of this.store.values('orders')) {
+      if (o.status !== 'accepted' && o.status !== 'preparing' && o.status !== 'ready') continue;
+      if (this.assignmentOf(o.id).status !== 'unassigned') continue;
+      const ready = expectedReadyAt(this.env, o);
+      if (ready > window) continue;
+      backlog++;
+      oldest = Math.max(oldest, this.now - ready);
+    }
+    let onShift = 0;
+    let free = 0;
+    for (const d of this.store.values('drivers')) {
+      if (d.status === 'offline') continue;
+      onShift++;
+      if ((d.status === 'idle' || d.status === 'returning') && !this.openOfferFor(d.id)) free++;
+    }
+    const prev = this.capacity;
+    this.capacity = assessCapacity(prev, { now: this.now, backlog, driversOnShift: onShift, driversFree: free, oldestWaitSec: oldest });
+    if (this.capacity.level !== prev.level) this.emit({ type: 'capacity_changed', level: this.capacity.level });
+    return this.capacity;
+  }
+
+  /** New orders are refused only if the operator chose so in the rules (D-46). */
+  get refusesOrders(): boolean {
+    return this.config.overloadStop === true && this.capacity.level === 'overload';
+  }
+
   dispatchTick(force = false): void {
     if (!force && Math.floor(this.now) % this.strategy.tickIntervalSec !== 0) return;
     const ctx = this.buildContext();
@@ -572,26 +629,7 @@ export class Engine {
       const offer = [...this.store.values('offers')].find((o) => o.response === null && o.orderIds.includes(orderId));
       if (offer) this.respondOffer(offer.id, 'withdrawn', 'dispatcher');
     } else if (asg.status === 'assigned' || asg.status === 'driver_at_restaurant') {
-      const prev = this.store.get('drivers', asg.driverId);
-      const plan = this.store.get('routePlans', asg.routePlanId);
-      if (plan) {
-        for (const sid of plan.stopIds) {
-          const st = this.store.must('routeStops', sid);
-          if (st.orderId === orderId && (st.status === 'pending' || st.status === 'arrived')) {
-            st.status = 'skipped';
-            this.store.touch('routeStops', st.id);
-          }
-        }
-        plan.orderIds = plan.orderIds.filter((id) => id !== orderId);
-        this.store.touch('routePlans', plan.id);
-      }
-      asg.driverId = null;
-      asg.routePlanId = null;
-      this.assignmentTransition(asg, 'unassign', 'dispatcher');
-      if (prev) {
-        if (prev.handoverStartedAt !== null && this.currentStop(prev)?.orderId === orderId) prev.handoverStartedAt = null;
-        this.syncDriverToPlan(prev);
-      }
+      this.unassign(order, 'dispatcher');
     }
     if (asg.status !== 'unassigned') return { ok: false, error: `cannot_reassign_${asg.status}` };
     const offer = this.sendProposal({
@@ -606,6 +644,59 @@ export class Engine {
       reason: 'manuell umgewiesen in der Dispatcher-Konsole',
     });
     return offer ? { ok: true } : { ok: false, error: 'offer_failed' };
+  }
+
+  /** Takes a not yet picked up order out of its driver's tour; the driver goes on with the rest. */
+  private unassign(order: Order, actor: string): void {
+    const asg = this.assignmentOf(order.id);
+    const prev = this.store.get('drivers', asg.driverId);
+    const plan = this.store.get('routePlans', asg.routePlanId);
+    if (plan) {
+      for (const sid of plan.stopIds) {
+        const st = this.store.must('routeStops', sid);
+        if (st.orderId === order.id && (st.status === 'pending' || st.status === 'arrived')) {
+          st.status = 'skipped';
+          this.store.touch('routeStops', st.id);
+        }
+      }
+      plan.orderIds = plan.orderIds.filter((id) => id !== order.id);
+      this.store.touch('routePlans', plan.id);
+    }
+    asg.driverId = null;
+    asg.routePlanId = null;
+    this.assignmentTransition(asg, 'unassign', actor);
+    if (prev) {
+      if (prev.handoverStartedAt !== null && this.currentStop(prev)?.orderId === order.id) prev.handoverStartedAt = null;
+      this.syncDriverToPlan(prev);
+    }
+  }
+
+  /**
+   * The restaurant has not reported ready long after the planned time: the driver stops waiting (D-55).
+   * The order gets a new driver only after the restaurant reports ready, so nobody waits for it again.
+   * App drivers may do this PICKUP_RELEASE_SEC after the planned time, simulated ones give up after
+   * PICKUP_GIVE_UP_SEC.
+   */
+  abandonPickup(driverId: Id, actor: 'driver' | 'system' = 'driver'): ActionResult {
+    const d = this.store.must('drivers', driverId);
+    const stop = this.currentStop(d);
+    if (!stop || stop.kind !== 'pickup' || stop.status !== 'arrived') return { ok: false, error: 'not_at_pickup' };
+    const order = this.store.must('orders', stop.orderId);
+    if (order.status === 'ready') return { ok: false, error: 'order_ready' };
+    const planned = order.plannedReadyAt ?? order.acceptedAt ?? order.orderedAt;
+    const limit = actor === 'driver' ? PICKUP_RELEASE_SEC : PICKUP_GIVE_UP_SEC;
+    if (this.now - planned < limit || this.now - (stop.arrivedAt ?? this.now) < MIN_COUNTER_WAIT_SEC) return { ok: false, error: 'wait_longer' };
+    order.holdUntilReady = true;
+    this.store.touch('orders', order.id);
+    this.logEvent(order.id, 'order', order.status, order.status, 'pickup_abandoned', actor);
+    this.unassign(order, actor);
+    this.enqueueWebhook(order.restaurantId, 'order.pickup_abandoned', {
+      order_id: order.id,
+      external_id: order.externalId,
+      waited_min: Math.round((this.now - (stop.arrivedAt ?? this.now)) / 60),
+      message: 'Der Fahrer konnte nicht länger warten. Ein neuer Fahrer kommt, sobald die Bestellung als fertig gemeldet ist.',
+    });
+    return { ok: true };
   }
 
   setDriverManual(driverId: Id, manual: boolean): void {
@@ -664,11 +755,18 @@ export class Engine {
     const stop = this.currentStop(d);
     if (!stop) return { ok: false, error: 'no_stop' };
     if (stop.status !== 'pending') return { ok: false, error: 'already_arrived' };
+    const gps = this.gpsFresh(d);
+    if (gps && haversine(d.location, stop.location) > ARRIVE_MAX_M) {
+      if (addRiskSignal(d, 'arrive_far', this.now, stop.orderId)) this.emit({ type: 'driver_flagged', driverId: d.id });
+      this.store.touch('drivers', d.id);
+      return { ok: false, error: 'too_far' };
+    }
     stop.status = 'arrived';
     stop.arrivedAt = this.now;
     this.store.touch('routeStops', stop.id);
     d.leg = null;
-    d.location = stop.location;
+    // with real GPS the driver stays where the phone is
+    if (!gps) d.location = stop.location;
     this.store.touch('drivers', d.id);
     const order = this.store.must('orders', stop.orderId);
     const asg = this.assignmentOf(order.id);
@@ -685,13 +783,18 @@ export class Engine {
     return { ok: true };
   }
 
-  completePickup(driverId: Id): ActionResult {
+  /**
+   * `check`: last 3 characters of the order number on the bag, so a driver with several orders at one counter
+   * takes the right one (D-47). Undefined for simulated drivers.
+   */
+  completePickup(driverId: Id, check?: string): ActionResult {
     const d = this.store.must('drivers', driverId);
     const stop = this.currentStop(d);
     if (!stop || stop.kind !== 'pickup') return { ok: false, error: 'no_pickup' };
     if (stop.status !== 'arrived') return { ok: false, error: 'not_arrived' };
     const order = this.store.must('orders', stop.orderId);
     if (order.status !== 'ready') return { ok: false, error: 'not_ready' };
+    if (check !== undefined && check.trim().toUpperCase() !== pickupCheck(order)) return { ok: false, error: 'wrong_order' };
     this.learnReadyLag(order, stop);
     this.orderTransition(order, 'pick_up', 'driver');
     this.assignmentTransition(this.assignmentOf(order.id), 'pick_up', 'driver');
@@ -752,7 +855,9 @@ export class Engine {
         order.codeAttempts = (order.codeAttempts ?? 0) + 1;
         this.store.touch('orders', order.id);
         this.logEvent(order.id, 'order', order.status, order.status, 'wrong_code', 'driver');
-        return { ok: false, error: order.codeAttempts >= MAX_CODE_ATTEMPTS ? 'code_locked' : 'wrong_code' };
+        const locked = order.codeAttempts >= MAX_CODE_ATTEMPTS;
+        this.risk(d, locked ? 'code_locked' : 'wrong_code', order.id);
+        return { ok: false, error: locked ? 'code_locked' : 'wrong_code' };
       }
     }
     this.finishDropoff(d, stop, order);
@@ -764,7 +869,7 @@ export class Engine {
    * for UNREACHABLE_WAIT_SEC. The driver must be at the customer; a photo already used for another order
    * is refused.
    */
-  completeDropoffWithPhoto(driverId: Id, photo: { id: string; hash: string }, reason: DeliveryProof['reason']): ActionResult {
+  completeDropoffWithPhoto(driverId: Id, photo: { id: string; hash: string; phash?: string }, reason: DeliveryProof['reason']): ActionResult {
     const d = this.store.must('drivers', driverId);
     const stop = this.currentStop(d);
     if (!stop || stop.kind !== 'dropoff') return { ok: false, error: 'no_dropoff' };
@@ -779,10 +884,83 @@ export class Engine {
     const reused = [...this.store.values('orders')].find((o) => o.id !== order.id && o.proof?.photoHash === photo.hash);
     if (reused) {
       this.logEvent(order.id, 'order', order.status, order.status, 'photo_reused', 'driver');
+      this.risk(d, 'photo_reused', order.id);
       return { ok: false, error: 'photo_reused' };
     }
-    order.proof = { kind: 'photo', reason, photoId: photo.id, photoHash: photo.hash, at: this.now, distanceM };
+    const phash = photo.phash && /^[0-9a-f]{16}$/.test(photo.phash) ? photo.phash : undefined;
+    order.proof = { kind: 'photo', reason, photoId: photo.id, photoHash: photo.hash, at: this.now, distanceM, ...(phash ? { phash } : {}) };
+    // a new picture of the same scene is accepted, but counts against the driver (D-47)
+    const twin = phash
+      ? [...this.store.values('orders')].find((o) => o.id !== order.id && o.proof?.phash && hammingHex(o.proof.phash, phash) <= PHOTO_SIMILAR_BITS)
+      : undefined;
+    if (twin) {
+      this.logEvent(order.id, 'order', order.status, order.status, 'photo_similar', 'driver');
+      this.risk(d, 'photo_similar', order.id);
+    }
+    if (reason === 'customer_unreachable') this.risk(d, 'photo_unreachable', order.id);
     this.finishDropoff(d, stop, order);
+    return { ok: true };
+  }
+
+  private risk(d: Driver, signal: RiskSignal, orderId?: Id): void {
+    if (addRiskSignal(d, signal, this.now, orderId)) this.emit({ type: 'driver_flagged', driverId: d.id });
+    this.store.touch('drivers', d.id);
+  }
+
+  /** Dispatcher looked at the signals: they no longer count (D-47). */
+  reviewDriverRisk(driverId: Id): ActionResult {
+    const d = this.store.get('drivers', driverId);
+    if (!d) return { ok: false, error: 'unknown_driver' };
+    reviewRisk(d, this.now);
+    this.store.touch('drivers', d.id);
+    return { ok: true };
+  }
+
+  /** Customer rating on the tracking page, once per order within a day (D-48). */
+  recordFeedback(orderId: Id, rating: FeedbackRating): ActionResult {
+    const order = this.store.get('orders', orderId);
+    if (!order) return { ok: false, error: 'unknown_order' };
+    if (order.status !== 'delivered' || order.deliveredAt === null) return { ok: false, error: 'not_delivered' };
+    if (order.feedback) return { ok: false, error: 'already_rated' };
+    if (this.now - order.deliveredAt > FEEDBACK_WINDOW_SEC) return { ok: false, error: 'too_late' };
+    order.feedback = { rating, at: this.now };
+    this.store.touch('orders', order.id);
+    this.logEvent(order.id, 'order', order.status, order.status, `feedback_${rating}`, 'customer');
+    const r = this.store.must('restaurants', order.restaurantId);
+    r.feedback = { ...(r.feedback ?? {}), [rating]: (r.feedback?.[rating] ?? 0) + 1 };
+    this.store.touch('restaurants', r.id);
+    const driver = this.store.get('drivers', this.assignmentOf(order.id).driverId);
+    if (driver && rating === 'not_arrived') this.risk(driver, 'not_arrived', order.id);
+    if (driver && rating === 'missing') this.risk(driver, 'missing_items', order.id);
+    this.enqueueWebhook(r.id, 'order.feedback', { order_id: order.id, external_id: order.externalId, rating, photo_proof: !!order.proof });
+    return { ok: true };
+  }
+
+  gpsFresh(d: Driver): boolean {
+    return !!d.manual && !!d.gps && this.now - d.gps.at <= GPS_FRESH_SEC;
+  }
+
+  /**
+   * Real phone position (D-49). A fix that implies more than GPS_MAX_SPEED_MS since the last one is a jump
+   * (spoofing or a glitch): it is ignored and counts against the driver.
+   */
+  reportPosition(driverId: Id, location: LonLat, accuracy: number): ActionResult {
+    const d = this.store.get('drivers', driverId);
+    if (!d || !d.manual) return { ok: false, error: 'not_in_app' };
+    const [lon, lat] = location;
+    if (!Number.isFinite(lon) || !Number.isFinite(lat) || Math.abs(lat) > 90 || Math.abs(lon) > 180) return { ok: false, error: 'invalid_position' };
+    const acc = Math.max(0, Math.min(10_000, Number.isFinite(accuracy) ? accuracy : 9999));
+    const prev = d.gps;
+    if (prev && this.now > prev.at) {
+      const dist = haversine(prev.location, location);
+      if (dist > 500 && dist / (this.now - prev.at) > GPS_MAX_SPEED_MS) {
+        this.risk(d, 'gps_jump');
+        return { ok: false, error: 'gps_jump' };
+      }
+    }
+    d.gps = { location: [lon, lat], accuracy: acc, at: this.now };
+    if (acc <= 100) d.location = [lon, lat];
+    this.store.touch('drivers', d.id);
     return { ok: true };
   }
 
@@ -987,4 +1165,23 @@ export class Engine {
   deliveryCode(id: Id): string {
     return String(Math.floor(hash01(this.seed, 'code', id) * 10000)).padStart(4, '0');
   }
+}
+
+/** Last 3 characters of the order number, as printed on the bag (D-47). */
+export function pickupCheck(order: Order): string {
+  return order.externalId.replace(/[^A-Za-z0-9]/g, '').slice(-3).toUpperCase();
+}
+
+/** Number of differing bits of two hex strings of equal length. */
+export function hammingHex(a: string, b: string): number {
+  if (a.length !== b.length) return Infinity;
+  let bits = 0;
+  for (let i = 0; i < a.length; i++) {
+    let x = parseInt(a[i] as string, 16) ^ parseInt(b[i] as string, 16);
+    while (x) {
+      bits += x & 1;
+      x >>= 1;
+    }
+  }
+  return bits;
 }

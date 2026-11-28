@@ -1,8 +1,8 @@
-import { haversine, MAX_CODE_ATTEMPTS, UNREACHABLE_WAIT_SEC, type Driver, type Id, type LonLat, type Offer, type Order, type RouteStop } from '@liefo/engine';
+import { haversine, MAX_CODE_ATTEMPTS, MIN_COUNTER_WAIT_SEC, PICKUP_RELEASE_SEC, UNREACHABLE_WAIT_SEC, type Driver, type Id, type LonLat, type Offer, type Order, type RouteStop } from '@liefo/engine';
 import { useEffect, useRef, useState } from 'react';
 import { MiniMap } from '../components/MiniMap';
 import { remote, useRemote } from '../live/remote';
-import { preparePhoto, putLocalPhoto, sha256OfBlob } from '../photos';
+import { photoDHash, preparePhoto, putLocalPhoto, sha256OfBlob } from '../photos';
 import { simClient } from '../sim/client';
 import type { CallResult, DriverAction } from '../sim/protocol';
 import { useMeta, useMirror } from '../state/mirror';
@@ -195,16 +195,46 @@ function OfferCard({ offer, driver }: { offer: Offer; driver: Driver }) {
 }
 
 const DRIVER_ERRORS: Record<string, string> = {
+  order_ready: 'Die Bestellung ist inzwischen fertig.',
+  not_at_pickup: 'Du bist nicht an diesem Restaurant angemeldet.',
+  wrong_order: 'Das ist nicht diese Bestellung. Bitte die Nummer auf dem Bon prüfen.',
+  check_required: 'Bitte die letzten 3 Zeichen der Bestellnummer eingeben.',
+  gps_jump: 'Die GPS-Position ist unplausibel gesprungen und wurde verworfen.',
   wrong_code: 'Code falsch.',
   code_locked: `Code ${MAX_CODE_ATTEMPTS}× falsch und deshalb gesperrt. Öffnet niemand, nach der Wartezeit mit Foto abstellen.`,
   code_required: 'Bitte den 4-stelligen Code eingeben.',
   wait_longer: `Bitte erst ${UNREACHABLE_WAIT_SEC / 60} Minuten an der Tür warten.`,
-  too_far: 'Du bist zu weit von der Kundenadresse entfernt.',
+  too_far: 'Du bist laut GPS zu weit vom Ziel entfernt.',
   photo_reused: 'Dieses Foto wurde schon für eine andere Bestellung verwendet.',
   handover_required: 'Diese Bestellung wird persönlich mit Code übergeben.',
   invalid_photo: 'Das Foto ist ungültig.',
 };
 const errText = (e: string) => DRIVER_ERRORS[e] ?? e;
+
+/** Waiting at the counter; after PICKUP_RELEASE_SEC past the planned time the driver may leave (D-55). */
+function WaitAtCounter({ driver, order, onResult }: { driver: Driver; order: Order; onResult(r: CallResult): void }) {
+  const meta = useMeta();
+  const planned = order.plannedReadyAt ?? order.acceptedAt ?? order.orderedAt;
+  const stop = useMirror((m) => m.store.all('routeStops').find((s) => s.orderId === order.id && s.kind === 'pickup' && s.status === 'arrived'), [order.id]);
+  const may = Math.max(planned + PICKUP_RELEASE_SEC, (stop?.arrivedAt ?? planned) + MIN_COUNTER_WAIT_SEC);
+  const left = Math.max(0, Math.ceil(may - (meta?.now ?? planned)));
+  return (
+    <>
+      <button className="btn-big" disabled>
+        {`Essen noch nicht fertig${order.plannedReadyAt ? ` (geplant ${clock(order.plannedReadyAt)})` : ''}`}
+      </button>
+      {left > 0 ? (
+        <p className="muted small">
+          Kommt nichts, darfst du in {Math.floor(left / 60)}:{String(left % 60).padStart(2, '0')} min weiterfahren.
+        </p>
+      ) : (
+        <button className="btn" onClick={() => void driverCall({ action: 'abandon_pickup', driverId: driver.id }).then(onResult)} data-testid="abandon-pickup">
+          Nicht länger warten
+        </button>
+      )}
+    </>
+  );
+}
 
 /** Handover with the code, or unattended with a photo (contactless, or nobody opened for 5 min; D-44, D-45). */
 function Dropoff(props: {
@@ -248,7 +278,8 @@ function Dropoff(props: {
       const hash = await sha256OfBlob(photo.blob);
       const id = `ph_${hash.slice(0, 24)}`;
       await putLocalPhoto(id, photo.blob);
-      r = await driverCall({ action: 'dropoff_photo', driverId: driver.id, photoId: id, photoHash: hash, reason });
+      const phash = await photoDHash(photo.blob).catch(() => undefined);
+      r = await driverCall({ action: 'dropoff_photo', driverId: driver.id, photoId: id, photoHash: hash, reason, ...(phash ? { phash } : {}) });
     }
     setBusy(false);
     onResult(r);
@@ -316,6 +347,7 @@ function Dropoff(props: {
 
 function StopAction({ driver, stop, car }: { driver: Driver; stop: RouteStop; car: boolean }) {
   const [code, setCode] = useState('');
+  const [bag, setBag] = useState('');
   const [msg, setMsg] = useState('');
   const info = useMirror(
     (m) => {
@@ -353,10 +385,26 @@ function StopAction({ driver, stop, car }: { driver: Driver; stop: RouteStop; ca
           Am Ziel: Die Ankunft wird nach 10 s automatisch gemeldet.
         </p>
       )}
-      {stop.status === 'arrived' && stop.kind === 'pickup' && (
-        <button className="btn-big ok" disabled={order?.status !== 'ready'} onClick={() => void run(driverCall({ action: 'pickup', driverId: driver.id }))}>
-          {order?.status === 'ready' ? 'Abgeholt' : `Essen noch nicht fertig${order?.plannedReadyAt ? ` (ca. ${clock(order.plannedReadyAt)})` : ''}`}
-        </button>
+      {stop.status === 'arrived' && stop.kind === 'pickup' && order?.status === 'ready' && (
+        <div className="code-row">
+          <input
+            placeholder="Bon: letzte 3 Zeichen"
+            value={bag}
+            maxLength={3}
+            autoCapitalize="characters"
+            onChange={(e) => setBag(e.target.value.replace(/[^A-Za-z0-9]/g, '').toUpperCase())}
+            data-testid="bag-check"
+          />
+          <button className="btn-big ok" disabled={bag.length !== 3} onClick={() => void run(driverCall({ action: 'pickup', driverId: driver.id, check: bag }))}>
+            Abgeholt
+          </button>
+        </div>
+      )}
+      {stop.status === 'arrived' && stop.kind === 'pickup' && order && order.status !== 'ready' && (
+        <WaitAtCounter driver={driver} order={order} onResult={(r) => void run(Promise.resolve(r))} />
+      )}
+      {stop.status === 'arrived' && stop.kind === 'pickup' && order?.status === 'ready' && (
+        <p className="muted small">Die Bestellnummer steht auf dem Bon an der Tüte. So nimmst du bei mehreren Bestellungen die richtige mit.</p>
       )}
       {stop.status === 'arrived' && stop.kind === 'pickup' && order?.status === 'ready' && !order.notReadyReports && (
         <button className="btn small" onClick={() => void run(driverCall({ action: 'report_not_ready', driverId: driver.id }))} data-testid="report-not-ready">
@@ -517,6 +565,7 @@ export function DriverPage() {
         </button>
       </header>
       {isLive() && <LiveStatus />}
+      <GpsToggle driver={d} />
       {meta && meta.speed > 1 && <p className="hint">Zeitraffer {meta.speed}×: 45 s Angebotszeit vergehen in {Math.round(45 / meta.speed)} s. Für die Fahrer-App 1× einstellen.</p>}
       <MiniMap
         testId="driver-map"
@@ -532,7 +581,7 @@ export function DriverPage() {
       {d.routePlanId && <Tour driver={d} />}
       {(d.status === 'idle' || d.status === 'returning') && !offer && (
         <div className="drv-wait">
-          <p>Warte auf Aufträge … GPS-Position wird im Demo-Modus simuliert.</p>
+          <p>Warte auf Aufträge … {d.gps ? 'Position kommt vom GPS des Handys.' : 'Die Position wird simuliert, solange GPS aus ist.'}</p>
           <button className="btn small" onClick={() => void driverCall({ action: 'end_shift', driverId: d.id })}>
             Schicht beenden
           </button>
@@ -541,6 +590,73 @@ export function DriverPage() {
       <p className="muted small pad">
         {d.ordersInShift} Aufträge in dieser Schicht · {(d.metersTotal / 1000).toFixed(1)} km gefahren
       </p>
+    </div>
+  );
+}
+
+const GPS_KEY = 'liefo-gps';
+const GPS_SEND_MS = 10_000;
+const GPS_SEND_M = 25;
+/** Rough centre of the delivery area (Stuttgart-Mitte), to warn phones that are far away. */
+const AREA_CENTRE: LonLat = [9.172, 48.774];
+
+/**
+ * Real phone position (D-49), opt-in: while on, the driver moves on the map where the phone is, arrival is
+ * detected from it and "arrived" far from the stop is refused. Sent every 10 s or after 25 m.
+ */
+function GpsToggle({ driver }: { driver: Driver }) {
+  const [on, setOn] = useState(() => {
+    try {
+      return localStorage.getItem(GPS_KEY) === '1';
+    } catch {
+      return false;
+    }
+  });
+  const [state, setState] = useState<{ acc: number; at: number; dist: number } | null>(null);
+  const [err, setErr] = useState('');
+  const last = useRef<{ at: number; lon: number; lat: number } | null>(null);
+  useEffect(() => {
+    try {
+      localStorage.setItem(GPS_KEY, on ? '1' : '0');
+    } catch {
+      /* ignore */
+    }
+    if (!on) return;
+    if (!('geolocation' in navigator)) {
+      setErr('Dieses Gerät kann keine Position liefern.');
+      return;
+    }
+    const id = navigator.geolocation.watchPosition(
+      (p) => {
+        const { longitude: lon, latitude: lat, accuracy } = p.coords;
+        const now = Date.now();
+        const prev = last.current;
+        const moved = prev ? haversine([prev.lon, prev.lat], [lon, lat]) : Infinity;
+        setState({ acc: Math.round(accuracy), at: now, dist: haversine([lon, lat], AREA_CENTRE) });
+        setErr('');
+        if (prev && now - prev.at < GPS_SEND_MS && moved < GPS_SEND_M) return;
+        last.current = { at: now, lon, lat };
+        void driverCall({ action: 'position', driverId: driver.id, lat, lon, accuracy }).then((r) => {
+          if (!r.ok) setErr(errText(r.error));
+        });
+      },
+      (e) => setErr(e.code === e.PERMISSION_DENIED ? 'Standortfreigabe abgelehnt.' : 'Keine Position verfügbar.'),
+      { enableHighAccuracy: true, maximumAge: 5000, timeout: 20_000 },
+    );
+    return () => navigator.geolocation.clearWatch(id);
+  }, [on, driver.id]);
+  return (
+    <div className="gps-row" data-testid="gps">
+      <label className="toggle">
+        <input type="checkbox" checked={on} onChange={(e) => setOn(e.target.checked)} /> Echtes GPS verwenden
+      </label>
+      {on && state && (
+        <span className="muted small">
+          ±{state.acc} m{state.dist > 20_000 ? ` · ${Math.round(state.dist / 1000)} km vom Liefergebiet: Stopps in Stuttgart erreichst du so nicht` : ''}
+        </span>
+      )}
+      {on && !state && !err && <span className="muted small">suche Position …</span>}
+      {err && <span className="err">{err}</span>}
     </div>
   );
 }

@@ -99,6 +99,13 @@ export class GraphRouter implements Router {
   private profiles: Record<Profile, ProfileGraph>;
   private cache: Record<Profile, Map<number, Float32Array>>;
   private maxCache: number;
+  /**
+   * Vertex-pair times survive the eviction of their distance tree. With a backlog there are more customer
+   * targets than cached trees, and every tick re-asked the same restaurant → customer pairs, each costing a
+   * full Dijkstra (95 % of the CPU at 60+ open orders). Same numbers, no recomputation.
+   */
+  private pairs: Record<Profile, Map<number, number>>;
+  private static readonly MAX_PAIRS = 250_000;
   private fallback = new FallbackRouter();
   private addressEdges: Uint32Array;
   private addressMid: Float32Array;
@@ -108,8 +115,10 @@ export class GraphRouter implements Router {
     this.n = g.vertices.length / 2;
     this.profiles = { bike: this.buildProfile('bike'), car: this.buildProfile('car') };
     this.cache = { bike: new Map(), car: new Map() };
-    // ~48 MB of cached distance arrays at most
-    this.maxCache = Math.max(16, Math.floor(48e6 / (4 * Math.max(1, this.n)) / 2));
+    this.pairs = { bike: new Map(), car: new Map() };
+    // ~128 MB of cached distance arrays at most: with a backlog the live console needs a tree per open
+    // customer, and every evicted tree costs a full Dijkstra on the next tick
+    this.maxCache = Math.max(16, Math.floor(128e6 / (4 * Math.max(1, this.n)) / 2));
     const addr: number[] = [];
     for (let e = 0; e < g.edgeU.length; e++) if ((g.edgeFlags[e] as number) & EDGE_FLAGS.address) addr.push(e);
     this.addressEdges = Uint32Array.from(addr);
@@ -313,6 +322,22 @@ export class GraphRouter implements Router {
     return dist;
   }
 
+  private pairTime(profile: Profile, from: number, to: number): number {
+    const pairs = this.pairs[profile];
+    const key = from * this.n + to;
+    const hit = pairs.get(key);
+    if (hit !== undefined) {
+      // least recently used goes first, so the fixed restaurant → customer pairs stay
+      pairs.delete(key);
+      pairs.set(key, hit);
+      return hit;
+    }
+    const t = this.reverseFrom(profile, to)[from] as number;
+    pairs.set(key, t);
+    if (pairs.size > GraphRouter.MAX_PAIRS) pairs.delete(pairs.keys().next().value as number);
+    return t;
+  }
+
   /** Shortest time between two vertices at factor 1 (exposed for tests). */
   vertexTime(profile: Profile, from: number, to: number): number {
     return this.reverseFrom(profile, to)[from] as number;
@@ -326,7 +351,7 @@ export class GraphRouter implements Router {
     const a = this.snap(q.from, q.profile);
     const b = this.snap(q.to, q.profile);
     if (!a || !b) return this.fallback.travel(q);
-    const core = a.v === b.v ? 0 : (this.reverseFrom(q.profile, b.v)[a.v] as number);
+    const core = a.v === b.v ? 0 : this.pairTime(q.profile, a.v, b.v);
     if (!Number.isFinite(core)) return this.fallback.travel(q);
     const secs = core + this.snapSeconds(q.profile, a.dist + b.dist);
     return {

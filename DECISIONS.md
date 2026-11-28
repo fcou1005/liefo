@@ -141,6 +141,45 @@ Die Engine nimmt das Foto nur an, wenn der Fahrer am Zustellstopp angekommen ist
 - Der 4-stellige Code ließ sich beliebig oft probieren. Nach 5 Fehlversuchen ist er gesperrt, dann bleibt nur der Foto-Nachweis nach der Wartezeit. Jeder Fehlversuch steht im Bestellverlauf, die Disposition sieht die Zahl.
 - Die Fahrer-PIN (4 Ziffern, 60 Fahrer) war über `/driver/login` in Minuten zu erraten. Jetzt gilt: höchstens 5 falsche PINs je Adresse und 100 insgesamt in 15 min, danach 429. Fahrer-Sitzungen enden nach 7 Tagen.
 
+**D-46 Überlastschutz.** Alle 30 s bewertet die Engine, ob die Flotte mitkommt. Gezählt werden Bestellungen ohne Fahrer, die in 15 min fertig sind, und die längste Zeit, die fertiges Essen schon auf einen Fahrer wartet.
+- **Stufen:** „hoch“ ab 0,4 offenen Aufträgen je Fahrer im Dienst oder 6 min Wartezeit, „Überlast“ ab 1,0 oder 15 min, jeweils erst ab 3 Aufträgen. Nach oben geht es sofort, zurück erst nach zwei ruhigen Bewertungen.
+- **Folgen:** Jede Antwort auf `POST /orders` und der neue Endpunkt `GET /api/v1/capacity` tragen `capacity` mit `extra_min` (hoch +10 min, Überlast mindestens +20 min). Das Restaurant-Dashboard zeigt einen Hinweis, die Konsole ein Abzeichen und den Reiter „Lage“ mit der geschätzten Zahl fehlender Fahrer. Neue Bestellungen werden nur abgelehnt (503 `capacity_exceeded`), wenn das im Reiter „Regeln“ eingeschaltet ist.
+- Die Bewertung liest nur und legt nichts im Store an, deshalb bleibt der Benchmark unverändert.
+
+**D-47 Risiko-Score je Fahrer, Bon-Check, Bildvergleich.**
+- **Signale mit Gewicht:** falscher Code 1, Code gesperrt 3, Foto-Abstellung „Kunde nicht erreichbar“ 2, ähnliches Foto 4, gleiches Foto 6, Kunde meldet „nicht angekommen“ 6 bzw. „etwas fehlt“ 1, GPS-Sprung 3, „angekommen“ weit weg 2.
+- **Bewertung:** Jedes Signal halbiert sich alle 24 h. Ab Score 8 wird der Fahrer markiert. Die Disposition sieht jedes Signal mit Uhrzeit im Reiter „Lage“. Mit „geprüft“ zählen die bisherigen Signale nicht mehr.
+- **Bon-Check:** Beim Abholen tippt der Fahrer die letzten 3 Zeichen der Bestellnummer vom Bon. So nimmt er bei mehreren Bestellungen am selben Tresen die richtige Tüte. Simulierte Fahrer überspringen das.
+- **Bildvergleich:** 64-Bit-Differenz-Hash des Fotos ohne die eingebrannte Beschriftung. Fotos mit höchstens 5 abweichenden Bits gelten als dieselbe Szene: Die Zustellung wird angenommen, zählt aber gegen den Fahrer. Live rechnet die Function den Hash aus den empfangenen Bytes (JPEG-Decoder `jpeg-js`), in der Demo der Browser.
+
+**D-48 Kundenrückmeldung.** Nach der Zustellung kann der Kunde auf der Tracking-Seite einmal bewerten: alles gut, etwas fehlt, Essen kalt oder nicht angekommen. Das ist bis 24 h nach Zustellung möglich. Das Restaurant bekommt den Webhook `order.feedback` und die Summen im Dashboard. Die Disposition sieht negative Bewertungen im Reiter „Lage“, Hinweise auf den Fahrer gehen in seinen Risiko-Score. Live läuft die Bewertung über `POST /track/feedback` und die Konsole (Aufrufart `customer`).
+
+**D-49 Echtes GPS der Handys.** Die Fahrer-App hat den Schalter „Echtes GPS verwenden“. Die Position geht alle 10 s oder nach 25 m an die Konsole.
+- **Solange die letzte Position höchstens 60 s alt ist:** Der Fahrer steht auf der Karte dort, wo das Handy ist, und die Simulation bewegt ihn nicht. Die automatische Ankunft (D-42) nutzt nur den Abstand zum Ziel, plus die gemeldete Genauigkeit bis 50 m. „Angekommen“ mehr als 300 m vom Ziel entfernt wird abgelehnt.
+- **Sprünge:** Ein Sprung über 500 m schneller als 45 m/s wird verworfen und zählt als Signal.
+- Im Prototyp liegen alle Stopps in Stuttgart. Mit GPS aus Tübingen erreicht man sie nicht, die App weist darauf hin.
+
+**D-50 Push an den Kunden.** Auf der Live-Tracking-Seite gibt es „Benachrichtigen, wenn der Fahrer kommt“, höchstens 5 Geräte je Bestellung. Die Konsole meldet der Function drei Momente: abgeholt, Fahrer an der Tür, zugestellt (bei Foto-Abstellung mit Hinweis aufs Foto). Danach werden die Abos gelöscht, spätestens nach 2 Tagen. Gespeichert ist das in der Tabelle `customer_push` (RLS, nur die Service Role).
+
+**D-51 Bereitschafts-Konsole.** Ein zweiter Rechner kann im Reiter „Live“ auf „Bereitschaft“ gestellt werden. Er fragt alle 10 s den Status ab. Meldet die aktive Konsole 30 s lang nichts, übernimmt er mit dem gespeicherten Stand. Kommt die erste Konsole zurück, kann sie wieder übernehmen. Die Bereitschafts-Konsole wartet dann erneut.
+
+**D-52 Warteschlange: fair und ohne Verlust.**
+- **Ohne Konsole:** Ist keine Konsole offen, antwortet `POST /api/v1/orders` mit 202 `queued`, statt die Bestellung mit 503 abzulehnen. Die Konsole legt sie beim nächsten Start an, bis zu 6 h später. Das Restaurant erfährt die Bestell-ID per Webhook `order.created`, ein Wiederholungsversuch mit demselben Idempotency-Key liefert sie dann direkt.
+- **Fairness:** Ein Restaurant darf höchstens 15 offene Aufrufe haben, damit es die Warteschlange nicht für alle füllt. Insgesamt sind 80 erlaubt.
+
+**D-53 Rechenzeit unter Rückstau, Server-Takt geprüft.**
+- **Rechenzeit:** Ab rund 60 offenen Bestellungen verbrauchte die Disposition 3–12 s CPU je simulierter Minute. 95 % davon waren wiederholte Dijkstra-Läufe, weil der Cache nur 47 Ziel-Bäume hielt und bei vielen Kundenadressen ständig verdrängte. Jetzt gibt es einen LRU-Cache für Zeiten zwischen zwei Knoten (250.000 Paare) und ein Budget von 128 MB für Bäume. Ergebnis: 30–110 ms je simulierter Minute statt mehrerer Sekunden, mit identischen Zahlen, der Benchmark bleibt gleich. Das erklärt auch die Sync-Spitzen bis 9 s im Stresstest.
+- **Server-Takt (Rechnen ohne Konsole in der Edge Function), geprüft und zurückgestellt.** Die CPU-Grenze von 2 s je Aufruf würde nach dem Cache-Fix reichen, ein 15-s-Takt kostet 10–50 ms. Es scheitert aber an zwei anderen Stellen:
+  - Die Engine müsste als Bundle (rund 150 KB) in die Function. Über den Konnektor geht das nur inline bei jedem Deploy, die CLI braucht einen Supabase-Access-Token.
+  - Im Free-Plan lebt eine Function-Instanz höchstens 150 s. Danach muss der ganze Zustand neu aus der Datenbank geladen werden, und das frisst das Egress-Kontingent von 5 GB im Monat in wenigen Tagen.
+  Stattdessen gibt es Puffer (D-52) und Bereitschafts-Konsole (D-51).
+
+**D-54 Testkunden an echten Orten.** Kasse und Lastgenerator setzten Kunden auf Zufallspunkte, die im Wald oder im Weinberg landen konnten. Jetzt liegen alle erfundenen Kunden auf benannten Wohnstraßen des Straßengraphen (Kennzeichen `address`), 300–3000 m vom Restaurant, mit echtem Straßennamen und passender Postleitzahl. Die Simulation selbst tat das schon. Namen und Hausnummern bleiben erfunden, echte Personendaten kommen nicht vor.
+
+**D-55 Nicht endlos am Tresen warten.** Felix fand rund 30 von 60 Fahrern, die seit Stunden an Restaurants warteten. Die Lasttest-Bestellungen dort wurden nie „fertig“ gemeldet, weil die Fertig-Timer des Lastgenerators beim Neuladen der Konsole verloren gingen. Dahinter lagen zwei Fehler:
+- **Lastgenerator:** Seine „Küche“ arbeitet jetzt ohne Timer. Jede Sekunde nimmt er alle `LOAD-`-Bestellungen an und meldet sie fertig, deren Zeit laut Store gekommen ist. Das übersteht jedes Neuladen und läuft weiter, wenn der Lasttest selbst beendet ist.
+- **Engine:** Ein Restaurant, das nie „fertig“ meldet, darf keinen Fahrer binden. Ein App-Fahrer darf 10 min nach der geplanten Fertigzeit „Nicht länger warten“ drücken, simulierte Fahrer geben nach 20 min auf. In beiden Fällen wartet jeder mindestens 5 min am Tresen. Die Bestellung fällt aus der Tour, das Restaurant bekommt den Webhook `order.pickup_abandoned`. Einen neuen Fahrer gibt es erst, wenn die Bestellung fertig gemeldet ist (`holdUntilReady`), sonst stünde der nächste genauso da. Der Reiter „Lage“ zeigt Bestellungen, die 15 min über Plan nicht fertig sind. Der Benchmark bleibt unverändert.
+
 ### Nächster Schritt: Dispatch-Takt in eine Edge Function
 
 Die Engine ist DOM-frei und läuft in Deno. Eine Function `liefo-tick` lädt den Zustand aus `engine_state` und den Tabellen, führt die anstehenden Aufrufe aus `rpc_queue` und die Sim-Sekunden seit dem letzten Takt aus und schreibt die Änderungen zurück. `pg_cron` ruft sie alle 5 s auf (`select cron.schedule('liefo-tick', '5 seconds', …)` mit `net.http_post`). Die Konsole wird dann zur reinen Ansicht. Offene Punkte: Laufzeit pro Takt bei vollem Store (Graph-Laden pro Kaltstart, 3,6 MB) und eine Sperre, damit sich zwei Takte nicht überholen (`pg_try_advisory_lock`).

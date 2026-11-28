@@ -1,3 +1,4 @@
+import type { DriverRisk } from './trust/risk';
 /** [longitude, latitude] – GeoJSON order. */
 export type LonLat = [number, number];
 export type Id = string;
@@ -103,7 +104,11 @@ export interface Restaurant {
   menu: MenuItem[];
   /** Missing in stores saved before D-41; read through readyTrustOf(). */
   readyTrust?: ReadyTrust;
+  /** Customer ratings of delivered orders (D-48). */
+  feedback?: Partial<Record<FeedbackRating, number>>;
 }
+
+export type FeedbackRating = 'ok' | 'missing' | 'cold' | 'not_arrived';
 
 export interface Customer {
   id: Id;
@@ -151,6 +156,10 @@ export interface Order {
   codeAttempts?: number;
   /** How the delivery was proven when it was not handed over with the code (D-44). */
   proof?: DeliveryProof | null;
+  /** The customer's rating after delivery (D-48). */
+  feedback?: { rating: FeedbackRating; at: SimTime } | null;
+  /** A driver gave up waiting at the counter; no new driver until the restaurant reports ready (D-55). */
+  holdUntilReady?: boolean;
 }
 
 export type DropoffMode = 'handover' | 'leave_at_door';
@@ -163,6 +172,8 @@ export interface DeliveryProof {
   photoId: string;
   /** SHA-256 of the image bytes, to catch a photo used for two orders. */
   photoHash: string;
+  /** 64-bit difference hash (16 hex) of the picture without the caption bar, to catch look-alikes (D-47). */
+  phash?: string;
   at: SimTime;
   /** Driver's distance to the customer when the photo was taken. */
   distanceM: number;
@@ -228,6 +239,10 @@ export interface Driver {
   rejections: SimTime[];
   metersTotal: number;
   metersEmpty: number;
+  /** Suspicious events and flag (D-47). */
+  risk?: DriverRisk;
+  /** Last real phone position (D-49); while fresh it replaces the simulated movement. */
+  gps?: { location: LonLat; accuracy: number; at: SimTime } | null;
 }
 
 export interface Shift {

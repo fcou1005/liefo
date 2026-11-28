@@ -1,4 +1,5 @@
 import { destination, RESTAURANTS, toIso, type Volume } from '@liefo/engine';
+import type { SampledCustomer } from '../sim/protocol';
 import { useSyncExternalStore } from 'react';
 import { simClient } from '../sim/client';
 import { mirror } from '../state/mirror';
@@ -29,11 +30,6 @@ export interface LoadStats {
   otherMs: number[];
 }
 
-interface Due {
-  at: number;
-  run(): Promise<void>;
-}
-
 const emptyStats = (): LoadStats => ({ sent: 0, created: 0, accepted: 0, ready: 0, failed: 0, errors: {}, createMs: [], otherMs: [] });
 
 export function percentile(xs: number[], p: number): number {
@@ -61,8 +57,11 @@ class LoadTest {
   stats: LoadStats = emptyStats();
   startedAt = 0;
   endsAt = 0;
-  private due: Due[] = [];
   private nextAt = 0;
+  /** Kitchen calls in flight, by order id. */
+  private cooking = new Set<string>();
+  private lastKitchenAt = 0;
+  private kitchenBacklog = 0;
   private seq = 0;
   private runId = '';
   private inflight = 0;
@@ -81,7 +80,51 @@ class LoadTest {
   }
 
   get pending(): number {
-    return this.due.length + this.inflight;
+    return this.kitchenBacklog + this.inflight;
+  }
+
+  /**
+   * The load test plays the restaurants' kitchens. Accept and ready are derived from the orders in the store,
+   * not from timers, so a reload of the console does not leave orders that nobody ever reports ready and
+   * drivers waiting at the counter for them (D-55).
+   */
+  ensureKitchen() {
+    this.untap ??= simClient.tap((m) => {
+      if (m.type === 'delta') this.tick();
+    });
+  }
+
+  private kitchen() {
+    const meta = mirror.meta;
+    if (!meta?.live) return;
+    const now = meta.now;
+    let budget = 5;
+    let backlog = 0;
+    for (const o of mirror.store.values('orders')) {
+      if (!o.externalId.startsWith('LOAD-')) continue;
+      if (o.status !== 'created' && o.status !== 'accepted' && o.status !== 'preparing') continue;
+      backlog++;
+      if (budget === 0 || this.cooking.has(o.id)) continue;
+      const key = liveBridge.keys[o.restaurantId];
+      if (!key) continue;
+      const jitter = 5 + (parseInt(o.id.replace(/\W/g, '').slice(-4), 36) % 16);
+      if (o.status === 'created' && !o.possibleDuplicateOf && now - o.orderedAt >= jitter) {
+        budget--;
+        this.cooking.add(o.id);
+        void this.call(`/api/v1/orders/${o.id}/accept`, key, {}).then((a) => {
+          if (a.status === 200) this.stats.accepted++;
+          this.cooking.delete(o.id);
+        });
+      } else if (o.status !== 'created' && o.acceptedAt !== null && now >= o.acceptedAt + o.estPrepMin * 60) {
+        budget--;
+        this.cooking.add(o.id);
+        void this.call(`/api/v1/orders/${o.id}/ready`, key, {}).then((d) => {
+          if (d.status === 200) this.stats.ready++;
+          this.cooking.delete(o.id);
+        });
+      }
+    }
+    this.kitchenBacklog = backlog;
   }
 
   start(config: LoadConfig) {
@@ -94,9 +137,7 @@ class LoadTest {
     this.startedAt = Date.now();
     this.endsAt = this.startedAt + config.minutes * 60_000;
     this.nextAt = this.startedAt;
-    this.untap ??= simClient.tap((m) => {
-      if (m.type === 'delta') this.tick();
-    });
+    this.ensureKitchen();
     this.tick();
   }
 
@@ -118,14 +159,9 @@ class LoadTest {
         }
       }
     }
-    const due = this.due.filter((d) => d.at <= now);
-    if (due.length) {
-      this.due = this.due.filter((d) => d.at > now);
-      for (const d of due) void d.run();
-    }
-    if (!this.running && this.due.length === 0 && this.inflight === 0 && this.untap) {
-      this.untap();
-      this.untap = null;
+    if (now - this.lastKitchenAt >= 1000) {
+      this.lastKitchenAt = now;
+      this.kitchen();
     }
     this.bump();
   }
@@ -165,7 +201,10 @@ class LoadTest {
       return;
     }
     const n = ++this.seq;
-    const [lon, lat] = destination(r.location, rand(400, 3000), rand(0, 360));
+    // a made-up customer on a real residential street, not a random point in a forest or a vineyard
+    const sampled = await simClient.call({ kind: 'sample_customer', restaurantId });
+    const c = sampled.ok ? (sampled.data as SampledCustomer) : null;
+    const [lon, lat] = c?.location ?? destination(r.location, rand(400, 3000), rand(0, 360));
     const items = [...r.menu]
       .sort(() => Math.random() - 0.5)
       .slice(0, Math.ceil(rand(0, 3)))
@@ -176,7 +215,12 @@ class LoadTest {
     const clock = { epochMs: live.epochMs };
     const body = {
       external_id: `LOAD-${this.runId}-${n}`,
-      customer: { name: `Lastkunde ${n}`, phone: '+49 711 0000 0000', address: `Lasttest ${n}, Stuttgart`, location: { lat, lon } },
+      customer: {
+        name: c?.name ?? `Lastkunde ${n}`,
+        phone: c?.phone ?? '+49 711 0000 0000',
+        address: c?.address ?? `Lasttest ${n}, Stuttgart`,
+        location: { lat, lon },
+      },
       items,
       volume,
       ordered_at: toIso(clock, meta.now),
@@ -190,22 +234,6 @@ class LoadTest {
     const res = await this.call('/api/v1/orders', key, body, uuid());
     if (res.status !== 201 || !res.body?.id) return;
     this.stats.created++;
-    const id = res.body.id;
-    const now = Date.now();
-    this.due.push({
-      at: now + rand(5, 20) * 1000,
-      run: async () => {
-        const a = await this.call(`/api/v1/orders/${id}/accept`, key, {});
-        if (a.status === 200) this.stats.accepted++;
-      },
-    });
-    this.due.push({
-      at: now + prepMin * 60_000,
-      run: async () => {
-        const d = await this.call(`/api/v1/orders/${id}/ready`, key, {});
-        if (d.status === 200) this.stats.ready++;
-      },
-    });
   }
 }
 

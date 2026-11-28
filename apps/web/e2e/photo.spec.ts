@@ -42,7 +42,12 @@ test('contactless order: driver leaves it at the door with a photo, customer see
   await detail.getByRole('button', { name: 'Manuell umzuweisen' }).click();
   await app.getByRole('button', { name: 'Annehmen' }).click({ timeout: 20_000 });
 
-  await expect(app.getByRole('button', { name: 'Abgeholt' })).toBeEnabled({ timeout: 120_000 });
+  // bag check: last 3 characters of the order number (D-47)
+  await expect(app.getByTestId('bag-check')).toBeVisible({ timeout: 120_000 });
+  await app.getByTestId('bag-check').fill('000');
+  await app.getByRole('button', { name: 'Abgeholt' }).click();
+  await expect(app.getByText('Das ist nicht diese Bestellung')).toBeVisible();
+  await app.getByTestId('bag-check').fill(externalId.replace(/[^A-Za-z0-9]/g, '').slice(-3));
   await app.getByRole('button', { name: 'Abgeholt' }).click();
   await expect(app.getByTestId('contactless')).toBeVisible();
   await expect(app.getByTestId('photo-button')).toBeVisible({ timeout: 120_000 });
@@ -55,4 +60,10 @@ test('contactless order: driver leaves it at the door with a photo, customer see
   await expect(pos.getByTestId('proof')).toBeVisible({ timeout: 20_000 });
   await expect(pos.getByTestId('proof').locator('img')).toBeVisible();
     await expect(detail.getByTestId('proof').locator('img')).toBeVisible();
+
+  // customer rating (D-48) shows up for the dispatcher
+  await pos.getByTestId('feedback-missing').click();
+  await expect(pos.getByTestId('feedback-done')).toContainText('Etwas fehlt');
+  await dispatch.getByTestId('tab-situation').click();
+  await expect(dispatch.getByTestId('situation')).toContainText('etwas fehlt');
 });

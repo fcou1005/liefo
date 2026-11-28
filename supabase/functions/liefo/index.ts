@@ -1,6 +1,8 @@
 import { supabaseDb } from './db.ts';
 import { createHandler } from './handler.ts';
 import { vapidLoader } from './vapid.ts';
+import { dhashFromRgba } from './dhash.ts';
+import jpeg from 'npm:jpeg-js@0.4.4';
 
 /**
  * Supabase Edge Function `liefo` (deployed with verify_jwt = false; every route checks its own credential:
@@ -43,5 +45,9 @@ Deno.serve(
     fetch: (input, init) => fetch(input, init),
     now: () => Date.now(),
     sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+    photoHash: async (bytes) => {
+      const img = jpeg.decode(bytes, { useTArray: true, maxResolutionInMP: 12, maxMemoryUsageInMB: 128 });
+      return dhashFromRgba(img.width, img.height, img.data);
+    },
   }),
 );

@@ -1,6 +1,6 @@
 import { OrderApi, type ApiResponse } from '../api/adapter';
 import { cloneDispatchConfig, VEHICLES, type DispatchConfig } from '../config';
-import { Engine, type EngineEvent } from '../engine';
+import { Engine, PICKUP_GIVE_UP_SEC, type EngineEvent } from '../engine';
 import { CONSECUTIVE_PICKUP_SEC } from '../eta/eta';
 import { GraphRouter } from '../routing/graph-router';
 import type { Router } from '../routing/router';
@@ -77,6 +77,8 @@ const LOCATION_INTERVAL = 5;
 const ETA_INTERVAL = 15;
 const WEBHOOK_INTERVAL = 5;
 const KPI_INTERVAL = 60;
+/** Fleet load is reassessed this often (D-46). */
+const CAPACITY_INTERVAL = 30;
 const HOME_RADIUS_M = 300;
 /** A simulated driver who finds no food reports it after this long at the counter (D-41). */
 export const NOT_READY_REPORT_SEC = 90;
@@ -216,6 +218,7 @@ export class Simulation {
     if (now % ETA_INTERVAL === 0) e.updateEtas();
     if (now % WEBHOOK_INTERVAL === 0) e.processWebhooks();
     if (now % KPI_INTERVAL === 0) e.snapshotKpis(this.startAt, this.arrivalsUntil);
+    if (now % CAPACITY_INTERVAL === 0) e.updateCapacity();
   }
 
   run(seconds: number): void {
@@ -459,6 +462,8 @@ export class Simulation {
     const e = this.engine;
     for (const d of this.store.values('drivers')) {
       if (d.status === 'offline' || d.status === 'offered') continue;
+      // a phone with real GPS moves the driver itself (D-49)
+      const gps = e.gpsFresh(d);
       if (d.routePlanId) {
         const stop = e.currentStop(d);
         if (!stop) continue;
@@ -467,6 +472,7 @@ export class Simulation {
             d.leg = this.makeLeg(d, stop.location, stop.id);
             this.updateFutureCoords(d, stop);
           }
+          if (gps) continue;
           const arrived = d.leg.progress >= d.leg.seconds || this.advance(d);
           // a person in the driver app confirms arrival with a button (DECISIONS D-16)
           if (arrived && !d.manual) e.arriveAtStop(d.id);
@@ -475,7 +481,12 @@ export class Simulation {
         // arrived: handover
         if (stop.kind === 'pickup') {
           const order = this.store.must('orders', stop.orderId);
-          if (order.status !== 'ready') continue;
+          if (order.status !== 'ready') {
+            // the restaurant never reports ready: do not wait forever (D-55)
+            const planned = order.plannedReadyAt ?? order.acceptedAt ?? order.orderedAt;
+            if (!d.manual && this.now - planned >= PICKUP_GIVE_UP_SEC) e.abandonPickup(d.id, 'system');
+            continue;
+          }
           const actual = this.actualReadyAt.get(order.id);
           if (actual !== undefined && this.now < actual) {
             // reported ready, but nothing on the counter yet: wait, and say so after a while (D-41)
@@ -499,6 +510,10 @@ export class Simulation {
       }
       if (d.status === 'returning') {
         if (!d.leg) d.leg = this.makeLeg(d, d.home, null);
+        if (gps) {
+          if (haversine(d.location, d.home) <= HOME_RADIUS_M) e.arriveHome(d.id);
+          continue;
+        }
         if (this.advance(d)) e.arriveHome(d.id);
         continue;
       }

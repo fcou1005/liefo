@@ -1,8 +1,9 @@
-import type { Id } from '@liefo/engine';
-import { useMirror } from '../state/mirror';
+import { GPS_FRESH_SEC, riskScore, type Id } from '@liefo/engine';
+import { useMeta, useMirror } from '../state/mirror';
 import { clock, DRIVER_COLORS, DRIVER_LABELS, num, VEHICLE_ICONS, VEHICLE_LABELS } from '../ui/format';
 
 export function DriverList(props: { selected: Id | null; onSelect(id: Id): void }) {
+  const now = useMeta()?.now ?? 0;
   const rows = useMirror((m) => {
     const s = m.store;
     return s.all('drivers').map((d) => {
@@ -31,6 +32,8 @@ export function DriverList(props: { selected: Id | null; onSelect(id: Id): void 
               {DRIVER_LABELS[d.status]}
             </span>
             {stops > 0 && <span className="pill light">{stops} Bestellung{stops > 1 ? 'en' : ''}</span>}
+            {d.gps && now - d.gps.at <= GPS_FRESH_SEC && <span className="pill light" title={`±${Math.round(d.gps.accuracy)} m`}>GPS</span>}
+            {riskScore(d, now) >= 2 && <span className={`pill ${d.risk?.flaggedAt != null ? 'warn' : 'light'}`}>Risiko {riskScore(d, now)}</span>}
             <span className="right muted">
               {d.ordersInShift} Auftr. · {num(d.metersTotal / 1000)} km
             </span>

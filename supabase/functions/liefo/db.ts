@@ -66,6 +66,11 @@ export function supabaseDb(url: string, serviceKey: string): Db {
       if (r.error) throw new Error(r.error.message);
       return r.count ?? 0;
     },
+    async countOpenRpcFor(restaurantId) {
+      const r = await sb.from('rpc_queue').select('id', { count: 'exact', head: true }).is('response', null).eq('payload->>restaurantId', restaurantId);
+      if (r.error) throw new Error(r.error.message);
+      return r.count ?? 0;
+    },
     async enqueueRpc(kind, payload) {
       const r = check(await sb.from('rpc_queue').insert({ kind, payload }).select('id').single());
       return (r as { id: number }).id;
@@ -215,6 +220,28 @@ export function supabaseDb(url: string, serviceKey: string): Db {
       const rm = await sb.storage.from(PHOTO_BUCKET).remove(paths);
       if (rm.error) throw new Error(rm.error.message);
       check(await sb.from('delivery_photos').delete().in('path', paths));
+    },
+    async saveCustomerSubscription(orderId, subscription) {
+      check(await sb.from('customer_push').upsert({ endpoint: subscription.endpoint, order_id: orderId, subscription }));
+    },
+    async customerSubscriptions(orderIds) {
+      if (orderIds.length === 0) return [];
+      const r = check(await sb.from('customer_push').select('endpoint, order_id, subscription').in('order_id', orderIds)) as {
+        endpoint: string;
+        order_id: string;
+        subscription: PushSubscriptionJson;
+      }[];
+      return r.map((x) => ({ endpoint: x.endpoint, orderId: x.order_id, subscription: x.subscription }));
+    },
+    async countCustomerSubscriptions(orderId) {
+      const r = await sb.from('customer_push').select('endpoint', { count: 'exact', head: true }).eq('order_id', orderId);
+      if (r.error) throw new Error(r.error.message);
+      return r.count ?? 0;
+    },
+    async deleteCustomerSubscriptions(endpoints) {
+      if (endpoints.length === 0) return;
+      check(await sb.from('customer_push').delete().in('endpoint', endpoints));
+      check(await sb.from('customer_push').delete().lt('created_at', new Date(Date.now() - 2 * 24 * 3600_000).toISOString()));
     },
     async inboxTail(n) {
       const r = check(

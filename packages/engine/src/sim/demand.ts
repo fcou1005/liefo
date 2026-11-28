@@ -76,6 +76,23 @@ export function randomPoint(rng: Rng, origin: LonLat): LonLat {
 }
 
 /**
+ * A made-up customer at a real place: a point on a named residential street of the graph (never in a
+ * forest or a field), with a plausible house number and postcode. Straight-line fallback without a graph.
+ */
+export function sampleCustomer(
+  router: { sampleAddress?: (rng: Rng, origin: LonLat, minM: number, maxM: number) => { location: LonLat; street: string } | null },
+  origin: LonLat,
+  seed: string,
+  minM = CUSTOMER_MIN_M,
+  maxM = CUSTOMER_MAX_M,
+): { name: string; phone: string; address: string; location: LonLat } {
+  const rng = new Rng(seed);
+  const picked = router.sampleAddress?.(rng, origin, minM, maxM) ?? null;
+  const location = picked?.location ?? randomPoint(rng, origin);
+  return { name: fakeName(rng), phone: fakePhone(rng), address: fakeAddress(location, rng, picked?.street), location };
+}
+
+/**
  * Draws all random properties of the i-th order from its own seeded stream,
  * so every strategy sees identical orders (DECISIONS D-15).
  */

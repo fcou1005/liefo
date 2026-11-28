@@ -93,6 +93,35 @@ paths:
         '422':
           description: Idempotency-Key wurde mit anderem Body verwendet
           content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+        '202':
+          description: 'Nur live: Die Disposition ist gerade nicht erreichbar. Die Bestellung wird angelegt, sobald sie wieder läuft (bis 6 h); die ID kommt per Webhook order.created oder mit demselben Idempotency-Key.'
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string, const: queued }
+                  queue_id: { type: integer }
+                  message: { type: string }
+        '429':
+          description: Zu viele offene Anfragen (insgesamt oder dieses Restaurants)
+          content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+        '503':
+          description: 'capacity_exceeded: Überlast, und der Betreiber lässt neue Bestellungen ablehnen'
+          content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+  /api/v1/capacity:
+    get:
+      tags: [Orders]
+      operationId: getCapacity
+      summary: Auslastung der Fahrerflotte
+      description: Wie viele Minuten das Restaurant seinen Kunden zusätzlich zusagen sollte (D-46).
+      responses:
+        '200':
+          description: Auslastung
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Capacity' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
   /api/v1/orders/{id}:
     parameters:
       - $ref: '#/components/parameters/OrderId'
@@ -339,6 +368,14 @@ components:
           properties:
             tracking_token: { type: string }
             tracking_path: { type: string, example: '#/t/k3j9x0a1b2c4' }
+            capacity: { $ref: '#/components/schemas/Capacity' }
+    Capacity:
+      type: object
+      properties:
+        level: { type: string, enum: [normal, busy, overload] }
+        extra_min: { type: integer, description: 'Minuten, die der Lieferzusage hinzugefügt werden sollten' }
+        backlog: { type: integer, description: 'Bestellungen ohne Fahrer, die in 15 min fertig sind' }
+        drivers_on_shift: { type: integer }
     Proof:
       type: [object, 'null']
       description: Zustellnachweis, wenn nicht mit Code übergeben wurde. Das Foto selbst sieht der Kunde über seinen Tracking-Link.
@@ -350,7 +387,7 @@ components:
       type: object
       properties:
         id: { type: string }
-        type: { type: string, enum: [order.created, order.status_changed, assignment.status_changed, eta.updated, order.ready_disputed] }
+        type: { type: string, enum: [order.created, order.status_changed, assignment.status_changed, eta.updated, order.ready_disputed, order.feedback, order.pickup_abandoned] }
         created_at: { type: string, format: date-time }
         data:
           type: object
@@ -380,4 +417,6 @@ components:
           properties:
             code: { type: string }
             message: { type: string }
+            rating: { type: string, enum: [ok, missing, cold, not_arrived], description: 'nur bei order.feedback' }
+            waited_min: { type: integer, description: 'nur bei order.pickup_abandoned' }
             details: {}

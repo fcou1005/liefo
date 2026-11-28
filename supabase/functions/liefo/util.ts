@@ -128,8 +128,9 @@ export function publicRestaurant(r: Row): Row {
   return { id: r.id, name: r.name, cuisine: r.cuisine, district: r.district, address: r.address, location: r.location };
 }
 
+/** Own driver row for the phone: no PIN, and no risk signals (D-47), which are for the dispatcher. */
 export function publicDriver(d: Row): Row {
-  const { pin: _pin, ...rest } = d;
+  const { pin: _pin, risk: _risk, ...rest } = d;
   return rest;
 }
 

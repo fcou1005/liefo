@@ -38,6 +38,8 @@ export interface DispatchConfig {
   delayedAssignmentToleranceMin: number;
   pickupHandoverSec: number;
   dropoffHandoverSec: number;
+  /** Refuse new orders while the fleet is overloaded (D-46). Off: accept and ask for a longer promise. */
+  overloadStop?: boolean;
 }
 
 export interface ProfileSpeeds {

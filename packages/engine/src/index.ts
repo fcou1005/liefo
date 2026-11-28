@@ -12,6 +12,8 @@ export * from './dispatch/hungarian';
 export * from './dispatch/cost';
 export * from './dispatch/optimized';
 export * from './eta/eta';
+export * from './trust/risk';
+export * from './trust/capacity';
 export * from './kpi/kpi';
 export * from './sim/world';
 export * from './sim/demand';

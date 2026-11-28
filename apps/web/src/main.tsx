@@ -2,6 +2,7 @@ import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { App } from './App';
 import { liveBridge } from './live/bridge';
+import { loadTest } from './live/load';
 import { remote, remoteKind } from './live/remote';
 import { simClient } from './sim/client';
 import './styles.css';
@@ -11,6 +12,10 @@ const kind = remoteKind();
 if (kind) remote.start(kind);
 else {
   liveBridge.init();
+  // the load test's kitchens keep working after a reload of the console (D-55)
+  liveBridge.subscribe(() => {
+    if (liveBridge.status === 'on') loadTest.ensureKitchen();
+  });
   simClient.start();
 }
 

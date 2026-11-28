@@ -51,6 +51,33 @@ export async function sha256OfBlob(blob: Blob): Promise<string> {
   return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
 }
 
+/**
+ * 64-bit difference hash of the picture without the caption bar (D-47): 9×8 grey pixels, one bit per
+ * left/right comparison. Two photos of the same door differ in a few bits, unrelated photos in about 32.
+ */
+export async function photoDHash(blob: Blob): Promise<string> {
+  const bmp = await createImageBitmap(blob);
+  const canvas = document.createElement('canvas');
+  canvas.width = 9;
+  canvas.height = 8;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) throw new Error('Canvas nicht verfügbar');
+  ctx.drawImage(bmp, 0, 0, bmp.width, Math.round(bmp.height * 0.93), 0, 0, 9, 8);
+  bmp.close();
+  const px = ctx.getImageData(0, 0, 9, 8).data;
+  const grey = (x: number, y: number) => {
+    const i = (y * 9 + x) * 4;
+    return 0.299 * (px[i] as number) + 0.587 * (px[i + 1] as number) + 0.114 * (px[i + 2] as number);
+  };
+  let hex = '';
+  for (let y = 0; y < 8; y++) {
+    let byte = 0;
+    for (let x = 0; x < 8; x++) byte = (byte << 1) | (grey(x, y) > grey(x + 1, y) ? 1 : 0);
+    hex += byte.toString(16).padStart(2, '0');
+  }
+  return hex;
+}
+
 // ------------------------------------------------------------------ demo storage (IndexedDB)
 
 const memory = new Map<string, Blob>();

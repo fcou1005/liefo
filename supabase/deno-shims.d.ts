@@ -6,3 +6,13 @@ declare const Deno: {
   env: { get(key: string): string | undefined };
   serve(handler: (req: Request) => Response | Promise<Response>): unknown;
 };
+
+declare module 'npm:jpeg-js@0.4.4' {
+  const jpeg: {
+    decode(
+      data: Uint8Array,
+      opts?: { useTArray?: boolean; maxResolutionInMP?: number; maxMemoryUsageInMB?: number },
+    ): { width: number; height: number; data: Uint8Array };
+  };
+  export default jpeg;
+}

@@ -1,0 +1,184 @@
+import { expectedReadyAt, RISK, riskScore, type Driver, type Id, type Order, type RiskSignal } from '@liefo/engine';
+import { simClient } from '../sim/client';
+import { useMeta, useMirror } from '../state/mirror';
+import { clock } from '../ui/format';
+
+export const LOAD_LABELS = { normal: 'normal', busy: 'hoch', overload: 'Überlast' } as const;
+
+const SIGNAL_LABELS: Record<RiskSignal, string> = {
+  wrong_code: 'falscher Code',
+  code_locked: 'Code gesperrt',
+  photo_unreachable: 'abgestellt, Kunde nicht erreichbar',
+  photo_similar: 'Foto ähnelt einem anderen',
+  photo_reused: 'Foto doppelt verwendet',
+  not_arrived: 'Kunde: nicht angekommen',
+  missing_items: 'Kunde: etwas fehlt',
+  gps_jump: 'GPS-Sprung',
+  arrive_far: '„angekommen“ weit weg vom Ziel',
+};
+
+const FEEDBACK_LABELS = { ok: 'alles gut', missing: 'etwas fehlt', cold: 'Essen kalt', not_arrived: 'nicht angekommen' } as const;
+
+interface Alert {
+  key: string;
+  level: 'warn' | 'info';
+  text: string;
+  orderId?: Id;
+  driverId?: Id;
+}
+
+/** Everything the dispatcher should look at now, in one list (D-46, D-47, D-48). */
+export function useAlerts(): { alerts: Alert[]; risky: { d: Driver; score: number }[] } {
+  const meta = useMeta();
+  return useMirror(
+    (m) => {
+      const s = m.store;
+      const now = m.meta?.now ?? 0;
+      const alerts: Alert[] = [];
+      const label = (o: Order) => `${o.externalId} (${s.get('restaurants', o.restaurantId)?.name ?? ''})`;
+      const env = { now, store: s } as never;
+      for (const o of s.values('orders')) {
+        if (o.status === 'ready' && o.readyAt !== null && now - o.readyAt > 10 * 60) {
+          alerts.push({ key: `wait-${o.id}`, level: 'warn', text: `Essen wartet seit ${Math.round((now - o.readyAt) / 60)} min: ${label(o)}`, orderId: o.id });
+        }
+        if (['accepted', 'preparing', 'ready'].includes(o.status) && s.get('assignments', `a_${o.id}`)?.status === 'unassigned') {
+          let ready = o.readyAt ?? o.plannedReadyAt ?? now;
+          try {
+            ready = expectedReadyAt(env, o);
+          } catch {
+            /* store snapshot without env: keep the reported time */
+          }
+          if (now - ready > 5 * 60) alerts.push({ key: `nodrv-${o.id}`, level: 'warn', text: `Kein Fahrer seit ${Math.round((now - ready) / 60)} min: ${label(o)}`, orderId: o.id });
+        }
+        if ((o.status === 'accepted' || o.status === 'preparing') && o.plannedReadyAt !== null && now - o.plannedReadyAt > 15 * 60) {
+          alerts.push({
+            key: `late-${o.id}`,
+            level: 'warn',
+            text: `Nicht fertig gemeldet, ${Math.round((now - o.plannedReadyAt) / 60)} min über Plan: ${label(o)}${o.holdUntilReady ? ' · Fahrer hat aufgegeben' : ''}`,
+            orderId: o.id,
+          });
+        }
+        if ((o.codeAttempts ?? 0) >= 5 && o.status !== 'delivered') {
+          alerts.push({ key: `code-${o.id}`, level: 'warn', text: `Übergabe-Code gesperrt: ${label(o)}`, orderId: o.id });
+        }
+        if (o.feedback && o.feedback.rating !== 'ok' && now - o.feedback.at < 24 * 3600) {
+          alerts.push({
+            key: `fb-${o.id}`,
+            level: o.feedback.rating === 'not_arrived' ? 'warn' : 'info',
+            text: `Kunde ${clock(o.feedback.at)}: ${FEEDBACK_LABELS[o.feedback.rating]} · ${label(o)}${o.proof ? ' · mit Foto abgestellt' : ''}`,
+            orderId: o.id,
+          });
+        }
+      }
+      for (const e of s.values('orderEvents')) {
+        if ((e.event === 'photo_similar' || e.event === 'photo_reused') && now - e.at < 24 * 3600) {
+          const o = s.get('orders', e.orderId);
+          alerts.push({
+            key: `ph-${e.id}`,
+            level: 'warn',
+            text: `${e.event === 'photo_reused' ? 'Foto doppelt verwendet' : 'Foto ähnelt einer anderen Zustellung'} ${clock(e.at)}${o ? `: ${label(o)}` : ''}`,
+            orderId: e.orderId,
+          });
+        }
+      }
+      for (const r of s.values('restaurants')) {
+        if (r.readyTrust?.flaggedAt != null) {
+          alerts.push({ key: `rst-${r.id}`, level: 'info', text: `${r.name} meldet oft zu früh fertig (Ø ${Math.round(r.readyTrust.lagMean / 6) / 10} min Verzug)` });
+        }
+      }
+      const risky = s
+        .all('drivers')
+        .map((d) => ({ d, score: riskScore(d, now) }))
+        .filter((x) => x.score >= 2 || x.d.risk?.flaggedAt != null)
+        .sort((a, b) => b.score - a.score);
+      for (const { d, score } of risky) {
+        if (d.risk?.flaggedAt != null) alerts.push({ key: `drv-${d.id}`, level: 'warn', text: `Fahrer ${d.firstName} auffällig (Score ${score})`, driverId: d.id });
+      }
+      return { alerts: alerts.sort((a, b) => (a.level === b.level ? 0 : a.level === 'warn' ? -1 : 1)), risky };
+    },
+    [meta?.now],
+  );
+}
+
+export function SituationPanel({ onOrder, onDriver }: { onOrder(id: Id): void; onDriver(id: Id): void }) {
+  const meta = useMeta();
+  const { alerts, risky } = useAlerts();
+  const c = meta?.capacity;
+  if (!meta || !c) return null;
+  return (
+    <div className="situation pad" data-testid="situation">
+      <div className={`cap-box ${c.level}`} data-testid="capacity">
+        <b>Auslastung: {LOAD_LABELS[c.level]}</b>
+        {c.level !== 'normal' && <span> seit {clock(c.since)}</span>}
+        <div className="small">
+          {c.backlog} Bestellungen ohne Fahrer, die in 15 min fertig sind · {c.driversOnShift} Fahrer im Dienst, {c.driversFree} frei
+          {c.oldestWaitSec > 60 ? ` · längste Wartezeit ${Math.round(c.oldestWaitSec / 60)} min` : ''}
+        </div>
+        {c.level !== 'normal' && (
+          <div className="small">
+            Restaurants sollen {c.extraMin} min mehr zusagen (steht in jeder API-Antwort unter <code>capacity</code>).
+            {c.driversNeeded > 0 ? ` Etwa ${c.driversNeeded} Fahrer mehr würden den Stau auflösen.` : ''}
+            {meta.config.overloadStop ? ' Bei Überlast werden neue Bestellungen abgelehnt.' : ''}
+          </div>
+        )}
+        {c.level !== 'normal' && c.driversNeeded > 0 && meta.live && (
+          <button
+            className="btn small"
+            onClick={() => void simClient.call({ kind: 'test_add_drivers', count: Math.min(10, c.driversNeeded) })}
+            data-testid="add-drivers"
+          >
+            {Math.min(10, c.driversNeeded)} Fahrer in den Dienst holen (Test)
+          </button>
+        )}
+      </div>
+
+      <h4>Hinweise {alerts.length > 0 && <span className="count">{alerts.length}</span>}</h4>
+      {alerts.length === 0 && <p className="muted small">Nichts Auffälliges.</p>}
+      <ul className="alerts">
+        {alerts.slice(0, 40).map((a) => (
+          <li key={a.key} className={a.level}>
+            <span>{a.text}</span>
+            {a.orderId && (
+              <button className="btn small" onClick={() => onOrder(a.orderId as Id)}>
+                öffnen
+              </button>
+            )}
+            {a.driverId && (
+              <button className="btn small" onClick={() => onDriver(a.driverId as Id)}>
+                Fahrer
+              </button>
+            )}
+          </li>
+        ))}
+      </ul>
+
+      <h4>Fahrer-Risiko</h4>
+      <p className="muted small">
+        Jedes Signal zählt mit Gewicht und halbiert sich alle 24 h. Ab Score {RISK.flagScore} wird der Fahrer markiert. „Geprüft“ setzt die
+        bisherigen Signale außer Kraft.
+      </p>
+      {risky.length === 0 && <p className="muted small">Kein Fahrer mit Signalen.</p>}
+      <ul className="list">
+        {risky.map(({ d, score }) => (
+          <li key={d.id} data-testid={`risk-${d.id}`}>
+            <div className="row1">
+              <b>{d.firstName}</b>
+              <span className={`pill ${d.risk?.flaggedAt != null ? 'warn' : 'light'}`}>Score {score}</span>
+              <button className="btn small right" onClick={() => void simClient.call({ kind: 'review_driver', driverId: d.id })}>
+                geprüft
+              </button>
+            </div>
+            <div className="small muted">
+              {(d.risk?.events ?? [])
+                .filter((e) => d.risk?.reviewedAt == null || e.at > d.risk.reviewedAt)
+                .slice(-6)
+                .reverse()
+                .map((e) => `${clock(e.at)} ${SIGNAL_LABELS[e.signal]}`)
+                .join(' · ')}
+            </div>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}

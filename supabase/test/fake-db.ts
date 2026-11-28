@@ -70,6 +70,24 @@ export class FakeDb implements Db {
   async countOpenRpc() {
     return this.rpc.filter((r) => r.response === null).length;
   }
+  async countOpenRpcFor(restaurantId: string) {
+    return this.rpc.filter((r) => r.response === null && (r.payload as { restaurantId?: string } | null)?.restaurantId === restaurantId).length;
+  }
+  customerPush = new Map<string, { orderId: string; subscription: PushSubscriptionJson }>();
+  async saveCustomerSubscription(orderId: string, subscription: PushSubscriptionJson) {
+    this.customerPush.set(subscription.endpoint, { orderId, subscription });
+  }
+  async customerSubscriptions(orderIds: string[]) {
+    return [...this.customerPush.entries()]
+      .filter(([, v]) => orderIds.includes(v.orderId))
+      .map(([endpoint, v]) => ({ endpoint, orderId: v.orderId, subscription: v.subscription }));
+  }
+  async countCustomerSubscriptions(orderId: string) {
+    return [...this.customerPush.values()].filter((v) => v.orderId === orderId).length;
+  }
+  async deleteCustomerSubscriptions(endpoints: string[]) {
+    for (const e of endpoints) this.customerPush.delete(e);
+  }
   async enqueueRpc(kind: RpcItem['kind'], payload: unknown) {
     const id = ++this.seq;
     this.rpc.push({ id, kind, payload: structuredClone(payload), createdAt: this.clock(), response: null });

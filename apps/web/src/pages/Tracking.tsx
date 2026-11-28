@@ -1,6 +1,9 @@
-import { assignmentId, type LonLat } from '@liefo/engine';
+import { assignmentId, type LonLat, type Order } from '@liefo/engine';
+import { useState } from 'react';
 import { MiniMap, type MiniPoint } from '../components/MiniMap';
 import { ProofPhoto } from '../components/ProofPhoto';
+import { remote } from '../live/remote';
+import { simClient } from '../sim/client';
 import { useMirror } from '../state/mirror';
 import { clock } from '../ui/format';
 
@@ -30,6 +33,7 @@ export function TrackingPage({ token }: { token: string }) {
         driverPos: order.status === 'picked_up' && driver ? driver.location : undefined,
         driverLeg: order.status === 'picked_up' && driver?.leg ? driver.leg.coords : undefined,
         events,
+        now: m.meta?.now ?? null,
       };
     },
     [token],
@@ -42,7 +46,7 @@ export function TrackingPage({ token }: { token: string }) {
       </div>
     );
   }
-  const { order, restaurant, customer, driverName, driverPos, driverLeg, events } = data;
+  const { order, restaurant, customer, driverName, driverPos, driverLeg, events, now } = data;
   const reached = new Map(events.map((e) => [e.to, e.at]));
   const final = order.status === 'cancelled' || order.status === 'rejected' || order.status === 'failed';
   const points: MiniPoint[] = [];
@@ -60,6 +64,9 @@ export function TrackingPage({ token }: { token: string }) {
       ) : (
         <p className="eta-box" data-testid="eta">
           Ankunft voraussichtlich <b>{order.currentEta ? `${clock(order.currentEta.from)}–${clock(order.currentEta.to)}` : '…'}</b>
+          {order.currentEta && now !== null && order.currentEta.to > now && (
+            <span className="muted"> · noch etwa {Math.max(1, Math.round(((order.currentEta.from + order.currentEta.to) / 2 - now) / 60))} min</span>
+          )}
         </p>
       )}
       {driverName && !final && order.status !== 'delivered' && (
@@ -77,6 +84,8 @@ export function TrackingPage({ token }: { token: string }) {
         </p>
       )}
       <ProofPhoto order={order} />
+      {order.status === 'delivered' && <Feedback order={order} />}
+      {remote.kind === 'track' && !final && order.status !== 'delivered' && <NotifyMe />}
       <ol className="steps">
         {STEPS.map((s) => (
           <li key={s.key} className={reached.has(s.key) ? 'done' : ''}>
@@ -87,5 +96,65 @@ export function TrackingPage({ token }: { token: string }) {
       </ol>
       <MiniMap testId="tracking-map" points={points} line={driverLeg} />
     </div>
+  );
+}
+
+const RATINGS = [
+  { key: 'ok', label: 'Alles gut' },
+  { key: 'missing', label: 'Etwas fehlt' },
+  { key: 'cold', label: 'Essen kalt' },
+  { key: 'not_arrived', label: 'Nicht angekommen' },
+] as const;
+
+/** One rating per order within a day; goes to restaurant, dispatcher and the driver's risk score (D-48). */
+function Feedback({ order }: { order: Order }) {
+  const [msg, setMsg] = useState('');
+  if (order.feedback) {
+    const label = RATINGS.find((r) => r.key === order.feedback?.rating)?.label ?? '';
+    return (
+      <p className="muted small" data-testid="feedback-done">
+        Danke für deine Rückmeldung: {label}.
+      </p>
+    );
+  }
+  const send = async (rating: (typeof RATINGS)[number]['key']) => {
+    const r = remote.kind === 'track' ? await remote.feedback(rating) : await simClient.call({ kind: 'customer_feedback', token: order.trackingToken, rating });
+    setMsg(r.ok ? '' : `Nicht gespeichert: ${r.error}`);
+  };
+  return (
+    <div className="feedback" data-testid="feedback">
+      <p className="small">Wie war die Lieferung?</p>
+      <div className="row-btns">
+        {RATINGS.map((r) => (
+          <button key={r.key} className={`btn small${r.key === 'ok' ? ' ok' : ''}`} onClick={() => void send(r.key)} data-testid={`feedback-${r.key}`}>
+            {r.label}
+          </button>
+        ))}
+      </div>
+      {msg && <p className="err">{msg}</p>}
+    </div>
+  );
+}
+
+/** Live tracking page: notifications when the food is on its way, at the door and delivered (D-50). */
+function NotifyMe() {
+  const [state, setState] = useState<'idle' | 'busy' | 'on' | string>('idle');
+  if (state === 'on') return <p className="muted small">Benachrichtigungen sind an.</p>;
+  return (
+    <p className="small">
+      <button
+        className="btn small"
+        disabled={state === 'busy'}
+        onClick={async () => {
+          setState('busy');
+          const err = await remote.enableCustomerPush();
+          setState(err ?? 'on');
+        }}
+        data-testid="notify-me"
+      >
+        Benachrichtigen, wenn der Fahrer kommt
+      </button>
+      {state !== 'idle' && state !== 'busy' && <span className="err"> {state}</span>}
+    </p>
   );
 }

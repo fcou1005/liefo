@@ -1,4 +1,4 @@
-import { demoApiKey, RESTAURANTS, type Id, type SimSnapshot } from '@liefo/engine';
+import { demoApiKey, RESTAURANTS, type Delta, type Id, type SimSnapshot } from '@liefo/engine';
 import { useSyncExternalStore } from 'react';
 import { simClient } from '../sim/client';
 import type { CallResult, DriverAction, FromWorker, LiveInfo, WebhookResult, WebhookSend } from '../sim/protocol';
@@ -13,6 +13,8 @@ const TOKEN_KEY = 'liefo-dispatch-token';
 const CONSOLE_KEY = 'liefo-console-id';
 const KEYS_KEY = 'liefo-live-keys';
 const ACTIVE_KEY = 'liefo-live-active';
+const STANDBY_KEY = 'liefo-live-standby';
+const STANDBY_POLL_MS = 10_000;
 const FLUSH_MS = 2000;
 const PULL_MS = 3000;
 const PULL_MS_REALTIME = 10_000;
@@ -20,9 +22,15 @@ const HEARTBEAT_MS = 10_000;
 /** A session from today is continued if its last saved state is at most this old. */
 const RESUME_MAX_GAP_SEC = 30 * 60;
 const SEQ_MARGIN = 100_000;
-const DRIVER_CALLS = new Set(['login', 'logout', 'start_shift', 'end_shift', 'accept', 'reject', 'arrive', 'pickup', 'dropoff', 'report_not_ready', 'dropoff_photo']);
+const DRIVER_CALLS = new Set(['login', 'logout', 'start_shift', 'end_shift', 'accept', 'reject', 'arrive', 'pickup', 'dropoff', 'report_not_ready', 'dropoff_photo', 'position', 'abandon_pickup']);
 
-export type BridgeStatus = 'off' | 'connecting' | 'on' | 'conflict' | 'error';
+export type BridgeStatus = 'off' | 'connecting' | 'on' | 'conflict' | 'error' | 'standby';
+
+/** Order moments a customer can be notified about (D-50). */
+export interface CustomerEvent {
+  orderId: Id;
+  kind: 'picked_up' | 'arrived' | 'delivered';
+}
 
 export interface InboxItem {
   restaurantId: Id;
@@ -78,6 +86,10 @@ class LiveBridge {
   private webhooks: WebhookSend[] = [];
   private offers: PhoneOffer[] = [];
   private wake = new Set<Id>();
+  private customerEvents: CustomerEvent[] = [];
+  private orderStatus = new Map<Id, string>();
+  private asgStatus = new Map<Id, string>();
+  private standbyTimer: number | null = null;
   private sim: SimState | null = null;
   private simDirty = false;
   private expectFullStore = false;
@@ -95,6 +107,7 @@ class LiveBridge {
   /** Resume automatically after a reload or when this tab takes over from a closed leader tab. */
   init() {
     simClient.onLeader((tookOver) => {
+      if (storage.get(STANDBY_KEY) === '1' && storage.get(ACTIVE_KEY) !== '1' && this.token) return this.enterStandby();
       if (storage.get(ACTIVE_KEY) !== '1' || !this.token) return;
       if (tookOver && mirror.meta?.live) void this.start({ attach: true });
       else void this.start({ resume: true });
@@ -250,8 +263,61 @@ class LiveBridge {
     return true;
   }
 
+  get standby(): boolean {
+    return storage.get(STANDBY_KEY) === '1';
+  }
+
+  /**
+   * Standby console (D-51): a second browser watches the active console and takes over with the stored
+   * state as soon as it has not reported for 30 s (laptop closed, tab gone).
+   */
+  setStandby(on: boolean) {
+    if (on) storage.set(STANDBY_KEY, '1');
+    else storage.remove(STANDBY_KEY);
+    if (on && this.status !== 'on' && this.status !== 'connecting') this.enterStandby();
+    if (!on && this.status === 'standby') {
+      this.stopStandby();
+      this.set('off', '');
+    }
+    this.bump();
+  }
+
+  private enterStandby() {
+    if (this.standbyTimer !== null) return;
+    this.set('standby', 'Bereitschaft: übernimmt automatisch, sobald die aktive Konsole 30 s nichts meldet.');
+    const check = async () => {
+      if (this.status !== 'standby' || simClient.role !== 'leader') return;
+      const r = await this.post<{ other_console_active: boolean; live: LiveInfo | null }>('/console/status', {});
+      if (r.status !== 200 || r.body.other_console_active || !r.body.live) return;
+      this.stopStandby();
+      this.status = 'off';
+      await this.start({ resume: true, takeover: true });
+      if ((this.status as BridgeStatus) !== 'on') this.enterStandby();
+    };
+    this.standbyTimer = window.setInterval(() => void check(), STANDBY_POLL_MS);
+    void check();
+  }
+
+  private stopStandby() {
+    if (this.standbyTimer !== null) window.clearInterval(this.standbyTimer);
+    this.standbyTimer = null;
+  }
+
+  /** Lost the session to another console: wait in standby if wanted, else show the conflict. */
+  private lost() {
+    storage.remove(ACTIVE_KEY);
+    this.detach();
+    if (this.standby) {
+      this.status = 'off';
+      this.enterStandby();
+    } else this.set('conflict', 'Eine andere Konsole hat die Live-Sitzung übernommen.');
+  }
+
   private tapWorker() {
     this.untap?.();
+    // known states, so a resumed session does not notify customers about old status changes
+    this.orderStatus = new Map(mirror.store.all('orders').map((o) => [o.id, o.status]));
+    this.asgStatus = new Map(mirror.store.all('assignments').map((a) => [a.orderId, a.status]));
     this.untap = simClient.tap((msg) => this.onWorker(msg));
   }
 
@@ -266,6 +332,7 @@ class LiveBridge {
       case 'delta': {
         if (!msg.meta.live) return;
         this.buffer.add(msg.delta);
+        this.collectCustomerEvents(msg.delta);
         const t = phoneTargets(msg.delta, mirror.store);
         for (const w of t.wake) this.wake.add(w);
         this.offers.push(...t.offers);
@@ -280,6 +347,21 @@ class LiveBridge {
       case 'webhook_send':
         this.webhooks.push(...msg.items);
         return;
+    }
+  }
+
+  private collectCustomerEvents(delta: Delta) {
+    for (const o of delta.upserts.orders ?? []) {
+      const prev = this.orderStatus.get(o.id);
+      this.orderStatus.set(o.id, o.status);
+      if (prev !== undefined && prev !== o.status && (o.status === 'picked_up' || o.status === 'delivered')) {
+        this.customerEvents.push({ orderId: o.id, kind: o.status });
+      }
+    }
+    for (const a of delta.upserts.assignments ?? []) {
+      const prev = this.asgStatus.get(a.orderId);
+      this.asgStatus.set(a.orderId, a.status);
+      if (prev !== undefined && prev !== a.status && a.status === 'driver_at_customer') this.customerEvents.push({ orderId: a.orderId, kind: 'arrived' });
     }
   }
 
@@ -313,7 +395,13 @@ class LiveBridge {
       return;
     }
     const hasWork =
-      this.buffer.size > 0 || this.answers.length > 0 || this.webhooks.length > 0 || this.offers.length > 0 || this.wake.size > 0 || this.simDirty;
+      this.buffer.size > 0 ||
+      this.answers.length > 0 ||
+      this.webhooks.length > 0 ||
+      this.offers.length > 0 ||
+      this.wake.size > 0 ||
+      this.customerEvents.length > 0 ||
+      this.simDirty;
     if (!hasWork && Date.now() - this.lastPushAt < HEARTBEAT_MS) return;
     this.flushing = true;
     this.lastPushAt = Date.now();
@@ -323,6 +411,7 @@ class LiveBridge {
     const offers = this.offers.splice(0);
     const wake = [...this.wake];
     this.wake.clear();
+    const customer = this.customerEvents.splice(0);
     const sim = this.simDirty ? this.sim : null;
     this.simDirty = false;
     const t0 = performance.now();
@@ -334,15 +423,11 @@ class LiveBridge {
         webhooks,
         offers,
         wake,
+        customer,
         ...(sim ? { sim } : {}),
         ...(mirror.meta?.live ? { live: mirror.meta.live } : {}),
       });
-      if (r.status === 409) {
-        storage.remove(ACTIVE_KEY);
-        this.detach();
-        this.set('conflict', 'Eine andere Konsole hat die Live-Sitzung übernommen.');
-        return;
-      }
+      if (r.status === 409) return this.lost();
       if (r.status !== 200) throw new Error(errorText(r));
       this.stats.pushes++;
       this.stats.lastPushAt = Date.now();
@@ -359,6 +444,7 @@ class LiveBridge {
       this.answers.unshift(...answers);
       this.webhooks.unshift(...webhooks);
       this.offers.unshift(...offers);
+      this.customerEvents.unshift(...customer);
       for (const w of wake) this.wake.add(w);
       if (sim) this.simDirty = true;
       this.stats.pushErrors++;
@@ -382,16 +468,11 @@ class LiveBridge {
     this.pulling = true;
     this.lastPullAt = Date.now();
     try {
-      const r = await this.post<{ rpc?: { id: number; kind: 'api' | 'driver'; payload: unknown }[]; inbox?: InboxItem[]; subscriptions?: number }>(
+      const r = await this.post<{ rpc?: { id: number; kind: 'api' | 'driver' | 'customer'; payload: unknown }[]; inbox?: InboxItem[]; subscriptions?: number }>(
         '/console/pull',
         {},
       );
-      if (r.status === 409) {
-        storage.remove(ACTIVE_KEY);
-        this.detach();
-        this.set('conflict', 'Eine andere Konsole hat die Live-Sitzung übernommen.');
-        return;
-      }
+      if (r.status === 409) return this.lost();
       if (r.status !== 200) {
         this.message = `Abruf fehlgeschlagen: ${errorText(r)}`;
         return;
@@ -441,7 +522,7 @@ class LiveBridge {
   }
 
   /** Runs one queued call in the engine. API calls carry the restaurant the Edge Function authenticated. */
-  private async execute(kind: 'api' | 'driver', payload: unknown): Promise<unknown> {
+  private async execute(kind: 'api' | 'driver' | 'customer', payload: unknown): Promise<unknown> {
     const p = (payload ?? {}) as Record<string, unknown>;
     if (kind === 'api') {
       const restaurantId = String(p.restaurantId ?? '');
@@ -455,6 +536,11 @@ class LiveBridge {
         request: { method, path: req.path, headers: { ...(req.headers ?? {}), 'X-Api-Key': demoApiKey(restaurantId.slice(4)) }, body: req.body },
       });
       return r.response ?? { status: 500, headers: {}, body: { error: { code: 'console_error', message: r.ok ? 'no response' : r.error } } };
+    }
+    if (kind === 'customer') {
+      const rating = String(p.rating ?? '');
+      if (typeof p.token !== 'string' || !['ok', 'missing', 'cold', 'not_arrived'].includes(rating)) return { ok: false, error: 'invalid_feedback' };
+      return simClient.call({ kind: 'customer_feedback', token: p.token, rating: rating as 'ok' });
     }
     const action = String(p.action ?? '');
     if (!DRIVER_CALLS.has(action) || typeof p.driverId !== 'string') return { ok: false, error: 'invalid_action' } satisfies CallResult;

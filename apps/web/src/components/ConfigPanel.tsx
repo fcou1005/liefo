@@ -63,6 +63,16 @@ export function ConfigPanel() {
       </p>
       <h4>Gewichte der Kostenfunktion</h4>
       <Rows fields={WEIGHTS} config={config} />
+      <h4>Überlast</h4>
+      <label className="toggle">
+        <input
+          type="checkbox"
+          checked={config.overloadStop === true}
+          onChange={(e) => simClient.setConfig({ ...structuredClone(config), overloadStop: e.target.checked })}
+          data-testid="overload-stop"
+        />{' '}
+        Bei Überlast neue Bestellungen ablehnen (HTTP 503). Aus: annehmen und den Restaurants längere Zusagen empfehlen.
+      </label>
       <h4>Harte Grenzen und Bündelregeln</h4>
       <Rows fields={LIMITS} config={config} />
       <button className="btn small" style={{ marginTop: 12 }} onClick={() => simClient.setConfig(structuredClone(DEFAULT_DISPATCH_CONFIG))}>

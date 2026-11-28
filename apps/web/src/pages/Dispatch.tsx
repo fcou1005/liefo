@@ -7,14 +7,19 @@ import { LivePanel } from '../components/LivePanel';
 import { MapView } from '../components/MapView';
 import { OrderDetail, OrderList } from '../components/OrderPanel';
 import { SimControls } from '../components/SimControls';
+import { LOAD_LABELS, SituationPanel, useAlerts } from '../components/SituationPanel';
 import { useRole } from '../hooks/useRole';
 import { useMeta, useMirror } from '../state/mirror';
 
-type Tab = 'orders' | 'drivers' | 'config' | 'live';
+type Tab = 'situation' | 'orders' | 'drivers' | 'config' | 'live';
 
 export function DispatchPage() {
   const [tab, setTab] = useState<Tab>(() => (/[?&]live=1/.test(location.hash) ? 'live' : 'orders'));
-  const live = useMeta()?.live;
+  const meta = useMeta();
+  const live = meta?.live;
+  const capacity = meta?.capacity;
+  const { alerts } = useAlerts();
+  const warnings = alerts.filter((a) => a.level === 'warn').length;
   const [orderId, setOrderId] = useState<Id | null>(null);
   const [driverId, setDriverId] = useState<Id | null>(null);
   const [showDone, setShowDone] = useState(false);
@@ -34,6 +39,11 @@ export function DispatchPage() {
         <span className={`badge ${role === 'leader' ? 'ok' : 'warn'}`} title="Ein Tab rechnet die Simulation, alle anderen spiegeln sie" data-testid="role">
           {role === 'leader' ? 'rechnet' : 'gespiegelt'}
         </span>
+        {capacity && capacity.level !== 'normal' && (
+          <button className={`badge cap ${capacity.level}`} onClick={() => setTab('situation')} data-testid="capacity-badge">
+            Auslastung {LOAD_LABELS[capacity.level]} · +{capacity.extraMin} min
+          </button>
+        )}
         <nav className="toplinks">
           <a href="#/driver" target="_blank" rel="noreferrer">Fahrer-App</a>
           <a href="#/restaurant/rst_burgerwerk" target="_blank" rel="noreferrer">Restaurant</a>
@@ -61,6 +71,9 @@ export function DispatchPage() {
         </section>
         <aside className="side">
           <div className="tabs">
+            <button className={tab === 'situation' ? 'on' : ''} onClick={() => setTab('situation')} data-testid="tab-situation">
+              Lage {warnings > 0 && <span className="count warn">{warnings}</span>}
+            </button>
             <button className={tab === 'orders' ? 'on' : ''} onClick={() => setTab('orders')}>
               Bestellungen <span className="count">{counts.open}</span>
             </button>
@@ -82,6 +95,18 @@ export function DispatchPage() {
               </label>
               <OrderList selected={orderId} onSelect={setOrderId} showDone={showDone} />
             </>
+          )}
+          {tab === 'situation' && (
+            <SituationPanel
+              onOrder={(id) => {
+                setOrderId(id);
+                setTab('orders');
+              }}
+              onDriver={(id) => {
+                setDriverId(id);
+                setTab('drivers');
+              }}
+            />
           )}
           {tab === 'config' && <ConfigPanel />}
           {tab === 'live' && <LivePanel />}

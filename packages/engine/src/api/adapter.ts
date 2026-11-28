@@ -123,6 +123,12 @@ export class OrderApi {
     return this.engine.store;
   }
 
+  /** Fleet load for restaurants: how many minutes to add to the delivery promise (D-46). */
+  capacityView(): { level: string; extra_min: number; backlog: number; drivers_on_shift: number } {
+    const c = this.engine.capacity;
+    return { level: c.level, extra_min: c.extraMin, backlog: c.backlog, drivers_on_shift: c.driversOnShift };
+  }
+
   /** Restaurant for an API key, or undefined. */
   authenticate(apiKey: string | undefined): Restaurant | undefined {
     if (!apiKey) return undefined;
@@ -137,6 +143,7 @@ export class OrderApi {
     const path = req.path.replace(/\/+$/, '');
     try {
       if (req.method === 'POST' && path === '/api/v1/orders') return this.createOrder(restaurant, req);
+      if (req.method === 'GET' && path === '/api/v1/capacity') return json(200, this.capacityView());
       const m = /^\/api\/v1\/orders\/([^/]+)(?:\/([a-z-]+))?$/.exec(path);
       if (!m) return problem(404, 'not_found', `no route for ${req.method} ${req.path}`);
       const order = this.store.get('orders', decodeURIComponent(m[1] as string));
@@ -213,6 +220,9 @@ export class OrderApi {
     }
 
     const clock = this.engine.clock;
+    if (this.engine.refusesOrders) {
+      return problem(503, 'capacity_exceeded', 'all drivers are busy; please try again in a few minutes', this.capacityView());
+    }
     const orderedAt = fromIso(clock, body.ordered_at) as number;
     const promisedAt = fromIso(clock, body.promised_at) as number;
     const customer: Customer = {
@@ -290,6 +300,7 @@ export class OrderApi {
       ...this.view(order),
       tracking_token: order.trackingToken,
       tracking_path: `#/t/${order.trackingToken}`,
+      capacity: this.capacityView(),
     };
     this.store.put('idempotency', {
       id: recId,

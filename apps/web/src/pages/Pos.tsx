@@ -4,6 +4,7 @@ import { liveBridge } from '../live/bridge';
 import { FUNCTION_URL } from '../live/config';
 import { callFn, errorText } from '../live/http';
 import { simClient } from '../sim/client';
+import type { SampledCustomer } from '../sim/protocol';
 import { useMeta, useMirror } from '../state/mirror';
 
 const uuid = () => (crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}`);
@@ -77,11 +78,18 @@ export function PosPage() {
     setSentBody(payload);
     setResult({ status: res.status, body: res.body, replayed: res.headers['idempotent-replayed'] === 'true' });
   };
-  const randomAddress = () => {
-    const p = destination(restaurant.location, 400 + Math.random() * 2400, Math.random() * 360);
+  const randomAddress = async () => {
+    // made-up customer on a real residential street near the restaurant
+    const r = await simClient.call({ kind: 'sample_customer', restaurantId: restaurant.id });
+    const c = r.ok ? (r.data as SampledCustomer | undefined) : undefined;
+    const p = c?.location ?? destination(restaurant.location, 400 + Math.random() * 2400, Math.random() * 360);
     setLon(p[0]);
     setLat(p[1]);
-    setAddress(`Kastanienallee ${Math.floor(Math.random() * 90 + 1)}, 70178 Stuttgart`);
+    if (c) {
+      setName(c.name);
+      setPhone(c.phone);
+      setAddress(c.address);
+    }
   };
   const trackingPath = result && result.status < 300 ? (result.body as { tracking_path?: string }).tracking_path : undefined;
   const tracking = trackingPath && meta.live ? `${trackingPath}?live=1` : trackingPath;
@@ -131,8 +139,8 @@ export function PosPage() {
             Koordinate
             <input type="number" step="0.0001" value={lat} onChange={(e) => setLat(Number(e.target.value))} aria-label="Breite" />
             <input type="number" step="0.0001" value={lon} onChange={(e) => setLon(Number(e.target.value))} aria-label="Länge" />
-            <button className="btn small" onClick={randomAddress}>
-              Zufällig im Liefergebiet
+            <button className="btn small" onClick={() => void randomAddress()} data-testid="pos-random-customer">
+              Zufälliger Kunde (echte Straße)
             </button>
           </div>
           <label className="frow">Hinweis<input value={note} onChange={(e) => setNote(e.target.value)} /></label>

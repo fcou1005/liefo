@@ -1,4 +1,17 @@
-import type { ApiRequest, ApiResponse, Delta, DispatchConfig, Id, Kpis, SerializedStore, SimSnapshot, SimTime, StrategyId } from '@liefo/engine';
+import type {
+  ApiRequest,
+  ApiResponse,
+  CapacityState,
+  Delta,
+  DispatchConfig,
+  FeedbackRating,
+  Id,
+  Kpis,
+  SerializedStore,
+  SimSnapshot,
+  SimTime,
+  StrategyId,
+} from '@liefo/engine';
 
 export type Speed = 1 | 5 | 20;
 
@@ -19,6 +32,8 @@ export interface SimMeta {
   earlyReady: Record<Id, number>;
   /** Set while the worker runs the live session in real time (M7, DECISIONS D-35). */
   live: LiveInfo | null;
+  /** Fleet load (D-46). */
+  capacity: CapacityState;
 }
 
 export interface LiveInfo {
@@ -51,12 +66,17 @@ export type DriverAction =
   | { action: 'accept'; driverId: Id; offerId: Id }
   | { action: 'reject'; driverId: Id; offerId: Id }
   | { action: 'arrive'; driverId: Id }
-  | { action: 'pickup'; driverId: Id }
+  /** `check`: last 3 characters of the order number on the bag (D-47). */
+  | { action: 'pickup'; driverId: Id; check: string }
   | { action: 'dropoff'; driverId: Id; code: string }
   /** The order is marked ready, but the food is not on the counter (D-41). */
   | { action: 'report_not_ready'; driverId: Id }
   /** Unattended delivery with a photo (D-44). Live: only via /driver/photo, the function supplies id and hash. */
-  | { action: 'dropoff_photo'; driverId: Id; photoId: string; photoHash: string; reason: 'leave_at_door' | 'customer_unreachable' };
+  | { action: 'dropoff_photo'; driverId: Id; photoId: string; photoHash: string; phash?: string; reason: 'leave_at_door' | 'customer_unreachable' }
+  /** The restaurant has not reported ready long after the planned time: stop waiting (D-55). */
+  | { action: 'abandon_pickup'; driverId: Id }
+  /** Real phone position (D-49). */
+  | { action: 'position'; driverId: Id; lat: number; lon: number; accuracy: number };
 
 /** Request/response calls into the simulation. */
 export type Call =
@@ -68,9 +88,22 @@ export type Call =
   | { kind: 'test_skip_leg'; driverId: Id }
   | { kind: 'test_ready'; orderId: Id }
   | { kind: 'test_add_drivers'; count: number }
-  | { kind: 'restaurant_early'; restaurantId: Id; minutes: number };
+  | { kind: 'restaurant_early'; restaurantId: Id; minutes: number }
+  /** A made-up customer on a real residential street near the restaurant (POS, load test). */
+  | { kind: 'sample_customer'; restaurantId: Id }
+  /** Customer rating on the tracking page (D-48). */
+  | { kind: 'customer_feedback'; token: string; rating: FeedbackRating }
+  /** Dispatcher looked at a driver's risk signals (D-47). */
+  | { kind: 'review_driver'; driverId: Id };
 
-export type CallResult = { ok: true; response?: ApiResponse } | { ok: false; error: string; response?: ApiResponse };
+export type CallResult = { ok: true; response?: ApiResponse; data?: unknown } | { ok: false; error: string; response?: ApiResponse };
+
+export interface SampledCustomer {
+  name: string;
+  phone: string;
+  address: string;
+  location: [number, number];
+}
 
 export type ToWorker =
   | { type: 'init'; seed: number; strategy: StrategyId; startAt: SimTime }
