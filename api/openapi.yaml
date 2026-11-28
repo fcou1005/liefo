@@ -335,7 +335,7 @@ components:
       type: object
       properties:
         id: { type: string }
-        type: { type: string, enum: [order.created, order.status_changed, assignment.status_changed, eta.updated] }
+        type: { type: string, enum: [order.created, order.status_changed, assignment.status_changed, eta.updated, order.ready_disputed] }
         created_at: { type: string, format: date-time }
         data:
           type: object
@@ -344,6 +344,8 @@ components:
             external_id: { type: string }
             status: { type: string }
             assignment_status: { type: string }
+            reported_ready_at: { type: string, format: date-time, description: 'nur bei order.ready_disputed: der Fahrer steht am Tresen, das Essen ist trotz Fertigmeldung nicht da' }
+            message: { type: string }
             driver:
               type: [object, 'null']
               properties:

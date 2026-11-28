@@ -119,6 +119,17 @@ Verworfen: `npm:web-push`. Es hängt an Node-Krypto-APIs, deren Verhalten in der
 - Gesetzte Edge-Function-Secrets (`DISPATCH_TOKEN`, `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`) haben weiter Vorrang.
 Verworfen: Token beim ersten Aufruf automatisch übernehmen („wer zuerst kommt“). Im Zeitfenster bis zur ersten Konsole könnte ihn jeder belegen.
 
+**D-41 Abgleich „fertig gemeldet“ gegen Übergabe (Readiness Trust).** Neue Engine-Fähigkeit nach M7, Demo und Live nutzen sie gleich. Ein Restaurant kann „fertig“ früher drücken, damit der Fahrer schon dasteht. Das kostet Fahrerzeit und verschiebt die Planung. Die Engine misst deshalb bei jeder Abholung den Verzug: Übergabe minus max(gemeldet fertig, Ankunft des Fahrers) minus normale Übergabezeit. Lücken unter 30 s gelten als Rauschen. Je Restaurant entsteht ein gleitendes Mittel (α = 0,3).
+- **Planung:** Ab 3 Abholungen addiert `expectedReadyAt` den gelernten Verzug zur gemeldeten oder geplanten Fertigzeit. Der Fahrer wird damit später losgeschickt, statt am Tresen zu warten. Wer ehrlich meldet, hat Verzug 0, der Benchmark (Seed 42) bleibt unverändert.
+- **Meldung vom Fahrer:** In der Fahrer-App „Als fertig gemeldet, aber nichts da“. Gilt nur, wenn der Fahrer am Abholstopp angekommen ist und die Bestellung als fertig markiert ist. Die Order bekommt das Ereignis `not_ready_reported`, das Restaurant den Webhook `order.ready_disputed`.
+- **Flag:** ab Ø Verzug ≥ 150 s nach mindestens 3 Abholungen oder nach 2 Fahrer-Meldungen. Restaurant-Dashboard, Bestellungen und der Tab „Regeln“ zeigen es. Zurückgenommen wird es nach 5 weiteren Abholungen mit Ø Verzug < 60 s.
+- **Schutz gegen Manipulation:** Das Restaurant kann den Wert nicht selbst setzen, er entsteht nur aus Übergaben. Eine Fahrer-Meldung wirkt nur am Abholstopp. Erst zwei Meldungen flaggen, eine einzelne falsche Meldung reicht nicht. Die Planung folgt den gemessenen Übergaben, nicht den Meldungen.
+- **Test im Simulator:** Im Tab „Regeln“ lässt sich ein Restaurant auf „3 min“ oder „6 min zu früh“ stellen. Simulierte Fahrer warten dann wirklich und melden nach 90 s Wartezeit.
+
+**D-42 Automatische Ankunft.** Steht ein App-Fahrer 10 s lang höchstens 100 m vom nächsten Stopp entfernt und ist die Etappe zu Ende gefahren, setzt die Konsole „angekommen“ selbst. Abholung und Zustellung bestätigt weiter der Fahrer, die Zustellung mit Code. Die Position ist im Prototyp die simulierte (D-16, D-39). Mit echtem GPS der Handys greift dieselbe Regel, das ist der nächste Schritt.
+
+**D-43 Schnellspur für Antworten.** Unter Last wartete eine API-Antwort, bis der laufende Zustands-Sync der Konsole fertig war. Die Konsole schickt Antworten auf Aufrufe aus `rpc_queue` jetzt sofort in einem eigenen kleinen Push. Der Zustand folgt im nächsten regulären Sync.
+
 ### Nächster Schritt: Dispatch-Takt in eine Edge Function
 
 Die Engine ist DOM-frei und läuft in Deno. Eine Function `liefo-tick` lädt den Zustand aus `engine_state` und den Tabellen, führt die anstehenden Aufrufe aus `rpc_queue` und die Sim-Sekunden seit dem letzten Takt aus und schreibt die Änderungen zurück. `pg_cron` ruft sie alle 5 s auf (`select cron.schedule('liefo-tick', '5 seconds', …)` mit `net.http_post`). Die Konsole wird dann zur reinen Ansicht. Offene Punkte: Laufzeit pro Takt bei vollem Store (Graph-Laden pro Kaltstart, 3,6 MB) und eine Sperre, damit sich zwei Takte nicht überholen (`pg_try_advisory_lock`).

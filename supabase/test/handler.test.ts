@@ -292,6 +292,8 @@ describe('driver phone', () => {
     expect(res.status).toBe(200);
     expect(call).toEqual({ driverId: 'drv_01', action: 'accept', offerId: 'off_1' });
     expect((await h.handle(req('/driver/act', { method: 'POST', headers: { 'X-Driver-Token': s.token }, json: { action: 'login' } }))).status).toBe(400);
+    expect((await h.handle(req('/driver/act', { method: 'POST', headers: { 'X-Driver-Token': s.token }, json: { action: 'report_not_ready' } }))).status).toBe(200);
+    expect(call).toEqual({ driverId: 'drv_01', action: 'report_not_ready' });
     expect((await h.handle(req('/driver/state', { headers: { 'X-Driver-Token': 'forged' } }))).status).toBe(401);
   });
 

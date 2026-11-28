@@ -213,11 +213,24 @@ function StopAction({ driver, stop, car }: { driver: Driver; stop: RouteStop; ca
               : 'Beim Kunden'}
         </button>
       )}
+      {stop.status === 'pending' && !onLeg && (
+        <p className="muted small" data-testid="auto-arrival">
+          Am Ziel: Die Ankunft wird nach 10 s automatisch gemeldet.
+        </p>
+      )}
       {stop.status === 'arrived' && stop.kind === 'pickup' && (
         <button className="btn-big ok" disabled={order?.status !== 'ready'} onClick={() => void run(driverCall({ action: 'pickup', driverId: driver.id }))}>
           {order?.status === 'ready' ? 'Abgeholt' : `Essen noch nicht fertig${order?.plannedReadyAt ? ` (ca. ${clock(order.plannedReadyAt)})` : ''}`}
         </button>
       )}
+      {stop.status === 'arrived' && stop.kind === 'pickup' && order?.status === 'ready' && !order.notReadyReports && (
+        <button className="btn small" onClick={() => void run(driverCall({ action: 'report_not_ready', driverId: driver.id }))} data-testid="report-not-ready">
+          Als fertig gemeldet, aber nichts da
+        </button>
+      )}
+      {stop.kind === 'pickup' && order?.notReadyReports ? (
+        <p className="muted small">Gemeldet: Das Essen war noch nicht da. Restaurant und Disposition sind informiert.</p>
+      ) : null}
       {stop.status === 'arrived' && stop.kind === 'dropoff' && (
         <div className="code-row">
           <input

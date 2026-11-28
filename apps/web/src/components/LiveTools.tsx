@@ -12,6 +12,7 @@ const PRESETS: { label: string; config: LoadConfig }[] = [
   { label: 'mittel · 6/min · 10 min', config: { perMinute: 6, minutes: 10, prepMin: 3, prepMax: 8 } },
   { label: 'hart · 15/min · 10 min', config: { perMinute: 15, minutes: 10, prepMin: 3, prepMax: 8 } },
   { label: 'Spitze · 30/min · 3 min', config: { perMinute: 30, minutes: 3, prepMin: 3, prepMax: 8 } },
+  { label: 'Dauerlast · 3/min · 2 h', config: { perMinute: 3, minutes: 120, prepMin: 5, prepMax: 12 } },
 ];
 
 const ms = (x: number) => `${Math.round(x)} ms`;

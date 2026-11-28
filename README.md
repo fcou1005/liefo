@@ -89,7 +89,7 @@ pnpm benchmark --seed 42 --minutes 180 --strategy naive,greedy,optimized
 
 ## Live-Modus (M7)
 
-Im Live-Modus rechnet die Dispatcher-Konsole weiter im Browser, mit derselben, unveränderten Engine. Eine Supabase Edge Function nimmt die Bestell-API und die Aktionen der Fahrer-Handys an, legt sie in eine Warteschlange und wartet auf die Antwort der Konsole. Die Konsole schreibt ihren Zustand in Postgres, die Function verschickt daraus Webhooks und Web Push (Ablauf in [PLAN.md §12](PLAN.md#12-live-modus-m7), Entscheidungen D-34 bis D-39).
+Im Live-Modus rechnet die Dispatcher-Konsole weiter im Browser, mit derselben, unveränderten Engine. Eine Supabase Edge Function nimmt die Bestell-API und die Aktionen der Fahrer-Handys an, legt sie in eine Warteschlange und wartet auf die Antwort der Konsole. Die Konsole schreibt ihren Zustand in Postgres, die Function verschickt daraus Webhooks und Web Push (Ablauf in [PLAN.md §12](PLAN.md#12-live-modus-m7), Entscheidungen D-34 bis D-43).
 
 | | |
 |---|---|
@@ -99,6 +99,8 @@ Im Live-Modus rechnet die Dispatcher-Konsole weiter im Browser, mit derselben, u
 | Zugang | Konsolen-Token aus [#/admin/keys](https://fcou1005.github.io/liefo/#/admin/keys), er bleibt im Browser. In Supabase steht nur sein Hash. Die VAPID-Schlüssel erzeugt die Function selbst im Vault (D-40) |
 
 Einrichtung, einmalig: auf `#/admin/keys` einen Token erzeugen, den angezeigten Hash in `console_tokens` eintragen lassen, dann in der Konsole „Live starten“. Der Workflow `keepalive.yml` liest alle 3 Tage, damit das Free-Projekt nicht pausiert.
+
+Im Reiter „Live“ liegen Testwerkzeuge: ein Lastgenerator, der echte Bestellungen über die API schickt (Presets leicht bis Dauerlast), „+10 Fahrer“ und je Handy-Fahrer „Fahrt beenden“ und „Essen fertig“. Am Stopp meldet die App nach 10 s selbst „angekommen“ (D-42).
 
 Grenzen: Ist die Konsole zu, antwortet die API mit 503. Die Fahrerbewegung bleibt simuliert. Nächster Schritt ist der Dispatch-Takt als Edge Function mit `pg_cron` (DECISIONS.md, „Nächster Schritt“).
 
@@ -122,6 +124,8 @@ Jede Entscheidung landet mit Kandidaten, Kostenaufschlüsselung und Grund im Log
 
 **ETA:** Zubereitungszeit aus gleitendem Mittel und Streuung je Restaurant, Fahrzeit aus dem Graphen, 3 min Übergabe bei der Abholung und 2 min bei der Zustellung. Das Kundenfenster (z. B. 19:42–19:50) wird laufend neu berechnet. Die Abweichung von der ersten Zusage ist ein KPI.
 
+**Fertigmeldung prüfen:** Meldet ein Restaurant „fertig“, bevor das Essen da ist, misst die Engine den Verzug bei jeder Übergabe und plant ihn ab 3 Abholungen ein. Fahrer können „Als fertig gemeldet, aber nichts da“ melden. Ab Ø 2,5 min Verzug oder 2 Meldungen wird das Restaurant geflaggt, im Dashboard sichtbar und per Webhook `order.ready_disputed` informiert (D-41).
+
 ## Stand
 
 | Meilenstein | Status |
@@ -132,7 +136,8 @@ Jede Entscheidung landet mit Kandidaten, Kostenaufschlüsselung und Grund im Log
 | M4 Bündelung, Einfügen in laufende Touren, Stoppreihenfolge | ✅ |
 | M5 Fahrer-PWA, Restaurant-Dashboard mit Webhook-Log, Mock-Kasse, Kunden-Tracking, Tab-Sync | ✅ |
 | M6 Benchmark-CLI, Benchmark im CI, KPI-Dashboard, README | ✅ |
-| M7 Live-Modus: Supabase-Projekt, Migrationen mit RLS, Edge Function (Bestell-API, Webhooks, Fahrer, Tracking), Realtime, Web Push, Keep-alive | ✅ gebaut; Abnahme „Push aufs echte Handy“ nach dem Eintragen der Secrets |
+| M7 Live-Modus: Supabase-Projekt, Migrationen mit RLS, Edge Function (Bestell-API, Webhooks, Fahrer, Tracking), Realtime, Web Push, Keep-alive | ✅ live, Stresstest 0 Fehler; Abnahme „Push aufs echte iPhone“ offen |
+| Nach M7: Abgleich Fertigmeldung mit Flag, automatische Ankunft, Schnellspur für Antworten | ✅ |
 
 Architektur, Datenmodell und Meilensteine: [PLAN.md](PLAN.md). Annahmen und verworfene Alternativen: [DECISIONS.md](DECISIONS.md).
 

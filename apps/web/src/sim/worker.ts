@@ -13,7 +13,7 @@ import {
   type Kpis,
   type TableName,
 } from '@liefo/engine';
-import { applyWebhookResults, attachLive } from '../live/engine';
+import { applyWebhookResults, attachLive, AutoArrival } from '../live/engine';
 import type { Call, CallResult, FromWorker, LiveInfo, SimMeta, Speed, ToWorker, WebhookSend } from './protocol';
 
 /**
@@ -52,6 +52,8 @@ let live: LiveInfo | null = null;
 let webhookOut: WebhookSend[] = [];
 
 const hidden = () => (live ? LIVE_HIDDEN : HIDDEN);
+/** Drivers in the app are checked in automatically 10 s after reaching the stop (D-42). */
+const autoArrival = new AutoArrival();
 
 function setupLive(s: Simulation, info: LiveInfo) {
   live = attachLive(s, info, (items) => webhookOut.push(...items));
@@ -100,6 +102,7 @@ function meta(): SimMeta {
     kpis,
     config: s.engine.config,
     manualRestaurants: [...s.manualRestaurants],
+    earlyReady: Object.fromEntries(s.earlyReady),
     live,
   };
 }
@@ -142,6 +145,7 @@ setInterval(() => {
     // real time: sim time follows the wall clock of the live day
     const target = Math.floor((Date.now() - live.epochMs) / 1000);
     for (let steps = 0; sim.now < target && steps < MAX_LIVE_STEPS_PER_TICK; steps++) sim.step();
+    autoArrival.tick(sim);
     return;
   }
   carry += (speed * TICK_MS) / 1000;
@@ -151,6 +155,7 @@ setInterval(() => {
     carry -= 1;
     steps++;
   }
+  autoArrival.tick(sim);
 }, TICK_MS);
 
 setInterval(publish, PUBLISH_MS);
@@ -180,6 +185,9 @@ function handleCall(call: Call): CallResult {
       s.store.touch('drivers', d.id);
       return { ok: true };
     }
+    case 'restaurant_early':
+      s.setEarlyReady(call.restaurantId, call.minutes);
+      return { ok: true };
     case 'test_add_drivers': {
       // extra drivers for load tests: own vehicle, home at a hotspot, on shift at once (4 h ad-hoc shift)
       const all = s.store.all('drivers');
@@ -258,6 +266,8 @@ function handleCall(call: Call): CallResult {
           return fromAction(e.completePickup(call.driverId));
         case 'dropoff':
           return fromAction(e.completeDropoff(call.driverId, call.code));
+        case 'report_not_ready':
+          return fromAction(e.reportNotReady(call.driverId));
       }
   }
 }

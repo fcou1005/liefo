@@ -3,7 +3,7 @@ import { assignmentId } from '../ids';
 import { VEHICLES } from '../config';
 import type { Router } from '../routing/router';
 import type { Store } from '../store';
-import type { Driver, EtaWindow, LonLat, Order, Restaurant, RouteStop, SimTime, Vehicle } from '../types';
+import type { Driver, EtaWindow, LonLat, Order, ReadyTrust, Restaurant, RouteStop, SimTime, Vehicle } from '../types';
 
 export interface EvalEnv {
   store: Store;
@@ -47,13 +47,81 @@ export function updatePrepStats(r: Restaurant, observedSec: number): void {
   p.samples += 1;
 }
 
-/** Best guess when the food will be ready. Never in the past for unready orders. */
+/** Readiness trust (DECISIONS D-41). */
+export const READY_TRUST = {
+  alpha: 0.3,
+  /** Samples before the learned lag is used for planning. */
+  minSamples: 3,
+  /** Flag when the food comes this much later than reported on average … */
+  flagLagSec: 150,
+  /** … or after this many driver reports. */
+  flagReports: 2,
+  /** Clear the flag after this many samples with a small lag. */
+  clearSamples: 5,
+  clearLagSec: 60,
+  /** Gaps below this are handover noise (step length, walking to the counter), not late food. */
+  noiseSec: 30,
+} as const;
+
+export function readyTrustOf(r: Restaurant): ReadyTrust {
+  r.readyTrust ??= { lagMean: 0, samples: 0, reports: 0, flaggedAt: null, samplesSinceFlag: 0 };
+  return r.readyTrust;
+}
+
+/** Seconds to add to a reported or planned ready time for this restaurant. */
+export function readyLagSec(r: Restaurant): number {
+  const t = r.readyTrust;
+  if (!t) return 0;
+  if (t.samples < READY_TRUST.minSamples && t.flaggedAt === null) return 0;
+  return t.lagMean < READY_TRUST.noiseSec ? 0 : t.lagMean;
+}
+
+/** One observed lag (handover later than reported ready). Returns true if the restaurant got flagged now. */
+export function recordReadyLag(r: Restaurant, lagSec: number, now: SimTime): boolean {
+  const t = readyTrustOf(r);
+  const lag = lagSec < READY_TRUST.noiseSec ? 0 : lagSec;
+  t.lagMean = t.samples === 0 ? lag : t.lagMean + READY_TRUST.alpha * (lag - t.lagMean);
+  t.samples += 1;
+  if (t.flaggedAt !== null) {
+    t.samplesSinceFlag += 1;
+    if (t.samplesSinceFlag >= READY_TRUST.clearSamples && t.lagMean < READY_TRUST.clearLagSec) {
+      t.flaggedAt = null;
+      t.reports = 0;
+      t.samplesSinceFlag = 0;
+    }
+    return false;
+  }
+  if (t.samples >= READY_TRUST.minSamples && t.lagMean >= READY_TRUST.flagLagSec) {
+    t.flaggedAt = now;
+    t.samplesSinceFlag = 0;
+    return true;
+  }
+  return false;
+}
+
+/** A driver at the counter reports the food missing. Returns true if the restaurant got flagged now. */
+export function recordNotReadyReport(r: Restaurant, now: SimTime): boolean {
+  const t = readyTrustOf(r);
+  t.reports += 1;
+  if (t.flaggedAt === null && t.reports >= READY_TRUST.flagReports) {
+    t.flaggedAt = now;
+    t.samplesSinceFlag = 0;
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Best guess when the food will really be ready: reported or planned ready time plus the restaurant's learned
+ * lag (D-41). Never in the past for unready orders.
+ */
 export function expectedReadyAt(env: EvalEnv, order: Order): SimTime {
-  if (order.readyAt != null) return order.readyAt;
-  const soon = env.now + 60;
-  if (order.plannedReadyAt != null) return Math.max(order.plannedReadyAt, soon);
   const r = env.store.must('restaurants', order.restaurantId);
-  return Math.max(order.orderedAt + EXPECTED_ACCEPT_SEC + prepEstimateSec(r, order.estPrepMin), soon);
+  const lag = readyLagSec(r);
+  if (order.readyAt != null) return order.readyAt + lag;
+  const soon = env.now + 60;
+  if (order.plannedReadyAt != null) return Math.max(order.plannedReadyAt + lag, soon);
+  return Math.max(order.orderedAt + EXPECTED_ACCEPT_SEC + prepEstimateSec(r, order.estPrepMin) + lag, soon);
 }
 
 export interface SeqStop {

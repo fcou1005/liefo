@@ -1,7 +1,17 @@
 import { cloneDispatchConfig, type DispatchConfig } from './config';
 import { getStrategy } from './dispatch/strategies';
 import type { DispatchContext, DispatchPlan, DispatchStrategy, OfferProposal, WaitLog } from './dispatch/types';
-import { computeEta, evaluateSequence, prepEstimateSec, remainingStops, toSeq, updatePrepStats, type EvalEnv } from './eta/eta';
+import {
+  computeEta,
+  evaluateSequence,
+  prepEstimateSec,
+  recordNotReadyReport,
+  recordReadyLag,
+  remainingStops,
+  toSeq,
+  updatePrepStats,
+  type EvalEnv,
+} from './eta/eta';
 import {
   ASSIGNMENT_MACHINE,
   DRIVER_MACHINE,
@@ -39,7 +49,8 @@ export type EngineEvent =
   | { type: 'offer_sent'; offerId: Id; driverId: Id }
   | { type: 'offer_closed'; offerId: Id; driverId: Id; response: OfferResponse }
   | { type: 'order_status'; orderId: Id; status: Order['status'] }
-  | { type: 'tour_done'; driverId: Id };
+  | { type: 'tour_done'; driverId: Id }
+  | { type: 'restaurant_flagged'; restaurantId: Id };
 
 /** Returns an HTTP status code for a webhook delivery attempt. */
 export type WebhookTransport = (delivery: WebhookDelivery, attempt: number) => number;
@@ -674,6 +685,7 @@ export class Engine {
     if (stop.status !== 'arrived') return { ok: false, error: 'not_arrived' };
     const order = this.store.must('orders', stop.orderId);
     if (order.status !== 'ready') return { ok: false, error: 'not_ready' };
+    this.learnReadyLag(order, stop);
     this.orderTransition(order, 'pick_up', 'driver');
     this.assignmentTransition(this.assignmentOf(order.id), 'pick_up', 'driver');
     stop.status = 'done';
@@ -681,6 +693,41 @@ export class Engine {
     this.store.touch('routeStops', stop.id);
     d.handoverStartedAt = null;
     this.syncDriverToPlan(d);
+    return { ok: true };
+  }
+
+  /**
+   * Handover much later than "ready" plus the normal handover time means the food was not there yet (D-41).
+   * The gap is measured from the later of reported ready and driver arrival.
+   */
+  private learnReadyLag(order: Order, stop: RouteStop): void {
+    if (order.readyAt === null) return;
+    const r = this.store.must('restaurants', order.restaurantId);
+    const present = Math.max(order.readyAt, stop.arrivedAt ?? this.now);
+    const lag = this.now - present - this.config.pickupHandoverSec;
+    if (recordReadyLag(r, lag, this.now)) this.emit({ type: 'restaurant_flagged', restaurantId: r.id });
+    this.store.touch('restaurants', r.id);
+  }
+
+  /** Driver at the counter: the order is marked ready, but there is no food (D-41). */
+  reportNotReady(driverId: Id): ActionResult {
+    const d = this.store.must('drivers', driverId);
+    const stop = this.currentStop(d);
+    if (!stop || stop.kind !== 'pickup' || stop.status !== 'arrived') return { ok: false, error: 'not_at_pickup' };
+    const order = this.store.must('orders', stop.orderId);
+    if (order.status !== 'ready') return { ok: false, error: 'not_marked_ready' };
+    order.notReadyReports = (order.notReadyReports ?? 0) + 1;
+    this.store.touch('orders', order.id);
+    this.logEvent(order.id, 'order', 'ready', 'ready', 'not_ready_reported', 'driver');
+    const r = this.store.must('restaurants', order.restaurantId);
+    if (recordNotReadyReport(r, this.now)) this.emit({ type: 'restaurant_flagged', restaurantId: r.id });
+    this.store.touch('restaurants', r.id);
+    this.enqueueWebhook(r.id, 'order.ready_disputed', {
+      order_id: order.id,
+      external_id: order.externalId,
+      reported_ready_at: toIso(this.clock, order.readyAt as number),
+      message: 'Fahrer ist da, das Essen aber noch nicht.',
+    });
     return { ok: true };
   }
 

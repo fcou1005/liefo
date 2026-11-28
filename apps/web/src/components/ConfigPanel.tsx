@@ -1,3 +1,4 @@
+import { ReadyTrustPanel } from './ReadyTrust';
 import { DEFAULT_DISPATCH_CONFIG, type DispatchConfig } from '@liefo/engine';
 import { simClient } from '../sim/client';
 import { useMeta } from '../state/mirror';
@@ -67,6 +68,7 @@ export function ConfigPanel() {
       <button className="btn small" style={{ marginTop: 12 }} onClick={() => simClient.setConfig(structuredClone(DEFAULT_DISPATCH_CONFIG))}>
         Standardwerte
       </button>
+      <ReadyTrustPanel />
     </div>
   );
 }

@@ -20,7 +20,7 @@ const HEARTBEAT_MS = 10_000;
 /** A session from today is continued if its last saved state is at most this old. */
 const RESUME_MAX_GAP_SEC = 30 * 60;
 const SEQ_MARGIN = 100_000;
-const DRIVER_CALLS = new Set(['login', 'logout', 'start_shift', 'end_shift', 'accept', 'reject', 'arrive', 'pickup', 'dropoff']);
+const DRIVER_CALLS = new Set(['login', 'logout', 'start_shift', 'end_shift', 'accept', 'reject', 'arrive', 'pickup', 'dropoff', 'report_not_ready']);
 
 export type BridgeStatus = 'off' | 'connecting' | 'on' | 'conflict' | 'error';
 
@@ -90,6 +90,7 @@ class LiveBridge {
   private flushAgain = false;
   private pulling = false;
   private pullAgain = false;
+  private answering = false;
 
   /** Resume automatically after a reload or when this tab takes over from a closed leader tab. */
   init() {
@@ -397,7 +398,7 @@ class LiveBridge {
       if (answers.length) {
         this.answers.push(...answers);
         this.stats.calls += answers.length;
-        await this.flush();
+        void this.sendAnswers();
       }
     } finally {
       this.pulling = false;
@@ -406,6 +407,30 @@ class LiveBridge {
         this.pullAgain = false;
         void this.pull();
       }
+    }
+  }
+
+  /**
+   * Fast lane: answers go out in their own small push, so a waiting API call does not wait for a state sync
+   * that is still running. The state changes follow with the next regular sync.
+   */
+  private async sendAnswers() {
+    if (this.answering) return;
+    this.answering = true;
+    try {
+      while (this.answers.length > 0 && this.status === 'on') {
+        const answers = this.answers.splice(0);
+        const r = await this.post('/console/push', { answers });
+        if (r.status !== 200) {
+          this.answers.unshift(...answers);
+          if (r.status === 409) return;
+          void this.flush();
+          return;
+        }
+        for (const a of answers) this.inflight.delete(a.id);
+      }
+    } finally {
+      this.answering = false;
     }
   }
 

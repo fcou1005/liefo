@@ -50,6 +50,8 @@ export interface SimOptions {
   router?: Router;
   /** Share of webhook attempts that fail in the demo transport, to show retries. */
   webhookFailRate?: number;
+  /** Restaurants that report "ready" this many minutes before the food is there (test behaviour, D-41). */
+  earlyReady?: Record<Id, number>;
 }
 
 export interface SimSnapshot {
@@ -67,6 +69,8 @@ export interface SimSnapshot {
   queueSeq: number;
   config: DispatchConfig;
   store: SerializedStore;
+  earlyReady?: Record<Id, number>;
+  actualReadyAt?: Record<Id, SimTime>;
 }
 
 const LOCATION_INTERVAL = 5;
@@ -74,6 +78,8 @@ const ETA_INTERVAL = 15;
 const WEBHOOK_INTERVAL = 5;
 const KPI_INTERVAL = 60;
 const HOME_RADIUS_M = 300;
+/** A simulated driver who finds no food reports it after this long at the counter (D-41). */
+export const NOT_READY_REPORT_SEC = 90;
 const RESPONSE_MIN_SEC = 3;
 const RESPONSE_SPREAD_SEC = 17;
 
@@ -96,6 +102,10 @@ export class Simulation {
   private apiLog: { at: SimTime; method: string; path: string; status: number }[] = [];
   /** Restaurants operated by a person in the restaurant dashboard; the simulator leaves them alone. */
   readonly manualRestaurants = new Set<Id>();
+  /** Test behaviour: these restaurants report ready N minutes early, whoever sends the signal (D-41). */
+  readonly earlyReady = new Map<Id, number>();
+  /** When the food of an early-reported order is really there. */
+  private actualReadyAt = new Map<Id, SimTime>();
 
   constructor(opts: SimOptions, restore?: SimSnapshot) {
     this.seed = opts.seed;
@@ -121,7 +131,9 @@ export class Simulation {
       this.queue = restore.queue;
       this.queueSeq = restore.queueSeq;
       for (const id of restore.manualRestaurants ?? []) this.manualRestaurants.add(id);
+      for (const [id, at] of Object.entries(restore.actualReadyAt ?? {})) this.actualReadyAt.set(id, at);
     }
+    for (const [id, min] of Object.entries(restore?.earlyReady ?? opts.earlyReady ?? {})) if (min > 0) this.earlyReady.set(id, min);
     this.engine.on((e) => this.onEngineEvent(e));
   }
 
@@ -160,6 +172,8 @@ export class Simulation {
       queueSeq: this.queueSeq,
       config: structuredClone(this.engine.config),
       store: this.store.serialize(),
+      earlyReady: Object.fromEntries(this.earlyReady),
+      actualReadyAt: Object.fromEntries(this.actualReadyAt),
     };
   }
 
@@ -343,7 +357,22 @@ export class Simulation {
     }
   }
 
+  setEarlyReady(restaurantId: Id, minutes: number): void {
+    if (minutes > 0) this.earlyReady.set(restaurantId, minutes);
+    else this.earlyReady.delete(restaurantId);
+  }
+
   private onEngineEvent(e: EngineEvent): void {
+    if (e.type === 'order_status') {
+      if (e.status === 'ready') {
+        const order = this.store.must('orders', e.orderId);
+        const early = this.earlyReady.get(order.restaurantId);
+        if (early) this.actualReadyAt.set(order.id, this.now + early * 60);
+      } else if (e.status !== 'accepted' && e.status !== 'preparing' && e.status !== 'created') {
+        this.actualReadyAt.delete(e.orderId);
+      }
+      return;
+    }
     if (e.type !== 'offer_sent') return;
     const offer = this.store.must('offers', e.offerId);
     const driver = this.store.must('drivers', e.driverId);
@@ -447,6 +476,13 @@ export class Simulation {
         if (stop.kind === 'pickup') {
           const order = this.store.must('orders', stop.orderId);
           if (order.status !== 'ready') continue;
+          const actual = this.actualReadyAt.get(order.id);
+          if (actual !== undefined && this.now < actual) {
+            // reported ready, but nothing on the counter yet: wait, and say so after a while (D-41)
+            const since = Math.max(stop.arrivedAt ?? this.now, order.readyAt ?? this.now);
+            if (!d.manual && !order.notReadyReports && this.now - since >= NOT_READY_REPORT_SEC) e.reportNotReady(d.id);
+            continue;
+          }
           if (d.handoverStartedAt === null) {
             d.handoverStartedAt = this.now;
             this.store.touch('drivers', d.id);

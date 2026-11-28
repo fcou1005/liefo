@@ -1,7 +1,7 @@
 import { demoApiKey, Simulation, Store, type Delta } from '@liefo/engine';
 import { describe, expect, it } from 'vitest';
 import type { WebhookSend } from '../sim/protocol';
-import { applyWebhookResults, attachLive, IN_FLIGHT } from './engine';
+import { applyWebhookResults, attachLive, AutoArrival, IN_FLIGHT } from './engine';
 import { berlinMidnight, DeltaBuffer, maxIdSeq, phoneTargets, storeFromRows } from './sync';
 
 const LIVE_DAY = Date.UTC(2026, 10, 27, 23, 0, 0); // 2026-11-28 00:00 Europe/Berlin
@@ -137,5 +137,33 @@ describe('phone targets', () => {
     );
     expect(t.wake).toEqual(['drv_01']);
     expect(t.offers).toEqual([{ id: 'off_1', driverId: 'drv_01', kind: 'new', text: '1 Bestellung · Burgerwerk · 45 s Zeit' }]);
+  });
+});
+
+describe('automatic check-in (D-42)', () => {
+  it('marks a driver in the app as arrived 10 s after reaching the restaurant', () => {
+    const sim = liveSim([]);
+    for (const d of sim.store.values('drivers')) sim.engine.setDriverManual(d.id, true);
+    expect(sim.engine.startShift('drv_01').ok).toBe(true);
+    expect(order(sim, 'AUTO-1').status).toBe(201);
+    const id = sim.store.all('orders')[0]?.id as string;
+    sim.api.handle({ method: 'POST', path: `/api/v1/orders/${id}/accept`, headers: { 'X-Api-Key': demoApiKey('burgerwerk') }, body: {} });
+    const auto = new AutoArrival();
+    let reachedAt: number | null = null;
+    let arrivedAt: number | null = null;
+    for (let i = 0; i < 3600 && arrivedAt === null; i++) {
+      sim.step();
+      auto.tick(sim);
+      const offer = sim.engine.openOfferFor('drv_01');
+      if (offer) sim.engine.respondOffer(offer.id, 'accepted', 'driver');
+      const d = sim.store.must('drivers', 'drv_01');
+      const stop = sim.engine.currentStop(d);
+      if (reachedAt === null && stop?.kind === 'pickup' && d.leg && d.leg.progress >= d.leg.seconds) reachedAt = sim.now;
+      if (stop?.kind === 'pickup' && stop.status === 'arrived') arrivedAt = sim.now;
+    }
+    expect(reachedAt).not.toBeNull();
+    expect(arrivedAt).not.toBeNull();
+    expect((arrivedAt as number) - (reachedAt as number)).toBeGreaterThanOrEqual(10);
+    expect((arrivedAt as number) - (reachedAt as number)).toBeLessThanOrEqual(11);
   });
 });

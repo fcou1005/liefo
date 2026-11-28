@@ -120,7 +120,7 @@ const MAX_PUSH_BODY = 8 * 1024 * 1024;
 const WEBHOOK_TIMEOUT_MS = 5_000;
 /** Webhooks are signed once and retried for ~36 min (WEBHOOK_RETRY_DELAYS), so the receiver allows 1 h. */
 const SINK_TOLERANCE_SEC = 3600;
-const DRIVER_ACTIONS = new Set(['start_shift', 'end_shift', 'accept', 'reject', 'arrive', 'pickup', 'dropoff']);
+const DRIVER_ACTIONS = new Set(['start_shift', 'end_shift', 'accept', 'reject', 'arrive', 'pickup', 'dropoff', 'report_not_ready']);
 
 type Body = { value: unknown };
 

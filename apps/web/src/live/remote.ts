@@ -54,6 +54,7 @@ function metaFor(now: number, epochMs: number): SimMeta {
     kpis: null,
     config: cloneDispatchConfig(),
     manualRestaurants: [],
+    earlyReady: {},
     live: { epochMs, demandScale: 0 },
   };
 }

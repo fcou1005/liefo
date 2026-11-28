@@ -135,6 +135,13 @@ export function OrderDetail({ id, onClose }: { id: Id; onClose(): void }) {
           ✕
         </button>
       </div>
+      {restaurant?.readyTrust?.flaggedAt != null && (
+        <p className="hint warn small" data-testid="ready-flag">
+          {restaurant.name} meldet Bestellungen oft zu früh fertig (Ø {Math.round((restaurant.readyTrust.lagMean / 60) * 10) / 10} min später übergeben,{' '}
+          {restaurant.readyTrust.reports} Fahrer-Meldungen). Die Disposition plant mit diesem Verzug.
+        </p>
+      )}
+      {order.notReadyReports ? <p className="hint warn small">Fahrer meldet: Als fertig gemeldet, aber das Essen war noch nicht da.</p> : null}
       <dl className="facts">
         <dt>Status</dt>
         <dd>

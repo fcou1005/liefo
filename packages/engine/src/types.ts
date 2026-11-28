@@ -58,6 +58,22 @@ export interface PrepStats {
   samples: number;
 }
 
+/**
+ * How reliable a restaurant's "ready" signal is (DECISIONS D-41): learned from the gap between the reported
+ * ready time and the actual handover, plus drivers reporting "food not there yet".
+ */
+export interface ReadyTrust {
+  /** EWMA of how much later than reported the food is handed over, seconds (≥ 0). */
+  lagMean: number;
+  samples: number;
+  /** Driver reports "food not there yet" although the order was marked ready. */
+  reports: number;
+  /** Set while the restaurant regularly reports ready too early. */
+  flaggedAt: SimTime | null;
+  /** Samples since the flag was set (to clear it again). */
+  samplesSinceFlag: number;
+}
+
 export interface LogisticsCompany {
   id: Id;
   name: string;
@@ -85,6 +101,8 @@ export interface Restaurant {
   popularity: number;
   prep: PrepStats;
   menu: MenuItem[];
+  /** Missing in stores saved before D-41; read through readyTrustOf(). */
+  readyTrust?: ReadyTrust;
 }
 
 export interface Customer {
@@ -125,6 +143,8 @@ export interface Order {
   firstEta: EtaWindow | null;
   currentEta: EtaWindow | null;
   totalCents: number;
+  /** Drivers that reported the food missing although the order was marked ready (D-41). */
+  notReadyReports?: number;
 }
 
 export interface OrderItem {

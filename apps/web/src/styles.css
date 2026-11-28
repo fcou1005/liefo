@@ -1207,3 +1207,19 @@ figcaption .muted {
 .live-tools select {
   min-width: 200px;
 }
+.ready-trust table {
+  width: 100%;
+  border-collapse: collapse;
+}
+.ready-trust th,
+.ready-trust td {
+  text-align: left;
+  padding: 3px 6px 3px 0;
+  border-bottom: 1px solid var(--line, #e6e8eb);
+}
+.ready-trust tr.flagged td {
+  background: #fff4e5;
+}
+.ready-trust select {
+  font-size: 12px;
+}

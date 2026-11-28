@@ -15,6 +15,8 @@ export interface SimMeta {
   kpis: Kpis | null;
   config: DispatchConfig;
   manualRestaurants: Id[];
+  /** Test behaviour: restaurants that report ready N minutes early (D-41). */
+  earlyReady: Record<Id, number>;
   /** Set while the worker runs the live session in real time (M7, DECISIONS D-35). */
   live: LiveInfo | null;
 }
@@ -50,7 +52,9 @@ export type DriverAction =
   | { action: 'reject'; driverId: Id; offerId: Id }
   | { action: 'arrive'; driverId: Id }
   | { action: 'pickup'; driverId: Id }
-  | { action: 'dropoff'; driverId: Id; code: string };
+  | { action: 'dropoff'; driverId: Id; code: string }
+  /** The order is marked ready, but the food is not on the counter (D-41). */
+  | { action: 'report_not_ready'; driverId: Id };
 
 /** Request/response calls into the simulation. */
 export type Call =
@@ -61,7 +65,8 @@ export type Call =
   /** Live test tools (Live tab): end a drive at once, make food ready now. */
   | { kind: 'test_skip_leg'; driverId: Id }
   | { kind: 'test_ready'; orderId: Id }
-  | { kind: 'test_add_drivers'; count: number };
+  | { kind: 'test_add_drivers'; count: number }
+  | { kind: 'restaurant_early'; restaurantId: Id; minutes: number };
 
 export type CallResult = { ok: true; response?: ApiResponse } | { ok: false; error: string; response?: ApiResponse };
 

@@ -1,4 +1,4 @@
-import type { Id, SimClock, Simulation } from '@liefo/engine';
+import { haversine, type Id, type SimClock, type SimTime, type Simulation } from '@liefo/engine';
 import type { LiveInfo, WebhookResult, WebhookSend } from '../sim/protocol';
 
 /** Status the live webhook transport reports while the Edge Function is still delivering (DECISIONS D-37). */
@@ -38,5 +38,49 @@ export function applyWebhookResults(s: Simulation, results: WebhookResult[]): vo
       d.nextAttemptAt = null;
     }
     s.store.touch('webhooks', d.id);
+  }
+}
+
+/**
+ * Automatic check-in at restaurant and customer (D-42): a driver in the app who has reached the stop
+ * (end of the route leg, within 100 m) for 10 s is marked as arrived. Today the position is the simulated
+ * one; with phone GPS the same rule applies to the reported position.
+ */
+export class AutoArrival {
+  constructor(
+    readonly dwellSec = 10,
+    readonly radiusM = 100,
+  ) {}
+  private since = new Map<Id, { stopId: Id; at: SimTime }>();
+
+  tick(s: Simulation): void {
+    const e = s.engine;
+    for (const d of s.store.values('drivers')) {
+      if (!d.manual || !d.routePlanId) {
+        this.since.delete(d.id);
+        continue;
+      }
+      const stop = e.currentStop(d);
+      const atStop =
+        !!stop &&
+        stop.status === 'pending' &&
+        !!d.leg &&
+        d.leg.stopId === stop.id &&
+        d.leg.progress >= d.leg.seconds &&
+        haversine(d.location, stop.location) <= this.radiusM;
+      if (!atStop || !stop) {
+        this.since.delete(d.id);
+        continue;
+      }
+      const cur = this.since.get(d.id);
+      if (!cur || cur.stopId !== stop.id) {
+        this.since.set(d.id, { stopId: stop.id, at: s.now });
+        continue;
+      }
+      if (s.now - cur.at >= this.dwellSec) {
+        e.arriveAtStop(d.id);
+        this.since.delete(d.id);
+      }
+    }
   }
 }

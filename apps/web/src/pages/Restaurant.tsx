@@ -154,6 +154,18 @@ function WebhookLog({ restaurantId }: { restaurantId: Id }) {
   );
 }
 
+function ReadyFlag({ restaurantId }: { restaurantId: Id }) {
+  const r = useMirror((m) => m.store.get('restaurants', restaurantId), [restaurantId]);
+  const t = r?.readyTrust;
+  if (!t || t.flaggedAt === null) return null;
+  return (
+    <p className="hint warn" data-testid="restaurant-ready-flag">
+      Hinweis der Logistik: Bei euch kommt das Essen im Schnitt {Math.round((t.lagMean / 60) * 10) / 10} min nach der Fertigmeldung, {t.reports} Fahrer
+      haben gemeldet, dass noch nichts da war. Fahrer werden deshalb später eingeplant. Bitte erst „Fertig“ drücken, wenn das Essen übergeben werden kann.
+    </p>
+  );
+}
+
 export function RestaurantPage({ id }: { id: Id }) {
   const meta = useMeta();
   const api = useApi(id);
@@ -196,6 +208,7 @@ export function RestaurantPage({ id }: { id: Id }) {
       </header>
       <main className="rgrid">
         <section>
+          <ReadyFlag restaurantId={id} />
           <h3>
             Offene Bestellungen <span className="count">{open.length}</span>
           </h3>
