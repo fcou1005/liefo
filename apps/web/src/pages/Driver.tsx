@@ -1,4 +1,20 @@
-import { haversine, MAX_CODE_ATTEMPTS, MIN_COUNTER_WAIT_SEC, PICKUP_RELEASE_SEC, UNREACHABLE_WAIT_SEC, type Driver, type Id, type LonLat, type Offer, type Order, type RouteStop } from '@liefo/engine';
+import {
+  DRIVER_MESSAGES,
+  haversine,
+  MAX_CODE_ATTEMPTS,
+  MIN_COUNTER_WAIT_SEC,
+  PICKUP_RELEASE_SEC,
+  shiftPay,
+  UNREACHABLE_WAIT_SEC,
+  workState,
+  type Driver,
+  type DriverMessageKey,
+  type Id,
+  type LonLat,
+  type Offer,
+  type Order,
+  type RouteStop,
+} from '@liefo/engine';
 import { useEffect, useRef, useState } from 'react';
 import { MiniMap } from '../components/MiniMap';
 import { remote, useRemote } from '../live/remote';
@@ -6,7 +22,7 @@ import { photoDHash, preparePhoto, putLocalPhoto, sha256OfBlob } from '../photos
 import { simClient } from '../sim/client';
 import type { CallResult, DriverAction } from '../sim/protocol';
 import { useMeta, useMirror } from '../state/mirror';
-import { clock, DRIVER_COLORS, DRIVER_LABELS, VEHICLE_ICONS, VEHICLE_LABELS } from '../ui/format';
+import { clock, DRIVER_COLORS, DRIVER_LABELS, euro, VEHICLE_ICONS, VEHICLE_LABELS } from '../ui/format';
 
 const KEY = 'liefo-driver';
 
@@ -208,6 +224,13 @@ const DRIVER_ERRORS: Record<string, string> = {
   photo_reused: 'Dieses Foto wurde schon für eine andere Bestellung verwendet.',
   handover_required: 'Diese Bestellung wird persönlich mit Code übergeben.',
   invalid_photo: 'Das Foto ist ungültig.',
+  tour_in_progress: 'Erst die laufende Tour beenden.',
+  already_on_break: 'Du bist schon in der Pause.',
+  not_on_break: 'Keine Pause aktiv.',
+  too_soon: 'Bitte 30 Sekunden bis zur nächsten Nachricht warten.',
+  too_many_messages: 'Für diese Bestellung sind keine weiteren Nachrichten möglich.',
+  no_customer: 'Gerade ist keine Zustellung offen.',
+  queued: 'Keine Verbindung: wird nachgesendet, sobald wieder Netz da ist.',
 };
 const errText = (e: string) => DRIVER_ERRORS[e] ?? e;
 
@@ -414,9 +437,15 @@ function StopAction({ driver, stop, car }: { driver: Driver; stop: RouteStop; ca
       {stop.kind === 'pickup' && order?.notReadyReports ? (
         <p className="muted small">Gemeldet: Das Essen war noch nicht da. Restaurant und Disposition sind informiert.</p>
       ) : null}
+      {stop.kind === 'dropoff' && order?.deliveryNote && (
+        <p className="hint-box" data-testid="delivery-note">
+          Hinweis vom Kunden ({clock(order.deliveryNote.at)}): <b>{order.deliveryNote.text}</b>
+        </p>
+      )}
       {stop.kind === 'dropoff' && order?.dropoffMode === 'leave_at_door' && (
         <p className="hint-box" data-testid="contactless">Kontaktlose Zustellung: Essen an der Tür abstellen und ein Foto machen, kein Code nötig.</p>
       )}
+      {stop.kind === 'dropoff' && order?.status === 'picked_up' && <MessageButtons driver={driver} />}
       {stop.status === 'arrived' && stop.kind === 'dropoff' && order && (
         <Dropoff driver={driver} stop={stop} order={order} code={code} setCode={setCode} onResult={(r) => void run(Promise.resolve(r))} />
       )}
@@ -447,7 +476,8 @@ function Tour({ driver }: { driver: Driver }) {
         const o = s.get('orders', st.orderId);
         const c = o ? s.get('customers', o.customerId) : undefined;
         const r = s.get('restaurants', st.restaurantId);
-        return { st, label: st.kind === 'pickup' ? r?.name ?? '' : c ? c.address : '', note: st.kind === 'dropoff' ? c?.note : '', ext: o?.externalId };
+        const note = st.kind === 'dropoff' ? [c?.note, o?.deliveryNote?.text].filter(Boolean).join(' · ') : '';
+        return { st, label: st.kind === 'pickup' ? r?.name ?? '' : c ? c.address : '', note, ext: o?.externalId };
       });
     },
     [driver.routePlanId],
@@ -481,6 +511,12 @@ function LiveStatus() {
   return (
     <div className="drv-live" data-testid="live-status">
       {!r.consoleOnline && <p className="hint warn">Dispatcher-Konsole offline – neue Aufträge kommen erst, wenn sie wieder läuft.</p>}
+      {r.outbox.length > 0 && (
+        <p className="hint warn" data-testid="outbox">
+          Offline: {r.outbox.length} {r.outbox.length === 1 ? 'Schritt wartet' : 'Schritte warten'} auf Netz und {r.outbox.length === 1 ? 'wird' : 'werden'} automatisch nachgesendet.
+        </p>
+      )}
+      {r.outboxError && <p className="muted small">{r.outboxError}</p>}
       {r.error && <p className="err">{r.error}</p>}
       {r.push !== 'on' && r.push !== 'unsupported' && (
         <button className="btn small" disabled={r.push === 'busy' || r.push === 'denied'} onClick={() => void r.enablePush().then((e) => setMsg(e ?? ''))}>
@@ -519,8 +555,9 @@ export function DriverPage() {
     lastOffer.current = id;
   }, [data?.offer?.id]);
   useEffect(() => {
-    // re-assert manual control after a reload or a leader switch (live: the console keeps it)
-    if (!isLive() && driverId && data && !data.d.manual) void driverCall({ action: 'login', driverId });
+    // re-assert manual control after a reload or a leader switch; live: after the console handed the driver
+    // to the simulation because this phone was silent (D-65)
+    if (driverId && data && !data.d.manual) void driverCall(isLive() ? { action: 'resume', driverId } : { action: 'login', driverId });
   }, [driverId, data?.d.manual]);
 
   if (isLive() && driverId && !data) {
@@ -557,7 +594,7 @@ export function DriverPage() {
           <b>{d.firstName}</b> <span className="muted">{vehicle ? `${VEHICLE_ICONS[vehicle.type]} ${VEHICLE_LABELS[vehicle.type]}` : ''}</span>
         </div>
         <span className="pill" style={{ background: DRIVER_COLORS[d.status] }}>
-          {DRIVER_LABELS[d.status]}
+          {meta && d.breaks?.until != null && d.breaks.until > meta.now && d.breaks.shiftId === d.currentShiftId ? 'Pause' : DRIVER_LABELS[d.status]}
         </span>
         <span className="clock-sm">{meta ? clock(meta.now) : ''}</span>
         <button className="btn small" onClick={() => void logout()}>
@@ -578,6 +615,7 @@ export function DriverPage() {
           Schicht starten
         </button>
       )}
+      <BreakPanel driver={d} canStart={(d.status === 'idle' || d.status === 'returning') && !offer && !d.routePlanId} />
       {d.routePlanId && <Tour driver={d} />}
       {(d.status === 'idle' || d.status === 'returning') && !offer && (
         <div className="drv-wait">
@@ -587,9 +625,7 @@ export function DriverPage() {
           </button>
         </div>
       )}
-      <p className="muted small pad">
-        {d.ordersInShift} {d.ordersInShift === 1 ? 'Auftrag' : 'Aufträge'} in dieser Schicht · {(d.metersTotal / 1000).toFixed(1).replace('.', ',')} km gefahren
-      </p>
+      <ShiftPay driver={d} />
     </div>
   );
 }
@@ -658,5 +694,95 @@ function GpsToggle({ driver }: { driver: Driver }) {
       {on && !state && !err && <span className="muted small">suche Position …</span>}
       {err && <span className="err">{err}</span>}
     </div>
+  );
+}
+
+/** Breaks by law (D-59): reminder, start and end. Due breaks stop new offers until taken. */
+function BreakPanel({ driver, canStart }: { driver: Driver; canStart: boolean }) {
+  const [msg, setMsg] = useState('');
+  const now = useMeta()?.now ?? 0;
+  const shift = useMirror((m) => m.store.get('shifts', driver.currentShiftId), [driver.currentShiftId]);
+  if (!shift) return null;
+  const w = workState(driver, shift, now);
+  const call = async (a: DriverAction) => {
+    const r = await driverCall(a);
+    setMsg(r.ok ? '' : `Nicht möglich: ${errText(r.error)}`);
+  };
+  const owedMin = Math.ceil(w.owedSec / 60);
+  if (w.onBreakUntil !== null) {
+    return (
+      <div className="hint-box break" data-testid="on-break">
+        Pause bis <b>{clock(w.onBreakUntil)}</b> · keine neuen Aufträge.{' '}
+        <button className="btn small" onClick={() => void call({ action: 'end_break', driverId: driver.id })}>
+          Pause beenden
+        </button>
+        {msg && <span className="err"> {msg}</span>}
+      </div>
+    );
+  }
+  return (
+    <div className={w.due ? 'hint-box warn' : 'drv-break'} data-testid="break-panel">
+      {w.due && (
+        <p data-testid="break-due">
+          <b>Pause fällig.</b> Nach mehr als 6 Stunden Arbeit gehören {Math.round(w.requiredSec / 60)} Minuten Pause dazu (Arbeitszeitgesetz), noch {owedMin} min offen.
+          Bis dahin bekommst du keine neuen Aufträge.
+        </p>
+      )}
+      {canStart && (
+        <span className="row-btns">
+          <button className="btn small" onClick={() => void call({ action: 'start_break', driverId: driver.id, minutes: Math.max(15, Math.min(60, owedMin || 15)) })} data-testid="start-break">
+            Pause {Math.max(15, Math.min(60, owedMin || 15))} min
+          </button>
+          {owedMin !== 30 && (
+            <button className="btn small" onClick={() => void call({ action: 'start_break', driverId: driver.id, minutes: 30 })}>
+              Pause 30 min
+            </button>
+          )}
+        </span>
+      )}
+      {!w.due && <span className="muted small"> {Math.floor(w.workedSec / 3600)} h {Math.floor((w.workedSec % 3600) / 60)} min gearbeitet</span>}
+      {msg && <p className="err">{msg}</p>}
+    </div>
+  );
+}
+
+const MESSAGE_LABELS: Record<DriverMessageKey, string> = { eta_2: 'Gleich da', at_door: 'Vor der Tür', cant_find: 'Finde Klingel nicht', delayed: 'Dauert länger' };
+
+/** Fixed messages to the customer, shown on the tracking page and as push (D-61). */
+function MessageButtons({ driver }: { driver: Driver }) {
+  const [msg, setMsg] = useState('');
+  return (
+    <div className="drv-messages" data-testid="driver-messages">
+      <span className="muted small">Nachricht an den Kunden:</span>
+      <div className="row-btns">
+        {(Object.keys(DRIVER_MESSAGES) as DriverMessageKey[]).map((k) => (
+          <button
+            key={k}
+            className="btn small"
+            title={DRIVER_MESSAGES[k]}
+            onClick={async () => {
+              const r = await driverCall({ action: 'message', driverId: driver.id, key: k });
+              setMsg(r.ok ? `Gesendet: „${DRIVER_MESSAGES[k]}“` : `Nicht gesendet: ${errText(r.error)}`);
+            }}
+            data-testid={`msg-${k}`}
+          >
+            {MESSAGE_LABELS[k]}
+          </button>
+        ))}
+      </div>
+      {msg && <p className="muted small">{msg}</p>}
+    </div>
+  );
+}
+
+/** Pay of this shift after the demo rates (D-63). */
+function ShiftPay({ driver }: { driver: Driver }) {
+  const shift = useMirror((m) => m.store.get('shifts', driver.currentShiftId), [driver.currentShiftId]);
+  const p = shiftPay(driver, shift);
+  return (
+    <p className="muted small pad" data-testid="shift-pay">
+      {p.orders} {p.orders === 1 ? 'Auftrag' : 'Aufträge'} in dieser Schicht · {p.km.toFixed(1).replace('.', ',')} km · Verdienst <b>{euro(p.totalCents)}</b>
+      {p.tipsCents > 0 ? ` (davon ${euro(p.tipsCents)} Trinkgeld)` : ''} <span title="Demo-Tarif: 3,50 € je Auftrag, 0,30 € je km">ⓘ</span>
+    </p>
   );
 }

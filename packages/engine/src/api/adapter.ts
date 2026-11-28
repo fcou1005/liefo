@@ -1,6 +1,8 @@
 import type { Engine } from '../engine';
 import { InvalidTransitionError } from '../fsm/machines';
 import type { Customer, Id, Order, OrderItem, Restaurant, Volume } from '../types';
+import { DETOUR_FACTOR } from '../config';
+import { DEFAULT_DELIVERY_RADIUS_M, deliveryFeeCents } from '../pricing';
 import { haversine } from '../util/geo';
 import { canonicalJson, sha256Hex } from '../util/sha256';
 import { fromIso, toIso } from '../util/time';
@@ -223,6 +225,15 @@ export class OrderApi {
     if (this.engine.refusesOrders) {
       return problem(503, 'capacity_exceeded', 'all drivers are busy; please try again in a few minutes', this.capacityView());
     }
+    // delivery area (D-58): road distance estimated like the fallback router, so no route search is needed here
+    const radiusM = restaurant.deliveryRadiusM ?? DEFAULT_DELIVERY_RADIUS_M;
+    const distanceM = Math.round(haversine(restaurant.location, [body.customer.location.lon, body.customer.location.lat]) * DETOUR_FACTOR);
+    if (distanceM > radiusM) {
+      return problem(422, 'out_of_delivery_area', `customer is ${(distanceM / 1000).toFixed(1)} km away by road, the limit is ${radiusM / 1000} km`, {
+        distance_m: distanceM,
+        max_m: radiusM,
+      });
+    }
     const orderedAt = fromIso(clock, body.ordered_at) as number;
     const promisedAt = fromIso(clock, body.promised_at) as number;
     const customer: Customer = {
@@ -269,6 +280,8 @@ export class OrderApi {
       firstEta: null,
       currentEta: null,
       totalCents: items.reduce((a, i) => a + i.qty * i.unitPriceCents, 0),
+      distanceM,
+      deliveryFeeCents: deliveryFeeCents(distanceM),
       ...(body.dropoff === 'leave_at_door' ? { dropoffMode: 'leave_at_door' as const } : {}),
     };
     this.store.put('orders', order);
@@ -362,6 +375,8 @@ export class OrderApi {
         : null,
       eta: order.currentEta ? { from: iso(order.currentEta.from), to: iso(order.currentEta.to) } : null,
       dropoff: order.dropoffMode ?? 'handover',
+      distance_m: order.distanceM ?? null,
+      delivery_fee_cents: order.deliveryFeeCents ?? null,
       proof: order.proof ? { kind: order.proof.kind, reason: order.proof.reason, at: iso(order.proof.at) } : null,
     };
   }

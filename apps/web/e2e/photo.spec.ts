@@ -23,6 +23,16 @@ test('contactless order: driver leaves it at the door with a photo, customer see
   await expect(pos.getByTestId('pos-status')).toContainText('HTTP 201');
   const externalId = await pos.getByLabel('Externe ID').inputValue();
 
+  // the customer sees what was ordered and leaves a note for the driver (D-60)
+  const trackHref = (await pos.getByRole('link', { name: /#\/t\// }).getAttribute('href')) as string;
+  const track = await context.newPage();
+  await track.goto(`./${trackHref}`);
+  await expect(track.getByTestId('order-summary')).toContainText('Classic Burger');
+  await expect(track.getByTestId('order-summary')).toContainText('Liefergebühr');
+  await track.getByTestId('delivery-note-input').fill('Hinterhaus, 3. OG');
+  await track.getByTestId('delivery-note-send').click();
+  await expect(track.getByText('Der Fahrer sieht deinen Hinweis')).toBeVisible();
+
   const restaurant = await context.newPage();
   await restaurant.goto('./#/restaurant/rst_burgerwerk');
   const card = restaurant.getByTestId(`rorder-${externalId}`);
@@ -50,6 +60,10 @@ test('contactless order: driver leaves it at the door with a photo, customer see
   await app.getByTestId('bag-check').fill(externalId.replace(/[^A-Za-z0-9]/g, '').slice(-3));
   await app.getByRole('button', { name: 'Abgeholt' }).click();
   await expect(app.getByTestId('contactless')).toBeVisible();
+  await expect(app.getByTestId('delivery-note')).toContainText('Hinterhaus, 3. OG');
+  // a fixed message reaches the tracking page (D-61)
+  await app.getByTestId('msg-eta_2').click();
+  await expect(track.getByTestId('driver-msgs')).toContainText('Bin in etwa 2 Minuten da.');
   await expect(app.getByTestId('photo-button')).toBeVisible({ timeout: 120_000 });
 
   await app.getByTestId('photo-input').setInputFiles(new URL('./fixtures/door.jpg', import.meta.url).pathname);
@@ -59,11 +73,17 @@ test('contactless order: driver leaves it at the door with a photo, customer see
   await pos.getByRole('link', { name: /#\/t\// }).click();
   await expect(pos.getByTestId('proof')).toBeVisible({ timeout: 20_000 });
   await expect(pos.getByTestId('proof').locator('img')).toBeVisible();
-    await expect(detail.getByTestId('proof').locator('img')).toBeVisible();
+  await expect(detail.getByTestId('proof').locator('img')).toBeVisible();
 
   // customer rating (D-48) shows up for the dispatcher
   await pos.getByTestId('feedback-missing').click();
   await expect(pos.getByTestId('feedback-done')).toContainText('Etwas fehlt');
   await dispatch.getByTestId('tab-situation').click();
   await expect(dispatch.getByTestId('situation')).toContainText('etwas fehlt');
+  await expect(dispatch.getByTestId('forecast')).toBeVisible();
+
+  // tip after delivery shows up in the driver's pay (D-63)
+  await pos.getByTestId('tip-200').click();
+  await expect(pos.getByTestId('tip-done')).toContainText('2,00');
+  await expect(app.getByTestId('shift-pay')).toContainText('Trinkgeld');
 });

@@ -91,7 +91,10 @@ paths:
           description: external_id existiert bereits für dieses Restaurant
           content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
         '422':
-          description: Idempotency-Key wurde mit anderem Body verwendet
+          description: >-
+            idempotency_key_reuse: Idempotency-Key wurde mit anderem Body verwendet.
+            out_of_delivery_area: Der Kunde liegt weiter als das Liefergebiet des Restaurants (Standard 6 km Straßenweg, geschätzt
+            als Luftlinie × 1,35); details enthält distance_m und max_m.
           content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
         '202':
           description: 'Nur live: Die Disposition ist gerade nicht erreichbar. Die Bestellung wird angelegt, sobald sie wieder läuft (bis 6 h); die ID kommt per Webhook order.created oder mit demselben Idempotency-Key.'
@@ -359,6 +362,12 @@ components:
             from: { type: string, format: date-time }
             to: { type: string, format: date-time }
         dropoff: { type: string, enum: [handover, leave_at_door] }
+        distance_m:
+          type: [integer, 'null']
+          description: Geschätzter Straßenweg Restaurant → Kunde in Metern
+        delivery_fee_cents:
+          type: [integer, 'null']
+          description: Liefergebühr (Demo-Tarif 2,90 € inkl. 2 km, danach 0,50 € je angefangenem km)
         proof:
           $ref: '#/components/schemas/Proof'
     CreatedOrder:

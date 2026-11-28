@@ -106,6 +106,8 @@ export interface Restaurant {
   readyTrust?: ReadyTrust;
   /** Customer ratings of delivered orders (D-48). */
   feedback?: Partial<Record<FeedbackRating, number>>;
+  /** Longest road distance to a customer; DEFAULT_DELIVERY_RADIUS_M if unset (D-58). */
+  deliveryRadiusM?: number;
 }
 
 export type FeedbackRating = 'ok' | 'missing' | 'cold' | 'not_arrived';
@@ -160,6 +162,13 @@ export interface Order {
   feedback?: { rating: FeedbackRating; at: SimTime } | null;
   /** A driver gave up waiting at the counter; no new driver until the restaurant reports ready (D-55). */
   holdUntilReady?: boolean;
+  /** Road distance restaurant → customer when the order came in, and the delivery fee from it (D-58). */
+  distanceM?: number;
+  deliveryFeeCents?: number;
+  /** What the customer added on the tracking page for the driver: bell, back building, floor (D-60). */
+  deliveryNote?: { text: string; at: SimTime } | null;
+  /** Tip on the tracking page after delivery; demo, no money moves (D-63). */
+  tipCents?: number;
 }
 
 export type DropoffMode = 'handover' | 'leave_at_door';
@@ -243,6 +252,23 @@ export interface Driver {
   risk?: DriverRisk;
   /** Last real phone position (D-49); while fresh it replaces the simulated movement. */
   gps?: { location: LonLat; accuracy: number; at: SimTime } | null;
+  /** Breaks of the current shift (D-59); values of an older shift count as none. */
+  breaks?: DriverBreaks;
+  /** Tips of the current shift (D-63). */
+  shiftTips?: { shiftId: Id; cents: number };
+  /** metersTotal when the current shift started, for the pay of this shift (D-63). */
+  metersAtShiftStart?: number;
+}
+
+export interface DriverBreaks {
+  shiftId: Id;
+  /** Finished break time in this shift. */
+  takenSec: number;
+  /** Running break: started at, planned end. */
+  startedAt: SimTime | null;
+  until: SimTime | null;
+  /** End of the last break, for the continuous working time. */
+  lastEndAt: SimTime | null;
 }
 
 export interface Shift {

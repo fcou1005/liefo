@@ -92,7 +92,11 @@ export interface Db {
   putSecret(name: string, value: string): Promise<void>;
 
   createSession(s: { tokenHash: string; driverId: string; topic: string }): Promise<void>;
-  session(tokenHash: string): Promise<{ driverId: string; topic: string; createdAt: number } | null>;
+  session(tokenHash: string): Promise<{ driverId: string; topic: string; createdAt: number; lastSeen: number } | null>;
+  /** Marks the phone of a session as seen now (D-65). */
+  touchSession(tokenHash: string): Promise<void>;
+  /** Last contact per driver over all sessions (D-65). */
+  phonesSeen(): Promise<{ driverId: string; lastSeen: number }[]>;
   /** Failed PIN logins since `sinceMs`: from this address and from everywhere (D-45). */
   failedLogins(ip: string, sinceMs: number): Promise<{ ip: number; all: number }>;
   recordFailedLogin(ip: string): Promise<void>;
@@ -165,8 +169,33 @@ const PHOTO_MIN_BYTES = 1_000;
 const PHOTO_KEEP_MS = 7 * 24 * 3600_000;
 const PHOTO_URL_SEC = 600;
 const PHOTO_PATH = /^[A-Za-z0-9_-]{1,64}\/[0-9a-f]{64}\.(jpg|webp)$/;
-const DRIVER_ACTIONS = new Set(['start_shift', 'end_shift', 'accept', 'reject', 'arrive', 'pickup', 'dropoff', 'report_not_ready', 'position', 'abandon_pickup']);
+const DRIVER_ACTIONS = new Set([
+  'start_shift',
+  'end_shift',
+  'accept',
+  'reject',
+  'arrive',
+  'pickup',
+  'dropoff',
+  'report_not_ready',
+  'position',
+  'abandon_pickup',
+  'start_break',
+  'end_break',
+  'message',
+  'resume',
+]);
 const FEEDBACK = new Set(['ok', 'missing', 'cold', 'not_arrived']);
+const TIPS = new Set([100, 200, 300, 500]);
+/** Same texts as DRIVER_MESSAGES in packages/engine/src/comms.ts (D-61); the function does not bundle the engine. */
+const DRIVER_MESSAGE_TEXT: Record<string, string> = {
+  eta_2: 'Bin in etwa 2 Minuten da.',
+  at_door: 'Ich stehe vor der Tür.',
+  cant_find: 'Ich finde die Klingel nicht. Bitte schau kurz raus.',
+  delayed: 'Es dauert ein paar Minuten länger, ich bin unterwegs.',
+};
+/** A session counts as seen again only after this long, to spare writes (D-65). */
+const SEEN_WRITE_MS = 30_000;
 
 type Body = { value: unknown };
 
@@ -318,6 +347,7 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
         await db.touchConsoleState();
         return json(200, {
           rpc: open.filter((r) => !stale.includes(r)),
+          phones: await db.phonesSeen(),
           inbox: await db.inboxTail(10),
           subscriptions: await db.countSubscriptions(),
           server_time: deps.now(),
@@ -388,7 +418,13 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
 
   /** Picked up, driver at the door, delivered: Web Push to customers who asked for it (D-50). */
   async function notifyCustomers(events: Record<string, unknown>[]) {
-    const valid = events.filter((e) => typeof e.orderId === 'string' && ['picked_up', 'arrived', 'delivered'].includes(String(e.kind))).slice(0, 50);
+    const valid = events
+      .filter(
+        (e) =>
+          typeof e.orderId === 'string' &&
+          (['picked_up', 'arrived', 'delivered'].includes(String(e.kind)) || (e.kind === 'message' && !!DRIVER_MESSAGE_TEXT[String(e.key)])),
+      )
+      .slice(0, 50);
     if (valid.length === 0) return { sent: 0, failed: 0 };
     const subs = await db.customerSubscriptions([...new Set(valid.map((e) => String(e.orderId)))]);
     if (subs.length === 0) return { sent: 0, failed: 0 };
@@ -403,7 +439,9 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
       if (!order) continue;
       const photo = !!obj(order.proof).photoId;
       const text =
-        e.kind === 'picked_up'
+        e.kind === 'message'
+          ? { title: 'Nachricht von deinem Fahrer', body: DRIVER_MESSAGE_TEXT[String(e.key)] as string }
+          : e.kind === 'picked_up'
           ? { title: 'Dein Essen ist unterwegs', body: 'Der Fahrer hat deine Bestellung abgeholt.' }
           : e.kind === 'arrived'
             ? { title: 'Dein Fahrer ist da', body: 'Er steht vor deiner Tür.' }
@@ -412,7 +450,7 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
         try {
           const status = await sendWebPush(
             s.subscription,
-            { ...text, tag: `${order.id}-${String(e.kind)}`, url: `${deps.env.appUrl}#/t/${String(order.trackingToken)}?live=1` },
+            { ...text, tag: `${order.id}-${String(e.kind)}${e.kind === 'message' ? `-${String(e.key)}` : ''}`, url: `${deps.env.appUrl}#/t/${String(order.trackingToken)}?live=1` },
             keys,
             { fetch: deps.fetch, ttlSec: 300, nowSec: Math.floor(deps.now() / 1000) },
           );
@@ -555,6 +593,8 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
           ...(str(body.code) ? { code: str(body.code)?.slice(0, 8) } : {}),
           ...(str(body.check) ? { check: str(body.check)?.slice(0, 8) } : {}),
           ...(action === 'position' ? position(body) : {}),
+          ...(action === 'start_break' ? { minutes: Math.max(15, Math.min(60, Math.round(Number(body.minutes) || 0))) } : {}),
+          ...(action === 'message' && str(body.key) && DRIVER_MESSAGE_TEXT[str(body.key) as string] ? { key: str(body.key) } : {}),
         });
         return r instanceof Response ? r : json(200, r.response);
       }
@@ -586,6 +626,8 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
       await db.deleteSession(tokenHash);
       return problem(401, 'session_expired', 'Sitzung abgelaufen, bitte neu anmelden');
     }
+    // the console hands a silent phone's driver back to the simulation (D-65)
+    if (deps.now() - session.lastSeen > SEEN_WRITE_MS) await db.touchSession(tokenHash);
     return { session, tokenHash };
   }
 
@@ -634,6 +676,28 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
     return r instanceof Response ? r : json(200, r.response);
   }
 
+  /** Delivery note for the driver (D-60) or a tip after delivery (D-63), decided by the console. */
+  async function trackCustomer(req: Request, token: string, what: 'note' | 'tip'): Promise<Response> {
+    if (!/^[A-Za-z0-9_-]{6,64}$/.test(token)) return problem(404, 'not_found', 'Bestellung nicht gefunden');
+    const b = await readBody(req);
+    if (b instanceof Response) return b;
+    const body = obj(b.value);
+    let payload: Record<string, unknown>;
+    if (what === 'note') {
+      const note = str(body.note);
+      if (note === undefined || note.length > 400) return problem(400, 'validation_failed', 'note: Text bis 200 Zeichen');
+      payload = { token, note };
+    } else {
+      const cents = Number(body.cents);
+      if (!TIPS.has(cents)) return problem(400, 'validation_failed', 'cents: 100, 200, 300 oder 500');
+      payload = { token, tipCents: cents };
+    }
+    const [order] = await db.rows('orders', 'tracking_token', [token]);
+    if (!order) return problem(404, 'not_found', 'Bestellung nicht gefunden');
+    const r = await rpc('customer', payload);
+    return r instanceof Response ? r : json(200, r.response);
+  }
+
   async function trackSubscribe(req: Request, token: string): Promise<Response> {
     if (!/^[A-Za-z0-9_-]{6,64}$/.test(token)) return problem(404, 'not_found', 'Bestellung nicht gefunden');
     const b = await readBody(req);
@@ -678,6 +742,8 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
     const [driver] = await db.rows('drivers', 'id', [driverId]);
     if (!driver) return { ...clock, tables: {} };
     const vehicles = driver.vehicleId ? await db.rows('vehicles', 'id', [String(driver.vehicleId)]) : [];
+    // the current shift, for breaks (D-59) and pay (D-63)
+    const shifts = driver.currentShiftId ? await db.rows('shifts', 'id', [String(driver.currentShiftId)]) : [];
     const offers = (await db.rows('offers', 'driver_id', [driverId])).filter((o) => o.response === null);
     const planIds = [driver.routePlanId, ...offers.map((o) => o.routePlanId)].filter((x): x is string => typeof x === 'string');
     const plans = planIds.length ? await db.rows('route_plans', 'id', planIds) : [];
@@ -694,7 +760,7 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
     const restaurants = restaurantIds.length ? (await db.rows('restaurants', 'id', restaurantIds)).map(publicRestaurant) : [];
     return {
       ...clock,
-      tables: { drivers: [publicDriver(driver)], vehicles, offers, routePlans: plans, routeStops: stops, orders, customers, restaurants },
+      tables: { drivers: [publicDriver(driver)], vehicles, shifts, offers, routePlans: plans, routeStops: stops, orders, customers, restaurants },
     };
   }
 
@@ -714,7 +780,11 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
     const restaurants = (await db.rows('restaurants', 'id', [String(order.restaurantId)])).map(publicRestaurant);
     const customers = (await db.rows('customers', 'id', [String(order.customerId)])).map(publicCustomer);
     const orderEvents = await db.rows('order_events', 'order_id', [order.id]);
-    return json(200, { ...(await clockInfo()), tables: { orders: [order], assignments: asg ? [asg] : [], drivers, restaurants, customers, orderEvents } });
+    const orderItems = await db.rows('order_items', 'order_id', [order.id]);
+    return json(200, {
+      ...(await clockInfo()),
+      tables: { orders: [order], orderItems, assignments: asg ? [asg] : [], drivers, restaurants, customers, orderEvents },
+    });
   }
 
   // ------------------------------------------------------------------ built-in webhook receiver
@@ -765,6 +835,8 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
       if (path === '/track/photo') return await trackPhoto(url.searchParams.get('token') ?? '');
       if (path === '/track/feedback' && req.method === 'POST') return await trackFeedback(req, url.searchParams.get('token') ?? '');
       if (path === '/track/subscribe' && req.method === 'POST') return await trackSubscribe(req, url.searchParams.get('token') ?? '');
+      if (path === '/track/note' && req.method === 'POST') return await trackCustomer(req, url.searchParams.get('token') ?? '', 'note');
+      if (path === '/track/tip' && req.method === 'POST') return await trackCustomer(req, url.searchParams.get('token') ?? '', 'tip');
       const sink = /^\/sink\/(rst_[a-z0-9_-]+)$/.exec(path);
       if (sink && req.method === 'POST') return await webhookSink(req, sink[1] as string);
       return problem(404, 'not_found', `keine Route für ${req.method} ${path}`);

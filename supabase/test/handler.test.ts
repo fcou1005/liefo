@@ -428,6 +428,40 @@ describe('driver phone', () => {
     expect(call).toEqual({ driverId: 'drv_01', action: 'position', lat: 48.77, lon: 9.17, accuracy: 12 });
     await act({ action: 'pickup', check: 'abc123456789' });
     expect(call).toEqual({ driverId: 'drv_01', action: 'pickup', check: 'abc12345' });
+    await act({ action: 'start_break', minutes: 500 });
+    expect(call).toEqual({ driverId: 'drv_01', action: 'start_break', minutes: 60 });
+    await act({ action: 'message', key: 'at_door' });
+    expect(call).toEqual({ driverId: 'drv_01', action: 'message', key: 'at_door' });
+    await act({ action: 'message', key: '<script>' });
+    expect(call).toEqual({ driverId: 'drv_01', action: 'message' });
+  });
+
+  it('remembers when a phone was last seen and tells the console (D-65)', async () => {
+    const s = await login();
+    const t0 = h.now.t;
+    h.now.t += 120_000;
+    await h.handle(req('/driver/state', { headers: { 'X-Driver-Token': s.token } }));
+    const pulled = await (await h.handle(consoleReq('/console/pull'))).json();
+    expect(pulled.phones).toEqual([{ driverId: 'drv_01', lastSeen: t0 + 120_000 }]);
+  });
+
+  it('passes delivery notes and tips through the console, and shows the order items (D-60, D-63)', async () => {
+    let call: unknown;
+    h.answer = (kind, p) => {
+      call = { kind, p };
+      return { ok: true };
+    };
+    const post = (path: string, json: unknown) => h.handle(req(path, { method: 'POST', json }));
+    expect((await post('/track/note?token=tok111111', { note: 'Hinterhaus, 3. OG' })).status).toBe(200);
+    expect(call).toEqual({ kind: 'customer', p: { token: 'tok111111', note: 'Hinterhaus, 3. OG' } });
+    expect((await post('/track/note?token=tok111111', { note: 'x'.repeat(401) })).status).toBe(400);
+    expect((await post('/track/tip?token=tok111111', { cents: 200 })).status).toBe(200);
+    expect(call).toEqual({ kind: 'customer', p: { token: 'tok111111', tipCents: 200 } });
+    expect((await post('/track/tip?token=tok111111', { cents: 9999 })).status).toBe(400);
+    expect((await post('/track/tip?token=unknown99', { cents: 100 })).status).toBe(404);
+    await h.db.upsert('order_items', [{ id: 'itm_1', orderId: 'ord_1', name: 'Pho', qty: 2, unitPriceCents: 1290 }]);
+    const t = await (await h.handle(req('/track?token=tok111111'))).json();
+    expect(t.tables.orderItems).toEqual([{ id: 'itm_1', orderId: 'ord_1', name: 'Pho', qty: 2, unitPriceCents: 1290 }]);
   });
 
   it('takes the customer rating through the console and push subscriptions only for running orders (D-48, D-50)', async () => {

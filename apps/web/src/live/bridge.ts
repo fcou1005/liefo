@@ -15,6 +15,8 @@ const KEYS_KEY = 'liefo-live-keys';
 const ACTIVE_KEY = 'liefo-live-active';
 const STANDBY_KEY = 'liefo-live-standby';
 const STANDBY_POLL_MS = 10_000;
+/** A phone that has not called for this long gives its driver back to the simulation (D-65). */
+export const PHONE_SILENT_MS = 10 * 60_000;
 const FLUSH_MS = 2000;
 const PULL_MS = 3000;
 const PULL_MS_REALTIME = 10_000;
@@ -22,14 +24,16 @@ const HEARTBEAT_MS = 10_000;
 /** A session from today is continued if its last saved state is at most this old. */
 const RESUME_MAX_GAP_SEC = 30 * 60;
 const SEQ_MARGIN = 100_000;
-const DRIVER_CALLS = new Set(['login', 'logout', 'start_shift', 'end_shift', 'accept', 'reject', 'arrive', 'pickup', 'dropoff', 'report_not_ready', 'dropoff_photo', 'position', 'abandon_pickup']);
+const DRIVER_CALLS = new Set(['login', 'logout', 'start_shift', 'end_shift', 'accept', 'reject', 'arrive', 'pickup', 'dropoff', 'report_not_ready', 'dropoff_photo', 'position', 'abandon_pickup', 'start_break', 'end_break', 'message', 'resume']);
 
 export type BridgeStatus = 'off' | 'connecting' | 'on' | 'conflict' | 'error' | 'standby';
 
 /** Order moments a customer can be notified about (D-50). */
 export interface CustomerEvent {
   orderId: Id;
-  kind: 'picked_up' | 'arrived' | 'delivered';
+  kind: 'picked_up' | 'arrived' | 'delivered' | 'message';
+  /** Driver message key (D-61). */
+  key?: string;
 }
 
 export interface InboxItem {
@@ -87,6 +91,8 @@ class LiveBridge {
   private offers: PhoneOffer[] = [];
   private wake = new Set<Id>();
   private customerEvents: CustomerEvent[] = [];
+  /** Drivers handed back to the simulation because their phone fell silent (D-65). */
+  handedBack: { driverId: Id; name: string; at: number }[] = [];
   private orderStatus = new Map<Id, string>();
   private asgStatus = new Map<Id, string>();
   private standbyTimer: number | null = null;
@@ -358,6 +364,9 @@ class LiveBridge {
         this.customerEvents.push({ orderId: o.id, kind: o.status });
       }
     }
+    for (const e of delta.upserts.orderEvents ?? []) {
+      if (e.event.startsWith('msg_')) this.customerEvents.push({ orderId: e.orderId, kind: 'message', key: e.event.slice(4) });
+    }
     for (const a of delta.upserts.assignments ?? []) {
       const prev = this.asgStatus.get(a.orderId);
       this.asgStatus.set(a.orderId, a.status);
@@ -470,7 +479,13 @@ class LiveBridge {
     this.pulling = true;
     this.lastPullAt = Date.now();
     try {
-      const r = await this.post<{ rpc?: { id: number; kind: 'api' | 'driver' | 'customer'; payload: unknown }[]; inbox?: InboxItem[]; subscriptions?: number }>(
+      const r = await this.post<{
+        rpc?: { id: number; kind: 'api' | 'driver' | 'customer'; payload: unknown }[];
+        inbox?: InboxItem[];
+        subscriptions?: number;
+        phones?: { driverId: Id; lastSeen: number }[];
+        server_time?: number;
+      }>(
         '/console/pull',
         {},
       );
@@ -481,6 +496,7 @@ class LiveBridge {
       }
       this.inbox = r.body.inbox ?? [];
       this.stats.subscriptions = r.body.subscriptions ?? 0;
+      if (r.body.phones) this.handBackSilentPhones(r.body.phones, r.body.server_time ?? Date.now());
       const items = (r.body.rpc ?? []).filter((i) => !this.inflight.has(i.id));
       for (const it of items) this.inflight.add(it.id);
       const answers = await Promise.all(items.map(async (it) => ({ id: it.id, response: await this.execute(it.kind, it.payload) })));
@@ -496,6 +512,19 @@ class LiveBridge {
         this.pullAgain = false;
         void this.pull();
       }
+    }
+  }
+
+  /**
+   * App drivers whose phone has not called for PHONE_SILENT_MS go back to the simulation, so a closed tab
+   * does not leave a driver standing at a door for hours (D-65). The phone takes over again when it returns.
+   */
+  private handBackSilentPhones(phones: { driverId: Id; lastSeen: number }[], serverNow: number) {
+    const seen = new Map(phones.map((p) => [p.driverId, p.lastSeen]));
+    for (const d of mirror.store.all('drivers')) {
+      if (!d.manual || serverNow - (seen.get(d.id) ?? 0) < PHONE_SILENT_MS) continue;
+      void simClient.driver({ action: 'logout', driverId: d.id });
+      this.handedBack = [{ driverId: d.id, name: d.firstName, at: Date.now() }, ...this.handedBack].slice(0, 10);
     }
   }
 
@@ -540,8 +569,11 @@ class LiveBridge {
       return r.response ?? { status: 500, headers: {}, body: { error: { code: 'console_error', message: r.ok ? 'no response' : r.error } } };
     }
     if (kind === 'customer') {
+      if (typeof p.token !== 'string') return { ok: false, error: 'invalid_customer_call' };
+      if (typeof p.note === 'string') return simClient.call({ kind: 'customer_note', token: p.token, note: p.note.slice(0, 400) });
+      if (typeof p.tipCents === 'number') return simClient.call({ kind: 'customer_tip', token: p.token, cents: p.tipCents });
       const rating = String(p.rating ?? '');
-      if (typeof p.token !== 'string' || !['ok', 'missing', 'cold', 'not_arrived'].includes(rating)) return { ok: false, error: 'invalid_feedback' };
+      if (!['ok', 'missing', 'cold', 'not_arrived'].includes(rating)) return { ok: false, error: 'invalid_feedback' };
       return simClient.call({ kind: 'customer_feedback', token: p.token, rating: rating as 'ok' });
     }
     const action = String(p.action ?? '');

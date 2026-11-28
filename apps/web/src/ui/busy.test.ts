@@ -8,6 +8,7 @@ describe('busy notice for customers (D-56)', () => {
     expect(busyNotice({ level: 'overload', extraMin: 25 }, false)).toBeNull();
     expect(busyNotice(null, true)).toBeNull();
     expect(busyNotice({ level: 'busy', extraMin: 10 }, true)).toContain('bis zu 10 min');
+    expect(busyNotice({ level: 'busy', extraMin: 10 }, true)).toContain('schon eingerechnet');
     expect(busyNotice({ level: 'overload', extraMin: 25 }, true)).toMatch(/^Gerade sehr viele Bestellungen.*bis zu 25 min/);
   });
 

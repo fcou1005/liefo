@@ -86,6 +86,7 @@ export class Store {
   private changed = new Map<TableName, Set<Id>>();
   private deleted = new Map<TableName, Set<Id>>();
   private seq = 0;
+  private revs = new Map<TableName, number>();
 
   constructor() {
     this.maps = Object.fromEntries(TABLES.map((t) => [t, new Map()])) as unknown as Maps;
@@ -119,6 +120,11 @@ export class Store {
     return this.maps[table].size;
   }
 
+  /** Grows with every write to the table; lets readers cache derived values. */
+  revision(table: TableName): number {
+    return this.revs.get(table) ?? 0;
+  }
+
   put<K extends TableName>(table: K, entity: Tables[K]): Tables[K] {
     this.maps[table].set(entity.id, entity);
     this.mark(table, entity.id);
@@ -132,6 +138,7 @@ export class Store {
 
   delete(table: TableName, id: Id): void {
     if (this.maps[table].delete(id)) {
+      this.revs.set(table, this.revision(table) + 1);
       this.changed.get(table)?.delete(id);
       let set = this.deleted.get(table);
       if (!set) this.deleted.set(table, (set = new Set()));
@@ -140,6 +147,7 @@ export class Store {
   }
 
   private mark(table: TableName, id: Id): void {
+    this.revs.set(table, this.revision(table) + 1);
     let set = this.changed.get(table);
     if (!set) this.changed.set(table, (set = new Set()));
     set.add(id);

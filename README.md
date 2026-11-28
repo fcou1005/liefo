@@ -23,18 +23,18 @@ Benchmark mit Seed 42, 180 Sim-Minuten ab 11:00, Straßengraph Stuttgart, 69 Bes
 
 | KPI | naive | greedy | optimized | optimized vs naive |
 |---|---:|---:|---:|---:|
-| Ø Lieferzeit | 41,1 min | 40,5 min | **38,6 min** | −6,1 % |
-| P90 Lieferzeit | 58,0 min | 58,6 min | **53,2 min** | −8,3 % |
-| pünktlich | 55,9 % | **67,6 %** | 63,2 % | +13,1 % |
-| Ø Essen wartet | 11,8 min | 9,6 min | **9,2 min** | −22,5 % |
-| Ø Fahrer wartet am Restaurant | 4,9 min | 5,6 min | **1,5 min** | −68,6 % |
-| Aufträge je Fahrerstunde | 1,71 | 1,62 | **1,77** | +3,5 % |
-| km je Auftrag | 5,59 | **5,48** | 5,67 | +1,4 % |
-| Bündelquote | 0 % | 23,5 % | 26,5 % | |
+| Ø Lieferzeit | 40,3 min | 39,6 min | **37,1 min** | −8,0 % |
+| P90 Lieferzeit | 55,8 min | 53,3 min | **51,6 min** | −7,6 % |
+| pünktlich | 64,7 % | **70,6 %** | **70,6 %** | +9,1 % |
+| Ø Essen wartet | 11,2 min | 8,9 min | **7,6 min** | −31,8 % |
+| Ø Fahrer wartet am Restaurant | 4,7 min | 5,5 min | **1,7 min** | −64,2 % |
+| Aufträge je Fahrerstunde | 1,68 | 1,69 | **1,80** | +7,1 % |
+| km je Auftrag | 5,61 | **5,35** | 5,46 | −2,7 % |
+| Bündelquote | 0 % | 23,5 % | 29,4 % | |
 
 `optimized` liefert schneller, hält die Spitze kürzer und lässt Fahrer kaum noch am Restaurant warten. Bei den Kilometern liegt es nicht vorn. Die verzögerte Zuweisung schickt Fahrer erst los, wenn das Essen fast fertig ist, und der nächste freie Fahrer steht dann manchmal weiter weg. `greedy` bündelt ähnlich oft und fährt am wenigsten Leerkilometer.
 
-Über vier Seeds gemittelt (`pnpm benchmark --seeds 42,7,3,11`) liegt `optimized` bei Ø 37,1 statt 40,0 min (−7,2 %), P90 50,8 statt 54,9 min, 66 statt 57 % pünktlich, 1,8 statt 5,1 min Fahrerwartezeit und 5,21 statt 5,27 km je Auftrag. Die aktuellen Zahlen stehen nach jedem Push auf der [KPI-Seite](https://fcou1005.github.io/liefo/#/kpi).
+Über vier Seeds gemittelt (`pnpm benchmark --seeds 42,7,3,11`) liegt `optimized` bei Ø 36,8 statt 40,6 min (−9,4 %), P90 50,1 statt 54,5 min, 68 statt 57 % pünktlich, 1,8 statt 5,1 min Fahrerwartezeit und 5,12 statt 5,34 km je Auftrag. Seit D-62 rechnet die Kunden-ETA die Warteschlange ein; dadurch ändern sich die Zahl der Webhooks und mit ihr die IDs im Store, deshalb weichen alle Werte leicht von früheren Läufen ab (D-62). Die aktuellen Zahlen stehen nach jedem Push auf der [KPI-Seite](https://fcou1005.github.io/liefo/#/kpi).
 
 ## Architektur
 
@@ -89,7 +89,7 @@ pnpm benchmark --seed 42 --minutes 180 --strategy naive,greedy,optimized
 
 ## Live-Modus (M7)
 
-Im Live-Modus rechnet die Dispatcher-Konsole weiter im Browser, mit derselben, unveränderten Engine. Eine Supabase Edge Function nimmt die Bestell-API und die Aktionen der Fahrer-Handys an, legt sie in eine Warteschlange und wartet auf die Antwort der Konsole. Die Konsole schreibt ihren Zustand in Postgres, die Function verschickt daraus Webhooks und Web Push (Ablauf in [PLAN.md §12](PLAN.md#12-live-modus-m7), Entscheidungen D-34 bis D-55).
+Im Live-Modus rechnet die Dispatcher-Konsole weiter im Browser, mit derselben, unveränderten Engine. Eine Supabase Edge Function nimmt die Bestell-API und die Aktionen der Fahrer-Handys an, legt sie in eine Warteschlange und wartet auf die Antwort der Konsole. Die Konsole schreibt ihren Zustand in Postgres, die Function verschickt daraus Webhooks und Web Push (Ablauf in [PLAN.md §12](PLAN.md#12-live-modus-m7), Entscheidungen D-34 bis D-67).
 
 | | |
 |---|---|
@@ -100,7 +100,7 @@ Im Live-Modus rechnet die Dispatcher-Konsole weiter im Browser, mit derselben, u
 
 Einrichtung, einmalig: auf `#/admin/keys` einen Token erzeugen, den angezeigten Hash in `console_tokens` eintragen lassen, dann in der Konsole „Live starten“. Der Workflow `keepalive.yml` liest alle 3 Tage, damit das Free-Projekt nicht pausiert.
 
-Im Reiter „Live“ liegen Testwerkzeuge: ein Lastgenerator, der echte Bestellungen über die API schickt (Presets leicht bis Dauerlast), „+10 Fahrer“ (bis 100 Fahrer insgesamt) und je Handy-Fahrer „Fahrt beenden“ und „Essen fertig“. Am Stopp meldet die App nach 10 s selbst „angekommen“ (D-42).
+Im Reiter „Live“ liegen Testwerkzeuge: ein Lastgenerator, der echte Bestellungen über die API schickt (Presets leicht bis Dauerlast), „+10 Fahrer“ (bis 100 Fahrer insgesamt) und je Handy-Fahrer „Fahrt beenden“, „Essen fertig“ und „Zustellung bestätigen“. Am Stopp meldet die App nach 10 s selbst „angekommen“ (D-42). Ruft ein Handy 10 min nicht an, fährt die Simulation seinen Fahrer weiter, bis das Handy zurück ist (D-65); im Funkloch puffert die App Abholen und Zustellen und sendet nach (D-66).
 
 Grenzen: Ist die Konsole zu, antwortet die API mit 503. Die Fahrerbewegung bleibt simuliert. Nächster Schritt ist der Dispatch-Takt als Edge Function mit `pg_cron` (DECISIONS.md, „Nächster Schritt“).
 
@@ -144,6 +144,7 @@ Jede Entscheidung landet mit Kandidaten, Kostenaufschlüsselung und Grund im Log
 | Nach M7: Abgleich Fertigmeldung mit Flag, automatische Ankunft, Schnellspur für Antworten | ✅ |
 | Nach M7: Foto als Zustellnachweis, Sperre gegen PIN- und Code-Raten | ✅ |
 | Nach M7: Überlastschutz, Risiko-Score, Bon-Check, Bildvergleich, Kundenrückmeldung, GPS, Kunden-Push, Bereitschafts-Konsole, Puffer, Rechenzeit-Fix, echte Straßen | ✅ |
+| Nach M7: Liefergebiet mit Liefergebühr, Fahrerpausen nach ArbZG, Hinweis und Kurznachrichten zwischen Kunde und Fahrer, ETA mit Warteschlange, Prognose und Schichtplan, Fahrer-Verdienst mit Trinkgeld, Tagesabrechnung als CSV, Offline-Puffer, Seiten einzeln laden | ✅ |
 
 Architektur, Datenmodell und Meilensteine: [PLAN.md](PLAN.md). Annahmen und verworfene Alternativen: [DECISIONS.md](DECISIONS.md).
 

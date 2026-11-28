@@ -1,6 +1,7 @@
 import { OrderApi, type ApiResponse } from '../api/adapter';
 import { cloneDispatchConfig, VEHICLES, type DispatchConfig } from '../config';
 import { Engine, PICKUP_GIVE_UP_SEC, type EngineEvent } from '../engine';
+import { WORKTIME } from '../trust/worktime';
 import { CONSECUTIVE_PICKUP_SEC } from '../eta/eta';
 import { GraphRouter } from '../routing/graph-router';
 import type { Router } from '../routing/router';
@@ -218,7 +219,21 @@ export class Simulation {
     if (now % ETA_INTERVAL === 0) e.updateEtas();
     if (now % WEBHOOK_INTERVAL === 0) e.processWebhooks();
     if (now % KPI_INTERVAL === 0) e.snapshotKpis(this.startAt, this.arrivalsUntil);
-    if (now % CAPACITY_INTERVAL === 0) e.updateCapacity();
+    if (now % CAPACITY_INTERVAL === 0) {
+      e.settleBreaks();
+      this.takeDueBreaks();
+      e.updateCapacity();
+    }
+  }
+
+  /** Simulated drivers take the break the law asks for as soon as they are free (D-59). */
+  private takeDueBreaks(): void {
+    const e = this.engine;
+    for (const d of this.store.values('drivers')) {
+      if (d.manual || d.status !== 'idle' || d.routePlanId || e.onBreak(d)) continue;
+      const w = e.workState(d);
+      if (w.due) e.startBreak(d.id, Math.ceil(Math.max(w.owedSec, WORKTIME.minBlockSec) / 60));
+    }
   }
 
   run(seconds: number): void {
@@ -517,7 +532,7 @@ export class Simulation {
         if (this.advance(d)) e.arriveHome(d.id);
         continue;
       }
-      if (d.status === 'idle' && !d.manual && e.activeShift(d) && haversine(d.location, d.home) > HOME_RADIUS_M) {
+      if (d.status === 'idle' && !d.manual && e.activeShift(d) && !e.onBreak(d) && haversine(d.location, d.home) > HOME_RADIUS_M) {
         e.startReturn(d.id);
       }
     }

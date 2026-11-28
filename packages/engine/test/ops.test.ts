@@ -1,0 +1,186 @@
+import { describe, expect, it } from 'vitest';
+import { DRIVER_MESSAGES, MESSAGE_LIMIT, NOTE_MAX_CHARS } from '../src/comms';
+import { DEFAULT_DELIVERY_RADIUS_M, deliveryFeeCents, DRIVER_PAY } from '../src/pricing';
+import { Simulation } from '../src/sim/simulation';
+import { FORECAST, forecast } from '../src/planning/forecast';
+import { WORKTIME, workState } from '../src/trust/worktime';
+import type { Driver, Order, RouteStop, Shift } from '../src/types';
+import { destination } from '../src/util/geo';
+import { toIso } from '../src/util/time';
+
+const newSim = () => new Simulation({ seed: 42, strategy: 'optimized', startAt: 11.5 * 3600 });
+type Api = (m: string, p: string, r: string, b: unknown, i: string) => { status: number; body: Record<string, unknown> };
+const apiOf = (sim: Simulation) => (sim as unknown as { callApi: Api }).callApi.bind(sim) as Api;
+
+function orderBody(externalId: string, lat: number, lon: number) {
+  return {
+    external_id: externalId,
+    customer: { name: 'A', phone: '1', address: 'Teststraße 1', location: { lat, lon } },
+    items: [{ name: 'Classic Burger', qty: 1, unit_price_cents: 1090 }],
+    volume: 'S',
+    ordered_at: '2026-11-28T11:31:00Z',
+    promised_at: '2026-11-28T12:10:00Z',
+    est_prep_min: 10,
+    paid: true,
+  };
+}
+
+/** Runs until a simulated driver heads to a customer, takes him over as an app driver and lets him arrive. */
+function appDriverAtDoor(sim: Simulation): { d: Driver; stop: RouteStop; order: Order } {
+  for (let t = 0; t < 180 * 60; t += 5) {
+    const d = sim.store.all('drivers').find((x) => {
+      const s = sim.engine.currentStop(x);
+      return !x.manual && s?.kind === 'dropoff' && s.status === 'pending';
+    });
+    if (d) {
+      sim.engine.setDriverManual(d.id, true);
+      for (let i = 0; i < 3600 && !(d.leg && d.leg.progress >= d.leg.seconds); i += 5) sim.run(5);
+      expect(sim.engine.arriveAtStop(d.id).ok).toBe(true);
+      const stop = sim.engine.currentStop(d) as RouteStop;
+      return { d, stop, order: sim.store.must('orders', stop.orderId) };
+    }
+    sim.run(5);
+  }
+  throw new Error('no driver reached a customer');
+}
+
+describe('delivery area and fee (D-58)', () => {
+  it('refuses customers beyond the road distance limit and prices the rest by distance', () => {
+    const sim = newSim();
+    sim.run(30);
+    const api = apiOf(sim);
+    const r = sim.store.must('restaurants', 'rst_burgerwerk');
+    const near = destination(r.location, 1000, 90);
+    const ok = api('POST', '/api/v1/orders', r.id, orderBody('AREA-1', near[1], near[0]), 'idem-area-1');
+    expect(ok.status).toBe(201);
+    expect(ok.body.delivery_fee_cents).toBe(deliveryFeeCents(ok.body.distance_m as number));
+    const far = destination(r.location, DEFAULT_DELIVERY_RADIUS_M, 90);
+    const refused = api('POST', '/api/v1/orders', r.id, orderBody('AREA-2', far[1], far[0]), 'idem-area-2');
+    expect(refused.status).toBe(422);
+    expect(refused.body).toMatchObject({ error: { code: 'out_of_delivery_area', details: { max_m: DEFAULT_DELIVERY_RADIUS_M } } });
+    // a restaurant can deliver farther
+    r.deliveryRadiusM = 20_000;
+    expect(api('POST', '/api/v1/orders', r.id, orderBody('AREA-3', far[1], far[0]), 'idem-area-3').status).toBe(201);
+  });
+
+  it('charges the base fee up to 2 km and 50 ct per started km after that', () => {
+    expect(deliveryFeeCents(800)).toBe(290);
+    expect(deliveryFeeCents(2000)).toBe(290);
+    expect(deliveryFeeCents(2001)).toBe(340);
+    expect(deliveryFeeCents(4500)).toBe(440);
+  });
+});
+
+describe('breaks by law (D-59)', () => {
+  const shift = (start: number, hours: number): Shift => ({ id: 'sh', driverId: 'd', plannedStart: start, plannedEnd: start + hours * 3600, startedAt: start, endedAt: null });
+  const driver = () => ({ id: 'd', currentShiftId: 'sh' }) as Driver;
+
+  it('asks for 30 min after more than 6 h and 45 min after more than 9 h, reminding 15 min early', () => {
+    expect(workState(driver(), shift(0, 4), 3 * 3600).owedSec).toBe(0);
+    const long = shift(0, 8);
+    expect(workState(driver(), long, 5 * 3600).due).toBe(false);
+    expect(workState(driver(), long, 5.75 * 3600)).toMatchObject({ due: true, overdue: false, owedSec: WORKTIME.firstBreakSec });
+    expect(workState(driver(), long, 6 * 3600).overdue).toBe(true);
+    expect(workState(driver(), shift(0, 10), 3600).requiredSec).toBe(WORKTIME.secondBreakSec);
+    const rested = { ...driver(), breaks: { shiftId: 'sh', takenSec: 30 * 60, startedAt: null, until: null, lastEndAt: 4 * 3600 } };
+    expect(workState(rested, long, 7 * 3600)).toMatchObject({ owedSec: 0, due: false, continuousSec: 3 * 3600 });
+  });
+
+  it('keeps a driver on break out of dispatch and lets simulated drivers take due breaks', () => {
+    const sim = newSim();
+    sim.run(60);
+    const d = sim.store.all('drivers').find((x) => x.status === 'idle' && !x.routePlanId) as Driver;
+    expect(sim.engine.startBreak(d.id, 5).ok).toBe(true);
+    expect(d.breaks?.until).toBe(sim.now + WORKTIME.minBlockSec);
+    expect(sim.engine.buildContext().availableDrivers.map((x) => x.id)).not.toContain(d.id);
+    expect(sim.engine.startBreak(d.id, 15)).toEqual({ ok: false, error: 'already_on_break' });
+    sim.run(WORKTIME.minBlockSec + 60);
+    expect(sim.engine.onBreak(d)).toBe(false);
+    expect(sim.engine.workState(d).takenSec).toBe(WORKTIME.minBlockSec);
+
+    // a simulated driver 5 h 50 min into a long shift goes on break when free
+    const tired = sim.store.all('drivers').find((x) => x.status === 'idle' && !x.routePlanId && x.id !== d.id) as Driver;
+    const sh = sim.engine.activeShift(tired) as Shift;
+    sh.startedAt = sim.now - 5.85 * 3600;
+    sh.plannedEnd = sim.now + 3 * 3600;
+    sim.run(60);
+    expect(sim.engine.onBreak(tired) || tired.routePlanId !== null).toBe(true);
+  });
+});
+
+describe('customer and driver talk (D-60, D-61) and tips (D-63)', () => {
+  it('passes a delivery note and fixed driver messages, with limits', () => {
+    const sim = newSim();
+    const { d, order } = appDriverAtDoor(sim);
+    expect(sim.engine.setDeliveryNote(order.id, `  Hinterhaus,\n3. OG  ${'x'.repeat(300)}`).ok).toBe(true);
+    expect(order.deliveryNote?.text.startsWith('Hinterhaus, 3. OG')).toBe(true);
+    expect(order.deliveryNote?.text.length).toBe(NOTE_MAX_CHARS);
+    expect(sim.engine.sendDriverMessage(d.id, 'nonsense')).toEqual({ ok: false, error: 'unknown_message' });
+    expect(sim.engine.sendDriverMessage(d.id, 'at_door')).toEqual({ ok: true });
+    expect(sim.engine.sendDriverMessage(d.id, 'cant_find')).toEqual({ ok: false, error: 'too_soon' });
+    for (let i = 1; i < MESSAGE_LIMIT.perOrder; i++) {
+      sim.run(MESSAGE_LIMIT.gapSec);
+      expect(sim.engine.sendDriverMessage(d.id, 'eta_2').ok).toBe(true);
+    }
+    sim.run(MESSAGE_LIMIT.gapSec);
+    expect(sim.engine.sendDriverMessage(d.id, 'eta_2')).toEqual({ ok: false, error: 'too_many_messages' });
+    expect(sim.store.all('orderEvents').filter((e) => e.orderId === order.id && e.event === 'msg_at_door')).toHaveLength(1);
+    expect(Object.keys(DRIVER_MESSAGES)).toContain('at_door');
+  });
+
+  it('takes one tip after delivery and adds it to the driver pay of the shift', () => {
+    const sim = newSim();
+    const { d, order } = appDriverAtDoor(sim);
+    expect(sim.engine.recordTip(order.id, 200)).toEqual({ ok: false, error: 'not_delivered' });
+    expect(sim.engine.completeDropoff(d.id, order.deliveryCode).ok).toBe(true);
+    expect(sim.engine.setDeliveryNote(order.id, 'zu spät')).toEqual({ ok: false, error: 'order_closed' });
+    expect(sim.engine.recordTip(order.id, 250)).toEqual({ ok: false, error: 'invalid_tip' });
+    expect(sim.engine.recordTip(order.id, 200)).toEqual({ ok: true });
+    expect(sim.engine.recordTip(order.id, 200)).toEqual({ ok: false, error: 'already_tipped' });
+    const pay = sim.engine.shiftPay(d);
+    expect(pay.tipsCents).toBe(200);
+    expect(pay.ordersCents).toBe(d.ordersInShift * DRIVER_PAY.perOrderCents);
+    expect(pay.totalCents).toBe(pay.ordersCents + pay.kmCents + 200);
+    expect(pay.km).toBeGreaterThan(0);
+  });
+});
+
+describe('ETA with a queue (D-62)', () => {
+  it('puts orders beyond the free drivers behind the running tours', () => {
+    const sim = newSim();
+    sim.run(30 * 60);
+    const api = apiOf(sim);
+    const r = sim.store.must('restaurants', 'rst_trattoria-bohne');
+    const free = sim.store.all('drivers').filter((d) => d.status === 'idle' || d.status === 'returning').length;
+    const ids: string[] = [];
+    for (let i = 0; i < free + 4; i++) {
+      const p = destination(r.location, 1200, 40 * i);
+      const timing = { ordered_at: toIso(sim.engine.clock, sim.now), promised_at: toIso(sim.engine.clock, sim.now + 40 * 60), est_prep_min: 1 };
+      const res = api('POST', '/api/v1/orders', r.id, { ...orderBody(`Q-${i}`, p[1], p[0]), ...timing }, `idem-q-${i}`);
+      expect(res.status).toBe(201);
+      ids.push(res.body.id as string);
+    }
+    const centers = ids.map((id) => (sim.store.must('orders', id).currentEta as { center: number }).center);
+    // the last ones wait for a driver who first has to finish a tour
+    expect(Math.max(...centers.slice(free))).toBeGreaterThan(Math.min(...centers.slice(0, Math.max(1, free))) + 5 * 60);
+  });
+});
+
+describe('demand forecast and shift check (D-64)', () => {
+  it('follows the daily profile, scales it with today and compares needed with planned drivers', () => {
+    const sim = newSim();
+    sim.run(60 * 60);
+    const f = forecast(sim.store, sim.now);
+    expect(f.hours).toHaveLength(FORECAST.hours);
+    expect(f.hours[0]?.from).toBe(Math.ceil(sim.now / 3600) * 3600);
+    // lunch peak at 12:30 is busier than mid-afternoon
+    const at = (h: number) => f.hours.find((x) => x.from === h * 3600) as { orders: number; driversNeeded: number };
+    expect(at(13).orders).toBeGreaterThan(at(15).orders);
+    for (const h of f.hours) {
+      expect(h.byDistrict.reduce((a, d) => a + d.orders, 0)).toBeCloseTo(h.orders, 0);
+      expect(h.gap).toBe(Math.max(0, h.driversNeeded - h.driversPlanned));
+    }
+    expect(f.factor).toBeGreaterThan(FORECAST.minFactor);
+    expect(f.factor).toBeLessThan(FORECAST.maxFactor);
+  });
+});

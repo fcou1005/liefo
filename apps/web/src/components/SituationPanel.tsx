@@ -1,9 +1,10 @@
-import { expectedReadyAt, RISK, riskScore, type Driver, type Id, type Order, type RiskSignal } from '@liefo/engine';
+import { DEFAULT_EPOCH_MS, expectedReadyAt, forecast, RISK, riskScore, workState, type Driver, type Id, type Order, type RiskSignal } from '@liefo/engine';
 import { useState } from 'react';
 import { simClient } from '../sim/client';
 import { addDriversText, MAX_TEST_DRIVERS } from '../sim/protocol';
-import { useMeta, useMirror } from '../state/mirror';
+import { mirror, useMeta, useMirror } from '../state/mirror';
 import { clock } from '../ui/format';
+import { downloadCsv, settlement, settlementCsv } from '../ui/settlement';
 import { atDoorSince } from '../ui/stops';
 
 export const LOAD_LABELS = { normal: 'normal', busy: 'hoch', overload: 'Überlast' } as const;
@@ -85,6 +86,10 @@ export function useAlerts(): { alerts: Alert[]; risky: { d: Driver; score: numbe
         }
       }
       for (const d of s.values('drivers')) {
+        const shift = s.get('shifts', d.currentShiftId);
+        if (shift && d.status !== 'offline' && workState(d, shift, now).overdue) {
+          alerts.push({ key: `brk-${d.id}`, level: 'warn', text: `${d.firstName} arbeitet seit über 6 h ohne Pause (Arbeitszeitgesetz)`, driverId: d.id });
+        }
         const door = atDoorSince(s, d);
         if (door && now - door.since > 10 * 60) {
           const o = s.get('orders', door.stop.orderId);
@@ -157,6 +162,8 @@ export function SituationPanel({ onOrder, onDriver }: { onOrder(id: Id): void; o
         {addMsg && <div className="small">{addMsg}</div>}
       </div>
 
+      <ForecastBox />
+
       <h4>Hinweise {alerts.length > 0 && <span className="count">{alerts.length}</span>}</h4>
       {alerts.length === 0 && <p className="muted small">Nichts Auffälliges.</p>}
       <ul className="alerts">
@@ -204,6 +211,55 @@ export function SituationPanel({ onOrder, onDriver }: { onOrder(id: Id): void; o
           </li>
         ))}
       </ul>
+    </div>
+  );
+}
+
+/** Expected orders and drivers for the next hours, against the shift plan (D-64). */
+function ForecastBox() {
+  const meta = useMeta();
+  const minute = Math.floor((meta?.now ?? 0) / 60);
+  const f = useMirror((m) => forecast(m.store, m.meta?.now ?? 0), [minute]);
+  const exportCsv = () => {
+    const now = meta?.now ?? 0;
+    const dayStart = Math.floor(now / 86400) * 86400;
+    const date = new Date((meta?.live?.epochMs ?? DEFAULT_EPOCH_MS) + dayStart * 1000).toISOString().slice(0, 10);
+    downloadCsv(`liefo-abrechnung-${date}.csv`, settlementCsv(settlement(mirror.store, dayStart, now)));
+  };
+  return (
+    <div className="forecast" data-testid="forecast">
+      <h4>Prognose und Schichtplan</h4>
+      <table className="small">
+        <thead>
+          <tr>
+            <th>Stunde</th>
+            <th title="erwartete Bestellungen">Best.</th>
+            <th>Fahrer nötig</th>
+            <th>geplant</th>
+            <th>fehlen</th>
+            <th>meiste Nachfrage</th>
+          </tr>
+        </thead>
+        <tbody>
+          {f.hours.map((h) => (
+            <tr key={h.from} className={h.gap > 0 ? 'gap' : ''}>
+              <td>{clock(h.from)}</td>
+              <td>{Math.round(h.orders)}</td>
+              <td>{h.driversNeeded}</td>
+              <td>{h.driversPlanned}</td>
+              <td>{h.gap > 0 ? h.gap : '–'}</td>
+              <td className="muted">{h.byDistrict.slice(0, 2).map((d) => d.district).join(', ')}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <p className="muted small">
+        Tagesprofil der Nachfrage × {String(f.factor).replace('.', ',')} (heute im Vergleich, letzte 2 h) · {String(f.ordersPerDriverHour).replace('.', ',')} Lieferungen je Fahrerstunde ·
+        Fahrer zu 85 % ausgelastet geplant.{' '}
+        <button className="btn small" onClick={exportCsv} data-testid="settlement-csv">
+          Tagesabrechnung (CSV)
+        </button>
+      </p>
     </div>
   );
 }

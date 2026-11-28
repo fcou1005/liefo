@@ -145,6 +145,12 @@ export function LiveTools() {
         </ul>
       )}
       {msg && <p className="muted small">{msg}</p>}
+      {bridge.handedBack.length > 0 && (
+        <p className="muted small" data-testid="handed-back">
+          Handy still, Simulation fährt weiter:{' '}
+          {bridge.handedBack.map((h) => `${h.name} (${new Date(h.at).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' })})`).join(', ')}
+        </p>
+      )}
 
       <h4>Stresstest über die echte API</h4>
       <p className="muted small">

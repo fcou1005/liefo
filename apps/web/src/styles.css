@@ -1342,3 +1342,108 @@ figcaption .muted {
 .feedback {
   margin: 12px 0;
 }
+
+/* D-59 breaks, D-61 messages, D-63 pay (driver app) */
+.drv-break {
+  padding: 8px 16px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+.hint-box.warn {
+  background: #fff4dc;
+  border-left: 4px solid #e8a317;
+}
+.hint-box.warn p {
+  margin: 0 0 6px;
+}
+.drv-messages {
+  margin-top: 10px;
+}
+.drv-messages .row-btns {
+  margin-top: 4px;
+}
+
+/* D-60, D-61, D-63 tracking page */
+.driver-msgs {
+  list-style: none;
+  padding: 10px 12px;
+  margin: 10px 0;
+  background: #eef4ff;
+  border-radius: 10px;
+  font-size: 14px;
+}
+.driver-msgs li + li {
+  margin-top: 4px;
+}
+.note-form {
+  margin: 12px 0;
+}
+.note-form textarea {
+  display: block;
+  width: 100%;
+  margin: 4px 0 6px;
+  font: inherit;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  box-sizing: border-box;
+}
+.order-summary {
+  margin-top: 16px;
+}
+.order-summary ul {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  font-size: 14px;
+}
+.order-summary li {
+  display: flex;
+  justify-content: space-between;
+  padding: 3px 0;
+}
+.order-summary li.sum {
+  border-top: 1px solid var(--line);
+  margin-top: 4px;
+  padding-top: 6px;
+  font-weight: 600;
+}
+.tip {
+  margin: 12px 0;
+}
+
+/* D-64 forecast and settlement */
+.forecast table {
+  width: 100%;
+  border-collapse: collapse;
+}
+.forecast th,
+.forecast td {
+  text-align: left;
+  padding: 3px 6px 3px 0;
+  border-bottom: 1px solid var(--line);
+}
+.forecast tr.gap td {
+  color: #c0392b;
+  font-weight: 600;
+}
+.forecast tr.gap td.muted {
+  font-weight: 400;
+}
+.day-settlement {
+  margin-top: 18px;
+}
+.day-settlement dl {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 3px 14px;
+  margin: 6px 0 10px;
+}
+.day-settlement dt {
+  color: var(--muted, #6b7280);
+}
+.day-settlement dd {
+  margin: 0;
+}

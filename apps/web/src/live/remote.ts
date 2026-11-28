@@ -42,6 +42,42 @@ interface Session {
   topic: string;
 }
 
+/** Driver actions that may wait for the network: steps at a stop, breaks, positions. Offers expire, messages go stale. */
+const OUTBOX_ACTIONS = new Set<DriverAction['action']>(['arrive', 'pickup', 'dropoff', 'report_not_ready', 'abandon_pickup', 'position', 'start_break', 'end_break']);
+const OUTBOX_KEY = 'liefo-outbox';
+const OUTBOX_MAX = 20;
+const OUTBOX_RETRY_MS = 10_000;
+
+/** Appends an action; only the latest position is kept, and at most OUTBOX_MAX items. */
+export function outboxAdd(items: { action: DriverAction; at: number }[], action: DriverAction, at: number) {
+  const rest = action.action === 'position' ? items.filter((x) => x.action.action !== 'position') : items;
+  return [...rest, { action, at }].slice(-OUTBOX_MAX);
+}
+
+/** No network, or the console is closed (the function then queued nothing). */
+export function isOffline(r: FnResult<unknown>): boolean {
+  const code = (r.body as { error?: { code?: string } } | null)?.error?.code;
+  return r.status === 0 || (r.status === 503 && code === 'console_offline');
+}
+
+function loadOutbox(): { action: DriverAction; at: number }[] {
+  try {
+    const v = JSON.parse(localStorage.getItem(OUTBOX_KEY) ?? '[]') as unknown;
+    return Array.isArray(v) ? (v as { action: DriverAction; at: number }[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveOutbox(items: { action: DriverAction; at: number }[]) {
+  try {
+    if (items.length) localStorage.setItem(OUTBOX_KEY, JSON.stringify(items));
+    else localStorage.removeItem(OUTBOX_KEY);
+  } catch {
+    /* private mode: the outbox lives only in memory */
+  }
+}
+
 function metaFor(now: number, epochMs: number, load?: StateResponse['capacity']): SimMeta {
   return {
     now,
@@ -107,6 +143,10 @@ class Remote {
 
   start(kind: RemoteKind) {
     this.kind = kind;
+    if (kind === 'driver') {
+      window.addEventListener('online', () => void this.flushOutbox());
+      window.setInterval(() => void this.flushOutbox(), OUTBOX_RETRY_MS);
+    }
     if (kind === 'track') this.trackToken = location.hash.replace(/^#\/t\//, '').split('?')[0] ?? '';
     if (typeof Notification === 'undefined' || !('serviceWorker' in navigator) || !('PushManager' in window)) this.push = 'unsupported';
     else if (Notification.permission === 'denied') this.push = 'denied';
@@ -199,11 +239,51 @@ class Remote {
   async act(action: DriverAction): Promise<CallResult> {
     const s = this.session;
     if (!s) return { ok: false, error: 'nicht angemeldet' };
-    const { driverId: _d, ...rest } = action;
-    const r = await callFn<CallResult>('/driver/act', { body: rest, headers: { 'X-Driver-Token': s.token } });
+    // keep the order of actions: while something waits in the outbox, new actions queue behind it (D-66)
+    if (this.outbox.length > 0 && OUTBOX_ACTIONS.has(action.action)) return this.enqueue(action);
+    const r = await this.send(action, s.token);
+    if (isOffline(r) && OUTBOX_ACTIONS.has(action.action)) return this.enqueue(action);
     void this.refresh();
     if (r.status !== 200) return { ok: false, error: errorText(r) };
     return r.body;
+  }
+
+  private send(action: DriverAction, token: string) {
+    const { driverId: _d, ...rest } = action;
+    return callFn<CallResult>('/driver/act', { body: rest, headers: { 'X-Driver-Token': token } });
+  }
+
+  /** Actions taken without connection, sent again in order when the network is back (D-66). */
+  outbox: { action: DriverAction; at: number }[] = loadOutbox();
+  outboxError = '';
+  private flushing = false;
+
+  private enqueue(action: DriverAction): CallResult {
+    this.outbox = outboxAdd(this.outbox, action, Date.now());
+    saveOutbox(this.outbox);
+    this.bump();
+    return { ok: false, error: 'queued' };
+  }
+
+  async flushOutbox() {
+    const s = this.session;
+    if (!s || this.flushing || this.outbox.length === 0) return;
+    this.flushing = true;
+    try {
+      while (this.outbox.length > 0) {
+        const item = this.outbox[0] as { action: DriverAction; at: number };
+        const r = await this.send(item.action, s.token);
+        if (isOffline(r)) break;
+        this.outbox = this.outbox.slice(1);
+        saveOutbox(this.outbox);
+        // a step that no longer fits (stop already done, tour changed) is dropped, the app shows the reason
+        if (r.status !== 200 || !r.body.ok) this.outboxError = `Nachgesendet, aber abgelehnt: ${r.status !== 200 ? errorText(r) : (r.body as { error: string }).error}`;
+      }
+    } finally {
+      this.flushing = false;
+      this.bump();
+      void this.refresh();
+    }
   }
 
   /** Uploads the delivery photo; the function stores it, hashes it and asks the console to deliver (D-44). */
@@ -229,6 +309,23 @@ class Remote {
   /** Customer rating from the tracking page (D-48). */
   async feedback(rating: string): Promise<CallResult> {
     const r = await callFn<CallResult>(`/track/feedback?token=${encodeURIComponent(this.trackToken ?? '')}`, { body: { rating } });
+    void this.refresh();
+    if (r.status !== 200) return { ok: false, error: errorText(r) };
+    return r.body;
+  }
+
+  /** Delivery note for the driver (D-60). */
+  async note(text: string): Promise<CallResult> {
+    return this.trackPost('/track/note', { note: text });
+  }
+
+  /** Tip after delivery; demo, no money moves (D-63). */
+  async tip(cents: number): Promise<CallResult> {
+    return this.trackPost('/track/tip', { cents });
+  }
+
+  private async trackPost(path: string, body: unknown): Promise<CallResult> {
+    const r = await callFn<CallResult>(`${path}?token=${encodeURIComponent(this.trackToken ?? '')}`, { body });
     void this.refresh();
     if (r.status !== 200) return { ok: false, error: errorText(r) };
     return r.body;

@@ -1,6 +1,6 @@
-import { GPS_FRESH_SEC, riskScore, type Id } from '@liefo/engine';
+import { GPS_FRESH_SEC, riskScore, shiftPay, workState, type Driver, type Id, type Shift } from '@liefo/engine';
 import { useMeta, useMirror } from '../state/mirror';
-import { clock, DRIVER_COLORS, DRIVER_LABELS, num, VEHICLE_ICONS, VEHICLE_LABELS } from '../ui/format';
+import { clock, DRIVER_COLORS, DRIVER_LABELS, euro, num, VEHICLE_ICONS, VEHICLE_LABELS } from '../ui/format';
 
 export function DriverList(props: { selected: Id | null; onSelect(id: Id): void }) {
   const now = useMeta()?.now ?? 0;
@@ -8,7 +8,7 @@ export function DriverList(props: { selected: Id | null; onSelect(id: Id): void 
     const s = m.store;
     return s.all('drivers').map((d) => {
       const vehicle = s.get('vehicles', d.vehicleId);
-      const shift = s.all('shifts').find((x) => x.driverId === d.id);
+      const shift = s.get('shifts', d.currentShiftId) ?? s.all('shifts').find((x) => x.driverId === d.id);
       const plan = s.get('routePlans', d.routePlanId);
       return { d, vehicle, shift, stops: plan ? plan.orderIds.length : 0 };
     });
@@ -34,8 +34,9 @@ export function DriverList(props: { selected: Id | null; onSelect(id: Id): void 
             {stops > 0 && <span className="pill light">{stops} Bestellung{stops > 1 ? 'en' : ''}</span>}
             {d.gps && now - d.gps.at <= GPS_FRESH_SEC && <span className="pill light" title={`±${Math.round(d.gps.accuracy)} m`}>GPS</span>}
             {riskScore(d, now) >= 2 && <span className={`pill ${d.risk?.flaggedAt != null ? 'warn' : 'light'}`}>Risiko {riskScore(d, now)}</span>}
-            <span className="right muted">
-              {d.ordersInShift} Auftr. · {num(d.metersTotal / 1000)} km
+            <BreakPill d={d} shift={shift} now={now} />
+            <span className="right muted" title="Verdienst dieser Schicht nach Demo-Tarif">
+              {d.ordersInShift} Auftr. · {num(d.metersTotal / 1000)} km · {euro(shiftPay(d, shift).totalCents)}
             </span>
           </div>
         </li>
@@ -63,4 +64,14 @@ export function Legend() {
       </span>
     </div>
   );
+}
+
+/** Break running, due or overdue by law (D-59). */
+function BreakPill({ d, shift, now }: { d: Driver; shift: Shift | undefined; now: number }) {
+  if (!shift || d.status === 'offline') return null;
+  const w = workState(d, shift, now);
+  if (w.onBreakUntil !== null) return <span className="pill light">Pause bis {clock(w.onBreakUntil)}</span>;
+  if (w.overdue) return <span className="pill warn">Pause überfällig</span>;
+  if (w.due) return <span className="pill light">Pause fällig</span>;
+  return null;
 }

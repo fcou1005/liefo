@@ -1,5 +1,5 @@
 import type { LonLat } from '@liefo/engine';
-import maplibregl, { type GeoJSONSource, type Map as MlMap, type StyleSpecification } from 'maplibre-gl';
+import type { GeoJSONSource, Map as MlMap, StyleSpecification } from 'maplibre-gl';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import type { Feature, FeatureCollection } from 'geojson';
 import { useEffect, useRef } from 'react';
@@ -21,6 +21,7 @@ export function MiniMap({ points, line, testId }: { points: MiniPoint[]; line?: 
   const dataRef = useRef({ points, line });
   dataRef.current = { points, line };
   const fitted = useRef(false);
+  const libRef = useRef<typeof import('maplibre-gl') | null>(null);
 
   const draw = () => {
     const map = mapRef.current;
@@ -37,8 +38,8 @@ export function MiniMap({ points, line, testId }: { points: MiniPoint[]; line?: 
       type: 'FeatureCollection',
       features: ln && ln.length > 1 ? [{ type: 'Feature', geometry: { type: 'LineString', coordinates: ln }, properties: {} }] : [],
     });
-    if (!fitted.current && pts.length > 0) {
-      const b = new maplibregl.LngLatBounds();
+    if (!fitted.current && pts.length > 0 && libRef.current) {
+      const b = new libRef.current.LngLatBounds();
       for (const p of pts) b.extend(p.at);
       map.fitBounds(b, { padding: 50, maxZoom: 15, duration: 0 });
       fitted.current = true;
@@ -46,11 +47,17 @@ export function MiniMap({ points, line, testId }: { points: MiniPoint[]; line?: 
   };
 
   useEffect(() => {
-    if (!ref.current) return;
+    let cancelled = false;
+    let timer = 0;
+    // the map library loads after the page, so phones see the app before the map (D-67)
+    void import('maplibre-gl').then((mod) => {
+    const maplibregl = mod.default;
+    if (cancelled || !ref.current) return;
+    libRef.current = maplibregl;
     const map = new maplibregl.Map({ container: ref.current, style: STYLE_URL, center: [9.17, 48.771], zoom: 13, attributionControl: { compact: true } });
     mapRef.current = map;
     let fellBack = false;
-    const timer = window.setTimeout(() => {
+    timer = window.setTimeout(() => {
       if (!map.isStyleLoaded() && !fellBack) {
         fellBack = true;
         map.setStyle(BLANK);
@@ -69,9 +76,11 @@ export function MiniMap({ points, line, testId }: { points: MiniPoint[]; line?: 
         });
       draw();
     });
+    });
     return () => {
+      cancelled = true;
       window.clearTimeout(timer);
-      map.remove();
+      mapRef.current?.remove();
       mapRef.current = null;
     };
   }, []);

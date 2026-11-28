@@ -1,4 +1,4 @@
-import { assignmentId, type LonLat, type Order } from '@liefo/engine';
+import { assignmentId, DRIVER_MESSAGES, isDriverMessageKey, NOTE_MAX_CHARS, TIP_OPTIONS_CENTS, type LonLat, type Order, type OrderItem } from '@liefo/engine';
 import { useState } from 'react';
 import { MiniMap, type MiniPoint } from '../components/MiniMap';
 import { ProofPhoto } from '../components/ProofPhoto';
@@ -6,7 +6,7 @@ import { remote } from '../live/remote';
 import { simClient } from '../sim/client';
 import { useMirror } from '../state/mirror';
 import { busyNotice } from '../ui/busy';
-import { clock } from '../ui/format';
+import { clock, euro } from '../ui/format';
 
 const STEPS: { key: string; label: string }[] = [
   { key: 'created', label: 'Bestellung eingegangen' },
@@ -26,6 +26,7 @@ export function TrackingPage({ token }: { token: string }) {
       const asg = m.store.get('assignments', assignmentId(order.id));
       const driver = asg?.driverId && asg.status !== 'offered' ? m.store.get('drivers', asg.driverId) : undefined;
       const events = m.store.all('orderEvents').filter((e) => e.orderId === order.id && e.entity === 'order');
+      const items = m.store.all('orderItems').filter((i) => i.orderId === order.id);
       return {
         order,
         restaurant: m.store.get('restaurants', order.restaurantId),
@@ -34,6 +35,7 @@ export function TrackingPage({ token }: { token: string }) {
         driverPos: order.status === 'picked_up' && driver ? driver.location : undefined,
         driverLeg: order.status === 'picked_up' && driver?.leg ? driver.leg.coords : undefined,
         events,
+        items,
         now: m.meta?.now ?? null,
         capacity: m.meta?.capacity ?? null,
       };
@@ -48,9 +50,11 @@ export function TrackingPage({ token }: { token: string }) {
       </div>
     );
   }
-  const { order, restaurant, customer, driverName, driverPos, driverLeg, events, now, capacity } = data;
+  const { order, restaurant, customer, driverName, driverPos, driverLeg, events, items, now, capacity } = data;
+  const messages = events.filter((e) => e.event.startsWith('msg_') && isDriverMessageKey(e.event.slice(4)));
   const reached = new Map(events.map((e) => [e.to, e.at]));
   const final = order.status === 'cancelled' || order.status === 'rejected' || order.status === 'failed';
+  const running = !final && order.status !== 'delivered';
   const busy = busyNotice(capacity, !final && !driverName && ['created', 'accepted', 'preparing', 'ready'].includes(order.status));
   const points: MiniPoint[] = [];
   if (restaurant) points.push({ at: restaurant.location, color: '#14181f' });
@@ -91,8 +95,19 @@ export function TrackingPage({ token }: { token: string }) {
           Dein Übergabe-Code: <b>{order.deliveryCode}</b>
         </p>
       )}
+      {messages.length > 0 && (
+        <ul className="driver-msgs" data-testid="driver-msgs">
+          {messages.map((e) => (
+            <li key={e.id}>
+              <span className="muted">{clock(e.at)} · {driverName ?? 'Fahrer'}:</span> {DRIVER_MESSAGES[e.event.slice(4) as keyof typeof DRIVER_MESSAGES]}
+            </li>
+          ))}
+        </ul>
+      )}
+      {running && <DeliveryNote order={order} />}
       <ProofPhoto order={order} />
       {order.status === 'delivered' && <Feedback order={order} />}
+      {order.status === 'delivered' && <Tip order={order} driverName={driverName} />}
       {remote.kind === 'track' && !final && order.status !== 'delivered' && <NotifyMe />}
       <ol className="steps">
         {STEPS.map((s) => (
@@ -103,6 +118,90 @@ export function TrackingPage({ token }: { token: string }) {
         ))}
       </ol>
       <MiniMap testId="tracking-map" points={points} line={driverLeg} />
+      <OrderSummary order={order} items={items} />
+    </div>
+  );
+}
+
+/** What was ordered and what it costs (D-58, D-60). */
+function OrderSummary({ order, items }: { order: Order; items: OrderItem[] }) {
+  if (items.length === 0) return null;
+  const fee = order.deliveryFeeCents ?? 0;
+  return (
+    <div className="order-summary" data-testid="order-summary">
+      <h3>Deine Bestellung</h3>
+      <ul>
+        {items.map((i) => (
+          <li key={i.id}>
+            <span>
+              {i.qty}× {i.name}
+            </span>
+            <span>{euro(i.qty * i.unitPriceCents)}</span>
+          </li>
+        ))}
+        {fee > 0 && (
+          <li className="muted">
+            <span>Liefergebühr{order.distanceM ? ` (${(order.distanceM / 1000).toFixed(1).replace('.', ',')} km)` : ''}</span>
+            <span>{euro(fee)}</span>
+          </li>
+        )}
+        <li className="sum">
+          <span>Summe {order.paid ? '· bezahlt' : '· bei Lieferung bezahlen'}</span>
+          <span>{euro(order.totalCents + fee)}</span>
+        </li>
+      </ul>
+    </div>
+  );
+}
+
+/** Bell, back building, floor: goes straight to the driver app (D-60). */
+function DeliveryNote({ order }: { order: Order }) {
+  const [text, setText] = useState(order.deliveryNote?.text ?? '');
+  const [msg, setMsg] = useState('');
+  const save = async () => {
+    const r = remote.kind === 'track' ? await remote.note(text) : await simClient.call({ kind: 'customer_note', token: order.trackingToken, note: text });
+    setMsg(r.ok ? (text.trim() ? 'Der Fahrer sieht deinen Hinweis.' : 'Hinweis gelöscht.') : `Nicht gespeichert: ${r.error}`);
+  };
+  return (
+    <div className="note-form" data-testid="delivery-note-form">
+      <label className="small">
+        Hinweis für den Fahrer (Klingel, Hinterhaus, Etage)
+        <textarea value={text} maxLength={NOTE_MAX_CHARS} rows={2} onChange={(e) => setText(e.target.value)} data-testid="delivery-note-input" />
+      </label>
+      <button className="btn small" disabled={text.trim() === (order.deliveryNote?.text ?? '')} onClick={() => void save()} data-testid="delivery-note-send">
+        An den Fahrer senden
+      </button>
+      {msg && <span className="muted small"> {msg}</span>}
+    </div>
+  );
+}
+
+/** Tip after delivery; demo, no money moves (D-63). */
+function Tip({ order, driverName }: { order: Order; driverName?: string }) {
+  const [msg, setMsg] = useState('');
+  if (order.tipCents) {
+    return (
+      <p className="muted small" data-testid="tip-done">
+        Danke! {euro(order.tipCents)} Trinkgeld gehen an {driverName ?? 'deinen Fahrer'}.
+      </p>
+    );
+  }
+  const send = async (cents: number) => {
+    const r = remote.kind === 'track' ? await remote.tip(cents) : await simClient.call({ kind: 'customer_tip', token: order.trackingToken, cents });
+    setMsg(r.ok ? '' : `Nicht möglich: ${r.error}`);
+  };
+  return (
+    <div className="tip" data-testid="tip">
+      <p className="small">Trinkgeld für {driverName ?? 'deinen Fahrer'}?</p>
+      <div className="row-btns">
+        {TIP_OPTIONS_CENTS.map((c) => (
+          <button key={c} className="btn small" onClick={() => void send(c)} data-testid={`tip-${c}`}>
+            {euro(c)}
+          </button>
+        ))}
+      </div>
+      <p className="muted small">Demo: Es wird nichts bezahlt, der Betrag erscheint nur beim Fahrer.</p>
+      {msg && <p className="err">{msg}</p>}
     </div>
   );
 }

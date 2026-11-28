@@ -134,12 +134,25 @@ export function supabaseDb(url: string, serviceKey: string): Db {
       check(await sb.from('driver_sessions').insert({ token_hash: s.tokenHash, driver_id: s.driverId, topic: s.topic }));
     },
     async session(tokenHash) {
-      const r = check(await sb.from('driver_sessions').select('driver_id, topic, created_at').eq('token_hash', tokenHash).maybeSingle()) as {
+      const r = check(await sb.from('driver_sessions').select('driver_id, topic, created_at, last_seen').eq('token_hash', tokenHash).maybeSingle()) as {
         driver_id: string;
         topic: string;
         created_at: string;
+        last_seen: string;
       } | null;
-      return r ? { driverId: r.driver_id, topic: r.topic, createdAt: Date.parse(r.created_at) } : null;
+      return r ? { driverId: r.driver_id, topic: r.topic, createdAt: Date.parse(r.created_at), lastSeen: Date.parse(r.last_seen) } : null;
+    },
+    async touchSession(tokenHash) {
+      check(await sb.from('driver_sessions').update({ last_seen: nowIso() }).eq('token_hash', tokenHash));
+    },
+    async phonesSeen() {
+      const r = check(await sb.from('driver_sessions').select('driver_id, last_seen').order('last_seen', { ascending: false }).limit(500)) as {
+        driver_id: string;
+        last_seen: string;
+      }[];
+      const seen = new Map<string, number>();
+      for (const x of r) if (!seen.has(x.driver_id)) seen.set(x.driver_id, Date.parse(x.last_seen));
+      return [...seen.entries()].map(([driverId, lastSeen]) => ({ driverId, lastSeen }));
     },
     async failedLogins(ip, sinceMs) {
       const since = new Date(sinceMs).toISOString();

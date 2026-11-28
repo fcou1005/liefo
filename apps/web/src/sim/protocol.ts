@@ -85,7 +85,14 @@ export type DriverAction =
   /** The restaurant has not reported ready long after the planned time: stop waiting (D-55). */
   | { action: 'abandon_pickup'; driverId: Id }
   /** Real phone position (D-49). */
-  | { action: 'position'; driverId: Id; lat: number; lon: number; accuracy: number };
+  | { action: 'position'; driverId: Id; lat: number; lon: number; accuracy: number }
+  /** Break by law, 15–60 min (D-59). */
+  | { action: 'start_break'; driverId: Id; minutes: number }
+  | { action: 'end_break'; driverId: Id }
+  /** Fixed message to the customer of the current drop-off (D-61). */
+  | { action: 'message'; driverId: Id; key: string }
+  /** The phone is back after the console handed its driver to the simulation (D-65). */
+  | { action: 'resume'; driverId: Id };
 
 /** Request/response calls into the simulation. */
 export type Call =
@@ -103,6 +110,9 @@ export type Call =
   | { kind: 'sample_customer'; restaurantId: Id }
   /** Customer rating on the tracking page (D-48). */
   | { kind: 'customer_feedback'; token: string; rating: FeedbackRating }
+  /** Customer note for the driver (D-60) and tip after delivery (D-63). */
+  | { kind: 'customer_note'; token: string; note: string }
+  | { kind: 'customer_tip'; token: string; cents: number }
   /** Dispatcher looked at a driver's risk signals (D-47). */
   | { kind: 'review_driver'; driverId: Id };
 

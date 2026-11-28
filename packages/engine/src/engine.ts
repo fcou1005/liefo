@@ -47,6 +47,9 @@ import type {
 import { haversine } from './util/geo';
 import { assessCapacity, CAPACITY, NORMAL_CAPACITY, type CapacityState, type LoadLevel } from './trust/capacity';
 import { addRiskSignal, reviewRisk, type RiskSignal } from './trust/risk';
+import { breaksOf, WORKTIME, workState, type WorkState } from './trust/worktime';
+import { cleanNote, isDriverMessageKey, MESSAGE_LIMIT } from './comms';
+import { shiftPay, TIP_OPTIONS_CENTS, type ShiftPay } from './pricing';
 import { hash01, hashString } from './util/rng';
 import { hmacSha256Hex } from './util/sha256';
 import { DEFAULT_EPOCH_MS, toIso, unixSeconds, type SimClock } from './util/time';
@@ -517,7 +520,9 @@ export class Engine {
     for (const d of this.store.values('drivers')) {
       const shift = this.activeShift(d);
       if (!shift || this.openOfferFor(d.id)) continue;
-      if ((d.status === 'idle' || d.status === 'returning') && shift.plannedEnd - this.now >= MIN_SHIFT_LEFT_SEC) {
+      // on a break, or a break is due by law: no new orders (D-59)
+      const resting = this.onBreak(d) || this.workState(d).due;
+      if ((d.status === 'idle' || d.status === 'returning') && !resting && shift.plannedEnd - this.now >= MIN_SHIFT_LEFT_SEC) {
         availableDrivers.push(d);
       } else if (d.routePlanId) {
         busyDrivers.push(d);
@@ -558,7 +563,7 @@ export class Engine {
     for (const d of this.store.values('drivers')) {
       if (d.status === 'offline') continue;
       onShift++;
-      if ((d.status === 'idle' || d.status === 'returning') && !this.openOfferFor(d.id)) free++;
+      if ((d.status === 'idle' || d.status === 'returning') && !this.openOfferFor(d.id) && !this.onBreak(d)) free++;
     }
     const prev = this.capacity;
     this.capacity = assessCapacity(prev, { now: this.now, backlog, driversOnShift: onShift, driversFree: free, oldestWaitSec: oldest });
@@ -721,6 +726,7 @@ export class Engine {
     this.store.touch('shifts', shift.id);
     d.currentShiftId = shift.id;
     d.ordersInShift = 0;
+    d.metersAtShiftStart = d.metersTotal;
     this.driverTransition(d, 'start_shift');
     return { ok: true };
   }
@@ -934,6 +940,117 @@ export class Engine {
     if (driver && rating === 'missing') this.risk(driver, 'missing_items', order.id);
     this.enqueueWebhook(r.id, 'order.feedback', { order_id: order.id, external_id: order.externalId, rating, photo_proof: !!order.proof });
     return { ok: true };
+  }
+
+  // ---------------------------------------------------------------- customer ↔ driver (D-60, D-61, D-63)
+
+  /** Delivery note of the customer (bell, back building, floor); the driver app shows it at once (D-60). */
+  setDeliveryNote(orderId: Id, text: string): ActionResult {
+    const order = this.store.get('orders', orderId);
+    if (!order) return { ok: false, error: 'unknown_order' };
+    if (!['created', 'accepted', 'preparing', 'ready', 'picked_up'].includes(order.status)) return { ok: false, error: 'order_closed' };
+    const clean = cleanNote(text);
+    order.deliveryNote = clean ? { text: clean, at: this.now } : null;
+    this.store.touch('orders', order.id);
+    this.logEvent(order.id, 'order', order.status, order.status, clean ? 'note_set' : 'note_cleared', 'customer');
+    return { ok: true };
+  }
+
+  /** One of the fixed driver messages to the customer of the current drop-off (D-61). */
+  sendDriverMessage(driverId: Id, key: string): ActionResult {
+    if (!isDriverMessageKey(key)) return { ok: false, error: 'unknown_message' };
+    const d = this.store.get('drivers', driverId);
+    const stop = d ? this.currentStop(d) : undefined;
+    if (!d || !stop || stop.kind !== 'dropoff') return { ok: false, error: 'no_customer' };
+    const order = this.store.must('orders', stop.orderId);
+    const sent = [...this.store.values('orderEvents')].filter((e) => e.orderId === order.id && e.event.startsWith('msg_'));
+    if (sent.length >= MESSAGE_LIMIT.perOrder) return { ok: false, error: 'too_many_messages' };
+    if (sent.some((e) => this.now - e.at < MESSAGE_LIMIT.gapSec)) return { ok: false, error: 'too_soon' };
+    this.logEvent(order.id, 'order', order.status, order.status, `msg_${key}`, 'driver');
+    return { ok: true };
+  }
+
+  /** Tip after delivery, once per order within a day; demo, no money moves (D-63). */
+  recordTip(orderId: Id, cents: number): ActionResult {
+    const order = this.store.get('orders', orderId);
+    if (!order) return { ok: false, error: 'unknown_order' };
+    if (order.status !== 'delivered' || order.deliveredAt === null) return { ok: false, error: 'not_delivered' };
+    if (order.tipCents) return { ok: false, error: 'already_tipped' };
+    if (this.now - order.deliveredAt > FEEDBACK_WINDOW_SEC) return { ok: false, error: 'too_late' };
+    if (!(TIP_OPTIONS_CENTS as readonly number[]).includes(cents)) return { ok: false, error: 'invalid_tip' };
+    order.tipCents = cents;
+    this.store.touch('orders', order.id);
+    this.logEvent(order.id, 'order', order.status, order.status, 'tip', 'customer');
+    const d = this.store.get('drivers', this.store.get('assignments', assignmentId(order.id))?.driverId ?? '');
+    if (d?.currentShiftId) {
+      const before = d.shiftTips?.shiftId === d.currentShiftId ? d.shiftTips.cents : 0;
+      d.shiftTips = { shiftId: d.currentShiftId, cents: before + cents };
+      this.store.touch('drivers', d.id);
+    }
+    return { ok: true };
+  }
+
+  /** Pay of the driver's current shift (D-63). */
+  shiftPay(d: Driver): ShiftPay {
+    return shiftPay(d, this.activeShift(d));
+  }
+
+  // ---------------------------------------------------------------- breaks (D-59)
+
+  workState(d: Driver): WorkState {
+    return workState(d, this.activeShift(d), this.now);
+  }
+
+  onBreak(d: Driver): boolean {
+    const b = breaksOf(d);
+    return !!b && b.until !== null && b.until > this.now;
+  }
+
+  /** Break of `minutes` (15–60), only without a tour or an open offer. */
+  startBreak(driverId: Id, minutes: number): ActionResult {
+    const d = this.store.get('drivers', driverId);
+    if (!d) return { ok: false, error: 'unknown_driver' };
+    const shift = this.activeShift(d);
+    if (!shift) return { ok: false, error: 'not_on_shift' };
+    if (this.onBreak(d)) return { ok: false, error: 'already_on_break' };
+    if (d.routePlanId || (d.status !== 'idle' && d.status !== 'returning') || this.openOfferFor(d.id)) return { ok: false, error: 'tour_in_progress' };
+    const sec = Math.max(WORKTIME.minBlockSec, Math.min(WORKTIME.maxBlockSec, Math.round((Number.isFinite(minutes) ? minutes : 0) * 60)));
+    this.settleBreak(d);
+    if (d.status === 'returning') {
+      d.leg = null;
+      this.driverTransition(d, 'arrive_home');
+    }
+    const prev = breaksOf(d);
+    d.breaks = { shiftId: shift.id, takenSec: prev?.takenSec ?? 0, startedAt: this.now, until: this.now + sec, lastEndAt: prev?.lastEndAt ?? null };
+    this.store.touch('drivers', d.id);
+    return { ok: true };
+  }
+
+  endBreak(driverId: Id): ActionResult {
+    const d = this.store.get('drivers', driverId);
+    const b = d ? breaksOf(d) : null;
+    if (!d || !b || !this.onBreak(d) || b.startedAt === null) return { ok: false, error: 'not_on_break' };
+    b.takenSec += this.now - b.startedAt;
+    b.lastEndAt = this.now;
+    b.startedAt = null;
+    b.until = null;
+    this.store.touch('drivers', d.id);
+    return { ok: true };
+  }
+
+  /** Books breaks whose planned end has passed. */
+  settleBreaks(): void {
+    for (const d of this.store.values('drivers')) if (d.breaks) this.settleBreak(d);
+  }
+
+  private settleBreak(d: Driver): void {
+    const b = breaksOf(d);
+    if (!b || b.until === null || b.startedAt === null || b.until > this.now) return;
+    b.takenSec += b.until - b.startedAt;
+    b.lastEndAt = b.until;
+    b.startedAt = null;
+    b.until = null;
+    this.store.touch('drivers', d.id);
   }
 
   gpsFresh(d: Driver): boolean {

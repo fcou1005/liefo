@@ -199,7 +199,8 @@ export function KpiPage() {
   useEffect(() => {
     const base = import.meta.env.BASE_URL;
     fetch(`${base}benchmark.json`, { cache: 'no-store' })
-      .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))
+      // a dev server answers missing files with the app's HTML, which is not a report either
+      .then((r) => (r.ok && (r.headers.get('content-type') ?? '').includes('json') ? r.json() : Promise.reject(new Error(r.ok ? 'Datei fehlt' : `HTTP ${r.status}`))))
       .then((j: Report) => setReport(j))
       .catch((e: Error) => setError(e.message));
     fetch(`${base}benchmark-history.json`, { cache: 'no-store' })

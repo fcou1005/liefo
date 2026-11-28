@@ -23,7 +23,7 @@ export class FakeDb implements Db {
   sim: unknown = null;
   rpc: (RpcItem & { response: unknown | null })[] = [];
   apiKeys = new Map<string, string>();
-  sessions = new Map<string, { driverId: string; topic: string; createdAt: number }>();
+  sessions = new Map<string, { driverId: string; topic: string; createdAt: number; lastSeen: number }>();
   failed: { ip: string; at: number }[] = [];
   photos = new Map<string, { driverId: string; sha256: string; bytes: Uint8Array; contentType: string; createdAt: number }>();
   subs = new Map<string, { endpoint: string; driverId: string; subscription: PushSubscriptionJson }>();
@@ -140,10 +140,20 @@ export class FakeDb implements Db {
   }
 
   async createSession(s: { tokenHash: string; driverId: string; topic: string }) {
-    this.sessions.set(s.tokenHash, { driverId: s.driverId, topic: s.topic, createdAt: this.clock() });
+    this.sessions.set(s.tokenHash, { driverId: s.driverId, topic: s.topic, createdAt: this.clock(), lastSeen: this.clock() });
   }
   async session(tokenHash: string) {
-    return this.sessions.get(tokenHash) ?? null;
+    const s = this.sessions.get(tokenHash);
+    return s ? { ...s } : null;
+  }
+  async touchSession(tokenHash: string) {
+    const s = this.sessions.get(tokenHash);
+    if (s) s.lastSeen = this.clock();
+  }
+  async phonesSeen() {
+    const seen = new Map<string, number>();
+    for (const s of this.sessions.values()) seen.set(s.driverId, Math.max(seen.get(s.driverId) ?? 0, s.lastSeen));
+    return [...seen.entries()].map(([driverId, lastSeen]) => ({ driverId, lastSeen }));
   }
   async failedLogins(ip: string, sinceMs: number) {
     const recent = this.failed.filter((f) => f.at >= sinceMs);

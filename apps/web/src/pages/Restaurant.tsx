@@ -1,9 +1,10 @@
-import { assignmentId, demoApiKey, type Id, type Order } from '@liefo/engine';
+import { assignmentId, DEFAULT_EPOCH_MS, demoApiKey, type Id, type Order } from '@liefo/engine';
 import { useState } from 'react';
 import { ProofPhoto } from '../components/ProofPhoto';
 import { simClient } from '../sim/client';
-import { useMeta, useMirror } from '../state/mirror';
+import { mirror, useMeta, useMirror } from '../state/mirror';
 import { ASSIGNMENT_LABELS, clock, euro, ORDER_LABELS } from '../ui/format';
+import { downloadCsv, settlement, settlementCsv } from '../ui/settlement';
 
 const slugOf = (restaurantId: Id) => restaurantId.replace(/^rst_/, '');
 /** From this many minutes at the counter the card turns red. */
@@ -266,6 +267,7 @@ export function RestaurantPage({ id }: { id: Id }) {
           ))}
           {api.last && <p className="muted small">Letzter API-Aufruf: {api.last}</p>}
           <h3>Zuletzt abgeschlossen</h3>
+          {done.length === 0 && <p className="muted">Heute noch nichts abgeschlossen.</p>}
           <ul className="list compact">
             {done.map((o) => (
               <li key={o.id}>
@@ -273,9 +275,50 @@ export function RestaurantPage({ id }: { id: Id }) {
               </li>
             ))}
           </ul>
+          <DaySettlement restaurantId={id} />
         </section>
         <WebhookLog restaurantId={id} />
       </main>
+    </div>
+  );
+}
+
+/** Today's figures for this restaurant, as the logistics company bills them (D-64). */
+function DaySettlement({ restaurantId }: { restaurantId: Id }) {
+  const meta = useMeta();
+  const now = meta?.now ?? 0;
+  const dayStart = Math.floor(now / 86400) * 86400;
+  const row = useMirror((m) => settlement(m.store, dayStart, m.meta?.now ?? 0, restaurantId)[0], [restaurantId, Math.floor(now / 60)]);
+  if (!row) return null;
+  const csv = () => {
+    const date = new Date((meta?.live?.epochMs ?? DEFAULT_EPOCH_MS) + dayStart * 1000).toISOString().slice(0, 10);
+    downloadCsv(`liefo-${restaurantId.replace(/^rst_/, '')}-${date}.csv`, settlementCsv(settlement(mirror.store, dayStart, now, restaurantId)));
+  };
+  const rated = row.ratings.ok + row.ratings.missing + row.ratings.cold + row.ratings.not_arrived;
+  return (
+    <div className="day-settlement" data-testid="day-settlement">
+      <h3>Heute</h3>
+      <dl className="kv small">
+        <dt>Bestellungen · zugestellt · storniert/abgelehnt</dt>
+        <dd>
+          {row.orders} · {row.delivered} · {row.cancelled + row.rejected}
+        </dd>
+        <dt>Warenwert · Liefergebühren</dt>
+        <dd>
+          {euro(row.revenueCents)} · {euro(row.feeCents)}
+        </dd>
+        <dt>Ø Lieferzeit · Ø Fahrer am Tresen</dt>
+        <dd>
+          {row.avgDeliveryMin ?? '–'} min · {row.avgCounterWaitMin ?? '–'} min
+        </dd>
+        <dt>Später fertig als geplant</dt>
+        <dd>{row.lateReady}</dd>
+        <dt>Bewertungen</dt>
+        <dd>{rated === 0 ? '–' : `${row.ratings.ok} gut, ${row.ratings.missing} fehlt etwas, ${row.ratings.cold} kalt, ${row.ratings.not_arrived} nicht angekommen`}</dd>
+      </dl>
+      <button className="btn small" onClick={csv} data-testid="restaurant-csv">
+        Tagesabrechnung als CSV
+      </button>
     </div>
   );
 }

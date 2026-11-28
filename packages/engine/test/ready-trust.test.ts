@@ -39,6 +39,13 @@ describe('readiness trust (D-41)', () => {
 
   it('flags a restaurant that reports ready five minutes early, and only that one', () => {
     const sim = new Simulation({ seed: 42, strategy: 'optimized', startAt: 11.5 * 3600, earlyReady: { rst_burgerwerk: 5 } });
+    // the store keeps only the latest webhooks, so record what was sent
+    const sent: string[] = [];
+    const enqueue = sim.engine.enqueueWebhook.bind(sim.engine);
+    sim.engine.enqueueWebhook = (restaurantId, type, data) => {
+      sent.push(type);
+      return enqueue(restaurantId, type, data);
+    };
     sim.run(150 * 60);
     const burger = readyTrustOf(sim.store.must('restaurants', 'rst_burgerwerk'));
     expect(burger.flaggedAt).not.toBeNull();
@@ -50,7 +57,7 @@ describe('readiness trust (D-41)', () => {
     }
     const disputes = sim.store.all('orderEvents').filter((e) => e.event === 'not_ready_reported');
     expect(disputes.length).toBe(burger.reports);
-    expect(sim.store.all('webhooks').some((w) => w.event === 'order.ready_disputed')).toBe(true);
+    expect(sent).toContain('order.ready_disputed');
     // the setting survives a snapshot round trip
     const restored = Simulation.restore(sim.serialize());
     expect(restored.earlyReady.get('rst_burgerwerk')).toBe(5);

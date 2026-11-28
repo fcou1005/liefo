@@ -246,6 +246,75 @@ export function toSeq(s: RouteStop): SeqStop {
 }
 
 const TYPICAL_APPROACH_SEC = 8 * 60;
+/** Tour length assumed when the queue is longer than all current tours (D-62). */
+const TYPICAL_TOUR_SEC = 25 * 60;
+
+function resting(d: Driver, now: SimTime): boolean {
+  return !!d.breaks && d.breaks.shiftId === d.currentShiftId && d.breaks.until !== null && d.breaks.until > now;
+}
+
+interface Outlook {
+  now: SimTime;
+  /** Orders and assignments seen when the queue was built. */
+  key: string;
+  /** Unassigned orders in the order drivers will take them. */
+  queue: Order['id'][];
+  /** Busy drivers by the time their tour ends, with the place where it ends; filled on first use. */
+  slots: Slot[] | null;
+}
+
+interface Slot {
+  at: SimTime;
+  location: LonLat;
+  driver: Driver;
+}
+
+const outlooks = new WeakMap<Store, Outlook>();
+
+function outlook(env: EvalEnv): Outlook {
+  const key = `${env.store.count('orders')}:${env.store.revision('assignments')}`;
+  const cached = outlooks.get(env.store);
+  if (cached && cached.now === env.now && cached.key === key) return cached;
+  const waiting = [...env.store.values('orders')].filter(
+    (o) =>
+      (o.status === 'created' || o.status === 'accepted' || o.status === 'preparing' || o.status === 'ready') &&
+      env.store.get('assignments', assignmentId(o.id))?.status === 'unassigned',
+  );
+  const readyOf = new Map(waiting.map((o) => [o.id, expectedReadyAt(env, o)]));
+  waiting.sort((a, b) => (readyOf.get(a.id) as number) - (readyOf.get(b.id) as number) || a.orderedAt - b.orderedAt || (a.id < b.id ? -1 : 1));
+  const o: Outlook = { now: env.now, key, queue: waiting.map((x) => x.id), slots: null };
+  outlooks.set(env.store, o);
+  return o;
+}
+
+function queuePosition(env: EvalEnv, order: Order): number {
+  const q = outlook(env).queue;
+  const i = q.indexOf(order.id);
+  return i < 0 ? q.length : i;
+}
+
+/** Time until the n-th busy driver (0-based) is free and at the restaurant. */
+function queuedApproachSec(env: EvalEnv, n: number, restaurant: LonLat): number {
+  const o = outlook(env);
+  if (o.slots === null) {
+    o.slots = [...env.store.values('drivers')]
+      .filter((d) => d.routePlanId && d.status !== 'offline')
+      .map((d) => {
+        const stops = remainingStops(env.store, d);
+        const last = stops[stops.length - 1];
+        return { at: stops.length ? evaluateSequence(env, d, stops.map(toSeq)).endAt : env.now, location: last ? last.location : d.location, driver: d };
+      })
+      .sort((a, b) => a.at - b.at);
+  }
+  const slots = o.slots;
+  if (slots.length === 0) return TYPICAL_APPROACH_SEC + (n + 1) * TYPICAL_TOUR_SEC;
+  // more waiting orders than tours: every driver comes round again after a typical tour
+  const round = Math.floor(n / slots.length);
+  const slot = slots[n % slots.length] as Slot;
+  const v = vehicleOf(env, slot.driver);
+  const drive = env.router.travel({ from: slot.location, to: restaurant, profile: VEHICLES[v.type].profile, speedFactor: v.speedFactor, at: slot.at }).seconds;
+  return Math.max(0, slot.at - env.now) + round * TYPICAL_TOUR_SEC + drive;
+}
 const MIN_HALF_WINDOW = 3 * 60;
 const MAX_HALF_WINDOW = 7.5 * 60;
 
@@ -274,8 +343,12 @@ export function computeEta(env: EvalEnv, order: Order): EtaWindow | null {
   } else {
     const ready = expectedReadyAt(env, order);
     let approach = TYPICAL_APPROACH_SEC;
-    const free = [...env.store.values('drivers')].filter((d) => d.status === 'idle' || d.status === 'returning');
-    if (free.length > 0) {
+    const free = [...env.store.values('drivers')].filter((d) => (d.status === 'idle' || d.status === 'returning') && !resting(d, env.now));
+    // orders ahead in the queue take the free drivers first; beyond them, wait until a tour ends (D-62)
+    const ahead = queuePosition(env, order);
+    if (ahead >= free.length) {
+      approach = queuedApproachSec(env, ahead - free.length, r.location);
+    } else if (free.length > 0) {
       approach = Math.min(
         ...free.map((d) => {
           const v = vehicleOf(env, d);

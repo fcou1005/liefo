@@ -186,6 +186,12 @@ function handleCall(call: Call): CallResult {
       if (!rating) return { ok: false, error: 'invalid_rating' };
       return fromAction(e.recordFeedback(order.id, rating));
     }
+    case 'customer_note':
+    case 'customer_tip': {
+      const order = s.store.all('orders').find((o) => o.trackingToken === call.token);
+      if (!order) return { ok: false, error: 'unknown_order' };
+      return fromAction(call.kind === 'customer_note' ? e.setDeliveryNote(order.id, String(call.note)) : e.recordTip(order.id, Number(call.cents)));
+    }
     case 'review_driver':
       return fromAction(e.reviewDriverRisk(call.driverId));
     case 'sample_customer': {
@@ -262,6 +268,9 @@ function handleCall(call: Call): CallResult {
         case 'logout':
           e.setDriverManual(call.driverId, false);
           return { ok: true };
+        case 'resume':
+          e.setDriverManual(call.driverId, true);
+          return { ok: true };
         case 'start_shift': {
           const d = s.store.must('drivers', call.driverId);
           if (d.status === 'offline') d.location = d.home;
@@ -288,6 +297,12 @@ function handleCall(call: Call): CallResult {
           return fromAction(e.completePickup(call.driverId, call.check));
         case 'abandon_pickup':
           return fromAction(e.abandonPickup(call.driverId, 'driver'));
+        case 'start_break':
+          return fromAction(e.startBreak(call.driverId, Number(call.minutes)));
+        case 'end_break':
+          return fromAction(e.endBreak(call.driverId));
+        case 'message':
+          return fromAction(e.sendDriverMessage(call.driverId, String(call.key)));
         case 'position':
           return fromAction(e.reportPosition(call.driverId, [Number(call.lon), Number(call.lat)], Number(call.accuracy)));
         case 'dropoff':
