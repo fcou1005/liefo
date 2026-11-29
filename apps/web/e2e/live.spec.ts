@@ -26,3 +26,25 @@ test('the live tab of the console asks for the dispatch token before it can star
   await page.getByRole('button', { name: 'Speichern' }).click();
   await expect(page.getByTestId('live-start')).toBeEnabled();
 });
+
+test('an unknown token shows the hash this tab sends, ready to register', async ({ page }) => {
+  await page.route('**/functions/v1/liefo/**', (route) =>
+    route.request().url().endsWith('/health')
+      ? route.fulfill({ status: 200, contentType: 'application/json', body: '{"ok":true,"console_online":false,"push_configured":true}' })
+      : route.fulfill({
+          status: 401,
+          contentType: 'application/json',
+          headers: { 'Access-Control-Allow-Origin': '*' },
+          body: '{"error":{"code":"unauthorized","message":"Dispatch-Token unbekannt (Hash registrieren: #/admin/keys)"}}',
+        }),
+  );
+  await page.goto('./#/dispatch?live=1');
+  await page.getByTestId('live-token').fill('a-token-whose-hash-is-not-registered');
+  await page.getByRole('button', { name: 'Speichern' }).click();
+  await page.getByTestId('live-start').click();
+  const expected = await page.evaluate(async () => {
+    const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode('a-token-whose-hash-is-not-registered'));
+    return [...new Uint8Array(buf)].map((x) => x.toString(16).padStart(2, '0')).join('');
+  });
+  await expect(page.getByTestId('live-token-hash').locator('input')).toHaveValue(expected);
+});

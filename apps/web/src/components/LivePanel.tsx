@@ -1,6 +1,7 @@
 import { RESTAURANTS, toIso } from '@liefo/engine';
 import { useEffect, useState } from 'react';
 import { useRole } from '../hooks/useRole';
+import { sha256Hex } from '../live/b64';
 import { useBridge, type BridgeStatus } from '../live/bridge';
 import { appUrl, FUNCTION_URL } from '../live/config';
 import { callFn } from '../live/http';
@@ -42,6 +43,18 @@ export function LivePanel() {
   const [demand, setDemand] = useState(1);
   const [fresh, setFresh] = useState(false);
   const [health, setHealth] = useState<{ console_online: boolean; push_configured: boolean } | 'error' | null>(null);
+  // hash of the token this tab really sends, so a 401 can be fixed without another tab (D-40)
+  const [tokenHash, setTokenHash] = useState<string | null>(null);
+  const stored = b.token;
+  useEffect(() => {
+    let alive = true;
+    if (stored) void sha256Hex(stored).then((h) => alive && setTokenHash(h));
+    else setTokenHash(null);
+    return () => {
+      alive = false;
+    };
+  }, [stored]);
+  const unknownToken = b.status === 'error' && /unauthorized/.test(b.message ?? '');
 
   useEffect(() => {
     let alive = true;
@@ -100,13 +113,22 @@ export function LivePanel() {
             </div>
           ) : (
             <p className="small">
-              Dispatch-Token ist in diesem Browser gespeichert.{' '}
+              Dispatch-Token ist in diesem Browser gespeichert{tokenHash && !unknownToken ? ` (Hash ${tokenHash.slice(0, 8)}…)` : ''}.{' '}
               {b.status !== 'on' && (
                 <button className="btn small" onClick={() => b.setToken('')}>
                   entfernen
                 </button>
               )}
             </p>
+          )}
+          {unknownToken && tokenHash && (
+            <div className="secret" data-testid="live-token-hash">
+              <code className="name">Diesen Hash registrieren</code>
+              <input readOnly value={tokenHash} onFocus={(e) => e.target.select()} aria-label="SHA-256 des Tokens in diesem Tab" />
+              <button className="btn small" onClick={() => void navigator.clipboard?.writeText(tokenHash)}>
+                kopieren
+              </button>
+            </div>
           )}
           <p className="muted small">
             Token für diesen Browser erzeugen und seinen Hash registrieren: <a href="#/admin/keys">#/admin/keys</a>.
