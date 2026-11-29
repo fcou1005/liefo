@@ -2,8 +2,13 @@ import type { LonLat } from '@liefo/engine';
 import type { GeoJSONSource, Map as MlMap, StyleSpecification } from 'maplibre-gl';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import type { Feature, FeatureCollection } from 'geojson';
-import { useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState } from 'react';
+import { hasWebGL } from '../ui/webgl';
+import { Fallback } from './Fallback';
 import { MapUnavailable } from './MapUnavailable';
+
+// without WebGL the small map is drawn from raster tiles (D-69)
+const RasterMiniMap = lazy(() => import('./RasterMap').then((m) => ({ default: m.RasterMiniMap })));
 
 const STYLE_URL = 'https://tiles.openfreemap.org/styles/positron';
 const BLANK: StyleSpecification = { version: 8, sources: {}, layers: [{ id: 'bg', type: 'background', paint: { 'background-color': '#eef0ec' } }] };
@@ -15,8 +20,22 @@ export interface MiniPoint {
   size?: number;
 }
 
+type MiniProps = { points: MiniPoint[]; line?: LonLat[]; testId?: string };
+
 /** Small map with a few coloured points and an optional line (tracking page, driver app). */
-export function MiniMap({ points, line, testId }: { points: MiniPoint[]; line?: LonLat[]; testId?: string }) {
+export function MiniMap(props: MiniProps) {
+  const [raster, setRaster] = useState(() => !hasWebGL());
+  if (!raster) return <GlMiniMap {...props} onFail={() => setRaster(true)} />;
+  return (
+    <Fallback fallback={<MapUnavailable compact />}>
+      <Suspense fallback={<div className="minimap" data-testid={props.testId} />}>
+        <RasterMiniMap {...props} />
+      </Suspense>
+    </Fallback>
+  );
+}
+
+function GlMiniMap({ points, line, testId, onFail }: MiniProps & { onFail(): void }) {
   const ref = useRef<HTMLDivElement>(null);
   const mapRef = useRef<MlMap | null>(null);
   const dataRef = useRef({ points, line });
@@ -47,8 +66,6 @@ export function MiniMap({ points, line, testId }: { points: MiniPoint[]; line?: 
     }
   };
 
-  const [noMap, setNoMap] = useState(false);
-
   useEffect(() => {
     let cancelled = false;
     let timer = 0;
@@ -61,8 +78,8 @@ export function MiniMap({ points, line, testId }: { points: MiniPoint[]; line?: 
     try {
       map = new maplibregl.Map({ container: ref.current, style: STYLE_URL, center: [9.17, 48.771], zoom: 13, attributionControl: { compact: true } });
     } catch (e) {
-      console.warn('[liefo] map unavailable', e);
-      setNoMap(true);
+      console.warn('[liefo] WebGL map failed, using raster tiles', e);
+      onFail();
       return;
     }
     mapRef.current = map;
@@ -96,6 +113,5 @@ export function MiniMap({ points, line, testId }: { points: MiniPoint[]; line?: 
   }, []);
 
   useEffect(draw);
-  if (noMap) return <MapUnavailable compact />;
   return <div ref={ref} className="minimap" data-testid={testId} />;
 }

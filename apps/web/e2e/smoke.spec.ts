@@ -33,7 +33,7 @@ test('unknown routes show a not-found hint instead of a blank page', async ({ pa
   await expect(page.getByText('Seite nicht gefunden')).toBeVisible();
 });
 
-test('without WebGL the console still runs and says why the map is missing', async ({ page }) => {
+test('without WebGL the console draws the map from raster tiles', async ({ page }) => {
   // like Edge or Chrome with graphics acceleration switched off
   await page.addInitScript(() => {
     const original = HTMLCanvasElement.prototype.getContext;
@@ -45,12 +45,17 @@ test('without WebGL the console still runs and says why the map is missing', asy
   const errors: string[] = [];
   page.on('pageerror', (e) => errors.push(e.message));
   await page.goto('./#/dispatch?speed=20');
-  await expect(page.getByTestId('map-off')).toContainText('Karte nicht verfügbar');
+  const map = page.getByTestId('map');
+  await expect(map).toHaveAttribute('data-renderer', 'raster');
+  await expect(map.locator('.leaflet-tooltip.map-label').filter({ hasText: 'Pizzeria Bismarck' })).toBeVisible({ timeout: 20_000 });
+  expect((await map.boundingBox())?.height ?? 0).toBeGreaterThan(200);
   const clock = page.getByTestId('sim-clock');
   await expect(clock).toHaveText(/\d\d:\d\d:\d\d/);
   const t0 = await clock.textContent();
   await expect.poll(async () => clock.textContent(), { timeout: 15_000 }).not.toBe(t0);
   await page.getByRole('button', { name: /Fahrer/ }).click();
   await expect(page.getByTestId('driver-list').locator('li')).toHaveCount(15);
+  // drivers on shift appear as markers next to the 8 restaurants
+  await expect.poll(async () => map.locator('path.leaflet-interactive').count(), { timeout: 20_000 }).toBeGreaterThan(0);
   expect(errors).toEqual([]);
 });

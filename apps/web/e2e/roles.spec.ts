@@ -67,3 +67,25 @@ test('driver app: PIN login and shift start', async ({ context }) => {
   await app.getByTestId('start-shift').click();
   await expect(app.getByTestId('driver-app')).toContainText(/frei|Angebot offen|zum Restaurant/);
 });
+
+test('without WebGL the tracking page shows its map from raster tiles', async ({ context }) => {
+  await context.addInitScript(() => {
+    const original = HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext = function (this: HTMLCanvasElement, type: string, ...rest: unknown[]) {
+      if (/webgl/i.test(type)) return null;
+      return (original as (...a: unknown[]) => unknown).call(this, type, ...rest);
+    } as typeof original;
+  });
+  const dispatch = await context.newPage();
+  await dispatch.goto('./#/dispatch?speed=5');
+  await expect(dispatch.getByTestId('role')).toHaveText('rechnet');
+  const pos = await context.newPage();
+  await pos.goto('./#/pos');
+  await pos.getByLabel('Menge Classic Burger').fill('1');
+  await pos.getByTestId('pos-send').click();
+  await expect(pos.getByTestId('pos-status')).toContainText('HTTP 201');
+  await pos.getByRole('link', { name: /#\/t\// }).click();
+  const map = pos.getByTestId('tracking-map');
+  await expect(map).toHaveAttribute('data-renderer', 'raster');
+  await expect.poll(async () => map.locator('path').count(), { timeout: 10_000 }).toBeGreaterThan(0);
+});
