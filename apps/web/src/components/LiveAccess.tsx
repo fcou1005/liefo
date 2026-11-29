@@ -24,7 +24,7 @@ export function PairWithCode() {
   return (
     <div className="pair" data-testid="pair-with-code">
       <p className="small">
-        <b>Mit Code koppeln:</b> In einer laufenden Konsole „Weiteres Gerät koppeln“ drücken und den 6-stelligen Code hier eingeben.
+        <b>Neuer Browser? Mit Code koppeln:</b> In einer laufenden Konsole „Weiteres Gerät koppeln“ drücken und den 6-stelligen Code hier eingeben.
       </p>
       <div className="frow">
         <input

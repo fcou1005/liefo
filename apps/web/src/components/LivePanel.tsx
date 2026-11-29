@@ -120,7 +120,8 @@ export function LivePanel() {
               </button>
             </div>
           )}
-          {(!b.token || unknownToken) && <PairWithCode />}
+          {/* also before the first start: a browser with an unregistered token should not need a failed start to see this (D-70) */}
+          {(!b.token || unknownToken || b.status === 'off') && <PairWithCode />}
           <p className="muted small">
             Ohne Code: Token für diesen Browser erzeugen und seinen Hash registrieren lassen: <a href="#/admin/keys">#/admin/keys</a>.
           </p>

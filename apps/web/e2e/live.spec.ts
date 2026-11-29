@@ -18,6 +18,8 @@ test('the console token is created in the browser and only its hash is shown', a
 
 test('the live tab of the console asks for the dispatch token before it can start', async ({ page }) => {
   await page.goto('./#/dispatch?live=1');
+  // pairing is offered before any failed start (D-70)
+  await expect(page.getByTestId('pair-with-code')).toBeVisible();
   await expect(page.getByTestId('role')).toHaveText('rechnet');
   await expect(page.getByTestId('live-panel')).toBeVisible();
   await expect(page.getByTestId('live-status')).toHaveText('aus');
@@ -64,7 +66,7 @@ test('a new browser pairs with a code and sends only the hash of its token (D-70
   await expect(page.getByTestId('pair-with-code')).toBeVisible();
   await page.getByTestId('pair-code-input').fill('482 913');
   await page.getByTestId('pair-code-send').click();
-  await expect(page.getByTestId('pair-with-code')).toHaveCount(0);
+  await expect(page.getByTestId('pair-with-code')).toContainText('Gekoppelt');
   await expect(page.getByTestId('live-start')).toBeEnabled();
   const token = await page.evaluate(() => localStorage.getItem('liefo-dispatch-token'));
   expect(token).toMatch(/^[A-Za-z0-9_-]{43}$/);
