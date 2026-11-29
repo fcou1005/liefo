@@ -2,8 +2,9 @@ import { sliceFrom, type Id, type LonLat, type Store } from '@liefo/engine';
 import maplibregl, { type GeoJSONSource, type Map as MlMap, type StyleSpecification } from 'maplibre-gl';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import type { Feature, FeatureCollection } from 'geojson';
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { mirror } from '../state/mirror';
+import { MapUnavailable } from './MapUnavailable';
 import { DRIVER_COLORS, ORDER_COLORS } from '../ui/format';
 
 const STYLE_URL = 'https://tiles.openfreemap.org/styles/positron';
@@ -174,16 +175,26 @@ export function MapView(props: { selection: MapSelection; onSelectDriver(id: Id)
   const cbRef = useRef(props);
   cbRef.current = props;
 
+  const [noMap, setNoMap] = useState(false);
+
   useEffect(() => {
     if (!ref.current) return;
     let fellBack = false;
-    const map = new maplibregl.Map({
-      container: ref.current,
-      style: STYLE_URL,
-      center: CENTER,
-      zoom: 13.4,
-      attributionControl: { compact: true },
-    });
+    let map: MlMap;
+    try {
+      map = new maplibregl.Map({
+        container: ref.current,
+        style: STYLE_URL,
+        center: CENTER,
+        zoom: 13.4,
+        attributionControl: { compact: true },
+      });
+    } catch (e) {
+      // no WebGL (graphics acceleration off): the console works without its map
+      console.warn('[liefo] map unavailable', e);
+      setNoMap(true);
+      return;
+    }
     mapRef.current = map;
     map.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'top-left');
     const fallback = () => {
@@ -246,5 +257,11 @@ export function MapView(props: { selection: MapSelection; onSelectDriver(id: Id)
     }
   }, [props.selection.driverId, props.selection.orderId]);
 
-  return <div ref={ref} className="map" data-testid="map" />;
+  return (
+    <>
+      <div ref={ref} className="map" data-testid="map" />
+      {noMap && <MapUnavailable />}
+    </>
+  );
 }
+

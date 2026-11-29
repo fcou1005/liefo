@@ -1,4 +1,4 @@
-import { lazy, Suspense, type ReactNode } from 'react';
+import { Component, lazy, Suspense, type ReactNode } from 'react';
 import { HomePage } from './pages/Home';
 import { match, useHashPath } from './router';
 
@@ -11,7 +11,34 @@ const AdminKeysPage = lazy(() => import('./pages/AdminKeys').then((m) => ({ defa
 const RestaurantPage = lazy(() => import('./pages/Restaurant').then((m) => ({ default: m.RestaurantPage })));
 const TrackingPage = lazy(() => import('./pages/Tracking').then((m) => ({ default: m.TrackingPage })));
 
-const page = (node: ReactNode) => <Suspense fallback={<p className="pad muted">Lade …</p>}>{node}</Suspense>;
+/** A crash in one page shows its message instead of a blank screen. */
+class PageError extends Component<{ children: ReactNode }, { error: Error | null }> {
+  override state = { error: null as Error | null };
+  static getDerivedStateFromError(error: Error) {
+    return { error };
+  }
+  override render() {
+    if (!this.state.error) return this.props.children;
+    return (
+      <div className="home" data-testid="page-error">
+        <h1>Diese Ansicht ist abgestürzt</h1>
+        <p className="err">{this.state.error.message.slice(0, 300)}</p>
+        <p>
+          <button className="btn btn-primary" onClick={() => location.reload()}>
+            Neu laden
+          </button>{' '}
+          <a href="#/">Zur Übersicht</a>
+        </p>
+      </div>
+    );
+  }
+}
+
+const page = (node: ReactNode) => (
+  <PageError>
+    <Suspense fallback={<p className="pad muted">Lade …</p>}>{node}</Suspense>
+  </PageError>
+);
 
 export function App() {
   const path = useHashPath();

@@ -2,7 +2,8 @@ import type { LonLat } from '@liefo/engine';
 import type { GeoJSONSource, Map as MlMap, StyleSpecification } from 'maplibre-gl';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import type { Feature, FeatureCollection } from 'geojson';
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { MapUnavailable } from './MapUnavailable';
 
 const STYLE_URL = 'https://tiles.openfreemap.org/styles/positron';
 const BLANK: StyleSpecification = { version: 8, sources: {}, layers: [{ id: 'bg', type: 'background', paint: { 'background-color': '#eef0ec' } }] };
@@ -46,6 +47,8 @@ export function MiniMap({ points, line, testId }: { points: MiniPoint[]; line?: 
     }
   };
 
+  const [noMap, setNoMap] = useState(false);
+
   useEffect(() => {
     let cancelled = false;
     let timer = 0;
@@ -54,7 +57,14 @@ export function MiniMap({ points, line, testId }: { points: MiniPoint[]; line?: 
     const maplibregl = mod.default;
     if (cancelled || !ref.current) return;
     libRef.current = maplibregl;
-    const map = new maplibregl.Map({ container: ref.current, style: STYLE_URL, center: [9.17, 48.771], zoom: 13, attributionControl: { compact: true } });
+    let map: MlMap;
+    try {
+      map = new maplibregl.Map({ container: ref.current, style: STYLE_URL, center: [9.17, 48.771], zoom: 13, attributionControl: { compact: true } });
+    } catch (e) {
+      console.warn('[liefo] map unavailable', e);
+      setNoMap(true);
+      return;
+    }
     mapRef.current = map;
     let fellBack = false;
     timer = window.setTimeout(() => {
@@ -86,5 +96,6 @@ export function MiniMap({ points, line, testId }: { points: MiniPoint[]; line?: 
   }, []);
 
   useEffect(draw);
+  if (noMap) return <MapUnavailable compact />;
   return <div ref={ref} className="minimap" data-testid={testId} />;
 }

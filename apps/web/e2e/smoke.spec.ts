@@ -32,3 +32,25 @@ test('unknown routes show a not-found hint instead of a blank page', async ({ pa
   await page.goto('./#/gibts-nicht');
   await expect(page.getByText('Seite nicht gefunden')).toBeVisible();
 });
+
+test('without WebGL the console still runs and says why the map is missing', async ({ page }) => {
+  // like Edge or Chrome with graphics acceleration switched off
+  await page.addInitScript(() => {
+    const original = HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext = function (this: HTMLCanvasElement, type: string, ...rest: unknown[]) {
+      if (/webgl/i.test(type)) return null;
+      return (original as (...a: unknown[]) => unknown).call(this, type, ...rest);
+    } as typeof original;
+  });
+  const errors: string[] = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  await page.goto('./#/dispatch?speed=20');
+  await expect(page.getByTestId('map-off')).toContainText('Karte nicht verfügbar');
+  const clock = page.getByTestId('sim-clock');
+  await expect(clock).toHaveText(/\d\d:\d\d:\d\d/);
+  const t0 = await clock.textContent();
+  await expect.poll(async () => clock.textContent(), { timeout: 15_000 }).not.toBe(t0);
+  await page.getByRole('button', { name: /Fahrer/ }).click();
+  await expect(page.getByTestId('driver-list').locator('li')).toHaveCount(15);
+  expect(errors).toEqual([]);
+});

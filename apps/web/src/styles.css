@@ -1448,3 +1448,25 @@ figcaption .muted {
 .day-settlement dd {
   margin: 0;
 }
+/* the browser has no WebGL: say so where the map would be */
+.map-wrap > .map.map-off,
+.map-off {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 8px;
+  padding: 24px;
+  max-width: 560px;
+  margin: auto;
+  color: var(--muted);
+  font-size: 14px;
+  line-height: 1.45;
+}
+.map-off.compact {
+  height: 80px;
+  margin: 10px 12px;
+  padding: 12px;
+  border: 1px dashed var(--line);
+  border-radius: 12px;
+  max-width: none;
+}
