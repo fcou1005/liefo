@@ -191,6 +191,57 @@ function ReadyFlag({ restaurantId }: { restaurantId: Id }) {
   );
 }
 
+/** Pause new orders or tell the platform the kitchen needs longer (D-74). Same as the API calls. */
+function KitchenControls({ restaurantId }: { restaurantId: Id }) {
+  const r = useMirror((m) => m.store.get('restaurants', restaurantId), [restaurantId]);
+  const now = useMirror((m) => m.meta?.now ?? 0, []);
+  const [msg, setMsg] = useState('');
+  if (!r) return null;
+  const paused = typeof r.pausedUntil === 'number' && now < r.pausedUntil;
+  const extra = r.extraPrepMin ?? 0;
+  const pause = async (minutes: number) => {
+    const res = await simClient.call({ kind: 'restaurant_pause', restaurantId, minutes });
+    setMsg(res.ok ? '' : `Nicht möglich: ${res.error}`);
+  };
+  const setExtra = async (minutes: number) => {
+    const res = await simClient.call({ kind: 'restaurant_extra_prep', restaurantId, minutes });
+    setMsg(res.ok ? '' : `Nicht möglich: ${res.error}`);
+  };
+  return (
+    <div className={`kitchen ${paused ? 'paused' : ''}`} data-testid="kitchen-controls">
+      {paused ? (
+        <p>
+          <b>Pausiert bis {clock(r.pausedUntil as number)}.</b> Neue Bestellungen werden abgelehnt (API: 503 <code>restaurant_paused</code>).{' '}
+          <button className="btn small" onClick={() => void pause(0)} data-testid="kitchen-resume">
+            Wieder annehmen
+          </button>
+        </p>
+      ) : (
+        <p>
+          Küche voll? Neue Bestellungen pausieren:{' '}
+          {[15, 30, 60].map((m) => (
+            <button key={m} className="btn small" onClick={() => void pause(m)} data-testid={`kitchen-pause-${m}`}>
+              {m} min
+            </button>
+          ))}
+        </p>
+      )}
+      <label className="small">
+        Zubereitung gerade länger:{' '}
+        <select value={extra} onChange={(e) => void setExtra(Number(e.target.value))} data-testid="kitchen-extra">
+          {[0, 5, 10, 15, 20, 30].map((m) => (
+            <option key={m} value={m}>
+              {m === 0 ? 'normal' : `+${m} min`}
+            </option>
+          ))}
+        </select>
+        {extra > 0 && <span className="muted"> · neue Bestellungen werden später zugesagt</span>}
+      </label>
+      {msg && <p className="err small">{msg}</p>}
+    </div>
+  );
+}
+
 /** Fleet load and customer ratings for this restaurant (D-46, D-48). */
 function CapacityAndRatings({ restaurantId }: { restaurantId: Id }) {
   const meta = useMeta();
@@ -257,6 +308,7 @@ export function RestaurantPage({ id }: { id: Id }) {
       <main className="rgrid">
         <section>
           <ReadyFlag restaurantId={id} />
+          <KitchenControls restaurantId={id} />
           <CapacityAndRatings restaurantId={id} />
           <h3>
             Offene Bestellungen <span className="count">{open.length}</span>

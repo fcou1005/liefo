@@ -2,6 +2,7 @@ import { OrderApi, type ApiResponse } from '../api/adapter';
 import { cloneDispatchConfig, VEHICLES, type DispatchConfig } from '../config';
 import { Engine, PICKUP_GIVE_UP_SEC, type EngineEvent } from '../engine';
 import { WORKTIME } from '../trust/worktime';
+import { expected } from '../planning/forecast';
 import { CONSECUTIVE_PICKUP_SEC } from '../eta/eta';
 import { GraphRouter } from '../routing/graph-router';
 import type { Router } from '../routing/router';
@@ -18,6 +19,7 @@ import {
   quoteMinutes,
   randomPoint,
   REJECT_PROBABILITY,
+  inService,
   SERVICE_HOURS,
   type Arrival,
   type OrderDraw,
@@ -82,6 +84,19 @@ const KPI_INTERVAL = 60;
 /** Fleet load is reassessed this often (D-46). */
 const CAPACITY_INTERVAL = 30;
 const HOME_RADIUS_M = 300;
+const REPOSITION_INTERVAL = 300;
+const SPOT_RADIUS_M = 250;
+
+/** Splits n among weights by largest remainder. */
+function apportion(n: number, weights: number[]): number[] {
+  const total = weights.reduce((a, b) => a + b, 0);
+  if (total <= 0) return weights.map(() => 0);
+  const raw = weights.map((w) => (w / total) * n);
+  const out = raw.map(Math.floor);
+  const order = raw.map((r, i) => ({ i, rest: r - Math.floor(r) })).sort((a, b) => b.rest - a.rest);
+  for (let k = 0; k < n - out.reduce((a, b) => a + b, 0); k++) out[order[k]?.i as number] += 1;
+  return out;
+}
 /** A simulated driver who finds no food reports it after this long at the counter (D-41). */
 export const NOT_READY_REPORT_SEC = 90;
 const RESPONSE_MIN_SEC = 3;
@@ -140,6 +155,8 @@ export class Simulation {
     }
     for (const [id, min] of Object.entries(restore?.earlyReady ?? opts.earlyReady ?? {})) if (min > 0) this.earlyReady.set(id, min);
     this.engine.on((e) => this.onEngineEvent(e));
+    // a restored session shows its load at once, not only after the next 30-s check
+    if (restore) this.engine.updateCapacity();
   }
 
   get now(): SimTime {
@@ -226,6 +243,59 @@ export class Simulation {
       this.takeDueBreaks();
       e.updateCapacity();
     }
+    if (now % REPOSITION_INTERVAL === 0) this.repositionIdle();
+  }
+
+  /**
+   * Free simulated drivers wait near the restaurants that expect the most orders in the next half hour,
+   * in proportion to that demand (D-76). Only surplus drivers move, nearest first, so nobody shuttles back
+   * and forth. Phone drivers decide for themselves.
+   */
+  private repositionIdle(): void {
+    const e = this.engine;
+    if (!e.config.repositionIdle || !inService(this.now)) return;
+    const free = [...this.store.values('drivers')].filter(
+      (d) => !d.manual && (d.status === 'idle' || d.status === 'returning') && !d.routePlanId && e.activeShift(d) && !e.onBreak(d) && !e.openOfferFor(d.id),
+    );
+    if (free.length === 0) return;
+    const spots = this.store.all('restaurants').map((r) => ({ r, want: expected(r.popularity, this.now, this.now + 1800) }));
+    const targets = apportion(free.length, spots.map((s) => s.want));
+    const spotOf = (home: LonLat) => spots.findIndex((s) => haversine(home, s.r.location) <= SPOT_RADIUS_M);
+    const at = spots.map(() => [] as typeof free);
+    const movers: typeof free = [];
+    for (const d of free) {
+      const i = spotOf(d.home);
+      if (i >= 0) at[i]?.push(d);
+      else movers.push(d);
+    }
+    // surplus at a spot: the drivers farthest from it move first
+    at.forEach((ds, i) => {
+      const t = targets[i] ?? 0;
+      if (ds.length <= t) return;
+      const loc = spots[i]?.r.location as LonLat;
+      ds.sort((a, b) => haversine(b.location, loc) - haversine(a.location, loc));
+      movers.push(...ds.slice(0, ds.length - t));
+    });
+    const needs: number[] = [];
+    at.forEach((ds, i) => {
+      for (let k = ds.length; k < (targets[i] ?? 0); k++) needs.push(i);
+    });
+    while (movers.length > 0 && needs.length > 0) {
+      let best = { m: 0, n: 0, dist: Infinity };
+      movers.forEach((d, m) =>
+        needs.forEach((i, n) => {
+          const dist = haversine(d.location, spots[i]?.r.location as LonLat);
+          if (dist < best.dist) best = { m, n, dist };
+        }),
+      );
+      const d = movers.splice(best.m, 1)[0] as (typeof free)[number];
+      const spot = spots[needs.splice(best.n, 1)[0] as number]?.r;
+      if (!spot) break;
+      d.home = spot.location;
+      d.homeName = `bei ${spot.name}`;
+      if (d.status === 'returning') d.leg = null;
+      this.store.touch('drivers', d.id);
+    }
   }
 
   /** Simulated drivers take the break the law asks for as soon as they are free (D-59). */
@@ -293,7 +363,9 @@ export class Simulation {
           ? (rng, origin) => sampler.sampleAddress(rng, origin, CUSTOMER_MIN_M, CUSTOMER_MAX_M) ?? { location: randomPoint(rng, origin) }
           : undefined,
       );
-      const quote = quoteMinutes(draw, seedR.location, this.engine.router, now);
+      // a kitchen that said it needs longer promises later and cooks longer (D-74)
+      const extraMin = this.store.get('restaurants', draw.restaurantId)?.extraPrepMin ?? 0;
+      const quote = quoteMinutes(draw, seedR.location, this.engine.router, now) + extraMin;
       const clock = this.engine.clock;
       const res = this.callApi(
         'POST',
@@ -322,7 +394,7 @@ export class Simulation {
       this.schedule(now + draw.acceptDelaySec, {
         type: 'accept',
         orderId,
-        draw: { actualPrepSec: draw.actualPrepSec, prepStartDelaySec: draw.prepStartDelaySec, announceAfterSec: draw.announceAfterSec },
+        draw: { actualPrepSec: draw.actualPrepSec + extraMin * 60, prepStartDelaySec: draw.prepStartDelaySec, announceAfterSec: draw.announceAfterSec },
       });
       if (draw.cancelAfterSec !== null) this.schedule(now + draw.cancelAfterSec, { type: 'cancel', orderId });
     }

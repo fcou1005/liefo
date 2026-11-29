@@ -40,6 +40,8 @@ security:
 tags:
   - name: Orders
     description: Bestellungen anlegen, Status melden und abfragen
+  - name: Restaurant
+    description: Eigene Einstellungen des Restaurants (Pause, Zusatzzeit, Webhook-URL)
   - name: Webhooks
     description: Rückmeldungen der Logistikfirma an das Restaurant
 paths:
@@ -110,7 +112,7 @@ paths:
           description: Zu viele offene Anfragen (insgesamt oder dieses Restaurants)
           content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
         '503':
-          description: 'capacity_exceeded: Überlast, und der Betreiber lässt neue Bestellungen ablehnen'
+          description: 'capacity_exceeded: Überlast, und der Betreiber lässt neue Bestellungen ablehnen. restaurant_paused: das Restaurant pausiert (details.paused_until, D-74)'
           content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
   /api/v1/capacity:
     get:
@@ -124,6 +126,57 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Capacity' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/v1/restaurant:
+    get:
+      tags: [Restaurant]
+      operationId: getRestaurant
+      summary: Eigene Einstellungen
+      description: Pause, Zusatzzeit der Küche, Webhook-URL und Liefergebiet des Restaurants zum API-Key (D-74).
+      responses:
+        '200':
+          description: Einstellungen
+          content: { application/json: { schema: { $ref: '#/components/schemas/RestaurantSettings' } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+    patch:
+      tags: [Restaurant]
+      operationId: updateRestaurant
+      summary: Zusatzzeit oder Webhook-URL setzen
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                extra_prep_min: { type: integer, minimum: 0, maximum: 60, description: 'kommt auf est_prep_min jeder neuen Bestellung' }
+                webhook_url: { type: string, format: uri, pattern: '^https://', description: 'Ziel für Webhooks, nur https; bleibt über den Tageswechsel erhalten (D-71)' }
+      responses:
+        '200':
+          description: Neue Einstellungen
+          content: { application/json: { schema: { $ref: '#/components/schemas/RestaurantSettings' } } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/v1/restaurant/pause:
+    post:
+      tags: [Restaurant]
+      operationId: pauseRestaurant
+      summary: Neue Bestellungen pausieren
+      description: 15, 30 oder 60 Minuten keine neuen Bestellungen (503 restaurant_paused); 0 nimmt wieder an (D-74).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [minutes]
+              properties:
+                minutes: { type: integer, enum: [0, 15, 30, 60] }
+      responses:
+        '200':
+          description: Neue Einstellungen
+          content: { application/json: { schema: { $ref: '#/components/schemas/RestaurantSettings' } } }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
   /api/v1/orders/{id}:
     parameters:
@@ -392,6 +445,15 @@ components:
         kind: { type: string, enum: [photo] }
         reason: { type: string, enum: [leave_at_door, customer_unreachable] }
         at: { type: string, format: date-time }
+    RestaurantSettings:
+      type: object
+      properties:
+        id: { type: string }
+        name: { type: string }
+        paused_until: { type: [string, 'null'], format: date-time }
+        extra_prep_min: { type: integer }
+        webhook_url: { type: string }
+        delivery_radius_m: { type: integer }
     WebhookEvent:
       type: object
       properties:
@@ -405,6 +467,7 @@ components:
             external_id: { type: string }
             status: { type: string }
             assignment_status: { type: string }
+            cancelled_by: { type: string, enum: [restaurant, customer, system], description: 'nur bei status cancelled: wer storniert hat (D-75)' }
             reported_ready_at: { type: string, format: date-time, description: 'nur bei order.ready_disputed: der Fahrer steht am Tresen, das Essen ist trotz Fertigmeldung nicht da' }
             proof:
               $ref: '#/components/schemas/Proof'

@@ -1,7 +1,9 @@
-import { demoApiKey, RESTAURANTS, type Delta, type Id, type SimSnapshot } from '@liefo/engine';
+import { demoApiKey, RESTAURANTS, Store, type Delta, type Id, type SimSnapshot } from '@liefo/engine';
 import { useSyncExternalStore } from 'react';
 import { simClient } from '../sim/client';
-import type { CallResult, DriverAction, FromWorker, LiveInfo, WebhookResult, WebhookSend } from '../sim/protocol';
+import type { CallResult, DriverAction, FromWorker, LiveInfo, RestaurantSettings, WebhookResult, WebhookSend } from '../sim/protocol';
+import { berlinHour, openOrders } from '../ui/day';
+import type { DayReport } from '../ui/dayReport';
 import { mirror } from '../state/mirror';
 import { randomToken, sha256Hex } from './b64';
 import { CONSOLE_TOPIC, FUNCTION_URL } from './config';
@@ -23,6 +25,9 @@ const PULL_MS_REALTIME = 10_000;
 const HEARTBEAT_MS = 10_000;
 /** A session from today is continued if its last saved state is at most this old. */
 const RESUME_MAX_GAP_SEC = 30 * 60;
+/** A live day closes after this hour (Europe/Berlin), once no order is open (D-72). */
+const ROLLOVER_HOUR = 4;
+const ROLLOVER_CHECK_MS = 60_000;
 const SEQ_MARGIN = 100_000;
 const DRIVER_CALLS = new Set(['login', 'logout', 'start_shift', 'end_shift', 'accept', 'reject', 'arrive', 'pickup', 'dropoff', 'report_not_ready', 'dropoff_photo', 'position', 'abandon_pickup', 'start_break', 'end_break', 'message', 'resume']);
 
@@ -70,6 +75,23 @@ const storage = {
 
 type SimState = Omit<SimSnapshot, 'store'> & { storeSeq: number };
 
+/** Restaurant settings carried into the next live day (D-71). */
+function settingsOf(store: Store): Record<Id, RestaurantSettings> {
+  const out: Record<Id, RestaurantSettings> = {};
+  for (const r of store.values('restaurants')) {
+    out[r.id] = { webhookUrl: r.webhookUrl, webhookSecret: r.webhookSecret, extraPrepMin: r.extraPrepMin, deliveryRadiusM: r.deliveryRadiusM };
+  }
+  return out;
+}
+
+/** Short name of this browser for the token list, e.g. „Edge · Mac“. */
+function browserLabel(): string {
+  const ua = navigator.userAgent;
+  const browser = /Edg\//.test(ua) ? 'Edge' : /Firefox\//.test(ua) ? 'Firefox' : /Chrome\//.test(ua) ? 'Chrome' : /Safari\//.test(ua) ? 'Safari' : 'Browser';
+  const os = /iPhone|iPad/.test(ua) ? 'iOS' : /Android/.test(ua) ? 'Android' : /Mac OS X/.test(ua) ? 'Mac' : /Windows/.test(ua) ? 'Windows' : /Linux/.test(ua) ? 'Linux' : '';
+  return os ? `${browser} · ${os}` : browser;
+}
+
 /**
  * Live bridge of the dispatcher console (M7, DECISIONS D-35). Runs in the leader tab next to the worker:
  * fetches queued API calls and driver actions from the Edge Function, executes them in the unchanged engine
@@ -109,6 +131,10 @@ class LiveBridge {
   private pulling = false;
   private pullAgain = false;
   private answering = false;
+  /** Restaurants with a fixed key for a real integration (D-71). */
+  integrationKeys: { restaurantId: Id; createdAt: string }[] = [];
+  private rolling = false;
+  private lastRolloverCheck = 0;
 
   /** Resume automatically after a reload or when this tab takes over from a closed leader tab. */
   init() {
@@ -175,7 +201,46 @@ class LiveBridge {
     return callFn<T>(path, { body: { consoleId: this.consoleId, ...body }, headers: { 'X-Dispatch-Token': this.token ?? '' }, timeoutMs: 20_000 });
   }
 
-  async start(opts: { demandScale?: number; fresh?: boolean; takeover?: boolean; resume?: boolean; attach?: boolean } = {}) {
+  /** One-time code with which another browser becomes a console too (D-70). */
+  async pairCode(): Promise<{ code: string; expiresAt: string } | { error: string }> {
+    const r = await this.post<{ code: string; expires_at: string }>('/console/pair', {});
+    return r.status === 200 ? { code: r.body.code, expiresAt: r.body.expires_at } : { error: errorText(r) };
+  }
+
+  /** Redeems a code from a registered console. The token stays here, only its SHA-256 is sent (D-70). */
+  async pairWith(code: string): Promise<string | null> {
+    const token = this.token ?? randomToken(32);
+    const r = await callFn('/pair/claim', { body: { code: code.replace(/\s/g, ''), tokenHash: await sha256Hex(token), label: browserLabel() } });
+    if (r.status !== 200) return errorText(r);
+    this.setToken(token);
+    if (this.status === 'error') this.set('off', 'Gekoppelt. Jetzt „Live starten“.');
+    return null;
+  }
+
+  async loadIntegrationKeys(): Promise<void> {
+    const r = await this.post<{ integration_keys?: { restaurant_id: Id; created_at: string }[] }>('/console/status', {});
+    if (r.status !== 200) return;
+    this.integrationKeys = (r.body.integration_keys ?? []).map((k) => ({ restaurantId: k.restaurant_id, createdAt: k.created_at }));
+    this.bump();
+  }
+
+  /** New fixed key for one restaurant; shown once, only its hash is stored (D-71). */
+  async rotateIntegrationKey(restaurantId: Id): Promise<{ key: string } | { error: string }> {
+    const key = `lk_${restaurantId.slice(4)}_fix_${randomToken(24)}`;
+    const r = await this.post('/console/integration-key', { restaurantId, keyHash: await sha256Hex(key) });
+    if (r.status !== 200) return { error: errorText(r) };
+    await this.loadIntegrationKeys();
+    return { key };
+  }
+
+  async reports(): Promise<{ day: string; data: DayReport }[] | { error: string }> {
+    const r = await this.post<{ reports: { day: string; data: DayReport }[] }>('/console/reports', {});
+    return r.status === 200 ? r.body.reports : { error: errorText(r) };
+  }
+
+  async start(
+    opts: { demandScale?: number; fresh?: boolean; takeover?: boolean; resume?: boolean; attach?: boolean; settings?: Record<Id, RestaurantSettings> } = {},
+  ) {
     if (simClient.role !== 'leader') return this.set('error', 'Der Live-Modus läuft im rechnenden Tab (Badge „rechnet“).');
     if (!this.token) return this.set('error', 'Dispatch-Token fehlt.');
     if (this.status === 'on' || this.status === 'connecting') return;
@@ -187,15 +252,18 @@ class LiveBridge {
     if (opts.attach) {
       this.expectFullStore = true;
     } else {
-      const resumed = opts.fresh ? 'none' : await this.tryResume();
-      if (resumed === 'error') return this.detach();
-      if (resumed === 'none') {
+      const resumed = opts.fresh ? { result: 'none' as const } : await this.tryResume();
+      if (resumed.result === 'error') return this.detach();
+      if (resumed.result === 'none') {
         if (opts.resume) {
           this.detach();
           storage.remove(ACTIVE_KEY);
           return this.set('off', 'Keine fortsetzbare Live-Sitzung von heute gefunden.');
         }
-        if (!(await this.startFresh(opts.demandScale ?? 1))) return this.detach();
+        // a day that was never closed (console off at 4 am) gets its report now
+        if (resumed.previous) await this.archive(resumed.previous.store, resumed.previous.live);
+        const settings = opts.settings ?? (resumed.previous ? settingsOf(resumed.previous.store) : undefined);
+        if (!(await this.startFresh(opts.demandScale ?? 1, settings))) return this.detach();
       }
     }
     storage.set(ACTIVE_KEY, '1');
@@ -223,27 +291,63 @@ class LiveBridge {
     this.realtime = false;
   }
 
-  private async tryResume(): Promise<'ok' | 'none' | 'error'> {
+  private async tryResume(): Promise<{ result: 'ok' | 'none' | 'error'; previous?: { store: Store; live: LiveInfo | null } }> {
     const r = await this.post<{ tables: Record<string, unknown[]>; sim: (SimState & { storeSeq?: number }) | null; live: LiveInfo | null }>(
       '/console/snapshot',
       {},
     );
     if (r.status !== 200) {
       this.set('error', errorText(r));
-      return 'error';
+      return { result: 'error' };
     }
     const { sim, live, tables } = r.body;
-    if (!sim || !live || live.epochMs !== berlinMidnight(Date.now()) || !tables.drivers?.length) return 'none';
-    if ((Date.now() - live.epochMs) / 1000 - sim.now > RESUME_MAX_GAP_SEC) return 'none';
+    const previous = tables.restaurants?.length ? { store: Store.deserialize(storeFromRows(tables, 0)), live } : undefined;
+    if (!sim || !live || live.epochMs !== berlinMidnight(Date.now()) || !tables.drivers?.length) return { result: 'none', previous };
+    if ((Date.now() - live.epochMs) / 1000 - sim.now > RESUME_MAX_GAP_SEC) return { result: 'none', previous };
     const store = storeFromRows(tables, 0);
     store.seq = Math.max(sim.storeSeq ?? 0, maxIdSeq(store)) + SEQ_MARGIN;
     const { storeSeq: _seq, ...state } = sim;
     simClient.command({ type: 'live_restore', snapshot: { ...state, store }, epochMs: live.epochMs, demandScale: live.demandScale });
-    return 'ok';
+    return { result: 'ok' };
   }
 
-  /** New live day: empty tables, new API keys and webhook secrets, a fresh simulation at the wall-clock time. */
-  private async startFresh(demandScale: number): Promise<boolean> {
+  /** Writes the report of a past live day, if it had orders (D-72). */
+  private async archive(store: Store, live: LiveInfo | null): Promise<boolean> {
+    if (!live || live.epochMs >= berlinMidnight(Date.now()) || store.count('orders') === 0) return true;
+    const now = Math.min((Date.now() - live.epochMs) / 1000, 2 * 86_400);
+    // loaded only when a day closes, so the start page stays small (D-67)
+    const { buildDayReport } = await import('../ui/dayReport');
+    const report = buildDayReport(store, live.epochMs, now, mirror.meta?.config.limits.maxDeliveryMin ?? 50);
+    const r = await this.post('/console/report', { day: report.day, data: report });
+    if (r.status !== 200) console.warn('[liefo] day report not stored', errorText(r));
+    return r.status === 200;
+  }
+
+  /**
+   * Closes the live day after 4 am once nothing is open: day report, then a fresh day with the same
+   * restaurant settings and fixed keys (D-72). A console left open overnight no longer stays on yesterday.
+   */
+  private async maybeRollover() {
+    const live = mirror.meta?.live;
+    const now = Date.now();
+    if (this.status !== 'on' || this.rolling || !live || now - this.lastRolloverCheck < ROLLOVER_CHECK_MS) return;
+    this.lastRolloverCheck = now;
+    if (berlinMidnight(now) === live.epochMs || berlinHour(now) < ROLLOVER_HOUR || openOrders(mirror.store) > 0) return;
+    this.rolling = true;
+    try {
+      await this.flush(true);
+      if (!(await this.archive(mirror.store, live))) return;
+      const settings = settingsOf(mirror.store);
+      this.detach();
+      this.status = 'off';
+      await this.start({ fresh: true, demandScale: live.demandScale, settings });
+    } finally {
+      this.rolling = false;
+    }
+  }
+
+  /** New live day: empty tables, new session keys, a fresh simulation at the wall-clock time; fixed keys and restaurant settings stay (D-71). */
+  private async startFresh(demandScale: number, settings?: Record<Id, RestaurantSettings>): Promise<boolean> {
     const reset = await this.post('/console/reset', {});
     if (reset.status !== 200) {
       this.set('error', errorText(reset));
@@ -265,7 +369,8 @@ class LiveBridge {
     this.buffer.take();
     this.expectFullStore = true;
     const seed = (crypto.getRandomValues(new Uint32Array(1))[0] as number) % 1_000_000;
-    simClient.command({ type: 'live_start', seed, epochMs: berlinMidnight(Date.now()), demandScale, webhookBase: FUNCTION_URL, secrets });
+    simClient.command({ type: 'live_start', seed, epochMs: berlinMidnight(Date.now()), demandScale, webhookBase: FUNCTION_URL, secrets, settings });
+    void this.loadIntegrationKeys();
     return true;
   }
 
@@ -377,6 +482,7 @@ class LiveBridge {
   private tick() {
     if (this.status !== 'on') return;
     const now = Date.now();
+    void this.maybeRollover();
     if (now - this.lastPushAt >= FLUSH_MS || this.offers.length > 0) void this.flush();
     if (now - this.lastPullAt >= (this.realtime ? PULL_MS_REALTIME : PULL_MS)) void this.pull();
   }
@@ -572,6 +678,7 @@ class LiveBridge {
       if (typeof p.token !== 'string') return { ok: false, error: 'invalid_customer_call' };
       if (typeof p.note === 'string') return simClient.call({ kind: 'customer_note', token: p.token, note: p.note.slice(0, 400) });
       if (typeof p.tipCents === 'number') return simClient.call({ kind: 'customer_tip', token: p.token, cents: p.tipCents });
+      if (p.cancel === true) return simClient.call({ kind: 'customer_cancel', token: p.token });
       const rating = String(p.rating ?? '');
       if (!['ok', 'missing', 'cold', 'not_arrived'].includes(rating)) return { ok: false, error: 'invalid_feedback' };
       return simClient.call({ kind: 'customer_feedback', token: p.token, rating: rating as 'ok' });

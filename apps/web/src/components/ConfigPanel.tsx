@@ -73,6 +73,16 @@ export function ConfigPanel() {
         />{' '}
         Bei Überlast neue Bestellungen ablehnen (HTTP 503). Aus: annehmen und den Restaurants längere Zusagen empfehlen.
       </label>
+      <label className="toggle">
+        <input
+          type="checkbox"
+          checked={config.repositionIdle === true}
+          onChange={(e) => simClient.setConfig({ ...structuredClone(config), repositionIdle: e.target.checked })}
+          data-testid="reposition-idle"
+        />{' '}
+        Freie Sim-Fahrer dort warten lassen, wo die Prognose die meisten Bestellungen erwartet. Im Benchmark über 4 Seeds mit „optimized“ 0,4 min langsamer
+        und 4 % mehr km je Auftrag, deshalb aus (D-76).
+      </label>
       <h4>Harte Grenzen und Bündelregeln</h4>
       <Rows fields={LIMITS} config={config} />
       <button className="btn small" style={{ marginTop: 12 }} onClick={() => simClient.setConfig(structuredClone(DEFAULT_DISPATCH_CONFIG))}>

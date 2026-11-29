@@ -1,0 +1,190 @@
+import { type Id } from '@liefo/engine';
+import { useState } from 'react';
+import { useBridge } from '../live/bridge';
+import { useMirror } from '../state/mirror';
+import { berlinDay } from '../ui/day';
+import { dayReportCsv, type DayReport } from '../ui/dayReport';
+import { downloadCsv } from '../ui/settlement';
+import { euro } from '../ui/format';
+import { Copy } from './Copy';
+
+/** This browser has no working token yet: redeem a code from a registered console (D-70). */
+export function PairWithCode() {
+  const b = useBridge();
+  const [code, setCode] = useState('');
+  const [msg, setMsg] = useState('');
+  const [busy, setBusy] = useState(false);
+  const pair = async () => {
+    setBusy(true);
+    const err = await b.pairWith(code);
+    setBusy(false);
+    setMsg(err ? `Nicht gekoppelt: ${err}` : 'Gekoppelt. Jetzt „Live starten“.');
+    if (!err) setCode('');
+  };
+  return (
+    <div className="pair" data-testid="pair-with-code">
+      <p className="small">
+        <b>Mit Code koppeln:</b> In einer laufenden Konsole „Weiteres Gerät koppeln“ drücken und den 6-stelligen Code hier eingeben.
+      </p>
+      <div className="frow">
+        <input
+          inputMode="numeric"
+          autoComplete="one-time-code"
+          placeholder="123 456"
+          value={code}
+          maxLength={7}
+          onChange={(e) => setCode(e.target.value.replace(/[^\d ]/g, ''))}
+          data-testid="pair-code-input"
+        />
+        <button className="btn" disabled={busy || code.replace(/\s/g, '').length !== 6} onClick={() => void pair()} data-testid="pair-code-send">
+          Koppeln
+        </button>
+      </div>
+      {msg && <p className={msg.startsWith('Gekoppelt') ? 'small ok' : 'err small'}>{msg}</p>}
+    </div>
+  );
+}
+
+/** A registered console creates a one-time code for another browser (D-70). */
+export function PairAnother() {
+  const b = useBridge();
+  const [code, setCode] = useState<{ code: string; expiresAt: string } | null>(null);
+  const [msg, setMsg] = useState('');
+  const create = async () => {
+    const r = await b.pairCode();
+    if ('error' in r) setMsg(`Kein Code: ${r.error}`);
+    else {
+      setCode(r);
+      setMsg('');
+    }
+  };
+  const until = code ? new Date(code.expiresAt).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' }) : '';
+  return (
+    <div className="pair" data-testid="pair-another">
+      <button className="btn small" onClick={() => void create()} data-testid="pair-create">
+        Weiteres Gerät koppeln
+      </button>
+      {code && (
+        <p className="small">
+          Code <b className="pair-code" data-testid="pair-code">{`${code.code.slice(0, 3)} ${code.code.slice(3)}`}</b> · gültig bis {until}, nur einmal. Im
+          anderen Browser: Reiter „Live“ → „Mit Code koppeln“.
+        </p>
+      )}
+      {msg && <p className="err small">{msg}</p>}
+    </div>
+  );
+}
+
+/** Fixed keys for real integrations; they survive a new live day (D-71). */
+export function FixedKeys() {
+  const b = useBridge();
+  const restaurants = useMirror((m) => m.store.all('restaurants').map((r) => ({ id: r.id, name: r.name, secret: r.webhookSecret })), []);
+  const [fresh, setFresh] = useState<{ restaurantId: Id; key: string } | null>(null);
+  const [msg, setMsg] = useState('');
+  const since = new Map(b.integrationKeys.map((k) => [k.restaurantId, k.createdAt]));
+  const rotate = async (restaurantId: Id) => {
+    const r = await b.rotateIntegrationKey(restaurantId);
+    if ('error' in r) setMsg(`Nicht erneuert: ${r.error}`);
+    else {
+      setFresh({ restaurantId, key: r.key });
+      setMsg('');
+    }
+  };
+  return (
+    <>
+      <h4>Feste Keys für echte Kassen</h4>
+      <p className="muted small">
+        Bleiben über den Tageswechsel hinaus gültig. Der Key erscheint nur direkt nach dem Erzeugen; gespeichert wird sein Hash. „Erneuern“ macht den alten Key
+        sofort ungültig.
+      </p>
+      <table className="keys small" data-testid="fixed-keys">
+        <tbody>
+          {restaurants.map((r) => (
+            <tr key={r.id}>
+              <td>{r.name}</td>
+              <td className="muted">
+                {since.has(r.id)
+                  ? `seit ${new Date(since.get(r.id) as string).toLocaleString('de-DE', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}`
+                  : 'keiner'}
+              </td>
+              <td>
+                {b.status === 'on' && (
+                  <button className="btn small" onClick={() => void rotate(r.id)} data-testid={`fixed-key-${r.id}`}>
+                    {since.has(r.id) ? 'Erneuern' : 'Erzeugen'}
+                  </button>
+                )}{' '}
+                <Copy text={r.secret} label="Webhook-Secret" />
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      {fresh && (
+        <div className="secret" data-testid="fixed-key-new">
+          <code className="name">{restaurants.find((r) => r.id === fresh.restaurantId)?.name}</code>
+          <input readOnly value={fresh.key} onFocus={(e) => e.target.select()} aria-label="Neuer fester API-Key" />
+          <Copy text={fresh.key} />
+        </div>
+      )}
+      {msg && <p className="err small">{msg}</p>}
+    </>
+  );
+}
+
+/** Reports of closed live days (D-72). */
+export function DayReports() {
+  const b = useBridge();
+  const [list, setList] = useState<{ day: string; data: DayReport }[] | null>(null);
+  const [msg, setMsg] = useState('');
+  const load = async () => {
+    const r = await b.reports();
+    if ('error' in r) setMsg(`Nicht geladen: ${r.error}`);
+    else {
+      setList(r);
+      setMsg('');
+    }
+  };
+  return (
+    <>
+      <h4>Tagesberichte</h4>
+      <p className="muted small">
+        Nach 4 Uhr schließt die Konsole den Vortag ab, sobald keine Bestellung mehr offen ist, und beginnt einen neuen Tag. Heute: {berlinDay(Date.now())}.
+      </p>
+      <button className="btn small" onClick={() => void load()} data-testid="reports-load">
+        Berichte laden
+      </button>
+      {list && list.length === 0 && <p className="muted small">Noch kein Tag abgeschlossen.</p>}
+      {list && list.length > 0 && (
+        <table className="keys small" data-testid="day-reports">
+          <thead>
+            <tr>
+              <th>Tag</th>
+              <th>zugestellt</th>
+              <th>Ø min</th>
+              <th>Warenwert</th>
+              <th />
+            </tr>
+          </thead>
+          <tbody>
+            {list.map(({ day, data }) => (
+              <tr key={day}>
+                <td>{day}</td>
+                <td>
+                  {data.delivered} / {data.orders}
+                </td>
+                <td>{data.avgDeliveryMin ?? '–'}</td>
+                <td>{euro(data.revenueCents)}</td>
+                <td>
+                  <button className="btn small" onClick={() => downloadCsv(`liefo-${day}.csv`, dayReportCsv(data))}>
+                    CSV
+                  </button>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+      {msg && <p className="err small">{msg}</p>}
+    </>
+  );
+}

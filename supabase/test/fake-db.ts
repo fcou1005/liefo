@@ -23,6 +23,8 @@ export class FakeDb implements Db {
   sim: unknown = null;
   rpc: (RpcItem & { response: unknown | null })[] = [];
   apiKeys = new Map<string, string>();
+  integration = new Map<string, { keyHash: string; createdAt: string }>();
+  dayReports = new Map<string, unknown>();
   sessions = new Map<string, { driverId: string; topic: string; createdAt: number; lastSeen: number }>();
   failed: { ip: string; at: number }[] = [];
   photos = new Map<string, { driverId: string; sha256: string; bytes: Uint8Array; contentType: string; createdAt: number }>();
@@ -30,6 +32,8 @@ export class FakeDb implements Db {
   pushSent = new Set<string>();
   inbox: InboxEntry[] = [];
   consoleTokens = new Set<string>();
+  tokenLabels = new Map<string, string>();
+  pairings = new Map<string, { expiresAt: number; usedAt: number | null }>();
   secrets = new Map<string, string>();
   private seq = 0;
 
@@ -125,12 +129,44 @@ export class FakeDb implements Db {
   async setApiKeys(keys: { keyHash: string; restaurantId: string }[]) {
     this.apiKeys = new Map(keys.map((k) => [k.keyHash, k.restaurantId]));
   }
+  async setIntegrationKey(restaurantId: string, keyHash: string) {
+    this.integration.set(restaurantId, { keyHash, createdAt: new Date(this.clock()).toISOString() });
+  }
+  async integrationKeys() {
+    return [...this.integration.entries()].map(([restaurantId, k]) => ({ restaurantId, createdAt: k.createdAt }));
+  }
+  async putReport(day: string, data: unknown) {
+    this.dayReports.set(day, data);
+  }
+  async reports(limit: number) {
+    return [...this.dayReports.entries()]
+      .sort((a, b) => (a[0] < b[0] ? 1 : -1))
+      .slice(0, limit)
+      .map(([day, data]) => ({ day, data, createdAt: '2026-11-29T03:00:00.000Z' }));
+  }
   async restaurantForKey(keyHash: string) {
-    return this.apiKeys.get(keyHash) ?? null;
+    const fixed = [...this.integration.entries()].find(([, k]) => k.keyHash === keyHash)?.[0];
+    return this.apiKeys.get(keyHash) ?? fixed ?? null;
   }
 
   async consoleTokenKnown(tokenHash: string) {
     return this.consoleTokens.has(tokenHash);
+  }
+  async createPairing(codeHash: string, expiresAtMs: number) {
+    this.pairings.set(codeHash, { expiresAt: expiresAtMs, usedAt: null });
+  }
+  async countOpenPairings(nowMs: number) {
+    return [...this.pairings.values()].filter((p) => p.usedAt === null && p.expiresAt > nowMs).length;
+  }
+  async claimPairing(codeHash: string, nowMs: number) {
+    const p = this.pairings.get(codeHash);
+    if (!p || p.usedAt !== null || p.expiresAt <= nowMs) return false;
+    p.usedAt = nowMs;
+    return true;
+  }
+  async addConsoleToken(tokenHash: string, label: string) {
+    this.consoleTokens.add(tokenHash);
+    this.tokenLabels.set(tokenHash, label);
   }
   async getSecret(name: string) {
     return this.secrets.get(name) ?? null;

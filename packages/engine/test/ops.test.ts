@@ -1,5 +1,6 @@
-import { describe, expect, it } from 'vitest';
-import { DRIVER_MESSAGES, MESSAGE_LIMIT, NOTE_MAX_CHARS } from '../src/comms';
+import { describe, expect, it, vi } from 'vitest';
+import { CUSTOMER_CANCEL_SEC, DRIVER_MESSAGES, MESSAGE_LIMIT, NOTE_MAX_CHARS } from '../src/comms';
+import { cloneDispatchConfig } from '../src/config';
 import { DEFAULT_DELIVERY_RADIUS_M, deliveryFeeCents, DRIVER_PAY } from '../src/pricing';
 import { Simulation } from '../src/sim/simulation';
 import { FORECAST, forecast } from '../src/planning/forecast';
@@ -199,5 +200,93 @@ describe('opening hours (D-68)', () => {
     expect(at(22).orders).toBeGreaterThan(0);
     expect(at(22).driversPlanned).toBeGreaterThan(0);
     for (const h of [23, 24, 25, 26]) expect(at(h).orders).toBe(0);
+  });
+});
+
+describe('customer cancels in the first two minutes (D-75)', () => {
+  it('cancels before the kitchen starts, tells the restaurant who cancelled, and refuses later', () => {
+    const sim = newSim();
+    const api = apiOf(sim);
+    const now = toIso(sim.engine.clock, sim.now);
+    const body = (id: string) => ({ ...orderBody(id, 48.7745, 9.1702), ordered_at: now, promised_at: toIso(sim.engine.clock, sim.now + 40 * 60) });
+    const a = api('POST', '/api/v1/orders', 'rst_burgerwerk', body('CXL-1'), 'cxl-1');
+    expect(a.status).toBe(201);
+    const order = sim.store.must('orders', String(a.body.id));
+    const hooks: unknown[] = [];
+    const spy = vi.spyOn(sim.engine, 'enqueueWebhook').mockImplementation((_r, type, data) => {
+      hooks.push({ type, data });
+      return {} as never;
+    });
+    expect(sim.engine.customerCancel(order.id)).toEqual({ ok: true });
+    spy.mockRestore();
+    expect(order.status).toBe('cancelled');
+    expect(hooks).toContainEqual({ type: 'order.status_changed', data: expect.objectContaining({ status: 'cancelled', cancelled_by: 'customer' }) });
+    expect(sim.store.all('orderEvents').some((e) => e.orderId === order.id && e.to === 'cancelled' && e.actor === 'customer')).toBe(true);
+    expect(sim.engine.customerCancel(order.id)).toEqual({ ok: false, error: 'order_closed' });
+
+    const b = api('POST', '/api/v1/orders', 'rst_burgerwerk', body('CXL-2'), 'cxl-2');
+    const late = sim.store.must('orders', String(b.body.id));
+    sim.engine.now += CUSTOMER_CANCEL_SEC + 1;
+    expect(sim.engine.customerCancel(late.id)).toEqual({ ok: false, error: 'too_late' });
+  });
+
+  it('refuses once the kitchen has started', () => {
+    const sim = newSim();
+    const api = apiOf(sim);
+    const now = toIso(sim.engine.clock, sim.now);
+    const r = api('POST', '/api/v1/orders', 'rst_burgerwerk', { ...orderBody('CXL-3', 48.7745, 9.1702), ordered_at: now }, 'cxl-3');
+    const order = sim.store.must('orders', String(r.body.id));
+    sim.engine.acceptOrder(order);
+    sim.engine.orderTransition(order, 'start_preparing', 'restaurant');
+    expect(sim.engine.customerCancel(order.id)).toEqual({ ok: false, error: 'kitchen_started' });
+  });
+});
+
+describe('restaurant pause and extra prep time (D-74)', () => {
+  it('refuses new orders while paused and promises later while the kitchen needs longer', () => {
+    const sim = newSim();
+    const api = apiOf(sim);
+    const now = toIso(sim.engine.clock, sim.now);
+    const body = (id: string) => ({ ...orderBody(id, 48.7745, 9.1702), ordered_at: now });
+    const p = api('POST', '/api/v1/restaurant/pause', 'rst_burgerwerk', { minutes: 15 }, '');
+    expect(p.status).toBe(200);
+    expect(p.body.paused_until).toBe(toIso(sim.engine.clock, sim.now + 15 * 60));
+    const refused = api('POST', '/api/v1/orders', 'rst_burgerwerk', body('PAU-1'), 'pau-1');
+    expect(refused.status).toBe(503);
+    expect((refused.body as { error: { code: string } }).error.code).toBe('restaurant_paused');
+    expect(api('POST', '/api/v1/restaurant/pause', 'rst_burgerwerk', { minutes: 7 }, '').status).toBe(400);
+    // pause ends by itself
+    sim.engine.now += 15 * 60;
+    expect(api('GET', '/api/v1/restaurant', 'rst_burgerwerk', undefined, '').body.paused_until).toBeNull();
+
+    const patch = api('PATCH', '/api/v1/restaurant', 'rst_burgerwerk', { extra_prep_min: 15, webhook_url: 'https://pos.example.com/liefo' }, '');
+    expect(patch.status).toBe(200);
+    expect(patch.body).toMatchObject({ extra_prep_min: 15, webhook_url: 'https://pos.example.com/liefo' });
+    expect(api('PATCH', '/api/v1/restaurant', 'rst_burgerwerk', { webhook_url: 'http://insecure.example.com' }, '').status).toBe(400);
+    expect(api('PATCH', '/api/v1/restaurant', 'rst_burgerwerk', { extra_prep_min: 90 }, '').status).toBe(400);
+    const ok = api('POST', '/api/v1/orders', 'rst_burgerwerk', body('PAU-2'), 'pau-2');
+    expect(ok.status).toBe(201);
+    expect(sim.store.must('orders', String(ok.body.id)).estPrepMin).toBe(10 + 15);
+    // another restaurant is not affected
+    expect(api('GET', '/api/v1/restaurant', 'rst_sushi-kaiser', undefined, '').body.extra_prep_min).toBe(0);
+  });
+});
+
+describe('free drivers wait where orders are expected (D-76)', () => {
+  it('moves only free simulated drivers, in proportion to the expected orders, and only when switched on', () => {
+    const off = newSim();
+    off.run(20 * 60);
+    expect(off.store.all('drivers').every((d) => !d.homeName.startsWith('bei '))).toBe(true);
+
+    const sim = new Simulation({ seed: 42, strategy: 'optimized', startAt: 11.5 * 3600, config: { ...cloneDispatchConfig(), repositionIdle: true } });
+    const phone = sim.store.all('drivers')[0] as Driver;
+    sim.engine.setDriverManual(phone.id, true);
+    const phoneHome = phone.home;
+    sim.run(20 * 60);
+    const moved = sim.store.all('drivers').filter((d) => d.homeName.startsWith('bei '));
+    expect(moved.length).toBeGreaterThan(0);
+    const spots = new Set(sim.store.all('restaurants').map((r) => r.location.join(',')));
+    for (const d of moved) expect(spots.has(d.home.join(','))).toBe(true);
+    expect(phone.home).toEqual(phoneHome);
   });
 });

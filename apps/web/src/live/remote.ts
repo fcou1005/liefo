@@ -319,6 +319,11 @@ class Remote {
     return this.trackPost('/track/note', { note: text });
   }
 
+  /** Cancel in the first two minutes (D-75). */
+  async cancel(): Promise<CallResult> {
+    return this.trackPost('/track/cancel', {});
+  }
+
   /** Tip after delivery; demo, no money moves (D-63). */
   async tip(cents: number): Promise<CallResult> {
     return this.trackPost('/track/tip', { cents });

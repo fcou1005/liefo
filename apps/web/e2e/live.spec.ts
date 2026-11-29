@@ -48,3 +48,30 @@ test('an unknown token shows the hash this tab sends, ready to register', async 
   });
   await expect(page.getByTestId('live-token-hash').locator('input')).toHaveValue(expected);
 });
+
+test('a new browser pairs with a code and sends only the hash of its token (D-70)', async ({ page }) => {
+  const sent: unknown[] = [];
+  await page.route('**/functions/v1/liefo/**', async (route) => {
+    const url = route.request().url();
+    if (url.endsWith('/health')) return route.fulfill({ status: 200, contentType: 'application/json', body: '{"ok":true,"console_online":false,"push_configured":true}' });
+    if (url.endsWith('/pair/claim')) {
+      sent.push(route.request().postDataJSON());
+      return route.fulfill({ status: 200, contentType: 'application/json', headers: { 'Access-Control-Allow-Origin': '*' }, body: '{"ok":true}' });
+    }
+    return route.fulfill({ status: 404, contentType: 'application/json', body: '{"error":{"code":"not_found","message":"x"}}' });
+  });
+  await page.goto('./#/dispatch?live=1');
+  await expect(page.getByTestId('pair-with-code')).toBeVisible();
+  await page.getByTestId('pair-code-input').fill('482 913');
+  await page.getByTestId('pair-code-send').click();
+  await expect(page.getByTestId('pair-with-code')).toHaveCount(0);
+  await expect(page.getByTestId('live-start')).toBeEnabled();
+  const token = await page.evaluate(() => localStorage.getItem('liefo-dispatch-token'));
+  expect(token).toMatch(/^[A-Za-z0-9_-]{43}$/);
+  const hash = await page.evaluate(async (t) => {
+    const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(t as string));
+    return [...new Uint8Array(buf)].map((x) => x.toString(16).padStart(2, '0')).join('');
+  }, token);
+  expect(sent).toEqual([{ code: '482913', tokenHash: hash, label: expect.stringMatching(/Chrome|Browser/) }]);
+  expect(JSON.stringify(sent)).not.toContain(token as string);
+});

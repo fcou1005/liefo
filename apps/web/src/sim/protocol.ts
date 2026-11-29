@@ -113,8 +113,21 @@ export type Call =
   /** Customer note for the driver (D-60) and tip after delivery (D-63). */
   | { kind: 'customer_note'; token: string; note: string }
   | { kind: 'customer_tip'; token: string; cents: number }
+  /** Customer cancels in the first two minutes (D-75). */
+  | { kind: 'customer_cancel'; token: string }
+  /** Restaurant pauses new orders or needs longer in the kitchen (D-74). */
+  | { kind: 'restaurant_pause'; restaurantId: Id; minutes: number }
+  | { kind: 'restaurant_extra_prep'; restaurantId: Id; minutes: number }
   /** Dispatcher looked at a driver's risk signals (D-47). */
   | { kind: 'review_driver'; driverId: Id };
+
+/** Restaurant settings that survive a new live day (D-71). */
+export interface RestaurantSettings {
+  webhookUrl?: string;
+  webhookSecret?: string;
+  extraPrepMin?: number;
+  deliveryRadiusM?: number;
+}
 
 export type CallResult = { ok: true; response?: ApiResponse; data?: unknown } | { ok: false; error: string; response?: ApiResponse };
 
@@ -137,7 +150,16 @@ export type ToWorker =
   | { type: 'snapshot' }
   | { type: 'call'; reqId: string; call: Call }
   /** Start a new live session at the current wall-clock time. */
-  | { type: 'live_start'; seed: number; epochMs: number; demandScale: number; webhookBase: string; secrets: Record<Id, string> }
+  | {
+      type: 'live_start';
+      seed: number;
+      epochMs: number;
+      demandScale: number;
+      webhookBase: string;
+      secrets: Record<Id, string>;
+      /** Kept from the previous live day, so real receivers keep working (D-71). */
+      settings?: Record<Id, RestaurantSettings>;
+    }
   /** Continue a live session from the database or from a closed leader tab. */
   | { type: 'live_restore'; snapshot: SimSnapshot; epochMs: number; demandScale: number }
   | { type: 'live_stop' }

@@ -6,6 +6,7 @@ import { mirror, useMeta, useMirror } from '../state/mirror';
 import { clock } from '../ui/format';
 import { downloadCsv, settlement, settlementCsv } from '../ui/settlement';
 import { atDoorSince } from '../ui/stops';
+import { setAlarm, useAlarmEnabled } from '../ui/alarm';
 
 export const LOAD_LABELS = { normal: 'normal', busy: 'hoch', overload: 'Überlast' } as const;
 
@@ -29,6 +30,26 @@ interface Alert {
   text: string;
   orderId?: Id;
   driverId?: Id;
+}
+
+/** Tone and desktop notification for new warnings, also in a background tab (D-77). */
+function AlarmToggle() {
+  const on = useAlarmEnabled();
+  const [note, setNote] = useState('');
+  return (
+    <label className="toggle small" data-testid="alarm-toggle">
+      <input
+        type="checkbox"
+        checked={on}
+        onChange={(e) => {
+          const want = e.target.checked;
+          void setAlarm(want).then((n) => setNote(want ? (n ?? '') : ''));
+        }}
+      />{' '}
+      Alarm: Ton und Desktop-Hinweis bei Überlast, Essen ohne Fahrer, Fahrer lange an der Tür
+      {note && <span className="muted"> · {note}</span>}
+    </label>
+  );
 }
 
 /** Everything the dispatcher should look at now, in one list (D-46, D-47, D-48). */
@@ -130,6 +151,7 @@ export function SituationPanel({ onOrder, onDriver }: { onOrder(id: Id): void; o
   const add = Math.min(10, c.driversNeeded, Math.max(0, MAX_TEST_DRIVERS - totalDrivers));
   return (
     <div className="situation pad" data-testid="situation">
+      <AlarmToggle />
       <div className={`cap-box ${c.level}`} data-testid="capacity">
         <b>Auslastung: {LOAD_LABELS[c.level]}</b>
         {c.level !== 'normal' && <span> seit {clock(c.since)}</span>}

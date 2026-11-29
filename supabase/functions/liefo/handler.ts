@@ -84,11 +84,24 @@ export interface Db {
   /** Rows of an entity table whose column (id or a generated column) is one of `values`. */
   rows(table: DbTable, column: string, values: string[]): Promise<Row[]>;
 
+  /** Replaces the session keys (new each live day, used by the load generator); fixed keys stay (D-71). */
   setApiKeys(keys: { keyHash: string; restaurantId: string }[]): Promise<void>;
+  /** Fixed key of one restaurant for a real integration, replaced only on request (D-71). */
+  setIntegrationKey(restaurantId: string, keyHash: string): Promise<void>;
+  integrationKeys(): Promise<{ restaurantId: string; createdAt: string }[]>;
+  /** Day reports (D-72): aggregates only, no personal data. */
+  putReport(day: string, data: unknown): Promise<void>;
+  reports(limit: number): Promise<{ day: string; data: unknown; createdAt: string }[]>;
   restaurantForKey(keyHash: string): Promise<string | null>;
   /** Console tokens registered by their SHA-256 (DECISIONS D-40). */
   consoleTokenKnown(tokenHash: string): Promise<boolean>;
   getSecret(name: string): Promise<string | null>;
+  /** Pairing codes (D-70): one-time codes by which a registered console admits another browser. */
+  createPairing(codeHash: string, expiresAtMs: number): Promise<void>;
+  countOpenPairings(nowMs: number): Promise<number>;
+  /** Marks an unused, unexpired code as used; false if there was none. */
+  claimPairing(codeHash: string, nowMs: number): Promise<boolean>;
+  addConsoleToken(tokenHash: string, label: string): Promise<void>;
   putSecret(name: string, value: string): Promise<void>;
 
   createSession(s: { tokenHash: string; driverId: string; topic: string }): Promise<void>;
@@ -196,6 +209,9 @@ const DRIVER_MESSAGE_TEXT: Record<string, string> = {
 };
 /** A session counts as seen again only after this long, to spare writes (D-65). */
 const SEEN_WRITE_MS = 30_000;
+/** Pairing codes (D-70): six digits, valid 10 min, used once, at most 5 open at a time. */
+export const PAIR_TTL_MS = 10 * 60_000;
+const PAIR_MAX_OPEN = 5;
 
 type Body = { value: unknown };
 
@@ -210,11 +226,22 @@ async function readBody(req: Request, max = MAX_BODY): Promise<Body | Response> 
   }
 }
 
+/** Six uniformly random digits. */
+function pairingCode(): string {
+  const buf = new Uint32Array(1);
+  for (;;) {
+    crypto.getRandomValues(buf);
+    const n = buf[0] as number;
+    if (n < 4_294_000_000) return String(n % 1_000_000).padStart(6, '0');
+  }
+}
+
 const obj = (v: unknown): Record<string, unknown> => (typeof v === 'object' && v !== null ? (v as Record<string, unknown>) : {});
 const str = (v: unknown): string | undefined => (typeof v === 'string' ? v : undefined);
 
 export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
   const { db } = deps;
+  let lastPhotoPrune = 0;
   const vapid = () =>
     deps.vapid().catch((e) => {
       console.error('[liefo] vapid', e);
@@ -308,7 +335,11 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
         state_age_ms: state ? deps.now() - state.updatedAt : null,
         push_configured: !!(await vapid()),
         subscriptions: await db.countSubscriptions(),
+        integration_keys: (await db.integrationKeys()).map((k) => ({ restaurant_id: k.restaurantId, created_at: k.createdAt })),
       });
+    }
+    if (path === '/console/reports') {
+      return json(200, { reports: (await db.reports(31)).map((r) => ({ day: r.day, data: r.data, created_at: r.createdAt })) });
     }
     if (path === '/console/photo') {
       const photoId = str(body.photoId) ?? '';
@@ -323,6 +354,14 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
       await db.putConsoleState({ ...(state?.data ?? {}), consoleId });
       return json(200, { ok: true });
     }
+    if (path === '/console/pair') {
+      // any registered console may admit another browser, also while a different one is active
+      if ((await db.countOpenPairings(deps.now())) >= PAIR_MAX_OPEN) return problem(429, 'too_many_codes', 'Zu viele offene Codes, bitte 10 Minuten warten.');
+      const code = pairingCode();
+      const expiresAt = deps.now() + PAIR_TTL_MS;
+      await db.createPairing(await sha256Hex(`pair:${code}`), expiresAt);
+      return json(200, { code, expires_at: new Date(expiresAt).toISOString() });
+    }
     if (!state || state.data.consoleId !== consoleId) {
       return problem(409, 'console_conflict', 'Diese Konsole ist nicht mehr die aktive. Im Reiter „Live“ übernehmen.');
     }
@@ -330,6 +369,11 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
     switch (path) {
       case '/console/pull': {
         await db.pruneRpc(deps.now() - 10 * 60_000);
+        // photos older than a week go even on days without new uploads (D-73)
+        if (deps.now() - lastPhotoPrune > 3600_000) {
+          lastPhotoPrune = deps.now();
+          await db.prunePhotos(deps.now() - PHOTO_KEEP_MS).catch((e) => console.error('[liefo] prune photos', e));
+        }
         const open = await db.openRpc(100);
         const deferred = (r: RpcItem) => obj(r.payload).deferred === true;
         const stale = open.filter((r) => deps.now() - r.createdAt > (deferred(r) ? DEFERRED_MAX_AGE_MS : RPC_MAX_AGE_MS));
@@ -368,6 +412,19 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
         if (valid.length !== keys.length || keys.length === 0) return problem(400, 'validation_failed', 'keys: [{keyHash, restaurantId}]');
         await db.setApiKeys(valid.map((k) => ({ keyHash: String(k.keyHash), restaurantId: String(k.restaurantId) })));
         return json(200, { ok: true, count: valid.length });
+      }
+      case '/console/integration-key': {
+        const restaurantId = String(body.restaurantId ?? '');
+        const keyHash = String(body.keyHash ?? '');
+        if (!/^rst_[a-z0-9_-]+$/.test(restaurantId) || !/^[0-9a-f]{64}$/.test(keyHash)) return problem(400, 'validation_failed', 'restaurantId und keyHash nötig');
+        await db.setIntegrationKey(restaurantId, keyHash);
+        return json(200, { ok: true });
+      }
+      case '/console/report': {
+        const day = String(body.day ?? '');
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || typeof body.data !== 'object' || body.data === null) return problem(400, 'validation_failed', 'day (YYYY-MM-DD) und data nötig');
+        await db.putReport(day, body.data);
+        return json(200, { ok: true });
       }
       case '/console/push':
         return push(body, state.data);
@@ -539,6 +596,32 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
     return { sent, failed };
   }
 
+  // ------------------------------------------------------------------ pairing a new console browser
+
+  /**
+   * A new browser sends a code from a registered console plus the SHA-256 of its own token (D-70). The
+   * token never leaves the browser. Failures count against the same limits as PIN logins (D-45).
+   */
+  async function pairClaim(req: Request): Promise<Response> {
+    if (req.method !== 'POST') return problem(405, 'method_not_allowed', req.method);
+    const b = await readBody(req);
+    if (b instanceof Response) return b;
+    const body = obj(b.value);
+    const code = String(body.code ?? '').replace(/\s/g, '');
+    const tokenHash = String(body.tokenHash ?? '');
+    if (!/^\d{6}$/.test(code) || !/^[0-9a-f]{64}$/.test(tokenHash)) return problem(400, 'validation_failed', 'code (6 Ziffern) und tokenHash (SHA-256) nötig');
+    const ip = clientIp(req);
+    const fails = await db.failedLogins(ip, deps.now() - LOGIN_WINDOW_MS);
+    if (fails.ip >= LOGIN_MAX_FAILS_IP || fails.all >= LOGIN_MAX_FAILS_ALL) return problem(429, 'too_many_attempts', 'Zu viele falsche Codes. Bitte 15 Minuten warten.');
+    if (!(await db.claimPairing(await sha256Hex(`pair:${code}`), deps.now()))) {
+      await db.recordFailedLogin(ip);
+      return problem(401, 'pair_invalid', 'Code unbekannt, schon benutzt oder abgelaufen.');
+    }
+    const label = String(body.label ?? '').replace(/[^\p{L}\p{N} ·._-]/gu, '').slice(0, 40) || 'gekoppelt';
+    await db.addConsoleToken(tokenHash, label);
+    return json(200, { ok: true });
+  }
+
   // ------------------------------------------------------------------ driver phones
 
   async function driverRoute(req: Request, path: string): Promise<Response> {
@@ -676,8 +759,8 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
     return r instanceof Response ? r : json(200, r.response);
   }
 
-  /** Delivery note for the driver (D-60) or a tip after delivery (D-63), decided by the console. */
-  async function trackCustomer(req: Request, token: string, what: 'note' | 'tip'): Promise<Response> {
+  /** Delivery note (D-60), tip (D-63) or cancellation in the first two minutes (D-75), decided by the console. */
+  async function trackCustomer(req: Request, token: string, what: 'note' | 'tip' | 'cancel'): Promise<Response> {
     if (!/^[A-Za-z0-9_-]{6,64}$/.test(token)) return problem(404, 'not_found', 'Bestellung nicht gefunden');
     const b = await readBody(req);
     if (b instanceof Response) return b;
@@ -687,10 +770,12 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
       const note = str(body.note);
       if (note === undefined || note.length > 400) return problem(400, 'validation_failed', 'note: Text bis 200 Zeichen');
       payload = { token, note };
-    } else {
+    } else if (what === 'tip') {
       const cents = Number(body.cents);
       if (!TIPS.has(cents)) return problem(400, 'validation_failed', 'cents: 100, 200, 300 oder 500');
       payload = { token, tipCents: cents };
+    } else {
+      payload = { token, cancel: true };
     }
     const [order] = await db.rows('orders', 'tracking_token', [token]);
     if (!order) return problem(404, 'not_found', 'Bestellung nicht gefunden');
@@ -830,6 +915,7 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
       }
       if (path.startsWith('/api/v1/')) return await api(req, path);
       if (path.startsWith('/console/')) return await consoleRoute(req, path);
+      if (path === '/pair/claim') return await pairClaim(req);
       if (path.startsWith('/driver/')) return await driverRoute(req, path);
       if (path === '/track') return await track(url.searchParams.get('token') ?? '');
       if (path === '/track/photo') return await trackPhoto(url.searchParams.get('token') ?? '');
@@ -837,6 +923,7 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
       if (path === '/track/subscribe' && req.method === 'POST') return await trackSubscribe(req, url.searchParams.get('token') ?? '');
       if (path === '/track/note' && req.method === 'POST') return await trackCustomer(req, url.searchParams.get('token') ?? '', 'note');
       if (path === '/track/tip' && req.method === 'POST') return await trackCustomer(req, url.searchParams.get('token') ?? '', 'tip');
+      if (path === '/track/cancel' && req.method === 'POST') return await trackCustomer(req, url.searchParams.get('token') ?? '', 'cancel');
       const sink = /^\/sink\/(rst_[a-z0-9_-]+)$/.exec(path);
       if (sink && req.method === 'POST') return await webhookSink(req, sink[1] as string);
       return problem(404, 'not_found', `keine Route für ${req.method} ${path}`);

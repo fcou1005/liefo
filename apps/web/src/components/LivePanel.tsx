@@ -6,6 +6,8 @@ import { useBridge, type BridgeStatus } from '../live/bridge';
 import { appUrl, FUNCTION_URL } from '../live/config';
 import { callFn } from '../live/http';
 import { useMeta } from '../state/mirror';
+import { Copy } from './Copy';
+import { DayReports, FixedKeys, PairAnother, PairWithCode } from './LiveAccess';
 import { LiveTools } from './LiveTools';
 
 const STATUS: Record<BridgeStatus, { label: string; cls: string }> = {
@@ -17,22 +19,6 @@ const STATUS: Record<BridgeStatus, { label: string; cls: string }> = {
   standby: { label: 'Bereitschaft', cls: '' },
 };
 
-function Copy({ text, label = 'kopieren' }: { text: string; label?: string }) {
-  const [done, setDone] = useState(false);
-  return (
-    <button
-      className="btn small"
-      onClick={() =>
-        void navigator.clipboard?.writeText(text).then(() => {
-          setDone(true);
-          setTimeout(() => setDone(false), 1200);
-        })
-      }
-    >
-      {done ? 'kopiert' : label}
-    </button>
-  );
-}
 
 /** Console side of the live mode (M7): token, start/stop, phone links, API keys, real webhooks. */
 export function LivePanel() {
@@ -65,6 +51,10 @@ export function LivePanel() {
       alive = false;
     };
   }, [b.status]);
+
+  useEffect(() => {
+    if (b.status === 'on') void b.loadIntegrationKeys();
+  }, [b, b.status]);
 
   const st = STATUS[b.status];
   const keys = b.keys;
@@ -130,8 +120,9 @@ export function LivePanel() {
               </button>
             </div>
           )}
+          {(!b.token || unknownToken) && <PairWithCode />}
           <p className="muted small">
-            Token für diesen Browser erzeugen und seinen Hash registrieren: <a href="#/admin/keys">#/admin/keys</a>.
+            Ohne Code: Token für diesen Browser erzeugen und seinen Hash registrieren lassen: <a href="#/admin/keys">#/admin/keys</a>.
           </p>
 
           <label className="toggle" title="Für einen zweiten Rechner: übernimmt die Live-Sitzung, wenn die aktive Konsole ausfällt (D-51)">
@@ -171,6 +162,7 @@ export function LivePanel() {
               </button>
             </div>
           )}
+          {b.status === 'on' && <PairAnother />}
         </>
       )}
 
@@ -239,6 +231,9 @@ export function LivePanel() {
               <Copy text={example} label="curl kopieren" />
             </>
           )}
+
+          <FixedKeys />
+          <DayReports />
 
           <h4>Empfangene Webhooks</h4>
           <p className="muted small">Standard-Ziel jedes Restaurants ist der eingebaute Empfänger der Function; er prüft X-Liefo-Signature.</p>

@@ -89,3 +89,31 @@ test('without WebGL the tracking page shows its map from raster tiles', async ({
   await expect(map).toHaveAttribute('data-renderer', 'raster');
   await expect.poll(async () => map.locator('path').count(), { timeout: 10_000 }).toBeGreaterThan(0);
 });
+
+test('customer cancels in the first two minutes; a paused restaurant takes no orders (D-74, D-75)', async ({ context }) => {
+  const dispatch = await context.newPage();
+  await dispatch.goto('./#/dispatch');
+  await expect(dispatch.getByTestId('role')).toHaveText('rechnet');
+  const pos = await context.newPage();
+  await pos.goto('./#/pos');
+  await pos.getByLabel('Menge Classic Burger').fill('1');
+  await pos.getByTestId('pos-send').click();
+  await expect(pos.getByTestId('pos-status')).toContainText('HTTP 201');
+  await pos.getByRole('link', { name: /#\/t\// }).click();
+  await pos.getByTestId('cancel-start').click();
+  await pos.getByTestId('cancel-confirm').click();
+  await expect(pos.getByTestId('final-box')).toContainText('Du hast diese Bestellung storniert');
+  await expect(pos.getByTestId('cancel-order')).toHaveCount(0);
+
+  const restaurant = await context.newPage();
+  await restaurant.goto('./#/restaurant/rst_burgerwerk');
+  await restaurant.getByTestId('kitchen-pause-15').click();
+  await expect(restaurant.getByTestId('kitchen-controls')).toContainText('Pausiert bis');
+  await pos.goto('./#/pos');
+  await pos.getByLabel('Menge Classic Burger').fill('1');
+  await pos.getByTestId('pos-send').click();
+  await expect(pos.getByTestId('pos-status')).toContainText('HTTP 503');
+  await expect(pos.getByText('"restaurant_paused"')).toBeVisible();
+  await restaurant.getByTestId('kitchen-resume').click();
+  await expect(restaurant.getByTestId('kitchen-pause-15')).toBeVisible();
+});

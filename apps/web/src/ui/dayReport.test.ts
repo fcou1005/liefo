@@ -1,0 +1,49 @@
+import { Simulation } from '@liefo/engine';
+import { describe, expect, it } from 'vitest';
+import { newRinging } from './alarm';
+import { berlinDay, berlinHour, openOrders } from './day';
+import { buildDayReport, dayReportCsv } from './dayReport';
+
+describe('day report (D-72)', () => {
+  it('sums the settlement of the day and carries no personal data', () => {
+    const sim = new Simulation({ seed: 7, strategy: 'optimized', startAt: 11 * 3600, arrivalsUntil: 12 * 3600 });
+    sim.run(2 * 3600);
+    const epochMs = Date.UTC(2026, 10, 27, 23, 0, 0);
+    const r = buildDayReport(sim.store, epochMs, sim.now, 50, Date.UTC(2026, 10, 29, 3, 0, 0));
+    expect(r.day).toBe('2026-11-28');
+    expect(r.orders).toBe(sim.store.count('orders'));
+    expect(r.delivered).toBe(r.restaurants.reduce((a, x) => a + x.delivered, 0));
+    expect(r.delivered).toBeGreaterThan(0);
+    expect(r.avgDeliveryMin).toBeGreaterThan(10);
+    expect(r.drivers).toBeGreaterThan(0);
+    const json = JSON.stringify(r);
+    for (const c of sim.store.values('customers')) {
+      expect(json).not.toContain(c.name);
+      expect(json).not.toContain(c.address);
+    }
+    for (const o of sim.store.values('orders')) expect(json).not.toContain(o.trackingToken);
+    expect(dayReportCsv(r).trim().split('\n')).toHaveLength(r.restaurants.length + 1);
+  });
+
+  it('knows the Berlin day and hour, and which orders are still open', () => {
+    expect(berlinDay(Date.UTC(2026, 10, 28, 23, 30))).toBe('2026-11-29');
+    expect(berlinHour(Date.UTC(2026, 10, 29, 3, 0))).toBe(4);
+    expect(berlinHour(Date.UTC(2026, 6, 1, 2, 0))).toBe(4);
+    const sim = new Simulation({ seed: 7, startAt: 11 * 3600 });
+    sim.run(20 * 60);
+    expect(openOrders(sim.store)).toBe(sim.store.all('orders').filter((o) => !['delivered', 'cancelled', 'rejected', 'failed'].includes(o.status)).length);
+  });
+});
+
+describe('dispatcher alarm (D-77)', () => {
+  it('rings once per new warning and stays quiet about what was there before', () => {
+    const seen = new Set<string>();
+    const a = { key: 'wait-o1', text: 'Essen wartet seit 11 min' };
+    expect(newRinging(seen, [a], true)).toEqual([]);
+    expect(newRinging(seen, [a], false)).toEqual([]);
+    const b = { key: 'nodrv-o2', text: 'Kein Fahrer seit 6 min' };
+    const info = { key: 'rst-x', text: 'meldet oft zu früh' };
+    expect(newRinging(seen, [a, b, info], false)).toEqual([b]);
+    expect(newRinging(seen, [a, b, info], false)).toEqual([]);
+  });
+});

@@ -192,6 +192,15 @@ function handleCall(call: Call): CallResult {
       if (!order) return { ok: false, error: 'unknown_order' };
       return fromAction(call.kind === 'customer_note' ? e.setDeliveryNote(order.id, String(call.note)) : e.recordTip(order.id, Number(call.cents)));
     }
+    case 'customer_cancel': {
+      const order = s.store.all('orders').find((o) => o.trackingToken === call.token);
+      if (!order) return { ok: false, error: 'unknown_order' };
+      return fromAction(e.customerCancel(order.id));
+    }
+    case 'restaurant_pause':
+      return fromAction(e.pauseRestaurant(call.restaurantId, call.minutes));
+    case 'restaurant_extra_prep':
+      return fromAction(e.setExtraPrep(call.restaurantId, call.minutes));
     case 'review_driver':
       return fromAction(e.reviewDriverRisk(call.driverId));
     case 'sample_customer': {
@@ -338,8 +347,11 @@ ctx.onmessage = (ev: MessageEvent<ToWorker>) => {
         const startAt = Math.floor((Date.now() - msg.epochMs) / 1000);
         const s = new Simulation({ seed: msg.seed, strategy: 'optimized', startAt, demandScale: msg.demandScale, router: graphRouter ?? undefined });
         for (const r of s.store.values('restaurants')) {
-          r.webhookUrl = `${msg.webhookBase}/sink/${r.id}`;
-          r.webhookSecret = msg.secrets[r.id] ?? r.webhookSecret;
+          const kept = msg.settings?.[r.id];
+          r.webhookUrl = kept?.webhookUrl ?? `${msg.webhookBase}/sink/${r.id}`;
+          r.webhookSecret = kept?.webhookSecret ?? msg.secrets[r.id] ?? r.webhookSecret;
+          if (kept?.extraPrepMin !== undefined) r.extraPrepMin = kept.extraPrepMin;
+          if (kept?.deliveryRadiusM !== undefined) r.deliveryRadiusM = kept.deliveryRadiusM;
         }
         sim = s;
         setupLive(s, { epochMs: msg.epochMs, demandScale: msg.demandScale });

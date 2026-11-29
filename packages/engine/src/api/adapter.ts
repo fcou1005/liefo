@@ -146,6 +146,7 @@ export class OrderApi {
     try {
       if (req.method === 'POST' && path === '/api/v1/orders') return this.createOrder(restaurant, req);
       if (req.method === 'GET' && path === '/api/v1/capacity') return json(200, this.capacityView());
+      if (path === '/api/v1/restaurant' || path === '/api/v1/restaurant/pause') return this.restaurantRoute(restaurant, req, path);
       const m = /^\/api\/v1\/orders\/([^/]+)(?:\/([a-z-]+))?$/.exec(path);
       if (!m) return problem(404, 'not_found', `no route for ${req.method} ${req.path}`);
       const order = this.store.get('orders', decodeURIComponent(m[1] as string));
@@ -198,6 +199,42 @@ export class OrderApi {
     }
   }
 
+  /** Own settings of the restaurant (D-74): pause, extra prep time, webhook URL. */
+  restaurantView(r: Restaurant) {
+    return {
+      id: r.id,
+      name: r.name,
+      paused_until: this.engine.isPaused(r) ? toIso(this.engine.clock, r.pausedUntil as number) : null,
+      extra_prep_min: r.extraPrepMin ?? 0,
+      webhook_url: r.webhookUrl,
+      delivery_radius_m: r.deliveryRadiusM ?? DEFAULT_DELIVERY_RADIUS_M,
+    };
+  }
+
+  private restaurantRoute(restaurant: Restaurant, req: ApiRequest, path: string): ApiResponse {
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    if (path === '/api/v1/restaurant/pause') {
+      if (req.method !== 'POST') return problem(405, 'method_not_allowed', req.method);
+      const r = this.engine.pauseRestaurant(restaurant.id, Number(body.minutes));
+      if (!r.ok) return problem(400, 'validation_failed', 'minutes must be 0, 15, 30 or 60');
+      return json(200, this.restaurantView(restaurant));
+    }
+    if (req.method === 'GET') return json(200, this.restaurantView(restaurant));
+    if (req.method !== 'PATCH') return problem(405, 'method_not_allowed', req.method);
+    const errs: string[] = [];
+    if (body.extra_prep_min !== undefined && (!Number.isInteger(body.extra_prep_min) || (body.extra_prep_min as number) < 0 || (body.extra_prep_min as number) > 60))
+      errs.push('extra_prep_min must be an integer 0–60');
+    if (body.webhook_url !== undefined && (typeof body.webhook_url !== 'string' || !/^https:\/\/[^\s]{4,490}$/.test(body.webhook_url)))
+      errs.push('webhook_url must be an https URL');
+    if (errs.length) return problem(400, 'validation_failed', 'request body is invalid', errs);
+    if (body.extra_prep_min !== undefined) this.engine.setExtraPrep(restaurant.id, body.extra_prep_min as number);
+    if (typeof body.webhook_url === 'string') {
+      restaurant.webhookUrl = body.webhook_url;
+      this.store.touch('restaurants', restaurant.id);
+    }
+    return json(200, this.restaurantView(restaurant));
+  }
+
   private createOrder(restaurant: Restaurant, req: ApiRequest): ApiResponse {
     const key = header(req, 'idempotency-key');
     if (!key || key.length > 200) return problem(400, 'idempotency_key_required', 'Idempotency-Key header (1–200 chars) is required');
@@ -222,6 +259,9 @@ export class OrderApi {
     }
 
     const clock = this.engine.clock;
+    if (this.engine.isPaused(restaurant)) {
+      return problem(503, 'restaurant_paused', 'the restaurant takes no new orders right now', { paused_until: toIso(clock, restaurant.pausedUntil as number) });
+    }
     if (this.engine.refusesOrders) {
       return problem(503, 'capacity_exceeded', 'all drivers are busy; please try again in a few minutes', this.capacityView());
     }
@@ -265,7 +305,8 @@ export class OrderApi {
       paid: body.paid,
       orderedAt,
       promisedAt,
-      estPrepMin: body.est_prep_min,
+      // the kitchen said it needs longer right now (D-74)
+      estPrepMin: body.est_prep_min + (restaurant.extraPrepMin ?? 0),
       acceptedAt: null,
       plannedReadyAt: null,
       readyAt: null,

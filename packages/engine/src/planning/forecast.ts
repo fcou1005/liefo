@@ -40,7 +40,7 @@ export interface Forecast {
 }
 
 /** Expected orders of one restaurant between two times at profile scale 1; none outside the opening hours (D-68). */
-function expected(popularity: number, from: SimTime, to: SimTime): number {
+export function expected(popularity: number, from: SimTime, to: SimTime): number {
   let sum = 0;
   const step = 300;
   for (let t = from; t < to; t += step) {

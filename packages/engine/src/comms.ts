@@ -25,3 +25,10 @@ export function cleanNote(text: string): string {
     .trim()
     .slice(0, NOTE_MAX_CHARS);
 }
+
+/** A customer may cancel within this many seconds of ordering, as long as the kitchen has not started (D-75). */
+export const CUSTOMER_CANCEL_SEC = 120;
+
+/** Pause lengths a restaurant can choose (D-74); 0 opens again. */
+export const PAUSE_OPTIONS_MIN = [0, 15, 30, 60] as const;
+export const MAX_EXTRA_PREP_MIN = 60;

@@ -5,6 +5,7 @@ import {
   LOGIN_MAX_FAILS_IP,
   LOGIN_WINDOW_MS,
   MAX_OPEN_RPC_RESTAURANT,
+  PAIR_TTL_MS,
   PHOTO_MAX_BYTES,
   SESSION_MAX_AGE_MS,
   type Deps,
@@ -171,6 +172,71 @@ describe('console', () => {
     });
     const r = await withEnv(req('/console/claim', { method: 'POST', headers: { 'X-Dispatch-Token': 'env-token-from-edge-function-secret' }, json: { consoleId: CONSOLE } }));
     expect(r.status).toBe(200);
+  });
+
+  it('lets a registered console admit another browser by a one-time code (D-70)', async () => {
+    const h = harness();
+    const newToken = 'token-of-the-new-browser-never-sent';
+    const newHash = await sha256Hex(newToken);
+    const claim = (code: string, ip = '203.0.113.7') =>
+      h.handle(req('/pair/claim', { method: 'POST', headers: { 'X-Forwarded-For': ip }, json: { code, tokenHash: newHash, label: 'Edge · Mac' } }));
+    // only a registered console may create codes
+    const stranger = await h.handle(req('/console/pair', { method: 'POST', headers: { 'X-Dispatch-Token': 'not-registered-but-long-enough-token' }, json: { consoleId: CONSOLE } }));
+    expect(stranger.status).toBe(401);
+    const r = await h.handle(consoleReq('/console/pair'));
+    expect(r.status).toBe(200);
+    const { code } = (await r.json()) as { code: string };
+    expect(code).toMatch(/^\d{6}$/);
+    expect(h.db.pairings.has(await sha256Hex(`pair:${code}`))).toBe(true);
+    expect([...h.db.pairings.keys()]).not.toContain(code);
+
+    expect((await claim(code === '000000' ? '000001' : '000000')).status).toBe(401);
+    expect((await claim(code)).status).toBe(200);
+    expect(h.db.consoleTokens.has(newHash)).toBe(true);
+    expect(h.db.tokenLabels.get(newHash)).toBe('Edge · Mac');
+    // used once
+    expect((await claim(code)).status).toBe(401);
+    // the new browser is a console now
+    const asNew = await h.handle(req('/console/claim', { method: 'POST', headers: { 'X-Dispatch-Token': newToken }, json: { consoleId: 'console_new1234' } }));
+    expect(asNew.status).toBe(200);
+  });
+
+  it('lets pairing codes expire and limits guessing (D-70)', async () => {
+    const h = harness();
+    const hash = await sha256Hex('another-new-browser-token-xyz');
+    const r = await h.handle(consoleReq('/console/pair'));
+    const { code } = (await r.json()) as { code: string };
+    h.now.t += PAIR_TTL_MS + 1;
+    const late = await h.handle(req('/pair/claim', { method: 'POST', json: { code, tokenHash: hash } }));
+    expect(late.status).toBe(401);
+    for (let i = 0; i < LOGIN_MAX_FAILS_IP; i++) await h.handle(req('/pair/claim', { method: 'POST', headers: { 'X-Forwarded-For': '198.51.100.9' }, json: { code: String(100000 + i), tokenHash: hash } }));
+    const fresh = (await (await h.handle(consoleReq('/console/pair'))).json()) as { code: string };
+    const blocked = await h.handle(req('/pair/claim', { method: 'POST', headers: { 'X-Forwarded-For': '198.51.100.9' }, json: { code: fresh.code, tokenHash: hash } }));
+    expect(blocked.status).toBe(429);
+    expect(h.db.consoleTokens.has(hash)).toBe(false);
+    // at most five open codes
+    for (let i = 0; i < 4; i++) await h.handle(consoleReq('/console/pair'));
+    expect((await h.handle(consoleReq('/console/pair'))).status).toBe(429);
+  });
+
+  it('keeps fixed integration keys across a new live day and stores day reports (D-71, D-72)', async () => {
+    const h = harness();
+    await startConsole(h);
+    const session = await sha256Hex('lk_session_key_of_today');
+    const fixed = await sha256Hex('lk_fixed_key_for_the_real_pos');
+    await h.handle(consoleReq('/console/keys', { keys: [{ keyHash: session, restaurantId: 'rst_burgerwerk' }] }));
+    expect((await h.handle(consoleReq('/console/integration-key', { restaurantId: 'rst_burgerwerk', keyHash: fixed }))).status).toBe(200);
+    const status = (await (await h.handle(consoleReq('/console/status'))).json()) as { integration_keys: { restaurant_id: string }[] };
+    expect(status.integration_keys.map((k) => k.restaurant_id)).toEqual(['rst_burgerwerk']);
+    // a new day replaces only the session keys
+    await h.handle(consoleReq('/console/reset'));
+    expect(await h.db.restaurantForKey(session)).toBeNull();
+    expect(await h.db.restaurantForKey(fixed)).toBe('rst_burgerwerk');
+
+    expect((await h.handle(consoleReq('/console/report', { day: '2026-11-28', data: { orders: { delivered: 41 } } }))).status).toBe(200);
+    expect((await h.handle(consoleReq('/console/report', { day: 'gestern', data: {} }))).status).toBe(400);
+    const reports = (await (await h.handle(consoleReq('/console/reports'))).json()) as { reports: { day: string; data: unknown }[] };
+    expect(reports.reports).toEqual([{ day: '2026-11-28', data: { orders: { delivered: 41 } }, created_at: expect.any(String) }]);
   });
 
   it('keeps a second console out unless it takes over', async () => {
@@ -459,6 +525,8 @@ describe('driver phone', () => {
     expect(call).toEqual({ kind: 'customer', p: { token: 'tok111111', tipCents: 200 } });
     expect((await post('/track/tip?token=tok111111', { cents: 9999 })).status).toBe(400);
     expect((await post('/track/tip?token=unknown99', { cents: 100 })).status).toBe(404);
+    expect((await post('/track/cancel?token=tok111111', {})).status).toBe(200);
+    expect(call).toEqual({ kind: 'customer', p: { token: 'tok111111', cancel: true } });
     await h.db.upsert('order_items', [{ id: 'itm_1', orderId: 'ord_1', name: 'Pho', qty: 2, unitPriceCents: 1290 }]);
     const t = await (await h.handle(req('/track?token=tok111111'))).json();
     expect(t.tables.orderItems).toEqual([{ id: 'itm_1', orderId: 'ord_1', name: 'Pho', qty: 2, unitPriceCents: 1290 }]);

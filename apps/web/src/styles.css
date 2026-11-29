@@ -1487,3 +1487,35 @@ figcaption .muted {
 .leaflet-tooltip.map-label::before {
   display: none;
 }
+/* pairing, kitchen controls, customer cancel (D-70, D-74, D-75) */
+.pair {
+  margin: 8px 0;
+}
+.pair-code {
+  font-size: 18px;
+  letter-spacing: 2px;
+  font-variant-numeric: tabular-nums;
+}
+.kitchen {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 8px 12px;
+  margin: 8px 0 12px;
+}
+.kitchen.paused {
+  border-color: #f2a516;
+  background: #fff8e6;
+}
+.kitchen p {
+  margin: 0 0 6px;
+}
+.cancel-box {
+  margin: 8px 0;
+}
+.btn.danger {
+  border-color: #e0453a;
+  color: #b3261e;
+}
+.small.ok {
+  color: #1f7a45;
+}

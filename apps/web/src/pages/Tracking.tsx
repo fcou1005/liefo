@@ -1,4 +1,15 @@
-import { assignmentId, DRIVER_MESSAGES, isDriverMessageKey, NOTE_MAX_CHARS, TIP_OPTIONS_CENTS, type LonLat, type Order, type OrderItem } from '@liefo/engine';
+import {
+  assignmentId,
+  CUSTOMER_CANCEL_SEC,
+  DRIVER_MESSAGES,
+  isDriverMessageKey,
+  NOTE_MAX_CHARS,
+  TIP_OPTIONS_CENTS,
+  type LonLat,
+  type Order,
+  type OrderItem,
+  type SimTime,
+} from '@liefo/engine';
 import { useState } from 'react';
 import { MiniMap, type MiniPoint } from '../components/MiniMap';
 import { ProofPhoto } from '../components/ProofPhoto';
@@ -65,7 +76,13 @@ export function TrackingPage({ token }: { token: string }) {
       <h1>{restaurant?.name}</h1>
       <p className="muted">Bestellung {order.externalId}</p>
       {final ? (
-        <p className="eta-box warn">Diese Bestellung wurde {order.status === 'rejected' ? 'vom Restaurant abgelehnt' : 'storniert'}.</p>
+        <p className="eta-box warn" data-testid="final-box">
+          {order.status === 'rejected'
+            ? 'Diese Bestellung wurde vom Restaurant abgelehnt.'
+            : events.some((e) => e.to === 'cancelled' && e.actor === 'customer')
+              ? 'Du hast diese Bestellung storniert. Es wird nichts berechnet.'
+              : 'Diese Bestellung wurde storniert.'}
+        </p>
       ) : order.status === 'delivered' ? (
         <p className="eta-box ok">Zugestellt um {clock(order.deliveredAt as number)}. Guten Appetit!</p>
       ) : (
@@ -104,6 +121,7 @@ export function TrackingPage({ token }: { token: string }) {
           ))}
         </ul>
       )}
+      {running && now !== null && <CancelOrder order={order} now={now} />}
       {running && <DeliveryNote order={order} />}
       <ProofPhoto order={order} />
       {order.status === 'delivered' && <Feedback order={order} />}
@@ -150,6 +168,39 @@ function OrderSummary({ order, items }: { order: Order; items: OrderItem[] }) {
           <span>{euro(order.totalCents + fee)}</span>
         </li>
       </ul>
+    </div>
+  );
+}
+
+/** Cancel in the first two minutes, as long as the kitchen has not started (D-75). Two steps, no browser dialog. */
+function CancelOrder({ order, now }: { order: Order; now: SimTime }) {
+  const [sure, setSure] = useState(false);
+  const [msg, setMsg] = useState('');
+  const left = Math.ceil(CUSTOMER_CANCEL_SEC - (now - order.orderedAt));
+  if (left <= 0 || (order.status !== 'created' && order.status !== 'accepted')) return null;
+  const cancel = async () => {
+    const r = remote.kind === 'track' ? await remote.cancel() : await simClient.call({ kind: 'customer_cancel', token: order.trackingToken });
+    if (!r.ok) setMsg(r.error === 'kitchen_started' ? 'Die Küche hat schon angefangen, Stornieren geht nicht mehr.' : r.error === 'too_late' ? 'Die zwei Minuten sind vorbei.' : `Nicht möglich: ${r.error}`);
+  };
+  const mmss = `${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}`;
+  return (
+    <div className="cancel-box" data-testid="cancel-order">
+      {sure ? (
+        <>
+          <span className="small">Bestellung wirklich stornieren?</span>{' '}
+          <button className="btn small danger" onClick={() => void cancel()} data-testid="cancel-confirm">
+            Ja, stornieren
+          </button>{' '}
+          <button className="btn small" onClick={() => setSure(false)}>
+            Nein
+          </button>
+        </>
+      ) : (
+        <button className="btn small" onClick={() => setSure(true)} data-testid="cancel-start">
+          Stornieren (noch {mmss})
+        </button>
+      )}
+      {msg && <p className="err small">{msg}</p>}
     </div>
   );
 }

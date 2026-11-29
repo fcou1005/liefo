@@ -40,6 +40,8 @@ export interface DispatchConfig {
   dropoffHandoverSec: number;
   /** Refuse new orders while the fleet is overloaded (D-46). Off: accept and ask for a longer promise. */
   overloadStop?: boolean;
+  /** Free simulated drivers wait where the forecast expects orders, not at their fixed hotspot (D-76). */
+  repositionIdle?: boolean;
 }
 
 export interface ProfileSpeeds {

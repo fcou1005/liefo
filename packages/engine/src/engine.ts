@@ -48,7 +48,7 @@ import { haversine } from './util/geo';
 import { assessCapacity, CAPACITY, NORMAL_CAPACITY, type CapacityState, type LoadLevel } from './trust/capacity';
 import { addRiskSignal, reviewRisk, type RiskSignal } from './trust/risk';
 import { breaksOf, WORKTIME, workState, type WorkState } from './trust/worktime';
-import { cleanNote, isDriverMessageKey, MESSAGE_LIMIT } from './comms';
+import { cleanNote, CUSTOMER_CANCEL_SEC, isDriverMessageKey, MAX_EXTRA_PREP_MIN, MESSAGE_LIMIT, PAUSE_OPTIONS_MIN } from './comms';
 import { shiftPay, TIP_OPTIONS_CENTS, type ShiftPay } from './pricing';
 import { hash01, hashString } from './util/rng';
 import { hmacSha256Hex } from './util/sha256';
@@ -241,7 +241,7 @@ export class Engine {
     }
     this.store.touch('orders', order.id);
     this.logEvent(order.id, 'order', from, to, event, actor);
-    this.webhookForOrder(order, 'order.status_changed');
+    this.webhookForOrder(order, 'order.status_changed', to === 'cancelled' ? { cancelled_by: actor } : undefined);
     this.emit({ type: 'order_status', orderId: order.id, status: to });
   }
 
@@ -970,6 +970,40 @@ export class Engine {
     return { ok: true };
   }
 
+  /** The customer cancels in the first two minutes, before the kitchen starts (D-75). */
+  customerCancel(orderId: Id): ActionResult {
+    const order = this.store.get('orders', orderId);
+    if (!order) return { ok: false, error: 'unknown_order' };
+    if (order.status !== 'created' && order.status !== 'accepted') return { ok: false, error: order.status === 'preparing' ? 'kitchen_started' : 'order_closed' };
+    if (this.now - order.orderedAt > CUSTOMER_CANCEL_SEC) return { ok: false, error: 'too_late' };
+    this.cancelOrder(order, 'customer');
+    return { ok: true };
+  }
+
+  /** The restaurant takes no new orders for 15, 30 or 60 minutes; 0 opens again (D-74). */
+  pauseRestaurant(restaurantId: Id, minutes: number): ActionResult {
+    const r = this.store.get('restaurants', restaurantId);
+    if (!r) return { ok: false, error: 'unknown_restaurant' };
+    if (!(PAUSE_OPTIONS_MIN as readonly number[]).includes(minutes)) return { ok: false, error: 'invalid_minutes' };
+    r.pausedUntil = minutes > 0 ? this.now + minutes * 60 : null;
+    this.store.touch('restaurants', r.id);
+    return { ok: true };
+  }
+
+  /** Minutes the kitchen needs on top of its usual prep time right now, 0–60 (D-74). */
+  setExtraPrep(restaurantId: Id, minutes: number): ActionResult {
+    const r = this.store.get('restaurants', restaurantId);
+    if (!r) return { ok: false, error: 'unknown_restaurant' };
+    if (!Number.isInteger(minutes) || minutes < 0 || minutes > MAX_EXTRA_PREP_MIN) return { ok: false, error: 'invalid_minutes' };
+    r.extraPrepMin = minutes;
+    this.store.touch('restaurants', r.id);
+    return { ok: true };
+  }
+
+  isPaused(r: { pausedUntil?: SimTime | null }): boolean {
+    return typeof r.pausedUntil === 'number' && this.now < r.pausedUntil;
+  }
+
   /** Tip after delivery, once per order within a day; demo, no money moves (D-63). */
   recordTip(orderId: Id, cents: number): ActionResult {
     const order = this.store.get('orders', orderId);
@@ -1190,7 +1224,7 @@ export class Engine {
 
   // ---------------------------------------------------------------- webhooks
 
-  private webhookForOrder(order: Order, type: string): void {
+  private webhookForOrder(order: Order, type: string, extra?: Record<string, unknown>): void {
     const r = this.store.get('restaurants', order.restaurantId);
     if (!r) return;
     const asg = this.store.get('assignments', assignmentId(order.id));
@@ -1204,6 +1238,7 @@ export class Engine {
       driver: driver && asg?.status !== 'offered' ? { first_name: driver.firstName } : null,
       eta: eta ? { from: toIso(this.clock, eta.from), to: toIso(this.clock, eta.to) } : null,
       ...(order.proof ? { proof: { kind: order.proof.kind, reason: order.proof.reason, at: toIso(this.clock, order.proof.at) } } : {}),
+      ...extra,
     });
   }
 

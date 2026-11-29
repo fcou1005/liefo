@@ -57,7 +57,7 @@ export function supabaseDb(url: string, serviceKey: string): Db {
       check(await sb.from('rpc_queue').delete().gte('id', 0));
       check(await sb.from('webhook_inbox').delete().gte('id', 0));
       check(await sb.from('push_sent').delete().neq('offer_id', ''));
-      check(await sb.from('api_keys').delete().neq('key_hash', ''));
+      check(await sb.from('api_keys').delete().eq('kind', 'session'));
       check(await sb.from('engine_state').delete().eq('id', 'sim'));
     },
 
@@ -111,8 +111,27 @@ export function supabaseDb(url: string, serviceKey: string): Db {
     },
 
     async setApiKeys(keys) {
-      check(await sb.from('api_keys').delete().neq('key_hash', ''));
-      check(await sb.from('api_keys').insert(keys.map((k) => ({ key_hash: k.keyHash, restaurant_id: k.restaurantId }))));
+      check(await sb.from('api_keys').delete().eq('kind', 'session'));
+      check(await sb.from('api_keys').insert(keys.map((k) => ({ key_hash: k.keyHash, restaurant_id: k.restaurantId, kind: 'session' }))));
+    },
+    async setIntegrationKey(restaurantId, keyHash) {
+      check(await sb.from('api_keys').delete().eq('kind', 'integration').eq('restaurant_id', restaurantId));
+      check(await sb.from('api_keys').insert({ key_hash: keyHash, restaurant_id: restaurantId, kind: 'integration' }));
+    },
+    async integrationKeys() {
+      const r = check(await sb.from('api_keys').select('restaurant_id, created_at').eq('kind', 'integration')) as { restaurant_id: string; created_at: string }[];
+      return r.map((x) => ({ restaurantId: x.restaurant_id, createdAt: x.created_at }));
+    },
+    async putReport(day, data) {
+      check(await sb.from('daily_reports').upsert({ day, data }, { onConflict: 'day' }));
+    },
+    async reports(limit) {
+      const r = check(await sb.from('daily_reports').select('day, data, created_at').order('day', { ascending: false }).limit(limit)) as {
+        day: string;
+        data: unknown;
+        created_at: string;
+      }[];
+      return r.map((x) => ({ day: x.day, data: x.data, createdAt: x.created_at }));
     },
     async consoleTokenKnown(tokenHash) {
       const r = check(await sb.from('console_tokens').select('token_hash').eq('token_hash', tokenHash).maybeSingle());
@@ -124,6 +143,30 @@ export function supabaseDb(url: string, serviceKey: string): Db {
     },
     async putSecret(name, value) {
       check(await sb.rpc('liefo_put_secret', { p_name: name, p_secret: value }));
+    },
+    async createPairing(codeHash, expiresAtMs) {
+      check(await sb.from('console_pairing').delete().lt('expires_at', new Date(Date.now() - 24 * 3600_000).toISOString()));
+      check(await sb.from('console_pairing').insert({ code_hash: codeHash, expires_at: new Date(expiresAtMs).toISOString() }));
+    },
+    async countOpenPairings(nowMs) {
+      const r = await sb.from('console_pairing').select('code_hash', { count: 'exact', head: true }).is('used_at', null).gt('expires_at', new Date(nowMs).toISOString());
+      if (r.error) throw new Error(r.error.message);
+      return r.count ?? 0;
+    },
+    async claimPairing(codeHash, nowMs) {
+      const r = check(
+        await sb
+          .from('console_pairing')
+          .update({ used_at: new Date(nowMs).toISOString() })
+          .eq('code_hash', codeHash)
+          .is('used_at', null)
+          .gt('expires_at', new Date(nowMs).toISOString())
+          .select('code_hash'),
+      ) as { code_hash: string }[];
+      return r.length === 1;
+    },
+    async addConsoleToken(tokenHash, label) {
+      check(await sb.from('console_tokens').upsert({ token_hash: tokenHash, label }, { onConflict: 'token_hash' }));
     },
     async restaurantForKey(keyHash) {
       const r = check(await sb.from('api_keys').select('restaurant_id').eq('key_hash', keyHash).maybeSingle());

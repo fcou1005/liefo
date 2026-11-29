@@ -108,6 +108,10 @@ export interface Restaurant {
   feedback?: Partial<Record<FeedbackRating, number>>;
   /** Longest road distance to a customer; DEFAULT_DELIVERY_RADIUS_M if unset (D-58). */
   deliveryRadiusM?: number;
+  /** No new orders until then (D-74); null or past = open. */
+  pausedUntil?: SimTime | null;
+  /** Minutes the kitchen currently needs on top of its usual prep time (D-74). */
+  extraPrepMin?: number;
 }
 
 export type FeedbackRating = 'ok' | 'missing' | 'cold' | 'not_arrived';
