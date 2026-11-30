@@ -305,6 +305,7 @@ export class OrderApi {
       paid: body.paid,
       orderedAt,
       promisedAt,
+      createdAt: this.engine.now,
       // the kitchen said it needs longer right now (D-74)
       estPrepMin: body.est_prep_min + (restaurant.extraPrepMin ?? 0),
       acceptedAt: null,

@@ -1,4 +1,4 @@
-import { assignmentId, DEFAULT_EPOCH_MS, demoApiKey, type Id, type Order } from '@liefo/engine';
+import { ACCEPT_TIMEOUT_SEC, assignmentId, DEFAULT_EPOCH_MS, demoApiKey, type Id, type Order } from '@liefo/engine';
 import { useState } from 'react';
 import { ProofPhoto } from '../components/ProofPhoto';
 import { simClient } from '../sim/client';
@@ -45,6 +45,8 @@ function OrderCard({ o, restaurantId, api }: { o: Order; restaurantId: Id; api: 
   const waitingMin =
     now !== null && info.pickup?.status === 'arrived' && info.pickup.arrivedAt != null ? Math.floor((now - info.pickup.arrivedAt) / 60) : -1;
   const urgent = overdueMin > 0 || waitingMin >= LONG_WAIT_MIN;
+  // the platform cancels after 10 minutes without an answer (D-82)
+  const acceptLeftMin = now !== null && o.status === 'created' ? Math.max(0, Math.ceil((ACCEPT_TIMEOUT_SEC - (now - (o.createdAt ?? o.orderedAt))) / 60)) : null;
   return (
     <div className={`rcard ${o.status}${urgent ? ' urgent' : ''}`} data-testid={`rorder-${o.externalId}`}>
       <div className="rcard-head">
@@ -56,6 +58,11 @@ function OrderCard({ o, restaurantId, api }: { o: Order; restaurantId: Id; api: 
       <div className="muted small">
         {info.customer?.name} · {euro(o.totalCents)} · {o.volume} · {o.paid ? 'bezahlt' : 'Barzahlung'}
       </div>
+      {acceptLeftMin !== null && (
+        <div className={`small${acceptLeftMin <= 3 ? ' late' : ''}`} data-testid="accept-left">
+          Noch {acceptLeftMin} min zum Annehmen, danach storniert die Plattform automatisch.
+        </div>
+      )}
       {o.possibleDuplicateOf && !o.duplicateConfirmed && o.status === 'created' && (
         <div className="dup">
           <b>Mögliche Doppelbestellung</b> (gleiche Adresse und Positionen innerhalb von 10 min).

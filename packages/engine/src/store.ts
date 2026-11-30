@@ -70,6 +70,13 @@ export const TABLES: readonly TableName[] = [
 
 export type SerializedStore = { seq: number } & { [K in TableName]: Tables[K][] };
 
+/**
+ * Events, decisions, webhooks and telemetry take ids beside the sequence instead of from it (D-81). How much
+ * gets logged then never shifts the ids of orders and offers, which the simulation hashes for driver answers,
+ * so a change to logging or webhooks leaves the benchmark as it is.
+ */
+const LOG_PREFIXES = new Set(['ev', 'dc', 'wh', 'loc', 'kpi']);
+
 export interface Delta {
   upserts: Partial<{ [K in TableName]: Tables[K][] }>;
   deletes: Partial<Record<TableName, Id[]>>;
@@ -86,6 +93,8 @@ export class Store {
   private changed = new Map<TableName, Set<Id>>();
   private deleted = new Map<TableName, Set<Id>>();
   private seq = 0;
+  private logAt = -1;
+  private logSub = 0;
   private revs = new Map<TableName, number>();
 
   constructor() {
@@ -93,6 +102,14 @@ export class Store {
   }
 
   nextId(prefix: string): Id {
+    if (LOG_PREFIXES.has(prefix)) {
+      // beside the sequence: `ev_1a-0`, `ev_1a-1`, … until the next entity id moves the sequence on
+      if (this.logAt !== this.seq) {
+        this.logAt = this.seq;
+        this.logSub = 0;
+      }
+      return `${prefix}_${this.seq.toString(36)}-${(this.logSub++).toString(36)}`;
+    }
     this.seq += 1;
     return `${prefix}_${this.seq.toString(36)}`;
   }
@@ -198,8 +215,18 @@ export class Store {
   static deserialize(data: SerializedStore): Store {
     const s = new Store();
     s.seq = data.seq;
+    const here = `_${data.seq.toString(36)}-`;
     for (const t of TABLES) {
-      for (const row of data[t] ?? []) (s.maps[t] as Map<Id, unknown>).set((row as { id: Id }).id, row);
+      for (const row of data[t] ?? []) {
+        const id = (row as { id: Id }).id;
+        (s.maps[t] as Map<Id, unknown>).set(id, row);
+        // log ids already taken at the current sequence number
+        const at = id.indexOf(here);
+        if (at > 0 && !id.includes('-', at + here.length)) {
+          s.logAt = s.seq;
+          s.logSub = Math.max(s.logSub, parseInt(id.slice(at + here.length), 36) + 1);
+        }
+      }
     }
     return s;
   }

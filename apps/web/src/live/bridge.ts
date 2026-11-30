@@ -9,7 +9,7 @@ import { randomToken, sha256Hex } from './b64';
 import { CONSOLE_TOPIC, FUNCTION_URL } from './config';
 import { callFn, errorText, type FnResult } from './http';
 import { listen } from './realtime';
-import { berlinMidnight, DeltaBuffer, maxIdSeq, phoneTargets, storeFromRows, type PhoneOffer } from './sync';
+import { berlinMidnight, DeltaBuffer, flushDue, maxIdSeq, phoneTargets, storeFromRows, type PhoneOffer } from './sync';
 
 const TOKEN_KEY = 'liefo-dispatch-token';
 const CONSOLE_KEY = 'liefo-console-id';
@@ -19,7 +19,6 @@ const STANDBY_KEY = 'liefo-live-standby';
 const STANDBY_POLL_MS = 10_000;
 /** A phone that has not called for this long gives its driver back to the simulation (D-65). */
 export const PHONE_SILENT_MS = 10 * 60_000;
-const FLUSH_MS = 2000;
 const PULL_MS = 3000;
 const PULL_MS_REALTIME = 10_000;
 const HEARTBEAT_MS = 10_000;
@@ -128,6 +127,8 @@ class LiveBridge {
   private untap: (() => void) | null = null;
   private flushing = false;
   private flushAgain = false;
+  /** A call from a phone or the API changed state: push it now, not with the next 5 s round (D-86). */
+  private afterCall = false;
   private pulling = false;
   private pullAgain = false;
   private answering = false;
@@ -332,7 +333,12 @@ class LiveBridge {
     const now = Date.now();
     if (this.status !== 'on' || this.rolling || !live || now - this.lastRolloverCheck < ROLLOVER_CHECK_MS) return;
     this.lastRolloverCheck = now;
-    if (berlinMidnight(now) === live.epochMs || berlinHour(now) < ROLLOVER_HOUR || openOrders(mirror.store) > 0) return;
+    if (berlinMidnight(now) === live.epochMs || berlinHour(now) < ROLLOVER_HOUR) return;
+    if (openOrders(mirror.store) > 0) {
+      // nobody delivers at 4 in the morning: leftovers are cancelled, the next check closes the day (D-88)
+      if (this.status === 'on') await simClient.call({ kind: 'close_day' });
+      return;
+    }
     this.rolling = true;
     try {
       await this.flush(true);
@@ -483,7 +489,14 @@ class LiveBridge {
     if (this.status !== 'on') return;
     const now = Date.now();
     void this.maybeRollover();
-    if (now - this.lastPushAt >= FLUSH_MS || this.offers.length > 0) void this.flush();
+    const due = flushDue({
+      sinceLastPushMs: now - this.lastPushAt,
+      offers: this.offers.length,
+      customerEvents: this.customerEvents.length,
+      webhooks: this.webhooks.length,
+      afterCall: this.afterCall,
+    });
+    if (due) void this.flush();
     if (now - this.lastPullAt >= (this.realtime ? PULL_MS_REALTIME : PULL_MS)) void this.pull();
   }
 
@@ -519,6 +532,7 @@ class LiveBridge {
       this.simDirty;
     if (!hasWork && Date.now() - this.lastPushAt < HEARTBEAT_MS) return;
     this.flushing = true;
+    this.afterCall = false;
     this.lastPushAt = Date.now();
     const delta = this.buffer.take();
     const answers = this.answers.splice(0);
@@ -609,6 +623,7 @@ class LiveBridge {
       if (answers.length) {
         this.answers.push(...answers);
         this.stats.calls += answers.length;
+        this.afterCall = true;
         void this.sendAnswers();
       }
     } finally {

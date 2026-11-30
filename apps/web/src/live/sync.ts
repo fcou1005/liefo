@@ -101,6 +101,19 @@ export interface PhoneOffer {
  * Which phone drivers (manual drivers) a delta concerns: they get a Realtime wake-up, new offers also a
  * Web Push. Simulated drivers need neither.
  */
+/**
+ * When the console pushes its state (D-86). Positions and ETAs change every second, but a push every 2 s was
+ * a third of all function calls: state alone goes every 5 s, webhooks within 1.5 s, and offers, customer
+ * notifications and the effects of a call from a phone or the API at once.
+ */
+export const FLUSH = { stateMs: 5000, soonMs: 1500 } as const;
+
+export function flushDue(p: { sinceLastPushMs: number; offers: number; customerEvents: number; webhooks: number; afterCall: boolean }): boolean {
+  if (p.offers > 0 || p.customerEvents > 0 || p.afterCall) return true;
+  if (p.webhooks > 0 && p.sinceLastPushMs >= FLUSH.soonMs) return true;
+  return p.sinceLastPushMs >= FLUSH.stateMs;
+}
+
 export function phoneTargets(delta: Delta, store: Store): { wake: Id[]; offers: PhoneOffer[] } {
   const manual = (id: Id | null | undefined) => !!id && store.get('drivers', id)?.manual === true;
   const wake = new Set<Id>();

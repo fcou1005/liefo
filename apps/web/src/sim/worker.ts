@@ -203,6 +203,8 @@ function handleCall(call: Call): CallResult {
       return fromAction(e.setExtraPrep(call.restaurantId, call.minutes));
     case 'review_driver':
       return fromAction(e.reviewDriverRisk(call.driverId));
+    case 'close_day':
+      return { ok: true, data: { closed: e.closeDay() } };
     case 'sample_customer': {
       const r = s.store.get('restaurants', call.restaurantId);
       if (!r) return { ok: false, error: 'unknown_restaurant' };

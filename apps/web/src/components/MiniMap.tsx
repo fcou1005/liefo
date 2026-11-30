@@ -3,6 +3,7 @@ import type { GeoJSONSource, Map as MlMap, StyleSpecification } from 'maplibre-g
 import 'maplibre-gl/dist/maplibre-gl.css';
 import type { Feature, FeatureCollection } from 'geojson';
 import { lazy, Suspense, useEffect, useRef, useState } from 'react';
+import { OSM_RASTER } from '../ui/mapData';
 import { hasWebGL } from '../ui/webgl';
 import { Fallback } from './Fallback';
 import { MapUnavailable } from './MapUnavailable';
@@ -11,7 +12,15 @@ import { MapUnavailable } from './MapUnavailable';
 const RasterMiniMap = lazy(() => import('./RasterMap').then((m) => ({ default: m.RasterMiniMap })));
 
 const STYLE_URL = 'https://tiles.openfreemap.org/styles/positron';
-const BLANK: StyleSpecification = { version: 8, sources: {}, layers: [{ id: 'bg', type: 'background', paint: { 'background-color': '#eef0ec' } }] };
+/** Vector style not reachable: OpenStreetMap raster tiles instead of an empty box (D-87). */
+const BLANK: StyleSpecification = {
+  version: 8,
+  sources: { osm: OSM_RASTER },
+  layers: [
+    { id: 'bg', type: 'background', paint: { 'background-color': '#eef0ec' } },
+    { id: 'osm', type: 'raster', source: 'osm', paint: { 'raster-saturation': -0.7, 'raster-opacity': 0.85 } },
+  ],
+};
 
 export interface MiniPoint {
   at: LonLat;
@@ -84,12 +93,17 @@ function GlMiniMap({ points, line, testId, onFail }: MiniProps & { onFail(): voi
     }
     mapRef.current = map;
     let fellBack = false;
+    const fallback = () => {
+      if (fellBack) return;
+      fellBack = true;
+      map.setStyle(BLANK);
+    };
     timer = window.setTimeout(() => {
-      if (!map.isStyleLoaded() && !fellBack) {
-        fellBack = true;
-        map.setStyle(BLANK);
-      }
+      if (!map.isStyleLoaded()) fallback();
     }, 6000);
+    map.on('error', (e) => {
+      if (!map.isStyleLoaded() && String(e.error?.message ?? '').match(/style|fetch|Failed/i)) fallback();
+    });
     map.on('style.load', () => {
       if (!map.getSource('pts')) map.addSource('pts', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
       if (!map.getSource('ln')) map.addSource('ln', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });

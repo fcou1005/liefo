@@ -1,8 +1,8 @@
-import type { Id } from '@liefo/engine';
+import { FORECAST, type Id } from '@liefo/engine';
 import { useState } from 'react';
 import { useRole } from '../hooks/useRole';
 import { useBridge } from '../live/bridge';
-import { percentile, useLoadTest, type LoadConfig } from '../live/load';
+import { loadCheck, percentile, useLoadTest, type LoadConfig } from '../live/load';
 import { simClient } from '../sim/client';
 import { addDriversText, MAX_TEST_DRIVERS } from '../sim/protocol';
 import { useMirror } from '../state/mirror';
@@ -72,6 +72,8 @@ export function LiveTools() {
   };
 
   const room = Math.max(0, MAX_TEST_DRIVERS - data.total);
+  const addDrivers = async () => setMsg(addDriversText(await simClient.call({ kind: 'test_add_drivers', count: Math.min(10, room) }), Math.min(10, room)));
+  const check = loadCheck((PRESETS[preset] as (typeof PRESETS)[number]).config, data.onShift, data.open, FORECAST.defaultOrdersPerDriverHour);
   const s = load.stats;
   const elapsedMin = load.startedAt ? Math.max(0, (Math.min(Date.now(), load.endsAt) - load.startedAt) / 60_000) : 0;
 
@@ -101,7 +103,7 @@ export function LiveTools() {
         {room > 0 ? (
           <button
             className="btn small"
-            onClick={async () => setMsg(addDriversText(await simClient.call({ kind: 'test_add_drivers', count: Math.min(10, room) }), Math.min(10, room)))}
+            onClick={() => void addDrivers()}
             data-testid="add-drivers"
           >
             +{Math.min(10, room)} Fahrer (sofort im Dienst)
@@ -178,6 +180,20 @@ export function LiveTools() {
             </button>
           )}
         </div>
+      )}
+      {role === 'leader' && !load.running && check.backlogHours > 1 && (
+        <p className="hint small" data-testid="load-warning">
+          Achtung: {check.orders} Testbestellungen{data.open > 0 ? ` plus ${data.open} offene` : ''},{' '}
+          {data.onShift === 0
+            ? 'aber kein Fahrer im Dienst. Die Bestellungen bleiben liegen.'
+            : `${data.onShift} Fahrer schaffen etwa ${Math.round(check.perHour)} pro Stunde. Rückstau etwa ${Number.isFinite(check.backlogHours) ? Math.round(check.backlogHours * 10) / 10 : '∞'} h.`}{' '}
+          Für höchstens 1 h Rückstau braucht es etwa {check.driversNeeded} Fahrer.{' '}
+          {room > 0 && check.driversNeeded > data.onShift && (
+            <button className="btn small" onClick={() => void addDrivers()} data-testid="load-add-drivers">
+              +{Math.min(10, room)} Fahrer
+            </button>
+          )}
+        </p>
       )}
       {load.startedAt > 0 && (
         <dl className="kv small" data-testid="load-stats">

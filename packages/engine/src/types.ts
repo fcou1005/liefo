@@ -137,6 +137,8 @@ export interface Order {
   paid: boolean;
   orderedAt: SimTime;
   promisedAt: SimTime;
+  /** When the platform took the order in; later than orderedAt for orders queued while no console ran (D-52, D-82). */
+  createdAt?: SimTime;
   /** Prep estimate in minutes as sent by the restaurant (may be updated). */
   estPrepMin: number;
   acceptedAt: SimTime | null;
@@ -153,6 +155,8 @@ export interface Order {
   duplicateConfirmed: boolean;
   firstEta: EtaWindow | null;
   currentEta: EtaWindow | null;
+  /** ETA centre and time of the last webhook that carried an ETA, to rate-limit `eta.updated` (D-81). */
+  etaSent?: { center: SimTime; at: SimTime } | null;
   totalCents: number;
   /** Drivers that reported the food missing although the order was marked ready (D-41). */
   notReadyReports?: number;

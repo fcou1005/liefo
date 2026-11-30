@@ -23,18 +23,18 @@ Benchmark mit Seed 42, 180 Sim-Minuten ab 11:00, Straßengraph Stuttgart, 69 Bes
 
 | KPI | naive | greedy | optimized | optimized vs naive |
 |---|---:|---:|---:|---:|
-| Ø Lieferzeit | 40,3 min | 39,6 min | **37,1 min** | −8,0 % |
-| P90 Lieferzeit | 55,8 min | 53,3 min | **51,6 min** | −7,6 % |
-| pünktlich | 64,7 % | **70,6 %** | **70,6 %** | +9,1 % |
-| Ø Essen wartet | 11,2 min | 8,9 min | **7,6 min** | −31,8 % |
-| Ø Fahrer wartet am Restaurant | 4,7 min | 5,5 min | **1,7 min** | −64,2 % |
-| Aufträge je Fahrerstunde | 1,68 | 1,69 | **1,80** | +7,1 % |
-| km je Auftrag | 5,61 | **5,35** | 5,46 | −2,7 % |
-| Bündelquote | 0 % | 23,5 % | 29,4 % | |
+| Ø Lieferzeit | 41,2 min | 40,5 min | **38,4 min** | −6,8 % |
+| P90 Lieferzeit | 59,7 min | 56,1 min | **55,5 min** | −7,0 % |
+| pünktlich | 57,4 % | 66,2 % | **67,6 %** | +17,8 % |
+| Ø Essen wartet | 12,1 min | 9,5 min | **9,0 min** | −25,9 % |
+| Ø Fahrer wartet am Restaurant | 4,8 min | 5,6 min | **1,6 min** | −67,3 % |
+| Aufträge je Fahrerstunde | 1,72 | 1,69 | **1,80** | +4,7 % |
+| km je Auftrag | 5,74 | **5,27** | 5,54 | −3,5 % |
+| Bündelquote | 0 % | 26,5 % | 23,5 % | |
 
 `optimized` liefert schneller, hält die Spitze kürzer und lässt Fahrer kaum noch am Restaurant warten. Bei den Kilometern liegt es nicht vorn. Die verzögerte Zuweisung schickt Fahrer erst los, wenn das Essen fast fertig ist, und der nächste freie Fahrer steht dann manchmal weiter weg. `greedy` bündelt ähnlich oft und fährt am wenigsten Leerkilometer.
 
-Über vier Seeds gemittelt (`pnpm benchmark --seeds 42,7,3,11`) liegt `optimized` bei Ø 36,8 statt 40,6 min (−9,4 %), P90 50,1 statt 54,5 min, 68 statt 57 % pünktlich, 1,8 statt 5,1 min Fahrerwartezeit und 5,12 statt 5,34 km je Auftrag. Seit D-62 rechnet die Kunden-ETA die Warteschlange ein; dadurch ändern sich die Zahl der Webhooks und mit ihr die IDs im Store, deshalb weichen alle Werte leicht von früheren Läufen ab (D-62). Die aktuellen Zahlen stehen nach jedem Push auf der [KPI-Seite](https://fcou1005.github.io/liefo/#/kpi).
+Über vier Seeds gemittelt (`pnpm benchmark --seeds 42,7,3,11`) liegt `optimized` bei Ø 37,3 statt 40,2 min (−7,1 %), P90 53,0 statt 54,5 min, 65 statt 57 % pünktlich, 1,8 statt 5,0 min Fahrerwartezeit und 5,16 statt 5,27 km je Auftrag. Über 16 Seeds: 39,8 statt 42,5 min. Seit D-81 nehmen Ereignisse, Webhooks und Telemetrie ihre IDs nicht mehr aus der Folge der Bestellungen und Angebote. Änderungen an Webhooks oder Protokollen verschieben das Benchmark damit nicht mehr; die Umstellung hat die Zufallsziehungen der Fahrerantworten einmal neu gemischt (16 Seeds: Vorsprung von `optimized` 2,7 statt 3,4 min, Standardfehler je etwa 0,5 min). Die aktuellen Zahlen stehen nach jedem Push auf der [KPI-Seite](https://fcou1005.github.io/liefo/#/kpi).
 
 ## Architektur
 
@@ -89,7 +89,7 @@ pnpm benchmark --seed 42 --minutes 180 --strategy naive,greedy,optimized
 
 ## Live-Modus (M7)
 
-Im Live-Modus rechnet die Dispatcher-Konsole weiter im Browser, mit derselben, unveränderten Engine. Eine Supabase Edge Function nimmt die Bestell-API und die Aktionen der Fahrer-Handys an, legt sie in eine Warteschlange und wartet auf die Antwort der Konsole. Die Konsole schreibt ihren Zustand in Postgres, die Function verschickt daraus Webhooks und Web Push (Ablauf in [PLAN.md §12](PLAN.md#12-live-modus-m7), Entscheidungen D-34 bis D-80).
+Im Live-Modus rechnet die Dispatcher-Konsole weiter im Browser, mit derselben, unveränderten Engine. Eine Supabase Edge Function nimmt die Bestell-API und die Aktionen der Fahrer-Handys an, legt sie in eine Warteschlange und wartet auf die Antwort der Konsole. Die Konsole schreibt ihren Zustand in Postgres, die Function verschickt daraus Webhooks und Web Push (Ablauf in [PLAN.md §12](PLAN.md#12-live-modus-m7), Entscheidungen D-34 bis D-89).
 
 | | |
 |---|---|
@@ -147,6 +147,7 @@ Jede Entscheidung landet mit Kandidaten, Kostenaufschlüsselung und Grund im Log
 | Nach M7: Liefergebiet mit Liefergebühr, Fahrerpausen nach ArbZG, Hinweis und Kurznachrichten zwischen Kunde und Fahrer, ETA mit Warteschlange, Prognose und Schichtplan, Fahrer-Verdienst mit Trinkgeld, Tagesabrechnung als CSV, Offline-Puffer, Seiten einzeln laden | ✅ |
 | Nach M7: Öffnungszeiten, Karte ohne WebGL, Browser koppeln, feste Keys, Tageswechsel mit Tagesbericht, Aufbewahrungsfristen, Restaurant-Pause, Kundenstorno, Alarm; Fahrerverteilung gemessen und aus | ✅ |
 | Nach M7: Abendspitze mit 9 Fahrern, Webhooks pro Versuch signiert, eingebauter Empfänger ohne zweiten Function-Aufruf, Hinweis „Restaurant nimmt nicht an“ | ✅ |
+| Nach M7: ETA-Webhooks gedrosselt, Benchmark unabhängig von Protokollen, Storno nach 10 min ohne Annahme, Prognose mit gemessener Kapazität, Tagesbericht je Stunde, Warnung im Stresstest, Sync alle 5 s, OSM-Kacheln als Ersatzkarte, Tagesabschluss räumt Reste ab, Bildschirm bleibt wach | ✅ |
 
 Architektur, Datenmodell und Meilensteine: [PLAN.md](PLAN.md). Annahmen und verworfene Alternativen: [DECISIONS.md](DECISIONS.md).
 

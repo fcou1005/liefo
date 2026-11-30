@@ -51,6 +51,9 @@ test('restaurant sees when its own kitchen falls behind plan', async ({ context 
 
   const card = restaurant.getByTestId(`rorder-${externalId}`);
   await expect(card).toBeVisible({ timeout: 10_000 });
+  // the platform cancels after 10 minutes without an answer (D-82)
+  await expect(card.getByTestId('accept-left')).toContainText('min zum Annehmen');
+  await restaurant.screenshot({ path: 'test-results/restaurant-accept-left.png' });
   await card.getByLabel(/Zubereitung/).fill('1');
   await card.getByRole('button', { name: 'Annehmen' }).click();
   await expect(card.getByTestId('overdue')).toContainText('überfällig', { timeout: 30_000 });

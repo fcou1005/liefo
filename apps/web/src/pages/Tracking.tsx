@@ -81,7 +81,11 @@ export function TrackingPage({ token }: { token: string }) {
             ? 'Diese Bestellung wurde vom Restaurant abgelehnt.'
             : events.some((e) => e.to === 'cancelled' && e.actor === 'customer')
               ? 'Du hast diese Bestellung storniert. Es wird nichts berechnet.'
-              : 'Diese Bestellung wurde storniert.'}
+              : events.some((e) => e.to === 'cancelled' && e.actor === 'timeout')
+                ? 'Das Restaurant hat deine Bestellung nicht rechtzeitig angenommen. Sie wurde storniert, es wird nichts berechnet.'
+                : events.some((e) => (e.to === 'cancelled' || e.to === 'failed') && e.actor === 'day_end')
+                  ? 'Diese Bestellung konnte nicht mehr zugestellt werden und wurde zum Tagesende storniert.'
+                  : 'Diese Bestellung wurde storniert.'}
         </p>
       ) : order.status === 'delivered' ? (
         <p className="eta-box ok">Zugestellt um {clock(order.deliveredAt as number)}. Guten Appetit!</p>

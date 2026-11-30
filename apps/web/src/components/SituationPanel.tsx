@@ -63,11 +63,11 @@ export function useAlerts(): { alerts: Alert[]; risky: { d: Driver; score: numbe
       const label = (o: Order) => `${o.externalId} (${s.get('restaurants', o.restaurantId)?.name ?? ''})`;
       const env = { now, store: s } as never;
       for (const o of s.values('orders')) {
-        if (o.status === 'created' && now - o.orderedAt > 5 * 60) {
+        if (o.status === 'created' && now - (o.createdAt ?? o.orderedAt) > 5 * 60) {
           alerts.push({
             key: `acc-${o.id}`,
             level: 'warn',
-            text: `${o.possibleDuplicateOf ? 'Mögliche Doppelbestellung, Restaurant bestätigt' : 'Restaurant nimmt'} seit ${Math.round((now - o.orderedAt) / 60)} min nicht an: ${label(o)}`,
+            text: `${o.possibleDuplicateOf ? 'Mögliche Doppelbestellung, Restaurant bestätigt' : 'Restaurant nimmt'} seit ${Math.round((now - (o.createdAt ?? o.orderedAt)) / 60)} min nicht an, Storno nach 10 min: ${label(o)}`,
             orderId: o.id,
           });
         }
@@ -278,14 +278,14 @@ function ForecastBox() {
               <td>{h.driversNeeded}</td>
               <td>{h.driversPlanned}</td>
               <td>{h.gap > 0 ? h.gap : '–'}</td>
-              <td className="muted">{h.byDistrict.slice(0, 2).map((d) => d.district).join(', ')}</td>
+              <td className="muted">{h.byDistrict.filter((d) => d.orders >= 0.5).slice(0, 2).map((d) => d.district).join(', ') || '–'}</td>
             </tr>
           ))}
         </tbody>
       </table>
       <p className="muted small">
-        Tagesprofil der Nachfrage × {String(f.factor).replace('.', ',')} (heute im Vergleich, letzte 2 h) · {String(f.ordersPerDriverHour).replace('.', ',')} Lieferungen je Fahrerstunde ·
-        Fahrer zu 85 % ausgelastet geplant.{' '}
+        Tagesprofil der Nachfrage × {String(f.factor).replace('.', ',')} (heute im Vergleich, letzte 2 h) · {String(f.ordersPerDriverHour).replace('.', ',')} Lieferungen je Fahrerstunde
+        (gemessen unter Last, höher, wenn heute mehr geschafft wurde) · Fahrer zu 85 % ausgelastet geplant.{' '}
         <button className="btn small" onClick={exportCsv} data-testid="settlement-csv">
           Tagesabrechnung (CSV)
         </button>

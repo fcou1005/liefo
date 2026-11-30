@@ -1,9 +1,9 @@
 import { type Id } from '@liefo/engine';
-import { useState } from 'react';
+import { Fragment, useState } from 'react';
 import { useBridge } from '../live/bridge';
 import { useMirror } from '../state/mirror';
 import { berlinDay } from '../ui/day';
-import { dayReportCsv, type DayReport } from '../ui/dayReport';
+import { dayReportCsv, type DayHour, type DayReport } from '../ui/dayReport';
 import { downloadCsv } from '../ui/settlement';
 import { euro } from '../ui/format';
 import { Copy } from './Copy';
@@ -136,6 +136,7 @@ export function DayReports() {
   const b = useBridge();
   const [list, setList] = useState<{ day: string; data: DayReport }[] | null>(null);
   const [msg, setMsg] = useState('');
+  const [open, setOpen] = useState<string | null>(null);
   const load = async () => {
     const r = await b.reports();
     if ('error' in r) setMsg(`Nicht geladen: ${r.error}`);
@@ -167,24 +168,79 @@ export function DayReports() {
           </thead>
           <tbody>
             {list.map(({ day, data }) => (
-              <tr key={day}>
-                <td>{day}</td>
-                <td>
-                  {data.delivered} / {data.orders}
-                </td>
-                <td>{data.avgDeliveryMin ?? '–'}</td>
-                <td>{euro(data.revenueCents)}</td>
-                <td>
-                  <button className="btn small" onClick={() => downloadCsv(`liefo-${day}.csv`, dayReportCsv(data))}>
-                    CSV
-                  </button>
-                </td>
-              </tr>
+              <Fragment key={day}>
+                <tr>
+                  <td>{day}</td>
+                  <td>
+                    {data.delivered} / {data.orders}
+                  </td>
+                  <td>{data.avgDeliveryMin ?? '–'}</td>
+                  <td>{euro(data.revenueCents)}</td>
+                  <td>
+                    {data.hours?.length ? (
+                      <button className="btn small" onClick={() => setOpen(open === day ? null : day)} data-testid={`report-hours-${day}`}>
+                        Stunden
+                      </button>
+                    ) : null}{' '}
+                    <button className="btn small" onClick={() => downloadCsv(`liefo-${day}.csv`, dayReportCsv(data))}>
+                      CSV
+                    </button>
+                  </td>
+                </tr>
+                {open === day && data.hours && (
+                  <tr>
+                    <td colSpan={5}>
+                      <DayHours hours={data.hours} />
+                    </td>
+                  </tr>
+                )}
+              </Fragment>
             ))}
           </tbody>
         </table>
       )}
       {msg && <p className="err small">{msg}</p>}
     </>
+  );
+}
+
+/** Hours of one archived day (D-84): where orders outran the drivers on shift. */
+function DayHours({ hours }: { hours: DayHour[] }) {
+  const max = Math.max(1, ...hours.map((h) => h.orders));
+  return (
+    <table className="keys small day-hours" data-testid="day-hours">
+      <thead>
+        <tr>
+          <th>Stunde</th>
+          <th>Bestellungen</th>
+          <th>zugestellt</th>
+          <th>Ø min</th>
+          <th>Fahrer</th>
+          <th>je Fahrer</th>
+        </tr>
+      </thead>
+      <tbody>
+        {hours.map((h) => {
+          const perDriver = h.driversOnShift > 0 ? h.orders / h.driversOnShift : h.orders > 0 ? Infinity : 0;
+          // above ~3 orders per driver hour the simulation's drivers fall behind (D-83)
+          const over = perDriver > 3;
+          return (
+            <tr key={h.hour} className={over ? 'late' : ''}>
+              <td>{String(h.hour % 24).padStart(2, '0')}:00</td>
+              <td>
+                <span className="hbar" style={{ width: `${(h.orders / max) * 60}px` }} /> {h.orders}
+              </td>
+              <td>
+                {h.delivered}
+                {h.cancelled > 0 ? ` · ${h.cancelled} storniert` : ''}
+              </td>
+              <td>{h.avgDeliveryMin ?? '–'}</td>
+              <td>{h.driversOnShift}</td>
+              <td>{Number.isFinite(perDriver) ? perDriver.toFixed(1).replace('.', ',') : '∞'}</td>
+            </tr>
+          );
+        })}
+      </tbody>
+    </table>
   );
 }

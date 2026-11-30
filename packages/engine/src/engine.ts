@@ -81,6 +81,10 @@ export type ActionResult = { ok: true } | { ok: false; error: string };
 
 /** Webhook retry schedule in seconds after the 1st, 2nd, 3rd, 4th failed attempt (PLAN.md §4). */
 export const WEBHOOK_RETRY_DELAYS = [10, 60, 300, 1800];
+/** `eta.updated` only after the ETA moved this far from the last one sent, and not more often than this (D-81). */
+export const ETA_WEBHOOK = { minShiftSec: 180, minGapSec: 300 } as const;
+/** A restaurant has this long to accept; then the order is cancelled, as on the large platforms (D-82). */
+export const ACCEPT_TIMEOUT_SEC = 10 * 60;
 const MAX_WEBHOOKS = 400;
 const MAX_LOCATIONS = 15 * 360;
 const MAX_DECISIONS = 3000;
@@ -288,6 +292,39 @@ export class Engine {
     const driver = this.store.get('drivers', asg.driverId);
     if (asg.status !== 'cancelled') this.assignmentTransition(asg, 'cancel', actor);
     if (driver && driver.routePlanId) this.syncDriverToPlan(driver);
+  }
+
+  /**
+   * Cancels orders the restaurant has not accepted (or, for a possible duplicate, confirmed) within 10 minutes
+   * of reaching the platform. The restaurant gets `cancelled_by: timeout`, the customer sees why (D-82).
+   */
+  expireUnaccepted(): void {
+    for (const o of this.store.values('orders')) {
+      if (o.status === 'created' && this.now - (o.createdAt ?? o.orderedAt) >= ACCEPT_TIMEOUT_SEC) this.cancelOrder(o, 'timeout');
+    }
+  }
+
+  /**
+   * Ends the service day (D-88): orders still open when the live day closes at night are cancelled, or marked
+   * failed if a driver still has them, each with its webhook, so the next day starts without leftovers.
+   * Before, a single order left without a driver at 23:30 kept the day from ever closing. Returns how many.
+   */
+  closeDay(): number {
+    let n = 0;
+    for (const o of [...this.store.values('orders')]) {
+      if (o.status === 'created' || o.status === 'accepted' || o.status === 'preparing' || o.status === 'ready') {
+        this.cancelOrder(o, 'day_end');
+        n++;
+      } else if (o.status === 'picked_up') {
+        const asg = this.assignmentOf(o.id);
+        this.orderTransition(o, 'fail', 'day_end');
+        if (asg.status === 'picked_up' || asg.status === 'driver_at_customer') this.assignmentTransition(asg, 'fail', 'day_end');
+        const driver = this.store.get('drivers', asg.driverId);
+        if (driver?.routePlanId) this.syncDriverToPlan(driver);
+        n++;
+      }
+    }
+    return n;
   }
 
   confirmDuplicate(order: Order, keep: boolean): void {
@@ -1199,7 +1236,13 @@ export class Engine {
     order.currentEta = eta;
     if (order.firstEta === null) order.firstEta = eta;
     this.store.touch('orders', order.id);
-    if (prev && Math.abs(prev.center - eta.center) >= 120) this.webhookForOrder(order, 'eta.updated');
+    if (!prev) return;
+    // a backlog moves the ETA of waiting orders every few minutes; one webhook per small step was 9 in 10 (D-81)
+    const sent = order.etaSent;
+    const ref = sent?.center ?? order.firstEta?.center ?? prev.center;
+    if (Math.abs(ref - eta.center) >= ETA_WEBHOOK.minShiftSec && (!sent || this.now - sent.at >= ETA_WEBHOOK.minGapSec)) {
+      this.webhookForOrder(order, 'eta.updated');
+    }
   }
 
   /** Recomputes customer ETAs and planned stop arrival times. */
@@ -1230,6 +1273,7 @@ export class Engine {
     const asg = this.store.get('assignments', assignmentId(order.id));
     const driver = this.store.get('drivers', asg?.driverId);
     const eta = order.currentEta;
+    if (eta) order.etaSent = { center: eta.center, at: this.now };
     this.enqueueWebhook(r.id, type, {
       order_id: order.id,
       external_id: order.externalId,

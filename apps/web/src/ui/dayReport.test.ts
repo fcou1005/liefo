@@ -22,7 +22,14 @@ describe('day report (D-72)', () => {
       expect(json).not.toContain(c.address);
     }
     for (const o of sim.store.values('orders')) expect(json).not.toContain(o.trackingToken);
-    expect(dayReportCsv(r).trim().split('\n')).toHaveLength(r.restaurants.length + 1);
+    const csv = dayReportCsv(r).trim().split('\r\n');
+    expect(csv).toHaveLength(r.restaurants.length + 1 + 1 + 1 + (r.hours?.length ?? 0));
+    // per hour (D-84): every order counted once, drivers on shift where orders came in
+    const hours = r.hours ?? [];
+    expect(hours.reduce((a, h) => a + h.orders, 0)).toBe(r.orders);
+    expect(hours.reduce((a, h) => a + h.delivered, 0)).toBe(r.delivered);
+    expect(hours.find((h) => h.hour === 11)?.driversOnShift).toBeGreaterThanOrEqual(11);
+    expect(csv.some((l) => l.startsWith(`11:00;${hours.find((h) => h.hour === 11)?.orders};`))).toBe(true);
   });
 
   it('knows the Berlin day and hour, and which orders are still open', () => {

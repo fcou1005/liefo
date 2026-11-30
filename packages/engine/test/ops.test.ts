@@ -185,6 +185,16 @@ describe('demand forecast and shift check (D-64)', () => {
     expect(f.factor).toBeGreaterThan(FORECAST.minFactor);
     expect(f.factor).toBeLessThan(FORECAST.maxFactor);
   });
+
+  it('plans with the capacity a driver reaches when busy, so the shift plan shows no gap that is not there (D-83)', () => {
+    const sim = newSim();
+    const f = forecast(sim.store, sim.now);
+    expect(f.ordersPerDriverHour).toBe(FORECAST.defaultOrdersPerDriverHour);
+    // the lunch peak runs at about 3.3 orders per driver hour with 11 drivers and stays near 37 min on average
+    const peak = f.hours.find((h) => h.from === 12 * 3600) as { orders: number; driversNeeded: number; driversPlanned: number };
+    expect(peak.driversNeeded).toBeLessThanOrEqual(Math.ceil(peak.orders / 2.4));
+    expect(peak.driversNeeded).toBeGreaterThanOrEqual(peak.driversPlanned);
+  });
 });
 
 describe('opening hours (D-68)', () => {
@@ -299,5 +309,69 @@ describe('free drivers wait where orders are expected (D-76)', () => {
     const spots = new Set(sim.store.all('restaurants').map((r) => r.location.join(',')));
     for (const d of moved) expect(spots.has(d.home.join(','))).toBe(true);
     expect(phone.home).toEqual(phoneHome);
+  });
+});
+
+describe('eta.updated rate limit (D-81)', () => {
+  it('sends an ETA update per order at most every 5 minutes, also under a backlog', () => {
+    const sim = new Simulation({ seed: 7, strategy: 'optimized', startAt: 12 * 3600, demandScale: 3 });
+    const sent = new Map<string, number[]>();
+    const transport = sim.engine.webhookTransport;
+    sim.engine.webhookTransport = (d, attempt) => {
+      if (attempt === 1 && d.event === 'eta.updated') {
+        const orderId = (JSON.parse(d.payload) as { data: { order_id: string } }).data.order_id;
+        sent.set(orderId, [...(sent.get(orderId) ?? []), sim.now]);
+      }
+      return transport(d, attempt);
+    };
+    sim.run(90 * 60);
+    expect(sent.size).toBeGreaterThan(0);
+    for (const times of sent.values()) {
+      for (let i = 1; i < times.length; i++) expect((times[i] as number) - (times[i - 1] as number)).toBeGreaterThanOrEqual(300);
+    }
+  });
+});
+
+describe('accept timeout (D-82)', () => {
+  it('cancels an order the restaurant leaves unanswered for 10 minutes, counted from when the platform took it', () => {
+    const sim = newSim();
+    sim.manualRestaurants.add('rst_burgerwerk');
+    const api = apiOf(sim);
+    // ordered_at an hour ago, as for an order queued while no console ran (D-52): the 10 min start now
+    const body = { ...orderBody('TO-1', 48.7745, 9.1702), ordered_at: toIso(sim.engine.clock, sim.now - 3600), promised_at: toIso(sim.engine.clock, sim.now + 1800) };
+    const r = api('POST', '/api/v1/orders', 'rst_burgerwerk', body, 'to-1');
+    expect(r.status).toBe(201);
+    const order = sim.store.must('orders', String(r.body.id));
+    const hooks: string[] = [];
+    const transport = sim.engine.webhookTransport;
+    sim.engine.webhookTransport = (d, attempt) => {
+      if (attempt === 1) hooks.push(d.payload);
+      return transport(d, attempt);
+    };
+    sim.run(9 * 60);
+    expect(order.status).toBe('created');
+    sim.run(90);
+    expect(order.status).toBe('cancelled');
+    const cancel = hooks.map((h) => JSON.parse(h) as { type: string; data: Record<string, unknown> }).find((h) => h.data.status === 'cancelled');
+    expect(cancel?.data.cancelled_by).toBe('timeout');
+    expect(sim.store.must('assignments', `a_${order.id}`).status).toBe('cancelled');
+  });
+});
+
+describe('closing the live day (D-88)', () => {
+  it('cancels what is still open, fails what a driver still carries, and leaves nothing open', () => {
+    const sim = new Simulation({ seed: 7, strategy: 'optimized', startAt: 12 * 3600, demandScale: 3 });
+    sim.run(40 * 60);
+    const open = () => sim.store.all('orders').filter((o) => !['delivered', 'cancelled', 'rejected', 'failed'].includes(o.status));
+    const before = open();
+    expect(before.length).toBeGreaterThan(0);
+    const carried = before.filter((o) => o.status === 'picked_up').map((o) => o.id);
+    expect(sim.engine.closeDay()).toBe(before.length);
+    expect(open()).toEqual([]);
+    for (const id of carried) expect(sim.store.must('orders', id).status).toBe('failed');
+    const events = sim.store.all('orderEvents').filter((e) => e.actor === 'day_end' && e.entity === 'order');
+    expect(events.length).toBe(before.length);
+    // the simulation keeps running without errors after the day was closed
+    sim.run(60);
   });
 });

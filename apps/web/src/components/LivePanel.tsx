@@ -8,6 +8,7 @@ import { callFn } from '../live/http';
 import { useMeta } from '../state/mirror';
 import { Copy } from './Copy';
 import { DayReports, FixedKeys, PairAnother, PairWithCode } from './LiveAccess';
+import { setWakeLock, useWakeLockState, wakeLockSupported } from '../ui/wakeLock';
 import { LiveTools } from './LiveTools';
 import { DEMO_PINS } from '../ui/demo';
 
@@ -164,6 +165,7 @@ export function LivePanel() {
               </button>
             </div>
           )}
+          {b.status === 'on' && <KeepAwake />}
           {b.status === 'on' && <PairAnother />}
         </>
       )}
@@ -251,5 +253,17 @@ export function LivePanel() {
         </>
       )}
     </div>
+  );
+}
+
+/** Screen stays on while this console computes live (D-89). */
+function KeepAwake() {
+  const w = useWakeLockState();
+  if (!wakeLockSupported()) return <p className="muted small">Dieser Browser kann den Bildschirm nicht wach halten. Rechner nicht schlafen lassen, sonst antwortet die API mit 503.</p>;
+  return (
+    <label className="toggle small" data-testid="keep-awake">
+      <input type="checkbox" checked={w.enabled} onChange={(e) => setWakeLock(e.target.checked)} /> Bildschirm wach halten, solange diese Konsole live rechnet
+      {w.enabled && <span className="muted"> · {w.held ? 'aktiv' : 'greift, sobald der Tab sichtbar ist'}</span>}
+    </label>
   );
 }

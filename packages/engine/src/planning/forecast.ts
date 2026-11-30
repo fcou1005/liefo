@@ -18,8 +18,12 @@ export const FORECAST = {
   prior: 5,
   minFactor: 0.3,
   maxFactor: 4,
-  /** Deliveries per driver hour if today has too few to tell. */
-  defaultOrdersPerDriverHour: 1.8,
+  /**
+   * Deliveries a driver manages per hour when there is enough to do. Measured in the simulation at the lunch
+   * peak with twice and three times the demand: 3.0 to 3.3 (D-83). Today's average counts quiet hours too and
+   * only raises this value, never lowers it.
+   */
+  defaultOrdersPerDriverHour: 3,
   /** Drivers are planned for this share of busy time, the rest absorbs peaks. */
   utilization: 0.85,
 } as const;
@@ -75,7 +79,7 @@ export function forecast(store: Store, now: SimTime): Forecast {
     if (to > from) shiftSec += to - from;
   }
   const measured = shiftSec >= 3 * 3600 && delivered >= 10 ? delivered / (shiftSec / 3600) : 0;
-  const ordersPerDriverHour = measured > 0 ? measured : FORECAST.defaultOrdersPerDriverHour;
+  const ordersPerDriverHour = Math.max(measured, FORECAST.defaultOrdersPerDriverHour);
 
   const start = Math.ceil(now / 3600) * 3600;
   const hours: ForecastHour[] = [];

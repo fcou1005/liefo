@@ -2,7 +2,7 @@ import { demoApiKey, hmacSha256Hex, Simulation, Store, type Delta } from '@liefo
 import { describe, expect, it } from 'vitest';
 import type { WebhookSend } from '../sim/protocol';
 import { applyWebhookResults, attachLive, AutoArrival, IN_FLIGHT } from './engine';
-import { berlinMidnight, DeltaBuffer, maxIdSeq, phoneTargets, storeFromRows } from './sync';
+import { berlinMidnight, DeltaBuffer, flushDue, maxIdSeq, phoneTargets, storeFromRows } from './sync';
 
 const LIVE_DAY = Date.UTC(2026, 10, 27, 23, 0, 0); // 2026-11-28 00:00 Europe/Berlin
 
@@ -186,5 +186,18 @@ describe('automatic check-in (D-42)', () => {
     expect(arrivedAt).not.toBeNull();
     expect((arrivedAt as number) - (reachedAt as number)).toBeGreaterThanOrEqual(10);
     expect((arrivedAt as number) - (reachedAt as number)).toBeLessThanOrEqual(11);
+  });
+});
+
+describe('push cadence (D-86)', () => {
+  const base = { sinceLastPushMs: 0, offers: 0, customerEvents: 0, webhooks: 0, afterCall: false };
+  it('pushes plain state every 5 s, webhooks within 1.5 s and offers, customer events and call effects at once', () => {
+    expect(flushDue({ ...base, sinceLastPushMs: 4999 })).toBe(false);
+    expect(flushDue({ ...base, sinceLastPushMs: 5000 })).toBe(true);
+    expect(flushDue({ ...base, sinceLastPushMs: 1000, webhooks: 3 })).toBe(false);
+    expect(flushDue({ ...base, sinceLastPushMs: 1500, webhooks: 3 })).toBe(true);
+    expect(flushDue({ ...base, offers: 1 })).toBe(true);
+    expect(flushDue({ ...base, customerEvents: 1 })).toBe(true);
+    expect(flushDue({ ...base, afterCall: true })).toBe(true);
   });
 });

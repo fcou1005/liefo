@@ -242,6 +242,7 @@ export class Simulation {
       e.settleBreaks();
       this.takeDueBreaks();
       e.updateCapacity();
+      e.expireUnaccepted();
     }
     if (now % REPOSITION_INTERVAL === 0) this.repositionIdle();
   }

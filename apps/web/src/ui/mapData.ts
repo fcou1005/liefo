@@ -6,6 +6,15 @@ import { DRIVER_COLORS, ORDER_COLORS } from './format';
 
 export const MAP_CENTER: LonLat = [9.1695, 48.7712];
 
+/** OpenStreetMap raster tiles: base map when the vector style cannot be loaded (D-69, D-87). */
+export const OSM_RASTER = {
+  type: 'raster' as const,
+  tiles: ['https://tile.openstreetmap.org/{z}/{x}/{y}.png'],
+  tileSize: 256,
+  maxzoom: 19,
+  attribution: '© OpenStreetMap-Mitwirkende',
+};
+
 export type FC = FeatureCollection;
 export const fc = (features: Feature[]): FC => ({ type: 'FeatureCollection', features });
 

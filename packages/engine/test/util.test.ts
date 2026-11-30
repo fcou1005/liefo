@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { cumulative, destination, haversine, pointAlong } from '../src/util/geo';
 import { Rng } from '../src/util/rng';
 import { canonicalJson, hmacSha256Hex, sha256Hex } from '../src/util/sha256';
+import { Store } from '../src/store';
 
 describe('sha256 / hmac', () => {
   const inputs = ['', 'abc', 'Phở Bò – 12,90 €', 'x'.repeat(55), 'y'.repeat(56), 'z'.repeat(64), '🚲'.repeat(40), 'a'.repeat(1000)];
@@ -51,5 +52,30 @@ describe('geo', () => {
     const mid = pointAlong(coords, cum, (cum[1] as number) / 2);
     expect(mid[0]).toBeCloseTo(9.175, 4);
     expect(pointAlong(coords, cum, 1e9)).toEqual(coords[2]);
+  });
+});
+
+describe('store ids (D-81)', () => {
+  it('gives log rows ids beside the sequence, so logging does not shift order ids', () => {
+    const a = new Store();
+    const b = new Store();
+    a.nextId('ord');
+    b.nextId('ord');
+    for (let i = 0; i < 7; i++) b.nextId('wh');
+    b.nextId('ev');
+    expect(a.nextId('ord')).toBe(b.nextId('ord'));
+    expect(b.nextId('loc')).toBe('loc_2-0');
+    expect(b.nextId('loc')).toBe('loc_2-1');
+  });
+
+  it('continues log ids after a restore at the same sequence number', () => {
+    const s = new Store();
+    s.nextId('ord');
+    const ids = [s.nextId('wh'), s.nextId('wh'), s.nextId('wh')];
+    for (const id of ids) s.put('webhooks', { id } as never);
+    const r = Store.deserialize(s.serialize());
+    expect(r.nextId('wh')).toBe('wh_1-3');
+    expect(r.nextId('ord')).toBe('ord_2');
+    expect(r.nextId('wh')).toBe('wh_2-0');
   });
 });

@@ -3,7 +3,7 @@ import maplibregl, { type GeoJSONSource, type Map as MlMap, type StyleSpecificat
 import 'maplibre-gl/dist/maplibre-gl.css';
 import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { mirror } from '../state/mirror';
-import { buildData, fc, MAP_CENTER, type MapSelection } from '../ui/mapData';
+import { buildData, fc, MAP_CENTER, OSM_RASTER, type MapSelection } from '../ui/mapData';
 import { Fallback } from './Fallback';
 import { MapUnavailable } from './MapUnavailable';
 import { hasWebGL } from '../ui/webgl';
@@ -17,12 +17,18 @@ const STYLE_URL = 'https://tiles.openfreemap.org/styles/positron';
 const GLYPHS = 'https://tiles.openfreemap.org/fonts/{fontstack}/{range}.pbf';
 const CENTER = MAP_CENTER;
 
-/** Used when the tile style cannot be loaded (offline, CI): plain background, same data layers. */
+/**
+ * Used when the vector style cannot be loaded (OpenFreeMap down, offline, CI): OpenStreetMap raster tiles
+ * under the same data layers, so the dispatcher still sees streets (D-87). Without network only the background.
+ */
 const BLANK_STYLE: StyleSpecification = {
   version: 8,
   glyphs: GLYPHS,
-  sources: {},
-  layers: [{ id: 'bg', type: 'background', paint: { 'background-color': '#eef0ec' } }],
+  sources: { osm: OSM_RASTER },
+  layers: [
+    { id: 'bg', type: 'background', paint: { 'background-color': '#eef0ec' } },
+    { id: 'osm', type: 'raster', source: 'osm', paint: { 'raster-saturation': -0.7, 'raster-opacity': 0.85 } },
+  ],
 };
 
 function addLayers(map: MlMap) {

@@ -119,7 +119,9 @@ export type Call =
   | { kind: 'restaurant_pause'; restaurantId: Id; minutes: number }
   | { kind: 'restaurant_extra_prep'; restaurantId: Id; minutes: number }
   /** Dispatcher looked at a driver's risk signals (D-47). */
-  | { kind: 'review_driver'; driverId: Id };
+  | { kind: 'review_driver'; driverId: Id }
+  /** The live day closes at night: open leftovers are cancelled (D-88). */
+  | { kind: 'close_day' };
 
 /** Restaurant settings that survive a new live day (D-71). */
 export interface RestaurantSettings {

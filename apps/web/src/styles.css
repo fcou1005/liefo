@@ -1519,3 +1519,13 @@ figcaption .muted {
 .small.ok {
   color: #1f7a45;
 }
+.day-hours .hbar {
+  display: inline-block;
+  height: 8px;
+  border-radius: 2px;
+  background: var(--accent);
+  vertical-align: middle;
+}
+.day-hours tr.late td {
+  color: #b3261e;
+}

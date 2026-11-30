@@ -469,7 +469,7 @@ components:
             external_id: { type: string }
             status: { type: string }
             assignment_status: { type: string }
-            cancelled_by: { type: string, enum: [restaurant, customer, system], description: 'nur bei status cancelled: wer storniert hat (D-75)' }
+            cancelled_by: { type: string, enum: [restaurant, customer, timeout, day_end, system], description: 'nur bei status cancelled: wer storniert hat (D-75); timeout = nicht binnen 10 min angenommen (D-82); day_end = beim Tagesabschluss noch offen (D-88)' }
             reported_ready_at: { type: string, format: date-time, description: 'nur bei order.ready_disputed: der Fahrer steht am Tresen, das Essen ist trotz Fertigmeldung nicht da' }
             proof:
               $ref: '#/components/schemas/Proof'

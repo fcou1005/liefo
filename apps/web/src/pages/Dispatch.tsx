@@ -9,6 +9,7 @@ import { OrderDetail, OrderList } from '../components/OrderPanel';
 import { SimControls } from '../components/SimControls';
 import { LOAD_LABELS, SituationPanel, useAlerts } from '../components/SituationPanel';
 import { useAlarm } from '../ui/alarm';
+import { useKeepAwake } from '../ui/wakeLock';
 import { useRole } from '../hooks/useRole';
 import { useMeta, useMirror } from '../state/mirror';
 
@@ -26,6 +27,7 @@ export function DispatchPage() {
   const [showDone, setShowDone] = useState(false);
   const role = useRole();
   useAlarm(alerts, capacity?.level, role === 'leader');
+  useKeepAwake(!!live && role === 'leader');
   const counts = useMirror((m) => ({
     open: m.store.all('orders').filter((o) => !['delivered', 'cancelled', 'rejected', 'failed'].includes(o.status)).length,
     drivers: m.store.all('drivers').filter((d) => d.status !== 'offline').length,

@@ -30,6 +30,20 @@ export interface LoadStats {
   otherMs: number[];
 }
 
+/**
+ * Rough check before a stress test (D-85): can the drivers on shift keep up with the test orders plus those
+ * already open? Capacity per driver hour as in the shift plan (D-83).
+ */
+export function loadCheck(c: LoadConfig, onShift: number, open: number, perDriverHour: number) {
+  const orders = Math.round(c.perMinute * c.minutes);
+  const perHour = onShift * perDriverHour;
+  const backlog = Math.max(0, open + orders - perHour * (c.minutes / 60));
+  const backlogHours = backlog === 0 ? 0 : perHour > 0 ? backlog / perHour : Infinity;
+  // drivers that clear everything within the test plus one hour
+  const driversNeeded = Math.ceil((open + orders) / (perDriverHour * (c.minutes / 60 + 1)));
+  return { orders, perHour, backlogHours, driversNeeded };
+}
+
 const emptyStats = (): LoadStats => ({ sent: 0, created: 0, accepted: 0, ready: 0, failed: 0, errors: {}, createMs: [], otherMs: [] });
 
 export function percentile(xs: number[], p: number): number {
