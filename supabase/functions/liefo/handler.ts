@@ -173,7 +173,7 @@ const MAX_CUSTOMER_SUBSCRIPTIONS = 5;
 const MAX_BODY = 64 * 1024;
 const MAX_PUSH_BODY = 8 * 1024 * 1024;
 const WEBHOOK_TIMEOUT_MS = 5_000;
-/** Webhooks are signed once and retried for ~36 min (WEBHOOK_RETRY_DELAYS), so the receiver allows 1 h. */
+/** The live console signs every attempt when it sends it (D-79); 1 h also covers a throttled background tab. */
 const SINK_TOLERANCE_SEC = 3600;
 /** PIN guessing (D-45): failed logins per address and in total within the window. */
 export const LOGIN_WINDOW_MS = 15 * 60_000;
