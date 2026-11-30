@@ -19,7 +19,7 @@ test('dispatcher console: map renders and the simulation advances', async ({ pag
   await expect.poll(async () => clock.textContent(), { timeout: 15_000 }).not.toBe(t0);
   await expect(page.getByTestId('driver-list').or(page.getByTestId('order-list')).or(page.getByText('Noch keine Bestellungen.'))).toBeVisible();
   await page.getByRole('button', { name: /Fahrer/ }).click();
-  await expect(page.getByTestId('driver-list').locator('li')).toHaveCount(15);
+  await expect(page.getByTestId('driver-list').locator('li')).toHaveCount(18);
   // orders arrive within a few sim minutes at 20×
   await page.getByRole('button', { name: /Bestellungen/ }).click();
   await expect(page.getByTestId('order-list').locator('li').first()).toBeVisible({ timeout: 40_000 });
@@ -54,7 +54,7 @@ test('without WebGL the console draws the map from raster tiles', async ({ page 
   const t0 = await clock.textContent();
   await expect.poll(async () => clock.textContent(), { timeout: 15_000 }).not.toBe(t0);
   await page.getByRole('button', { name: /Fahrer/ }).click();
-  await expect(page.getByTestId('driver-list').locator('li')).toHaveCount(15);
+  await expect(page.getByTestId('driver-list').locator('li')).toHaveCount(18);
   // drivers on shift appear as markers next to the 8 restaurants
   await expect.poll(async () => map.locator('path.leaflet-interactive').count(), { timeout: 20_000 }).toBeGreaterThan(0);
   expect(errors).toEqual([]);

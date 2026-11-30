@@ -29,6 +29,8 @@ interface Harness {
   fetchStatus: number;
 }
 
+const SELF_URL = 'https://fn.example.test/functions/v1/liefo';
+
 function harness(): Harness {
   const now = { t: Date.UTC(2026, 10, 28, 11, 0, 0) };
   const db = new FakeDb(() => now.t);
@@ -44,7 +46,7 @@ function harness(): Harness {
   };
   const deps: Deps = {
     db,
-    env: { appUrl: 'https://fcou1005.github.io/liefo/' },
+    env: { appUrl: 'https://fcou1005.github.io/liefo/', selfUrl: SELF_URL },
     vapid: async () => undefined,
     broadcast: async (topics, event) => {
       h.broadcasts.push({ topics, event });
@@ -638,6 +640,38 @@ describe('webhook receiver', () => {
     expect(h.db.inbox.map((e) => e.signatureValid)).toEqual([true, false]);
     expect(h.db.inbox[0]).toMatchObject({ restaurantId: r.id, deliveryId: wh.id, event: 'order.status_changed' });
     expect(await verifySignature(wh.signature, wh.payload, 'whsec_live_test', Math.floor(h.now.t / 1000))).toBe(true);
+  });
+
+  it('receives deliveries to its own sink in-process, without a second function call', async () => {
+    const h = harness();
+    await startConsole(h);
+    const store = new Store();
+    seedWorld(store, 42);
+    const r = store.must('restaurants', 'rst_burgerwerk');
+    r.webhookSecret = 'whsec_live_test';
+    const engine = new Engine({ seed: 42, now: 11 * 3600, store, clock: { epochMs: h.now.t - 11 * 3600_000 } });
+    const wh = engine.enqueueWebhook(r.id, 'order.status_changed', { order_id: 'ord_1' });
+    await h.db.upsert('restaurants', [r as unknown as { id: string }]);
+    const url = `${SELF_URL}/sink/${r.id}`;
+    const res = await h.handle(
+      consoleReq('/console/push', {
+        webhooks: [
+          { id: wh.id, attempt: 1, url, event: wh.event, payload: wh.payload, signature: wh.signature },
+          { id: 'wh_bad', attempt: 1, url, event: wh.event, payload: wh.payload, signature: wh.signature.replace(/.$/, '0') },
+          { id: 'wh_x', attempt: 1, url: `${SELF_URL}/sink/rst_unbekannt`, event: 'x', payload: '{}', signature: 't=1,v1=ab' },
+        ],
+      }),
+    );
+    expect((await res.json()).webhook_results).toEqual([
+      { id: wh.id, attempt: 1, status: 200 },
+      { id: 'wh_bad', attempt: 1, status: 401 },
+      { id: 'wh_x', attempt: 1, status: 404 },
+    ]);
+    expect(h.fetched).toEqual([]);
+    expect(h.db.inbox.map((e) => [e.deliveryId, e.signatureValid])).toEqual([
+      [wh.id, true],
+      ['wh_bad', false],
+    ]);
   });
 
   it('hashes API keys like the engine', async () => {

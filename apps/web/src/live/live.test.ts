@@ -1,4 +1,4 @@
-import { demoApiKey, Simulation, Store, type Delta } from '@liefo/engine';
+import { demoApiKey, hmacSha256Hex, Simulation, Store, type Delta } from '@liefo/engine';
 import { describe, expect, it } from 'vitest';
 import type { WebhookSend } from '../sim/protocol';
 import { applyWebhookResults, attachLive, AutoArrival, IN_FLIGHT } from './engine';
@@ -100,7 +100,10 @@ describe('live engine instance', () => {
     const first = sent[0] as WebhookSend;
     expect(first.url).toBe('https://fn.test/sink/rst_burgerwerk');
     expect(first.signature).toMatch(/^t=\d+,v1=[0-9a-f]{64}$/);
-    expect(Number(/t=(\d+)/.exec(first.signature)?.[1])).toBe(Math.floor(LIVE_DAY / 1000) + 11 * 3600);
+    // real unix time of the attempt in the live day (11:00 plus the few seconds the run took)
+    const t = Number(/t=(\d+)/.exec(first.signature)?.[1]) - (Math.floor(LIVE_DAY / 1000) + 11 * 3600);
+    expect(t).toBeGreaterThanOrEqual(0);
+    expect(t).toBeLessThanOrEqual(5);
     const d = sim.store.must('webhooks', first.id);
     expect(d.lastStatusCode).toBe(IN_FLIGHT);
     applyWebhookResults(sim, [{ id: first.id, attempt: 1, status: 200 }]);
@@ -119,6 +122,24 @@ describe('live engine instance', () => {
     // a late answer for an attempt the engine already retried is ignored
     applyWebhookResults(sim, [{ id: other.id, attempt: 7, status: 200 }]);
     expect(failed.status).toBe('retrying');
+  });
+
+  it('signs every attempt with the time of that attempt', () => {
+    const sent: WebhookSend[] = [];
+    const sim = liveSim(sent);
+    order(sim, 'LIVE-4');
+    sim.run(5);
+    const first = sent[0] as WebhookSend;
+    applyWebhookResults(sim, [{ id: first.id, attempt: 1, status: 503 }]);
+    sim.run(70);
+    const retry = sent.find((x) => x.id === first.id && x.attempt === 2) as WebhookSend;
+    expect(retry).toBeDefined();
+    const t1 = Number(/t=(\d+)/.exec(first.signature)?.[1]);
+    const t2 = Number(/t=(\d+)/.exec(retry.signature)?.[1]);
+    expect(t2 - t1).toBeGreaterThanOrEqual(10);
+    expect(retry.payload).toBe(first.payload);
+    const v1 = /v1=([0-9a-f]{64})/.exec(retry.signature)?.[1];
+    expect(v1).toBe(hmacSha256Hex('whsec_live_rst_burgerwerk', `${t2}.${retry.payload}`));
   });
 });
 

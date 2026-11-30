@@ -7,7 +7,7 @@ import { useEffect, useRef, useSyncExternalStore } from 'react';
  */
 
 const KEY = 'liefo-alarm';
-const RINGS = /^(wait|nodrv|door)-/;
+const RINGS = /^(acc|wait|nodrv|door)-/;
 
 let enabled = (() => {
   try {

@@ -190,6 +190,10 @@ export const DRIVERS: DriverSeed[] = [
   { firstName: 'Finn', vehicle: 'bike', shift: [17, 23.5], hotspot: 1 },
   { firstName: 'Zeynep', vehicle: 'ebike', shift: [17, 23.5], hotspot: 0 },
   { firstName: 'Paul', vehicle: 'car', shift: [17, 23.5], hotspot: 1 },
+  // dinner peak (D-78): with 6 drivers the evening ran at 4 to 4.5 orders per driver hour, the lunch peak at 3.3
+  { firstName: 'Ben', vehicle: 'bike', shift: [17.5, 22], hotspot: 0 },
+  { firstName: 'Clara', vehicle: 'ebike', shift: [18, 22.5], hotspot: 2 },
+  { firstName: 'Yusuf', vehicle: 'car', shift: [17.5, 22], hotspot: 1 },
 ];
 
 export const driverId = (i: number) => `drv_${String(i + 1).padStart(2, '0')}`;

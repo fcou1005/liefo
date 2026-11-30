@@ -39,7 +39,7 @@ async function broadcast(topics: string[], event: string): Promise<void> {
 Deno.serve(
   createHandler({
     db,
-    env: { dispatchToken: env('DISPATCH_TOKEN'), appUrl },
+    env: { dispatchToken: env('DISPATCH_TOKEN'), appUrl, selfUrl: `${url}/functions/v1/liefo` },
     vapid,
     broadcast,
     fetch: (input, init) => fetch(input, init),

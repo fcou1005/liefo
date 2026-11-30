@@ -9,7 +9,7 @@ Die Demo läuft vollständig im Browser, ohne Backend. Restaurants, Fahrer und K
 | Ansicht | Link | Hinweis |
 |---|---|---|
 | Dispatcher-Konsole | [#/dispatch](https://fcou1005.github.io/liefo/#/dispatch) | Karte, KPIs, Strategie, Zeitraffer, Regeln, „Warum dieser Fahrer?“, manuelles Umzuweisen |
-| Fahrer-App (PWA) | [#/driver](https://fcou1005.github.io/liefo/#/driver) | Demo-PINs 1001–1015, Angebot mit 45-s-Countdown, Ton + Vibration. Als App installiert startet sie im Live-Modus |
+| Fahrer-App (PWA) | [#/driver](https://fcou1005.github.io/liefo/#/driver) | Demo-PINs 1001–1018, Angebot mit 45-s-Countdown, Ton + Vibration. Als App installiert startet sie im Live-Modus |
 | Restaurant-Dashboard | [#/restaurant/rst_burgerwerk](https://fcou1005.github.io/liefo/#/restaurant/rst_burgerwerk) | „Küche selbst bedienen“ schaltet den Simulator für dieses Restaurant ab |
 | Mock-Kasse | [#/pos](https://fcou1005.github.io/liefo/#/pos) | Bestellung über den API-Vertrag, Idempotenz zum Ausprobieren |
 | Kunden-Tracking | `#/t/<token>` | Link aus der Kasse oder der Bestelldetailansicht |
@@ -89,12 +89,12 @@ pnpm benchmark --seed 42 --minutes 180 --strategy naive,greedy,optimized
 
 ## Live-Modus (M7)
 
-Im Live-Modus rechnet die Dispatcher-Konsole weiter im Browser, mit derselben, unveränderten Engine. Eine Supabase Edge Function nimmt die Bestell-API und die Aktionen der Fahrer-Handys an, legt sie in eine Warteschlange und wartet auf die Antwort der Konsole. Die Konsole schreibt ihren Zustand in Postgres, die Function verschickt daraus Webhooks und Web Push (Ablauf in [PLAN.md §12](PLAN.md#12-live-modus-m7), Entscheidungen D-34 bis D-77).
+Im Live-Modus rechnet die Dispatcher-Konsole weiter im Browser, mit derselben, unveränderten Engine. Eine Supabase Edge Function nimmt die Bestell-API und die Aktionen der Fahrer-Handys an, legt sie in eine Warteschlange und wartet auf die Antwort der Konsole. Die Konsole schreibt ihren Zustand in Postgres, die Function verschickt daraus Webhooks und Web Push (Ablauf in [PLAN.md §12](PLAN.md#12-live-modus-m7), Entscheidungen D-34 bis D-80).
 
 | | |
 |---|---|
 | Konsole | [#/dispatch?live=1](https://fcou1005.github.io/liefo/#/dispatch?live=1), Reiter „Live“ |
-| Fahrer-Handy | [#/driver?live=1](https://fcou1005.github.io/liefo/#/driver?live=1), PIN 1001–1015, „Benachrichtigungen aktivieren“ (iPhone: erst zum Home-Bildschirm hinzufügen) |
+| Fahrer-Handy | [#/driver?live=1](https://fcou1005.github.io/liefo/#/driver?live=1), PIN 1001–1018, „Benachrichtigungen aktivieren“ (iPhone: erst zum Home-Bildschirm hinzufügen) |
 | Bestell-API | `https://ypzqwdewnzuebpzjokcz.supabase.co/functions/v1/liefo/api/v1/orders`, Vertrag wie [/api/](https://fcou1005.github.io/liefo/api/). Die API-Keys erzeugt jede Live-Sitzung neu, die Demo-Keys gelten nicht |
 | Zugang | Konsolen-Token aus [#/admin/keys](https://fcou1005.github.io/liefo/#/admin/keys), er bleibt im Browser. In Supabase steht nur sein Hash. Die VAPID-Schlüssel erzeugt die Function selbst im Vault (D-40) |
 
@@ -146,6 +146,7 @@ Jede Entscheidung landet mit Kandidaten, Kostenaufschlüsselung und Grund im Log
 | Nach M7: Überlastschutz, Risiko-Score, Bon-Check, Bildvergleich, Kundenrückmeldung, GPS, Kunden-Push, Bereitschafts-Konsole, Puffer, Rechenzeit-Fix, echte Straßen | ✅ |
 | Nach M7: Liefergebiet mit Liefergebühr, Fahrerpausen nach ArbZG, Hinweis und Kurznachrichten zwischen Kunde und Fahrer, ETA mit Warteschlange, Prognose und Schichtplan, Fahrer-Verdienst mit Trinkgeld, Tagesabrechnung als CSV, Offline-Puffer, Seiten einzeln laden | ✅ |
 | Nach M7: Öffnungszeiten, Karte ohne WebGL, Browser koppeln, feste Keys, Tageswechsel mit Tagesbericht, Aufbewahrungsfristen, Restaurant-Pause, Kundenstorno, Alarm; Fahrerverteilung gemessen und aus | ✅ |
+| Nach M7: Abendspitze mit 9 Fahrern, Webhooks pro Versuch signiert, eingebauter Empfänger ohne zweiten Function-Aufruf, Hinweis „Restaurant nimmt nicht an“ | ✅ |
 
 Architektur, Datenmodell und Meilensteine: [PLAN.md](PLAN.md). Annahmen und verworfene Alternativen: [DECISIONS.md](DECISIONS.md).
 

@@ -1,4 +1,4 @@
-import { haversine, type Id, type SimClock, type SimTime, type Simulation } from '@liefo/engine';
+import { haversine, hmacSha256Hex, unixSeconds, type Id, type SimClock, type SimTime, type Simulation } from '@liefo/engine';
 import type { LiveInfo, WebhookResult, WebhookSend } from '../sim/protocol';
 
 /** Status the live webhook transport reports while the Edge Function is still delivering (DECISIONS D-37). */
@@ -21,7 +21,11 @@ export function attachLive(s: Simulation, info: LiveInfo, send: (items: WebhookS
   e.deliveryCode = () => String((crypto.getRandomValues(new Uint32Array(1))[0] as number) % 10000).padStart(4, '0');
   e.webhookTransport = (d, attempt) => {
     const r = s.store.get('restaurants', d.restaurantId);
-    send([{ id: d.id, attempt, url: r?.webhookUrl ?? '', event: d.event, payload: d.payload, signature: d.signature }]);
+    // a fresh signature per attempt: the one from enqueueing is up to 36 min old at the last retry, and older
+    // still after a console that slept, so a receiver with a timestamp tolerance would reject every retry
+    const t = unixSeconds(e.clock, e.now);
+    const signature = r ? `t=${t},v1=${hmacSha256Hex(r.webhookSecret, `${t}.${d.payload}`)}` : d.signature;
+    send([{ id: d.id, attempt, url: r?.webhookUrl ?? '', event: d.event, payload: d.payload, signature }]);
     return IN_FLIGHT;
   };
   return { ...info };

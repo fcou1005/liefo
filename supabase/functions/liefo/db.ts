@@ -7,6 +7,7 @@ const CHUNK = 500;
 const PHOTO_BUCKET = 'delivery-photos';
 const IN_CHUNK = 150;
 const PAGE = 1000;
+let lastInboxPrune = 0;
 
 function check<T>(r: { data: T; error: { message: string } | null }): T {
   if (r.error) throw new Error(r.error.message);
@@ -256,7 +257,11 @@ export function supabaseDb(url: string, serviceKey: string): Db {
           body: e.body,
         }),
       );
-      check(await sb.from('webhook_inbox').delete().lt('received_at', new Date(Date.now() - 24 * 3600_000).toISOString()));
+      // at most once a minute: a push can carry 50 deliveries
+      if (Date.now() - lastInboxPrune > 60_000) {
+        lastInboxPrune = Date.now();
+        check(await sb.from('webhook_inbox').delete().lt('received_at', new Date(Date.now() - 24 * 3600_000).toISOString()));
+      }
     },
     async savePhoto(p) {
       const up = await sb.storage.from(PHOTO_BUCKET).upload(p.path, p.bytes, { contentType: p.contentType, upsert: true });

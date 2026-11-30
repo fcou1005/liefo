@@ -142,7 +142,12 @@ export interface Db {
 export interface Deps {
   db: Db;
   /** `dispatchToken`: optional legacy Edge Function secret; registered token hashes work without it. */
-  env: { dispatchToken?: string; appUrl: string };
+  env: {
+    dispatchToken?: string;
+    appUrl: string;
+    /** Public base URL of this function; deliveries to its own /sink/ are received in-process (no second invocation). */
+    selfUrl?: string;
+  };
   /** VAPID keys for Web Push; rejects or resolves undefined when push is not available. */
   vapid(): Promise<VapidKeys | undefined>;
   /** Content-free wake-up over Realtime broadcast (public topics, so no data in the payload). */
@@ -524,7 +529,10 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
     return { sent, failed };
   }
 
-  /** Real HTTP delivery; the console feeds the status codes back into the engine's retry logic (DECISIONS D-37). */
+  /**
+   * Real HTTP delivery; the console feeds the status codes back into the engine's retry logic (DECISIONS D-37).
+   * The built-in receiver is called in-process, it was about half of all function invocations.
+   */
   async function deliverWebhooks(items: Record<string, unknown>[]) {
     return Promise.all(
       items.slice(0, 50).map(async (w) => {
@@ -532,7 +540,9 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
         const attempt = Number(w.attempt);
         const url = str(w.url) ?? '';
         let status = 0;
-        if (/^https:\/\//.test(url)) {
+        const own = ownSink(url);
+        if (own) status = await receiveWebhook(own, String(w.payload), str(w.signature) ?? null, id, str(w.event) ?? null);
+        else if (/^https:\/\//.test(url)) {
           const ctrl = new AbortController();
           const timer = setTimeout(() => ctrl.abort(), WEBHOOK_TIMEOUT_MS);
           try {
@@ -874,32 +884,42 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
 
   // ------------------------------------------------------------------ built-in webhook receiver
 
-  async function webhookSink(req: Request, restaurantId: string): Promise<Response> {
-    const raw = await req.text();
-    if (raw.length > MAX_BODY) return problem(413, 'payload_too_large', '');
+  /** Restaurant id when the URL is this function's own receiver, else null. */
+  function ownSink(url: string): string | null {
+    const base = deps.env.selfUrl?.replace(/\/+$/, '');
+    if (!base || !url.startsWith(`${base}/sink/`)) return null;
+    const id = url.slice(base.length + '/sink/'.length);
+    return /^rst_[a-z0-9_-]+$/.test(id) ? id : null;
+  }
+
+  /** Verifies and logs one delivery; returns the HTTP status the receiver answers with. */
+  async function receiveWebhook(restaurantId: string, raw: string, signature: string | null, deliveryId: string | null, event: string | null): Promise<number> {
+    if (raw.length > MAX_BODY) return 413;
     const [r] = await db.rows('restaurants', 'id', [restaurantId]);
-    if (!r) return problem(404, 'not_found', 'Restaurant unbekannt');
-    const valid = await verifySignature(
-      req.headers.get('x-liefo-signature'),
-      raw,
-      String(r.webhookSecret ?? ''),
-      Math.floor(deps.now() / 1000),
-      SINK_TOLERANCE_SEC,
-    );
+    if (!r) return 404;
+    const valid = await verifySignature(signature, raw, String(r.webhookSecret ?? ''), Math.floor(deps.now() / 1000), SINK_TOLERANCE_SEC);
     let parsed: unknown = null;
     try {
       parsed = JSON.parse(raw);
     } catch {
       parsed = null;
     }
-    await db.addInbox({
+    await db.addInbox({ restaurantId, deliveryId, event, signatureValid: valid, body: parsed });
+    return valid ? 200 : 401;
+  }
+
+  async function webhookSink(req: Request, restaurantId: string): Promise<Response> {
+    const status = await receiveWebhook(
       restaurantId,
-      deliveryId: req.headers.get('x-liefo-delivery'),
-      event: req.headers.get('x-liefo-event'),
-      signatureValid: valid,
-      body: parsed,
-    });
-    return valid ? json(200, { ok: true }) : problem(401, 'invalid_signature', 'X-Liefo-Signature ungültig');
+      await req.text(),
+      req.headers.get('x-liefo-signature'),
+      req.headers.get('x-liefo-delivery'),
+      req.headers.get('x-liefo-event'),
+    );
+    if (status === 200) return json(200, { ok: true });
+    if (status === 413) return problem(413, 'payload_too_large', '');
+    if (status === 404) return problem(404, 'not_found', 'Restaurant unbekannt');
+    return problem(401, 'invalid_signature', 'X-Liefo-Signature ungültig');
   }
 
   // ------------------------------------------------------------------ router

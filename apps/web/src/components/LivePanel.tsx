@@ -9,6 +9,7 @@ import { useMeta } from '../state/mirror';
 import { Copy } from './Copy';
 import { DayReports, FixedKeys, PairAnother, PairWithCode } from './LiveAccess';
 import { LiveTools } from './LiveTools';
+import { DEMO_PINS } from '../ui/demo';
 
 const STATUS: Record<BridgeStatus, { label: string; cls: string }> = {
   off: { label: 'aus', cls: '' },
@@ -179,7 +180,7 @@ export function LivePanel() {
             <Copy text={driverUrl} />
           </p>
           <p className="muted small">
-            Anmeldung mit PIN 1001–1015. Push braucht einen Tipp auf „Benachrichtigungen aktivieren“, auf dem iPhone erst „Zum Home-Bildschirm“.
+            Anmeldung mit PIN {DEMO_PINS}. Push braucht einen Tipp auf „Benachrichtigungen aktivieren“, auf dem iPhone erst „Zum Home-Bildschirm“.
             Tracking-Links für Kunden stehen in der Bestellung.
           </p>
           {b.status === 'on' && (

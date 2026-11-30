@@ -45,5 +45,7 @@ describe('dispatcher alarm (D-77)', () => {
     const info = { key: 'rst-x', text: 'meldet oft zu früh' };
     expect(newRinging(seen, [a, b, info], false)).toEqual([b]);
     expect(newRinging(seen, [a, b, info], false)).toEqual([]);
+    const c = { key: 'acc-o3', text: 'Restaurant nimmt seit 6 min nicht an' };
+    expect(newRinging(seen, [a, b, c, info], false)).toEqual([c]);
   });
 });

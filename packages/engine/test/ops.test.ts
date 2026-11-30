@@ -3,7 +3,8 @@ import { CUSTOMER_CANCEL_SEC, DRIVER_MESSAGES, MESSAGE_LIMIT, NOTE_MAX_CHARS } f
 import { cloneDispatchConfig } from '../src/config';
 import { DEFAULT_DELIVERY_RADIUS_M, deliveryFeeCents, DRIVER_PAY } from '../src/pricing';
 import { Simulation } from '../src/sim/simulation';
-import { FORECAST, forecast } from '../src/planning/forecast';
+import { expected, FORECAST, forecast } from '../src/planning/forecast';
+import { DRIVERS, RESTAURANTS } from '../src/sim/world';
 import { WORKTIME, workState } from '../src/trust/worktime';
 import type { Driver, Order, RouteStop, Shift } from '../src/types';
 import { destination } from '../src/util/geo';
@@ -200,6 +201,16 @@ describe('opening hours (D-68)', () => {
     expect(at(22).orders).toBeGreaterThan(0);
     expect(at(22).driversPlanned).toBeGreaterThan(0);
     for (const h of [23, 24, 25, 26]) expect(at(h).orders).toBe(0);
+  });
+
+  it('staffs the dinner peak no thinner than the lunch peak (D-78)', () => {
+    const popularity = RESTAURANTS.reduce((a, r) => a + r.popularity, 0);
+    const load = (h: number) => {
+      const on = DRIVERS.filter((d) => d.shift[0] <= h + 0.5 && d.shift[1] > h + 0.5).length;
+      return expected(popularity, h * 3600, (h + 1) * 3600) / on;
+    };
+    const lunch = load(12);
+    for (const h of [18, 19, 20]) expect(load(h)).toBeLessThanOrEqual(lunch);
   });
 });
 

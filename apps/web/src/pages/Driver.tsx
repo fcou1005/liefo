@@ -23,6 +23,7 @@ import { simClient } from '../sim/client';
 import type { CallResult, DriverAction } from '../sim/protocol';
 import { useMeta, useMirror } from '../state/mirror';
 import { clock, DRIVER_COLORS, DRIVER_LABELS, euro, VEHICLE_ICONS, VEHICLE_LABELS } from '../ui/format';
+import { DEMO_DRIVERS, DEMO_PINS } from '../ui/demo';
 
 const KEY = 'liefo-driver';
 
@@ -131,7 +132,7 @@ function Login({ onLogin }: { onLogin(id: Id): void }) {
     <div className="drv-login">
       <h1>Fahrer-App</h1>
       <p className="muted">
-        {isLive() ? 'Live-Modus: Anmeldung über das Backend.' : 'Demo-Login mit PIN.'} Die PINs der 15 Demo-Fahrer lauten 1001 bis 1015.
+        {isLive() ? 'Live-Modus: Anmeldung über das Backend.' : 'Demo-Login mit PIN.'} Die PINs der {DEMO_DRIVERS} Demo-Fahrer lauten {DEMO_PINS.replace('–', ' bis ')}.
       </p>
       <p className="small">
         <a href={isLive() ? '#/driver' : '#/driver?live=1'} onClick={switchMode} data-testid="mode-switch">

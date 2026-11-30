@@ -29,6 +29,8 @@ info:
     Bei jeder Statusänderung sendet die Logistikfirma `POST <webhook_url>` mit dem Header
     `X-Liefo-Signature: t=<unix>,v1=<hex>`. `v1 = HMAC-SHA256(webhook_secret, "<t>.<raw body>")`.
     Fehlversuche (kein 2xx) werden nach 10 s, 1 min, 5 min und 30 min wiederholt, danach gilt die Zustellung als `dead`.
+    Jeder Versuch wird neu signiert (`t` = Zeitpunkt des Versuchs, Body unverändert), der Empfänger kann `t` also
+    mit einem Zeitfenster von 5 Minuten gegen Replays prüfen.
     Im Demo-Modus erscheinen die Zustellungen stattdessen im Webhook-Log der Oberfläche.
 servers:
   - url: https://ypzqwdewnzuebpzjokcz.supabase.co/functions/v1/liefo

@@ -46,7 +46,7 @@ function AlarmToggle() {
           void setAlarm(want).then((n) => setNote(want ? (n ?? '') : ''));
         }}
       />{' '}
-      Alarm: Ton und Desktop-Hinweis bei Überlast, Essen ohne Fahrer, Fahrer lange an der Tür
+      Alarm: Ton und Desktop-Hinweis bei Überlast, nicht angenommenen Bestellungen, Essen ohne Fahrer, Fahrer lange an der Tür
       {note && <span className="muted"> · {note}</span>}
     </label>
   );
@@ -63,6 +63,14 @@ export function useAlerts(): { alerts: Alert[]; risky: { d: Driver; score: numbe
       const label = (o: Order) => `${o.externalId} (${s.get('restaurants', o.restaurantId)?.name ?? ''})`;
       const env = { now, store: s } as never;
       for (const o of s.values('orders')) {
+        if (o.status === 'created' && now - o.orderedAt > 5 * 60) {
+          alerts.push({
+            key: `acc-${o.id}`,
+            level: 'warn',
+            text: `${o.possibleDuplicateOf ? 'Mögliche Doppelbestellung, Restaurant bestätigt' : 'Restaurant nimmt'} seit ${Math.round((now - o.orderedAt) / 60)} min nicht an: ${label(o)}`,
+            orderId: o.id,
+          });
+        }
         if (o.status === 'ready' && o.readyAt !== null && now - o.readyAt > 10 * 60) {
           alerts.push({ key: `wait-${o.id}`, level: 'warn', text: `Essen wartet seit ${Math.round((now - o.readyAt) / 60)} min: ${label(o)}`, orderId: o.id });
         }
@@ -156,7 +164,7 @@ export function SituationPanel({ onOrder, onDriver }: { onOrder(id: Id): void; o
         <b>Auslastung: {LOAD_LABELS[c.level]}</b>
         {c.level !== 'normal' && <span> seit {clock(c.since)}</span>}
         <div className="small">
-          {c.backlog} Bestellungen ohne Fahrer, die in 15 min fertig sind · {c.driversOnShift} Fahrer im Dienst, {c.driversFree} frei
+          {c.backlog} {c.backlog === 1 ? 'Bestellung' : 'Bestellungen'} ohne Fahrer, die in 15 min fertig {c.backlog === 1 ? 'ist' : 'sind'} · {c.driversOnShift} Fahrer im Dienst, {c.driversFree} frei
           {c.oldestWaitSec > 60 ? ` · längste Wartezeit ${Math.round(c.oldestWaitSec / 60)} min` : ''}
         </div>
         {c.level !== 'normal' && (

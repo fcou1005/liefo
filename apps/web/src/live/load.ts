@@ -39,6 +39,17 @@ export function percentile(xs: number[], p: number): number {
 }
 
 const rand = (a: number, b: number) => a + Math.random() * (b - a);
+
+/**
+ * Seconds the simulated kitchen waits before it accepts an order: 5 to 20, fixed per order id so a reload does
+ * not reroll it. A hash over the whole id, because the old parse of the last four characters gave NaN for ids
+ * like ord_10y and those orders were never accepted.
+ */
+export function acceptJitterSec(id: string): number {
+  let h = 0;
+  for (let i = 0; i < id.length; i++) h = (h * 31 + id.charCodeAt(i)) >>> 0;
+  return 5 + (h % 16);
+}
 const uuid = () => (crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}`);
 
 function pickRestaurant() {
@@ -107,8 +118,7 @@ class LoadTest {
       if (budget === 0 || this.cooking.has(o.id)) continue;
       const key = liveBridge.keys[o.restaurantId];
       if (!key) continue;
-      const jitter = 5 + (parseInt(o.id.replace(/\W/g, '').slice(-4), 36) % 16);
-      if (o.status === 'created' && !o.possibleDuplicateOf && now - o.orderedAt >= jitter) {
+      if (o.status === 'created' && !o.possibleDuplicateOf && now - o.orderedAt >= acceptJitterSec(o.id)) {
         budget--;
         this.cooking.add(o.id);
         void this.call(`/api/v1/orders/${o.id}/accept`, key, {}).then((a) => {

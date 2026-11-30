@@ -1,8 +1,9 @@
 import { useMirror } from '../state/mirror';
+import { DEMO_DRIVERS, DEMO_PINS } from '../ui/demo';
 
 const ROLES = [
   { href: '#/dispatch', title: 'Dispatcher-Konsole', text: 'Karte, Bündel, KPIs, Lage mit Auslastung und Warnungen, „Warum dieser Fahrer?“, Live-Modus', ready: true },
-  { href: '#/driver', title: 'Fahrer-App (PWA)', text: 'PIN-Login (1001–1015), Angebote mit 45-s-Countdown, Stoppliste, Bon-Check, Zustellcode oder Foto, GPS', ready: true },
+  { href: '#/driver', title: 'Fahrer-App (PWA)', text: `PIN-Login (${DEMO_PINS}), Angebote mit 45-s-Countdown, Stoppliste, Bon-Check, Zustellcode oder Foto, GPS`, ready: true },
   { href: '#/restaurant/rst_burgerwerk', title: 'Restaurant-Dashboard', text: 'Bestellungen annehmen, Fertigmeldung, wartende Fahrer und Verzug, Bewertungen, Webhook-Log', ready: true },
   { href: '#/pos', title: 'Mock-Kasse', text: 'Bestellung von Hand über den API-Vertrag anlegen, Idempotenz ausprobieren', ready: true },
   { href: '#/kpi', title: 'KPI-Vergleich', text: 'naive vs. greedy vs. optimized aus dem Benchmark (Seed 42, 180 min), Verlauf über die Commits', ready: true },
@@ -16,7 +17,7 @@ export function HomePage() {
         <span className="logo big">L</span>
         <div>
           <h1>Liefo</h1>
-          <p>Prototyp einer Liefer-Dispatch-Plattform: Restaurant → Logistikfirma → Fahrer. Simulation in Stuttgart mit 8 fiktiven Restaurants und 15 Fahrern.</p>
+          <p>Prototyp einer Liefer-Dispatch-Plattform: Restaurant → Logistikfirma → Fahrer. Simulation in Stuttgart mit 8 fiktiven Restaurants und {DEMO_DRIVERS} Fahrern.</p>
         </div>
       </header>
       <div className="cards">
