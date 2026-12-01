@@ -185,3 +185,30 @@ describe('order API', () => {
     expect(sim.engine.assignmentOf(id).status).toBe('cancelled');
   });
 });
+
+describe('order list for a restaurant tablet (D-96)', () => {
+  it('lists only the own orders, open first by time, with items, first name and the accept deadline', () => {
+    const sim = new Simulation({ seed: 1, arrivalsUntil: 0 });
+    const own = sim.api.handle(post(body(sim, { external_id: 'TAB-1' }), { 'X-Api-Key': KEY, 'Idempotency-Key': 't1' }));
+    const other = sim.api.handle(post(body(sim, { external_id: 'TAB-2' }), { 'X-Api-Key': demoApiKey('curry-marie'), 'Idempotency-Key': 't2' }));
+    expect(own.status).toBe(201);
+    expect(other.status).toBe(201);
+    const res = sim.api.handle({ method: 'GET', path: '/api/v1/orders', headers: { 'X-Api-Key': KEY }, body: undefined });
+    expect(res.status).toBe(200);
+    const orders = (res.body as { orders: Record<string, unknown>[] }).orders;
+    expect(orders.map((o) => o.external_id)).toEqual(['TAB-1']);
+    const o = orders[0] as Record<string, unknown>;
+    expect(o.items).toEqual([
+      { name: 'Classic Burger', qty: 2 },
+      { name: 'Süßkartoffel-Pommes', qty: 1 },
+    ]);
+    expect(o.customer_first_name).toBe('Testkundin');
+    expect(o.accept_by).toBe(toIso(sim.engine.clock, sim.now + 600));
+    expect(JSON.stringify(o)).not.toContain('Lindenweg');
+    // accepted: no deadline any more
+    sim.api.handle({ method: 'POST', path: `/api/v1/orders/${String(o.id)}/accept`, headers: { 'X-Api-Key': KEY }, body: {} });
+    const after = (sim.api.handle({ method: 'GET', path: '/api/v1/orders', headers: { 'X-Api-Key': KEY }, body: undefined }).body as { orders: Record<string, unknown>[] }).orders;
+    expect(after[0]?.accept_by).toBeNull();
+    expect(after[0]?.status).toBe('accepted');
+  });
+});

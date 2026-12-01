@@ -3,8 +3,6 @@ import {
   computeKpis,
   decodeGraph,
   demoApiKey,
-  HOTSPOTS,
-  VEHICLES,
   GraphRouter,
   isGzip,
   sampleCustomer,
@@ -15,7 +13,7 @@ import {
   type TableName,
 } from '@liefo/engine';
 import { applyWebhookResults, attachLive, AutoArrival } from '../live/engine';
-import { MAX_TEST_DRIVERS, type Call, type CallResult, type FromWorker, type LiveInfo, type SimMeta, type Speed, type ToWorker, type WebhookSend } from './protocol';
+import { type Call, type CallResult, type FromWorker, type LiveInfo, type SimMeta, type Speed, type ToWorker, type WebhookSend } from './protocol';
 
 /**
  * Runs simulation, dispatch and routing off the UI thread (DECISIONS D-04).
@@ -35,9 +33,6 @@ const MAX_STEPS_PER_TICK = 200;
 /** Not needed by the UI; kept in the engine only. Live mode also syncs idempotency keys to the database. */
 const HIDDEN: TableName[] = ['driverLocations', 'idempotency'];
 const LIVE_HIDDEN: TableName[] = ['driverLocations'];
-const MAX_DRIVERS = MAX_TEST_DRIVERS;
-const EXTRA_VEHICLES = ['ebike', 'bike', 'ebike', 'car'];
-const EXTRA_NAMES = ['Jonas', 'Sara', 'Emre', 'Lina', 'Tobias', 'Mia', 'Ali', 'Hannah', 'Luca', 'Nora', 'Finn', 'Aylin', 'Max', 'Zoe', 'Paul', 'Elif', 'Ben', 'Lara', 'Noah', 'Ida'];
 /** Live mode catches up at most this many sim seconds per tick (after a restore or a sleeping tab). */
 const MAX_LIVE_STEPS_PER_TICK = 300;
 
@@ -228,43 +223,8 @@ function handleCall(call: Call): CallResult {
       return fromAction(e.confirmDropoffByDispatcher(call.orderId));
     case 'test_add_drivers': {
       // extra drivers for load tests: own vehicle, home at a hotspot, on shift at once (4 h ad-hoc shift)
-      const all = s.store.all('drivers');
-      const template = all[0];
-      if (!template) return { ok: false, error: 'no_drivers' };
-      let n = all.length;
-      const count = Math.max(0, Math.min(call.count, MAX_DRIVERS - n));
-      for (let i = 0; i < count; i++) {
-        n++;
-        const num = String(n).padStart(2, '0');
-        const type = EXTRA_VEHICLES[i % EXTRA_VEHICLES.length] as keyof typeof VEHICLES;
-        const spec = VEHICLES[type];
-        s.store.put('vehicles', { id: `veh_${num}`, type, speedFactor: spec.speedFactor, capacity: spec.capacity });
-        const hs = HOTSPOTS[i % HOTSPOTS.length] as (typeof HOTSPOTS)[number];
-        const id = `drv_${num}`;
-        s.store.put('drivers', {
-          ...structuredClone(template),
-          id,
-          // initial so that extra drivers do not share a name with each other or the seeded ones
-          firstName: `${EXTRA_NAMES[(n - 1) % EXTRA_NAMES.length] as string} ${'BKMSWZ'[Math.floor((n - 1) / EXTRA_NAMES.length)] ?? 'X'}.`,
-          pin: String(1000 + n),
-          vehicleId: `veh_${num}`,
-          status: 'offline',
-          location: hs.location,
-          home: hs.location,
-          homeName: hs.name,
-          manual: false,
-          currentShiftId: null,
-          routePlanId: null,
-          leg: null,
-          handoverStartedAt: null,
-          ordersInShift: 0,
-          rejections: [],
-          metersTotal: 0,
-          metersEmpty: 0,
-        });
-        e.startShift(id);
-      }
-      return count > 0 ? { ok: true } : { ok: false, error: 'max_drivers' };
+      const added = s.addExtraDrivers(call.count);
+      return added > 0 ? { ok: true } : { ok: false, error: 'max_drivers' };
     }
     case 'test_ready': {
       const o = s.store.must('orders', call.orderId);
@@ -349,7 +309,7 @@ ctx.onmessage = (ev: MessageEvent<ToWorker>) => {
     switch (msg.type) {
       case 'live_start': {
         const startAt = Math.floor((Date.now() - msg.epochMs) / 1000);
-        const s = new Simulation({ seed: msg.seed, strategy: 'optimized', startAt, demandScale: msg.demandScale, router: graphRouter ?? undefined });
+        const s = new Simulation({ seed: msg.seed, strategy: 'optimized', startAt, demandScale: msg.demandScale, router: graphRouter ?? undefined, ...(msg.config ? { config: msg.config } : {}) });
         for (const r of s.store.values('restaurants')) {
           const kept = msg.settings?.[r.id];
           r.webhookUrl = kept?.webhookUrl ?? `${msg.webhookBase}/sink/${r.id}`;

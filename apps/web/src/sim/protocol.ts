@@ -1,3 +1,4 @@
+import { MAX_DRIVERS_TOTAL } from '@liefo/engine';
 import type {
   ApiRequest,
   ApiResponse,
@@ -16,7 +17,7 @@ import type {
 export type Speed = 1 | 5 | 20;
 
 /** Upper limit for drivers incl. the extra test drivers (60 until D-56). */
-export const MAX_TEST_DRIVERS = 100;
+export const MAX_TEST_DRIVERS = MAX_DRIVERS_TOTAL;
 
 /** Result of the "add drivers" test tool as a sentence. */
 export function addDriversText(r: CallResult, asked: number): string {
@@ -163,6 +164,8 @@ export type ToWorker =
       secrets: Record<Id, string>;
       /** Kept from the previous live day, so real receivers keep working (D-71). */
       settings?: Record<Id, RestaurantSettings>;
+      /** Rules of the console (weights, limits, Springer), kept into the new day (D-95). */
+      config?: DispatchConfig;
     }
   /** Continue a live session from the database or from a closed leader tab. */
   /** skipArrivals: resumed after a long gap, no simulated orders for the time the console was away (D-93). */

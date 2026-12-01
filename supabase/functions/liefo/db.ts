@@ -1,5 +1,5 @@
 import { createClient } from 'npm:@supabase/supabase-js@2.119.2';
-import type { ConsoleState, Db, InboxEntry, Row, RpcItem } from './handler.ts';
+import type { ConsoleState, Db, InboxEntry, OpsState, Row, RpcItem } from './handler.ts';
 import { ENGINE_TABLES, TABLE_MAP, type DbTable } from './util.ts';
 import type { PushSubscriptionJson } from './webpush.ts';
 
@@ -303,6 +303,27 @@ export function supabaseDb(url: string, serviceKey: string): Db {
       if (endpoints.length === 0) return;
       check(await sb.from('customer_push').delete().in('endpoint', endpoints));
       check(await sb.from('customer_push').delete().lt('created_at', new Date(Date.now() - 2 * 24 * 3600_000).toISOString()));
+    },
+    async saveOpsSubscription(endpoint, subscription, label) {
+      check(await sb.from('ops_push').upsert({ endpoint, subscription, label }));
+    },
+    async opsSubscriptions() {
+      const r = check(await sb.from('ops_push').select('endpoint, subscription, label').order('created_at')) as {
+        endpoint: string;
+        subscription: PushSubscriptionJson;
+        label: string;
+      }[];
+      return r;
+    },
+    async deleteOpsSubscription(endpoint) {
+      check(await sb.from('ops_push').delete().eq('endpoint', endpoint));
+    },
+    async opsState() {
+      const r = check(await sb.from('engine_state').select('data').eq('id', 'ops').maybeSingle());
+      return r ? (r.data as OpsState) : null;
+    },
+    async putOpsState(s) {
+      check(await sb.from('engine_state').upsert({ id: 'ops', data: s, updated_at: nowIso() }));
     },
     async inboxTail(n) {
       const r = check(

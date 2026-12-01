@@ -24,9 +24,15 @@ import {
   type Arrival,
   type OrderDraw,
 } from './demand';
-import { demoApiKey, RESTAURANTS, seedWorld } from './world';
+import { demoApiKey, HOTSPOTS, RESTAURANTS, seedWorld } from './world';
 
 export const DEFAULT_START = 11 * 3600;
+/** Upper limit of drivers including extra test drivers and Springer (D-56, D-95). */
+export const MAX_DRIVERS_TOTAL = 100;
+/** Springer (D-95): call in after this much overload, this many at a time, send home after this much calm. */
+export const RESERVE = { afterSec: 10 * 60, gapSec: 5 * 60, batch: 2, homeAfterSec: 30 * 60 } as const;
+const EXTRA_VEHICLES = ['ebike', 'bike', 'ebike', 'car'] as const;
+const EXTRA_NAMES = ['Jonas', 'Sara', 'Emre', 'Lina', 'Tobias', 'Mia', 'Ali', 'Hannah', 'Luca', 'Nora', 'Finn', 'Aylin', 'Max', 'Zoe', 'Paul', 'Elif', 'Ben', 'Lara', 'Noah', 'Ida'];
 export const DAY_END = SERVICE_HOURS.closeSec;
 
 type SimEvent =
@@ -243,6 +249,7 @@ export class Simulation {
       this.takeDueBreaks();
       e.updateCapacity();
       e.expireUnaccepted();
+      this.callReserves();
     }
     if (now % REPOSITION_INTERVAL === 0) this.repositionIdle();
   }
@@ -296,6 +303,91 @@ export class Simulation {
       d.homeName = `bei ${spot.name}`;
       if (d.status === 'returning') d.leg = null;
       this.store.touch('drivers', d.id);
+    }
+  }
+
+  /**
+   * Extra simulated drivers, on shift at once with a 4 h ad-hoc shift, home at a hotspot (load tests, D-56;
+   * Springer, D-95). Returns how many were added; the total stays within MAX_DRIVERS_TOTAL.
+   */
+  addExtraDrivers(count: number, reserve = false): number {
+    const e = this.engine;
+    const all = this.store.all('drivers');
+    const template = all[0];
+    if (!template) return 0;
+    let n = all.length;
+    const add = Math.max(0, Math.min(count, MAX_DRIVERS_TOTAL - n));
+    for (let i = 0; i < add; i++) {
+      n++;
+      const num = String(n).padStart(2, '0');
+      const type = EXTRA_VEHICLES[i % EXTRA_VEHICLES.length] as (typeof EXTRA_VEHICLES)[number];
+      const spec = VEHICLES[type];
+      this.store.put('vehicles', { id: `veh_${num}`, type, speedFactor: spec.speedFactor, capacity: spec.capacity });
+      const hs = HOTSPOTS[i % HOTSPOTS.length] as (typeof HOTSPOTS)[number];
+      const id = `drv_${num}`;
+      // initial so that extra drivers do not share a name with each other or the seeded ones
+      const name = `${EXTRA_NAMES[(n - 1) % EXTRA_NAMES.length] as string} ${'BKMSWZ'[Math.floor((n - 1) / EXTRA_NAMES.length)] ?? 'X'}.`;
+      this.store.put('drivers', {
+        ...structuredClone(template),
+        id,
+        firstName: reserve ? `${name} (Springer)` : name,
+        pin: String(1000 + n),
+        vehicleId: `veh_${num}`,
+        status: 'offline',
+        location: hs.location,
+        home: hs.location,
+        homeName: hs.name,
+        manual: false,
+        currentShiftId: null,
+        routePlanId: null,
+        leg: null,
+        handoverStartedAt: null,
+        ordersInShift: 0,
+        rejections: [],
+        metersTotal: 0,
+        metersEmpty: 0,
+        ...(reserve ? { reserve: true } : {}),
+      });
+      e.startShift(id);
+    }
+    return add;
+  }
+
+  private overloadSince: SimTime | null = null;
+  private calmSince: SimTime | null = null;
+  private lastReserveAt = -Infinity;
+
+  /** Springer (D-95): call in extra drivers while the fleet stays overloaded, send them home once it is calm. */
+  private callReserves(): void {
+    const e = this.engine;
+    const level = e.capacity.level;
+    if (level === 'overload') this.overloadSince ??= this.now;
+    else this.overloadSince = null;
+    if (level === 'normal') this.calmSince ??= this.now;
+    else this.calmSince = null;
+    const max = e.config.reserveDrivers ?? 0;
+    const drivers = this.store.all('drivers');
+    const onDuty = drivers.filter((d) => d.reserve && d.status !== 'offline');
+    if (
+      max > 0 &&
+      inService(this.now) &&
+      this.overloadSince !== null &&
+      this.now - this.overloadSince >= RESERVE.afterSec &&
+      this.now - this.lastReserveAt >= RESERVE.gapSec &&
+      onDuty.length < max
+    ) {
+      const want = Math.min(RESERVE.batch, max - onDuty.length);
+      let started = 0;
+      // Springer who went home earlier come back first
+      for (const d of drivers.filter((x) => x.reserve && x.status === 'offline')) {
+        if (started >= want) break;
+        if (e.startShift(d.id).ok) started++;
+      }
+      if (started < want) started += this.addExtraDrivers(want - started, true);
+      if (started > 0) this.lastReserveAt = this.now;
+    }
+    if (this.calmSince !== null && this.now - this.calmSince >= RESERVE.homeAfterSec) {
+      for (const d of onDuty) if (!d.routePlanId && (d.status === 'idle' || d.status === 'returning') && !e.openOfferFor(d.id)) e.endShift(d.id);
     }
   }
 

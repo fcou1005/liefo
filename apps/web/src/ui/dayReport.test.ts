@@ -23,7 +23,12 @@ describe('day report (D-72)', () => {
     }
     for (const o of sim.store.values('orders')) expect(json).not.toContain(o.trackingToken);
     const csv = dayReportCsv(r).trim().split('\r\n');
-    expect(csv).toHaveLength(r.restaurants.length + 1 + 1 + 1 + (r.hours?.length ?? 0));
+    expect(csv).toHaveLength(r.restaurants.length + 1 + 1 + 1 + (r.hours?.length ?? 0) + 2 + (r.driverRows?.length ?? 0));
+    // per driver (D-94): every delivery belongs to one driver, pay follows the app's tariff
+    const drivers = r.driverRows ?? [];
+    expect(drivers.reduce((a, d) => a + d.delivered, 0)).toBe(r.delivered);
+    expect(drivers.every((d) => d.payCents >= d.delivered * 350)).toBe(true);
+    expect(csv.some((l) => l.startsWith('Fahrer;Stunden im Dienst;'))).toBe(true);
     // per hour (D-84): every order counted once, drivers on shift where orders came in
     const hours = r.hours ?? [];
     expect(hours.reduce((a, h) => a + h.orders, 0)).toBe(r.orders);

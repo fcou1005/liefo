@@ -1,0 +1,81 @@
+import { useState } from 'react';
+import { fromB64url } from '../live/b64';
+import { browserLabel, callFn, errorText } from '../live/http';
+
+/**
+ * Phone page for the offline alarm (#/alarm, DECISIONS D-97). Signs this phone up for a Web Push when the
+ * dispatcher console goes silent during service hours. Admitted with a one-time code from a running console.
+ */
+export function AlarmPage() {
+  const [code, setCode] = useState('');
+  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const supported = typeof navigator !== 'undefined' && 'serviceWorker' in navigator && typeof window !== 'undefined' && 'PushManager' in window;
+  const ios = typeof navigator !== 'undefined' && /iPhone|iPad/.test(navigator.userAgent);
+  const standalone = typeof window !== 'undefined' && (window.matchMedia?.('(display-mode: standalone)').matches || (navigator as { standalone?: boolean }).standalone === true);
+
+  const enable = async () => {
+    setBusy(true);
+    setMsg(null);
+    try {
+      const permission = await Notification.requestPermission();
+      if (permission !== 'granted') throw new Error('Benachrichtigungen wurden nicht erlaubt.');
+      const key = await callFn<{ public_key: string }>('/driver/vapid');
+      if (key.status !== 200) throw new Error(`Push ist im Backend nicht eingerichtet (${errorText(key)}).`);
+      const reg = await navigator.serviceWorker.ready;
+      const sub =
+        (await reg.pushManager.getSubscription()) ??
+        (await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: fromB64url(key.body.public_key) }));
+      const r = await callFn('/alarm/subscribe', { body: { code: code.replace(/\s/g, ''), subscription: sub.toJSON(), label: browserLabel() } });
+      if (r.status !== 200) throw new Error(errorText(r));
+      setCode('');
+      setMsg({ ok: true, text: 'Eingeschaltet. In der Konsole „Test-Alarm senden“ drücken, um es auszuprobieren.' });
+    } catch (e) {
+      setMsg({ ok: false, text: e instanceof Error ? e.message : String(e) });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="alarm-page" data-testid="alarm-page">
+      <h1>Offline-Alarm</h1>
+      <p>
+        Fällt die Dispatcher-Konsole während der Öffnungszeit (11:00–23:30) länger als 2 Minuten aus, kommt hier eine Push-Nachricht. Sobald sie
+        wieder läuft, kommt eine Entwarnung. Ein bewusst beendeter Live-Betrieb löst keinen Alarm aus.
+      </p>
+      {!supported && <p className="err">Dieser Browser kann keine Push-Nachrichten empfangen.</p>}
+      {ios && !standalone && (
+        <p className="hint warn">
+          iPhone: Push geht nur aus der App auf dem Home-Bildschirm. In Safari „Teilen“ → „Zum Home-Bildschirm“, dann von dort öffnen und hier weitermachen.
+        </p>
+      )}
+      <ol className="small">
+        <li>In der laufenden Konsole, Reiter „Live“: „Handy für Offline-Alarm koppeln“ drücken.</li>
+        <li>Den 6-stelligen Code hier eingeben und Benachrichtigungen erlauben.</li>
+      </ol>
+      <div className="frow">
+        <input
+          inputMode="numeric"
+          autoComplete="one-time-code"
+          placeholder="123 456"
+          value={code}
+          maxLength={7}
+          onChange={(e) => setCode(e.target.value.replace(/[^\d ]/g, ''))}
+          data-testid="alarm-code-input"
+        />
+        <button className="btn" disabled={busy || !supported || code.replace(/\s/g, '').length !== 6} onClick={() => void enable()} data-testid="alarm-enable">
+          Alarm einschalten
+        </button>
+      </div>
+      {msg && (
+        <p className={msg.ok ? 'ok' : 'err'} data-testid="alarm-msg">
+          {msg.text}
+        </p>
+      )}
+      <p className="muted small">
+        <a href="#/">Zur Startseite</a>
+      </p>
+    </div>
+  );
+}

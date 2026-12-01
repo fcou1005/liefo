@@ -49,7 +49,7 @@ import { haversine } from './util/geo';
 import { assessCapacity, CAPACITY, NORMAL_CAPACITY, type CapacityState, type LoadLevel } from './trust/capacity';
 import { addRiskSignal, reviewRisk, type RiskSignal } from './trust/risk';
 import { breaksOf, WORKTIME, workState, type WorkState } from './trust/worktime';
-import { cleanNote, CUSTOMER_CANCEL_SEC, isDriverMessageKey, MAX_EXTRA_PREP_MIN, MESSAGE_LIMIT, PAUSE_OPTIONS_MIN } from './comms';
+import { ACCEPT_TIMEOUT_SEC, cleanNote, CUSTOMER_CANCEL_SEC, isDriverMessageKey, MAX_EXTRA_PREP_MIN, MESSAGE_LIMIT, PAUSE_OPTIONS_MIN } from './comms';
 import { shiftPay, TIP_OPTIONS_CENTS, type ShiftPay } from './pricing';
 import { hash01, hashString } from './util/rng';
 import { hmacSha256Hex } from './util/sha256';
@@ -84,8 +84,6 @@ export type ActionResult = { ok: true } | { ok: false; error: string };
 export const WEBHOOK_RETRY_DELAYS = [10, 60, 300, 1800];
 /** `eta.updated` only after the ETA moved this far from the last one sent, and not more often than this (D-81). */
 export const ETA_WEBHOOK = { minShiftSec: 180, minGapSec: 300 } as const;
-/** A restaurant has this long to accept; then the order is cancelled, as on the large platforms (D-82). */
-export const ACCEPT_TIMEOUT_SEC = 10 * 60;
 const MAX_WEBHOOKS = 400;
 const MAX_LOCATIONS = 15 * 360;
 const MAX_DECISIONS = 3000;

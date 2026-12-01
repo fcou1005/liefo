@@ -49,6 +49,14 @@ export interface ConsoleState {
   consoleId: string;
   live?: LiveInfo;
   capacity?: { level: LoadLevel; extraMin: number };
+  /** Live was ended on purpose; the offline alarm stays quiet (D-97). */
+  stopped?: boolean;
+}
+
+/** Offline alarm (D-97): whether the phones were told the console is gone, and since when. */
+export interface OpsState {
+  alerted: boolean;
+  at: number;
 }
 
 const LOAD_LEVELS = new Set<string>(['normal', 'busy', 'overload']);
@@ -137,6 +145,13 @@ export interface Db {
   customerSubscriptions(orderIds: string[]): Promise<{ endpoint: string; orderId: string; subscription: PushSubscriptionJson }[]>;
   countCustomerSubscriptions(orderId: string): Promise<number>;
   deleteCustomerSubscriptions(endpoints: string[]): Promise<void>;
+
+  /** Phones that get the offline alarm (D-97). */
+  saveOpsSubscription(endpoint: string, sub: PushSubscriptionJson, label: string): Promise<void>;
+  opsSubscriptions(): Promise<{ endpoint: string; subscription: PushSubscriptionJson; label: string }[]>;
+  deleteOpsSubscription(endpoint: string): Promise<void>;
+  opsState(): Promise<OpsState | null>;
+  putOpsState(s: OpsState): Promise<void>;
 }
 
 export interface Deps {
@@ -217,6 +232,10 @@ const SEEN_WRITE_MS = 30_000;
 /** Pairing codes (D-70): six digits, valid 10 min, used once, at most 5 open at a time. */
 export const PAIR_TTL_MS = 10 * 60_000;
 const PAIR_MAX_OPEN = 5;
+/** Offline alarm (D-97): the console counts as gone after this long without a sign, during these Berlin hours. */
+export const ALARM_AFTER_MS = 2 * 60_000;
+export const ALARM_HOURS = { from: 11, to: 23.5 } as const;
+const MAX_OPS_PHONES = 5;
 
 type Body = { value: unknown };
 
@@ -337,6 +356,7 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
         owner_is_me: state?.data.consoleId === consoleId,
         other_console_active: ownerAlive && state?.data.consoleId !== consoleId,
         live: state?.data.live ?? null,
+        stopped: !!state?.data.stopped,
         state_age_ms: state ? deps.now() - state.updatedAt : null,
         push_configured: !!(await vapid()),
         subscriptions: await db.countSubscriptions(),
@@ -356,7 +376,8 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
       if (ownerAlive && state?.data.consoleId !== consoleId && body.takeover !== true) {
         return problem(409, 'console_conflict', 'Eine andere Konsole ist gerade aktiv.');
       }
-      await db.putConsoleState({ ...(state?.data ?? {}), consoleId });
+      const { stopped: _stopped, ...rest } = state?.data ?? ({} as Partial<ConsoleState>);
+      await db.putConsoleState({ ...rest, consoleId });
       return json(200, { ok: true });
     }
     if (path === '/console/pair') {
@@ -366,6 +387,20 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
       const expiresAt = deps.now() + PAIR_TTL_MS;
       await db.createPairing(await sha256Hex(`pair:${code}`), expiresAt);
       return json(200, { code, expires_at: new Date(expiresAt).toISOString() });
+    }
+    if (path === '/console/alarm-code') {
+      // a phone for the offline alarm, admitted with a one-time code like a browser (D-97)
+      if ((await db.countOpenPairings(deps.now())) >= PAIR_MAX_OPEN) return problem(429, 'too_many_codes', 'Zu viele offene Codes, bitte 10 Minuten warten.');
+      const code = pairingCode();
+      const expiresAt = deps.now() + PAIR_TTL_MS;
+      await db.createPairing(await sha256Hex(`alarm:${code}`), expiresAt);
+      return json(200, { code, expires_at: new Date(expiresAt).toISOString(), phones: (await db.opsSubscriptions()).map((s) => s.label) });
+    }
+    if (path === '/console/alarm-phones') {
+      return json(200, { phones: (await db.opsSubscriptions()).map((s) => s.label) });
+    }
+    if (path === '/console/alarm-test') {
+      return json(200, await alarm({ title: 'Liefo: Test-Alarm', body: 'So meldet sich der Offline-Alarm, wenn die Konsole ausfällt.', tag: 'liefo-alarm-test' }));
     }
     if (!state || state.data.consoleId !== consoleId) {
       return problem(409, 'console_conflict', 'Diese Konsole ist nicht mehr die aktive. Im Reiter „Live“ übernehmen.');
@@ -433,6 +468,11 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
       }
       case '/console/push':
         return push(body, state.data);
+      case '/console/stop': {
+        // ended on purpose: no offline alarm for this (D-97)
+        await db.putConsoleState({ ...state.data, stopped: true });
+        return json(200, { ok: true });
+      }
     }
     return problem(404, 'not_found', path);
   }
@@ -604,6 +644,93 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
       }
     }
     return { sent, failed };
+  }
+
+  // ------------------------------------------------------------------ offline alarm (D-97)
+
+  /** Web Push to the alarm phones; gone subscriptions are dropped. */
+  async function alarm(text: { title: string; body: string; tag: string }): Promise<{ sent: number; failed: number }> {
+    const phones = await db.opsSubscriptions();
+    if (phones.length === 0) return { sent: 0, failed: 0 };
+    const keys = await vapid();
+    if (!keys) return { sent: 0, failed: phones.length };
+    let sent = 0;
+    let failed = 0;
+    for (const p of phones) {
+      try {
+        const status = await sendWebPush(p.subscription, { ...text, url: `${deps.env.appUrl}#/dispatch?live=1` }, keys, {
+          fetch: deps.fetch,
+          ttlSec: 600,
+          nowSec: Math.floor(deps.now() / 1000),
+        });
+        if (status === 404 || status === 410) await db.deleteOpsSubscription(p.endpoint);
+        if (status >= 200 && status < 300) sent++;
+        else failed++;
+      } catch {
+        failed++;
+      }
+    }
+    return { sent, failed };
+  }
+
+  /** Hour of the day in Europe/Berlin with minutes as a fraction. */
+  function berlinHour(ms: number): number {
+    const parts = new Intl.DateTimeFormat('en-GB', { timeZone: 'Europe/Berlin', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(ms);
+    const get = (t: string) => Number(parts.find((p) => p.type === t)?.value ?? 0);
+    return get('hour') + get('minute') / 60;
+  }
+
+  /**
+   * Called by pg_cron only when the console looks gone or the alarm may end (the SQL decides, so a normal
+   * minute costs no function call). Tells the alarm phones once per outage and once when it is back.
+   */
+  async function cronWatch(req: Request): Promise<Response> {
+    const secret = await db.getSecret('liefo_cron');
+    if (!secret || !safeEqual(req.headers.get('x-cron-token') ?? '', secret)) return problem(401, 'unauthorized', 'Cron-Token fehlt');
+    const state = await db.consoleState();
+    const ops = (await db.opsState()) ?? { alerted: false, at: 0 };
+    const now = deps.now();
+    const gone = !!state?.data.live && !state.data.stopped && now - state.updatedAt > ALARM_AFTER_MS;
+    const hour = berlinHour(now);
+    if (gone && !ops.alerted && hour >= ALARM_HOURS.from && hour < ALARM_HOURS.to) {
+      const min = Math.round((now - (state?.updatedAt ?? now)) / 60_000);
+      const r = await alarm({
+        title: 'Liefo-Konsole offline',
+        body: `Seit ${min} min kein Lebenszeichen. Die Bestell-API antwortet 503, bis eine Konsole übernimmt.`,
+        tag: 'liefo-alarm',
+      });
+      await db.putOpsState({ alerted: true, at: now });
+      return json(200, { alerted: true, ...r });
+    }
+    if (!gone && ops.alerted) {
+      const r = await alarm({ title: 'Liefo-Konsole wieder da', body: 'Die Disposition rechnet wieder.', tag: 'liefo-alarm' });
+      await db.putOpsState({ alerted: false, at: now });
+      return json(200, { recovered: true, ...r });
+    }
+    return json(200, { alerted: ops.alerted });
+  }
+
+  /** A phone signs up for the offline alarm with a code from a console (D-97). */
+  async function alarmSubscribe(req: Request): Promise<Response> {
+    if (req.method !== 'POST') return problem(405, 'method_not_allowed', req.method);
+    const b = await readBody(req);
+    if (b instanceof Response) return b;
+    const body = obj(b.value);
+    const code = String(body.code ?? '').replace(/\s/g, '');
+    if (!/^\d{6}$/.test(code) || !isPushSubscription(body.subscription)) return problem(400, 'validation_failed', 'code (6 Ziffern) und subscription nötig');
+    const ip = clientIp(req);
+    const fails = await db.failedLogins(ip, deps.now() - LOGIN_WINDOW_MS);
+    if (fails.ip >= LOGIN_MAX_FAILS_IP || fails.all >= LOGIN_MAX_FAILS_ALL) return problem(429, 'too_many_attempts', 'Zu viele falsche Codes. Bitte 15 Minuten warten.');
+    if (!(await db.claimPairing(await sha256Hex(`alarm:${code}`), deps.now()))) {
+      await db.recordFailedLogin(ip);
+      return problem(401, 'code_invalid', 'Code unbekannt, schon benutzt oder abgelaufen.');
+    }
+    const sub = body.subscription as PushSubscriptionJson;
+    const phones = await db.opsSubscriptions();
+    if (phones.length >= MAX_OPS_PHONES && !phones.some((p) => p.endpoint === sub.endpoint)) return problem(429, 'too_many_phones', 'Höchstens 5 Alarm-Handys.');
+    const label = String(body.label ?? '').replace(/[^\p{L}\p{N} ·._-]/gu, '').slice(0, 40) || 'Handy';
+    await db.saveOpsSubscription(sub.endpoint, sub, label);
+    return json(200, { ok: true });
   }
 
   // ------------------------------------------------------------------ pairing a new console browser
@@ -936,6 +1063,8 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
       if (path.startsWith('/api/v1/')) return await api(req, path);
       if (path.startsWith('/console/')) return await consoleRoute(req, path);
       if (path === '/pair/claim') return await pairClaim(req);
+      if (path === '/alarm/subscribe') return await alarmSubscribe(req);
+      if (path === '/cron/watch' && req.method === 'POST') return await cronWatch(req);
       if (path.startsWith('/driver/')) return await driverRoute(req, path);
       if (path === '/track') return await track(url.searchParams.get('token') ?? '');
       if (path === '/track/photo') return await trackPhoto(url.searchParams.get('token') ?? '');

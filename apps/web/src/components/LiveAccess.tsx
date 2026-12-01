@@ -1,11 +1,11 @@
 import { RESTAURANTS, type Id } from '@liefo/engine';
 import { Fragment, useState } from 'react';
 import { useBridge } from '../live/bridge';
-import { FUNCTION_URL } from '../live/config';
+import { appUrl, FUNCTION_URL } from '../live/config';
 import { integrationSnippets } from '../ui/integration';
 import { useMirror } from '../state/mirror';
 import { berlinDay } from '../ui/day';
-import { dayReportCsv, type DayHour, type DayReport } from '../ui/dayReport';
+import { dayReportCsv, type DayDriver, type DayHour, type DayReport } from '../ui/dayReport';
 import { downloadCsv } from '../ui/settlement';
 import { euro } from '../ui/format';
 import { Copy } from './Copy';
@@ -78,6 +78,60 @@ export function PairAnother() {
   );
 }
 
+/** Phones that get a push when the console goes silent during service hours (D-97). */
+export function OfflineAlarm() {
+  const b = useBridge();
+  const [code, setCode] = useState<{ code: string; expiresAt: string } | null>(null);
+  const [phones, setPhones] = useState<string[] | null>(null);
+  const [msg, setMsg] = useState('');
+  const create = async () => {
+    const r = await b.alarmCode();
+    if ('error' in r) return setMsg(`Kein Code: ${r.error}`);
+    setCode(r);
+    setPhones(r.phones);
+    setMsg('');
+  };
+  const load = async () => {
+    const r = await b.alarmPhones();
+    if (Array.isArray(r)) setPhones(r);
+    else setMsg(r.error);
+  };
+  const test = async () => {
+    const r = await b.alarmTest();
+    if ('error' in r) return setMsg(`Test fehlgeschlagen: ${r.error}`);
+    setMsg(r.sent > 0 ? `Test-Alarm an ${r.sent} Handy${r.sent === 1 ? '' : 's'} gesendet${r.failed ? `, ${r.failed} fehlgeschlagen` : ''}.` : 'Kein Alarm-Handy erreicht.');
+    void load();
+  };
+  const until = code ? new Date(code.expiresAt).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' }) : '';
+  return (
+    <details className="alarm" data-testid="offline-alarm" onToggle={(e) => (e.currentTarget.open && phones === null ? void load() : undefined)}>
+      <summary>
+        <b>Offline-Alarm aufs Handy</b>
+        {phones !== null && <span className="muted small"> · {phones.length === 0 ? 'kein Handy' : phones.join(', ')}</span>}
+      </summary>
+      <p className="muted small">
+        Meldet die Konsole zwischen 11:00 und 23:30 länger als 2 Minuten nichts, bekommen die gekoppelten Handys eine Push-Nachricht, und
+        eine Entwarnung, sobald sie wieder läuft. „Live beenden“ löst keinen Alarm aus. Geprüft wird jede Minute in der Datenbank.
+      </p>
+      <div className="frow">
+        <button className="btn small" onClick={() => void create()} data-testid="alarm-create">
+          Handy für Offline-Alarm koppeln
+        </button>
+        <button className="btn small" disabled={phones?.length === 0} onClick={() => void test()} data-testid="alarm-test">
+          Test-Alarm senden
+        </button>
+      </div>
+      {code && (
+        <p className="small">
+          Auf dem Handy <code>{`${appUrl()}#/alarm`}</code> <Copy text={`${appUrl()}#/alarm`} /> öffnen (iPhone: erst zum Home-Bildschirm hinzufügen), Code{' '}
+          <b className="pair-code" data-testid="alarm-code">{`${code.code.slice(0, 3)} ${code.code.slice(3)}`}</b> eingeben · gültig bis {until}, nur einmal.
+        </p>
+      )}
+      {msg && <p className="small" data-testid="alarm-console-msg">{msg}</p>}
+    </details>
+  );
+}
+
 /** Fixed keys for real integrations; they survive a new live day (D-71). */
 export function FixedKeys() {
   const b = useBridge();
@@ -130,6 +184,9 @@ export function FixedKeys() {
         </div>
       )}
       {msg && <p className="err small">{msg}</p>}
+      <p className="muted small">
+        Restaurant ohne Kasse? Auf dem Tablet <a href="#/tablet">#/tablet</a> öffnen und mit dem festen Key anmelden <Copy text={`${appUrl()}#/tablet`} label="Link kopieren" />
+      </p>
       <IntegrationExamples fresh={fresh} />
     </>
   );
@@ -183,7 +240,8 @@ export function DayReports() {
   const b = useBridge();
   const [list, setList] = useState<{ day: string; data: DayReport }[] | null>(null);
   const [msg, setMsg] = useState('');
-  const [open, setOpen] = useState<string | null>(null);
+  const [open, setOpen] = useState<{ day: string; view: 'hours' | 'drivers' } | null>(null);
+  const toggle = (day: string, view: 'hours' | 'drivers') => setOpen(open?.day === day && open.view === view ? null : { day, view });
   const load = async () => {
     const r = await b.reports();
     if ('error' in r) setMsg(`Nicht geladen: ${r.error}`);
@@ -226,8 +284,13 @@ export function DayReports() {
                   <td>{euro(data.revenueCents)}</td>
                   <td>
                     {data.hours?.length ? (
-                      <button className="btn small" onClick={() => setOpen(open === day ? null : day)} data-testid={`report-hours-${day}`}>
+                      <button className="btn small" onClick={() => toggle(day, 'hours')} data-testid={`report-hours-${day}`}>
                         Stunden
+                      </button>
+                    ) : null}{' '}
+                    {data.driverRows?.length ? (
+                      <button className="btn small" onClick={() => toggle(day, 'drivers')} data-testid={`report-drivers-${day}`}>
+                        Fahrer
                       </button>
                     ) : null}{' '}
                     <button className="btn small" onClick={() => downloadCsv(`liefo-${day}.csv`, dayReportCsv(data))}>
@@ -235,10 +298,17 @@ export function DayReports() {
                     </button>
                   </td>
                 </tr>
-                {open === day && data.hours && (
+                {open?.day === day && open.view === 'hours' && data.hours && (
                   <tr>
                     <td colSpan={5}>
                       <DayHours hours={data.hours} />
+                    </td>
+                  </tr>
+                )}
+                {open?.day === day && open.view === 'drivers' && data.driverRows && (
+                  <tr>
+                    <td colSpan={5}>
+                      <DayDrivers rows={data.driverRows} />
                     </td>
                   </tr>
                 )}
@@ -288,6 +358,46 @@ function DayHours({ hours }: { hours: DayHour[] }) {
             </tr>
           );
         })}
+      </tbody>
+    </table>
+  );
+}
+
+/** Drivers of one archived day (D-94): output, speed, distance, complaints, pay. */
+function DayDrivers({ rows }: { rows: DayDriver[] }) {
+  const pct = (v: number | null) => (v === null ? '–' : `${Math.round(v * 100)} %`);
+  const num = (v: number | null) => (v === null ? '–' : String(v).replace('.', ','));
+  return (
+    <table className="keys small day-hours" data-testid="day-drivers">
+      <thead>
+        <tr>
+          <th>Fahrer</th>
+          <th>Std.</th>
+          <th>zugestellt</th>
+          <th>je Std.</th>
+          <th>km</th>
+          <th>Leer-km</th>
+          <th>Ø min</th>
+          <th>pünktlich</th>
+          <th>Beschw.</th>
+          <th>Verdienst</th>
+        </tr>
+      </thead>
+      <tbody>
+        {rows.map((d) => (
+          <tr key={d.name} className={d.complaints > 1 || (d.onTimeShare !== null && d.onTimeShare < 0.5) ? 'late' : ''}>
+            <td>{d.name}</td>
+            <td>{num(d.hours)}</td>
+            <td>{d.delivered}</td>
+            <td>{num(d.perHour)}</td>
+            <td>{num(d.km)}</td>
+            <td>{pct(d.emptyKmShare)}</td>
+            <td>{num(d.avgDeliveryMin)}</td>
+            <td>{pct(d.onTimeShare)}</td>
+            <td>{d.complaints || '–'}</td>
+            <td>{euro(d.payCents)}</td>
+          </tr>
+        ))}
       </tbody>
     </table>
   );

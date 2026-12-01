@@ -48,6 +48,32 @@ tags:
     description: Rückmeldungen der Logistikfirma an das Restaurant
 paths:
   /api/v1/orders:
+    get:
+      tags: [Orders]
+      operationId: listOrders
+      summary: Eigene Bestellungen (offen und die letzten 3 Stunden) für ein Restaurant-Tablet (D-96)
+      responses:
+        '200':
+          description: Neueste zuerst, höchstens 60, mit Positionen und Vornamen des Kunden
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  orders:
+                    type: array
+                    items:
+                      allOf:
+                        - $ref: '#/components/schemas/Order'
+                        - type: object
+                          properties:
+                            items:
+                              type: array
+                              items: { type: object, properties: { name: { type: string }, qty: { type: integer } } }
+                            customer_first_name: { type: string }
+                            total_cents: { type: integer }
+                            paid: { type: boolean }
+        '401': { $ref: '#/components/responses/Unauthorized' }
     post:
       tags: [Orders]
       operationId: createOrder
@@ -425,6 +451,10 @@ components:
           description: Liefergebühr (Demo-Tarif 2,90 € inkl. 2 km, danach 0,50 € je angefangenem km)
         proof:
           $ref: '#/components/schemas/Proof'
+        accept_by:
+          type: [string, 'null']
+          format: date-time
+          description: Nur bei `created`, bis dahin muss das Restaurant annehmen, sonst Storno (D-82)
     CreatedOrder:
       allOf:
         - $ref: '#/components/schemas/Order'

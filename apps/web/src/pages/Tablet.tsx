@@ -1,0 +1,331 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { callFn, errorText } from '../live/http';
+
+/**
+ * Restaurant tablet for the live mode (D-96): a restaurant without its own POS signs in with its fixed key
+ * and works its orders over the real API: accept within the 10 minutes, reject, report ready, pause, add
+ * prep time. Polls every 10 s, at once after every action. Nothing personal beyond the customer's first name.
+ */
+
+const KEY = 'liefo-tablet-key';
+const POLL_MS = 10_000;
+
+interface TabletOrder {
+  id: string;
+  external_id: string;
+  status: string;
+  assignment_status: string;
+  possible_duplicate_of: string | null;
+  duplicate_confirmed: boolean;
+  est_prep_min: number;
+  ordered_at: string;
+  ready_at: string | null;
+  accept_by: string | null;
+  driver: { first_name: string; eta_at_restaurant: string | null } | null;
+  dropoff: string;
+  items: { name: string; qty: number }[];
+  customer_first_name: string;
+  total_cents: number;
+  paid: boolean;
+}
+
+interface RestaurantInfo {
+  id: string;
+  name: string;
+  paused_until: string | null;
+  extra_prep_min: number;
+}
+
+const read = (k: string) => {
+  try {
+    return localStorage.getItem(k) ?? '';
+  } catch {
+    return '';
+  }
+};
+const write = (k: string, v: string | null) => {
+  try {
+    if (v === null) localStorage.removeItem(k);
+    else localStorage.setItem(k, v);
+  } catch {
+    /* private mode */
+  }
+};
+
+const hhmm = (iso: string | null) => (iso ? new Date(iso).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Berlin' }) : '–');
+const euro = (c: number) => `${(c / 100).toFixed(2).replace('.', ',')} €`;
+const FINAL = ['delivered', 'cancelled', 'rejected', 'failed'];
+const STATUS: Record<string, string> = {
+  created: 'neu',
+  accepted: 'angenommen',
+  preparing: 'in Zubereitung',
+  ready: 'fertig',
+  picked_up: 'abgeholt',
+  delivered: 'zugestellt',
+  rejected: 'abgelehnt',
+  cancelled: 'storniert',
+  failed: 'gescheitert',
+};
+
+export function TabletPage() {
+  const [key, setKey] = useState(() => read(KEY));
+  const [rest, setRest] = useState<RestaurantInfo | null>(null);
+  const [orders, setOrders] = useState<TabletOrder[]>([]);
+  const [msg, setMsg] = useState('');
+  const [now, setNow] = useState(Date.now());
+  const [sound, setSound] = useState(false);
+  const audio = useRef<AudioContext | null>(null);
+  const seen = useRef<Set<string> | null>(null);
+
+  const call = useCallback(
+    (method: 'GET' | 'POST' | 'PATCH', path: string, body?: unknown) => callFn<unknown>(path, { method, ...(body !== undefined ? { body } : {}), headers: { 'X-Api-Key': key }, timeoutMs: 15_000 }),
+    [key],
+  );
+
+  const load = useCallback(async () => {
+    if (!key) return;
+    const [r, o] = await Promise.all([call('GET', '/api/v1/restaurant'), call('GET', '/api/v1/orders')]);
+    if (r.status === 401) {
+      setMsg('Key unbekannt. In der Konsole unter „Feste Keys“ einen Key erzeugen.');
+      setRest(null);
+      return;
+    }
+    if (r.status !== 200 || o.status !== 200) {
+      setMsg(r.status === 503 || o.status === 503 ? 'Die Disposition ist gerade nicht erreichbar, neue Bestellungen kommen danach.' : errorText(r.status !== 200 ? r : o));
+      return;
+    }
+    setMsg('');
+    setRest(r.body as RestaurantInfo);
+    const list = (o.body as { orders: TabletOrder[] }).orders;
+    // a short tone for orders that arrived since the last poll (not for those already there at sign-in)
+    const fresh = list.filter((x) => x.status === 'created' && seen.current && !seen.current.has(x.id));
+    seen.current = new Set(list.map((x) => x.id));
+    if (fresh.length && audio.current?.state === 'running') beep(audio.current);
+    setOrders(list);
+  }, [key, call]);
+
+  useEffect(() => {
+    if (!key) return;
+    void load();
+    const poll = window.setInterval(() => void load(), POLL_MS);
+    const tick = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => {
+      window.clearInterval(poll);
+      window.clearInterval(tick);
+    };
+  }, [key, load]);
+
+  const act = async (method: 'POST' | 'PATCH', path: string, body: unknown, ok: string) => {
+    const r = await call(method, path, body);
+    setMsg(r.status < 300 ? ok : errorText(r));
+    void load();
+  };
+
+  if (!key || !rest) return <SignIn current={key} message={msg} onKey={(k) => {
+    write(KEY, k);
+    seen.current = null;
+    setKey(k);
+  }} />;
+
+  const open = orders.filter((o) => !FINAL.includes(o.status) && o.status !== 'picked_up');
+  const groups: [string, TabletOrder[]][] = [
+    ['Neu, bitte annehmen', open.filter((o) => o.status === 'created')],
+    ['In der Küche', open.filter((o) => o.status === 'accepted' || o.status === 'preparing')],
+    ['Fertig, wartet auf den Fahrer', open.filter((o) => o.status === 'ready')],
+  ];
+  const done = orders.filter((o) => FINAL.includes(o.status) || o.status === 'picked_up');
+  const paused = rest.paused_until !== null && Date.parse(rest.paused_until) > now;
+
+  return (
+    <div className="tablet" data-testid="tablet">
+      <header className="tablet-head">
+        <b>{rest.name}</b>
+        <span className="clock">{new Date(now).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Berlin' })}</span>
+        <span className={`pill ${paused ? 'warn' : 'ok'}`}>{paused ? `pausiert bis ${hhmm(rest.paused_until)}` : 'nimmt an'}</span>
+        <span className="tablet-tools">
+          {paused ? (
+            <button className="btn" onClick={() => void act('POST', '/api/v1/restaurant/pause', { minutes: 0 }, 'Nimmt wieder an.')}>
+              Wieder annehmen
+            </button>
+          ) : (
+            [15, 30, 60].map((m) => (
+              <button key={m} className="btn" onClick={() => void act('POST', '/api/v1/restaurant/pause', { minutes: m }, `Pause ${m} min.`)}>
+                Pause {m}
+              </button>
+            ))
+          )}
+          <label>
+            Zubereitung +
+            <select value={rest.extra_prep_min} onChange={(e) => void act('PATCH', '/api/v1/restaurant', { extra_prep_min: Number(e.target.value) }, 'Zubereitungszeit angepasst.')}>
+              {[0, 5, 10, 15, 20, 30].map((m) => (
+                <option key={m} value={m}>
+                  {m} min
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            <input
+              type="checkbox"
+              checked={sound}
+              onChange={(e) => {
+                setSound(e.target.checked);
+                if (e.target.checked) {
+                  audio.current ??= new AudioContext();
+                  void audio.current.resume();
+                } else void audio.current?.suspend();
+              }}
+            />{' '}
+            Ton
+          </label>
+          <button
+            className="btn"
+            onClick={() => {
+              write(KEY, null);
+              setKey('');
+              setRest(null);
+            }}
+          >
+            Abmelden
+          </button>
+        </span>
+      </header>
+      {msg && <p className="tablet-msg">{msg}</p>}
+      <div className="tablet-cols">
+        {groups.map(([title, list]) => (
+          <section key={title}>
+            <h2>
+              {title} <span className="pill light">{list.length}</span>
+            </h2>
+            {list.length === 0 && <p className="muted">Keine.</p>}
+            {list.map((o) => (
+              <OrderCard key={o.id} o={o} now={now} act={act} />
+            ))}
+          </section>
+        ))}
+      </div>
+      <details className="tablet-done">
+        <summary>Abgeschlossen in den letzten 3 Stunden ({done.length})</summary>
+        <ul>
+          {done.map((o) => (
+            <li key={o.id}>
+              {hhmm(o.ordered_at)} · {o.external_id} · {STATUS[o.status] ?? o.status} · {o.items.map((i) => `${i.qty}× ${i.name}`).join(', ')}
+            </li>
+          ))}
+        </ul>
+      </details>
+    </div>
+  );
+}
+
+function OrderCard({ o, now, act }: { o: TabletOrder; now: number; act: (m: 'POST' | 'PATCH', p: string, b: unknown, ok: string) => Promise<void> }) {
+  const [prep, setPrep] = useState(o.est_prep_min);
+  const base = `/api/v1/orders/${encodeURIComponent(o.id)}`;
+  const left = o.accept_by ? Math.max(0, Math.round((Date.parse(o.accept_by) - now) / 1000)) : null;
+  const dup = o.possible_duplicate_of && !o.duplicate_confirmed;
+  return (
+    <div className={`tcard ${o.status}${left !== null && left < 180 ? ' urgent' : ''}`} data-testid={`tablet-order-${o.external_id}`}>
+      <div className="tcard-head">
+        <b>{o.external_id}</b>
+        <span className="muted">
+          {hhmm(o.ordered_at)} · {o.customer_first_name || 'Kunde'} · {euro(o.total_cents)} {o.paid ? 'bezahlt' : 'bar'}
+          {o.dropoff === 'leave_at_door' ? ' · kontaktlos' : ''}
+        </span>
+      </div>
+      <ul className="titems">
+        {o.items.map((i) => (
+          <li key={i.name}>
+            <b>{i.qty}×</b> {i.name}
+          </li>
+        ))}
+      </ul>
+      {left !== null && (
+        <p className={left < 180 ? 'late' : 'muted'} data-testid="tablet-accept-left">
+          Annehmen in {Math.floor(left / 60)}:{String(left % 60).padStart(2, '0')} min, sonst storniert die Plattform.
+        </p>
+      )}
+      {o.status === 'created' && dup && (
+        <div className="row-btns">
+          <span>Mögliche Doppelbestellung.</span>
+          <button className="btn" onClick={() => void act('POST', `${base}/confirm-duplicate`, { keep: true }, 'Behalten.')}>
+            Behalten
+          </button>
+          <button className="btn" onClick={() => void act('POST', `${base}/confirm-duplicate`, { keep: false }, 'Verworfen.')}>
+            Verwerfen
+          </button>
+        </div>
+      )}
+      {o.status === 'created' && !dup && (
+        <div className="row-btns">
+          <span className="stepper">
+            <button className="btn" onClick={() => setPrep(Math.max(1, prep - 5))} aria-label="5 min weniger">
+              −
+            </button>
+            <b>{prep} min</b>
+            <button className="btn" onClick={() => setPrep(Math.min(120, prep + 5))} aria-label="5 min mehr">
+              +
+            </button>
+          </span>
+          <button className="btn btn-big ok" onClick={() => void act('POST', `${base}/accept`, { prep_min: prep }, `${o.external_id} angenommen.`)} data-testid="tablet-accept">
+            Annehmen
+          </button>
+          <button className="btn" onClick={() => void act('POST', `${base}/reject`, { reason: 'Küche ausgelastet' }, `${o.external_id} abgelehnt.`)}>
+            Ablehnen
+          </button>
+        </div>
+      )}
+      {(o.status === 'accepted' || o.status === 'preparing') && (
+        <div className="row-btns">
+          <button className="btn btn-big ok" onClick={() => void act('POST', `${base}/ready`, {}, `${o.external_id} fertig gemeldet.`)} data-testid="tablet-ready">
+            Fertig melden
+          </button>
+        </div>
+      )}
+      {o.driver && (
+        <p className="small">
+          Fahrer {o.driver.first_name}
+          {o.driver.eta_at_restaurant ? `, kommt gegen ${hhmm(o.driver.eta_at_restaurant)}` : ''}
+        </p>
+      )}
+    </div>
+  );
+}
+
+function SignIn({ current, message, onKey }: { current: string; message: string; onKey(k: string): void }) {
+  const [value, setValue] = useState('');
+  return (
+    <div className="tablet tablet-signin" data-testid="tablet-signin">
+      <h1>Restaurant-Tablet</h1>
+      <p className="muted">
+        Für Restaurants ohne eigene Kasse: Bestellungen annehmen, fertig melden und pausieren, im Live-Modus über die echte API. Den festen Key erzeugt die
+        Disposition in der Konsole (Reiter „Live“, „Feste Keys“). Er bleibt nur auf diesem Gerät gespeichert.
+      </p>
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (value.trim()) onKey(value.trim());
+        }}
+      >
+        <input value={value} onChange={(e) => setValue(e.target.value)} placeholder="lk_…" aria-label="Fester API-Key des Restaurants" autoComplete="off" />
+        <button className="btn btn-primary">Anmelden</button>
+      </form>
+      {current && !message && <p className="muted">Prüfe den gespeicherten Key …</p>}
+      {message && <p className="err">{message}</p>}
+    </div>
+  );
+}
+
+function beep(a: AudioContext) {
+  const t = a.currentTime;
+  for (const [i, f] of [880, 1175].entries()) {
+    const o = a.createOscillator();
+    const g = a.createGain();
+    o.frequency.value = f;
+    g.gain.setValueAtTime(0.0001, t + i * 0.18);
+    g.gain.exponentialRampToValueAtTime(0.3, t + i * 0.18 + 0.02);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + i * 0.18 + 0.16);
+    o.connect(g).connect(a.destination);
+    o.start(t + i * 0.18);
+    o.stop(t + i * 0.18 + 0.17);
+  }
+}

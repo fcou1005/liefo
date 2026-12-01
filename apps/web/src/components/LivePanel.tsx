@@ -7,7 +7,7 @@ import { appUrl, FUNCTION_URL } from '../live/config';
 import { callFn } from '../live/http';
 import { useMeta } from '../state/mirror';
 import { Copy } from './Copy';
-import { DayReports, FixedKeys, PairAnother, PairWithCode } from './LiveAccess';
+import { DayReports, FixedKeys, OfflineAlarm, PairAnother, PairWithCode } from './LiveAccess';
 import { setWakeLock, useWakeLockState, wakeLockSupported } from '../ui/wakeLock';
 import { LiveTools } from './LiveTools';
 import { DEMO_PINS } from '../ui/demo';
@@ -167,6 +167,7 @@ export function LivePanel() {
           )}
           {b.status === 'on' && <KeepAwake />}
           {b.status === 'on' && <PairAnother />}
+          {b.status === 'on' && <OfflineAlarm />}
         </>
       )}
 

@@ -28,6 +28,8 @@ export function cleanNote(text: string): string {
 
 /** A customer may cancel within this many seconds of ordering, as long as the kitchen has not started (D-75). */
 export const CUSTOMER_CANCEL_SEC = 120;
+/** A restaurant has this long to accept; then the order is cancelled, as on the large platforms (D-82). */
+export const ACCEPT_TIMEOUT_SEC = 10 * 60;
 
 /** Pause lengths a restaurant can choose (D-74); 0 opens again. */
 export const PAUSE_OPTIONS_MIN = [0, 15, 30, 60] as const;

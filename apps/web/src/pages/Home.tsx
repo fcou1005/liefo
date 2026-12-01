@@ -3,6 +3,7 @@ import { DEMO_DRIVERS, DEMO_PINS } from '../ui/demo';
 
 const ROLES = [
   { href: '#/dispatch', title: 'Dispatcher-Konsole', text: 'Karte, Bündel, KPIs, Lage mit Auslastung und Warnungen, „Warum dieser Fahrer?“, Live-Modus', ready: true },
+  { href: '#/tablet', title: 'Restaurant-Tablet (Live)', text: 'Für Restaurants ohne Kasse: mit festem Key anmelden, annehmen mit Countdown, fertig melden, pausieren, Ton bei neuer Bestellung', ready: true },
   { href: '#/driver', title: 'Fahrer-App (PWA)', text: `PIN-Login (${DEMO_PINS}), Angebote mit 45-s-Countdown, Stoppliste, Bon-Check, Zustellcode oder Foto, GPS`, ready: true },
   { href: '#/restaurant/rst_burgerwerk', title: 'Restaurant-Dashboard', text: 'Bestellungen annehmen, Fertigmeldung, wartende Fahrer und Verzug, Bewertungen, Webhook-Log', ready: true },
   { href: '#/pos', title: 'Mock-Kasse', text: 'Bestellung von Hand über den API-Vertrag anlegen, Idempotenz ausprobieren', ready: true },

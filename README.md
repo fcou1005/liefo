@@ -12,6 +12,8 @@ Die Demo läuft vollständig im Browser, ohne Backend. Restaurants, Fahrer und K
 | Fahrer-App (PWA) | [#/driver](https://fcou1005.github.io/liefo/#/driver) | Demo-PINs 1001–1018, Angebot mit 45-s-Countdown, Ton + Vibration. Als App installiert startet sie im Live-Modus |
 | Restaurant-Dashboard | [#/restaurant/rst_burgerwerk](https://fcou1005.github.io/liefo/#/restaurant/rst_burgerwerk) | „Küche selbst bedienen“ schaltet den Simulator für dieses Restaurant ab |
 | Mock-Kasse | [#/pos](https://fcou1005.github.io/liefo/#/pos) | Bestellung über den API-Vertrag, Idempotenz zum Ausprobieren |
+| Restaurant-Tablet | [#/tablet](https://fcou1005.github.io/liefo/#/tablet) | Nur Live-Modus: mit festem Key anmelden, annehmen mit Countdown, fertig melden, pausieren |
+| Offline-Alarm | [#/alarm](https://fcou1005.github.io/liefo/#/alarm) | Handy mit Code aus der Konsole koppeln; Push, wenn die Konsole in der Öffnungszeit ausfällt |
 | Kunden-Tracking | `#/t/<token>` | Link aus der Kasse oder der Bestelldetailansicht |
 | KPI-Vergleich | [#/kpi](https://fcou1005.github.io/liefo/#/kpi) | Benchmark aus dem letzten Push, Verlauf über die Commits |
 
@@ -89,7 +91,7 @@ pnpm benchmark --seed 42 --minutes 180 --strategy naive,greedy,optimized
 
 ## Live-Modus (M7)
 
-Im Live-Modus rechnet die Dispatcher-Konsole weiter im Browser, mit derselben, unveränderten Engine. Eine Supabase Edge Function nimmt die Bestell-API und die Aktionen der Fahrer-Handys an, legt sie in eine Warteschlange und wartet auf die Antwort der Konsole. Die Konsole schreibt ihren Zustand in Postgres, die Function verschickt daraus Webhooks und Web Push (Ablauf in [PLAN.md §12](PLAN.md#12-live-modus-m7), Entscheidungen D-34 bis D-93).
+Im Live-Modus rechnet die Dispatcher-Konsole weiter im Browser, mit derselben, unveränderten Engine. Eine Supabase Edge Function nimmt die Bestell-API und die Aktionen der Fahrer-Handys an, legt sie in eine Warteschlange und wartet auf die Antwort der Konsole. Die Konsole schreibt ihren Zustand in Postgres, die Function verschickt daraus Webhooks und Web Push (Ablauf in [PLAN.md §12](PLAN.md#12-live-modus-m7), Entscheidungen D-34 bis D-97).
 
 | | |
 |---|---|
@@ -150,6 +152,7 @@ Jede Entscheidung landet mit Kandidaten, Kostenaufschlüsselung und Grund im Log
 | Nach M7: ETA-Webhooks gedrosselt, Benchmark unabhängig von Protokollen, Storno nach 10 min ohne Annahme, Prognose mit gemessener Kapazität, Tagesbericht je Stunde, Warnung im Stresstest, Sync alle 5 s, OSM-Kacheln als Ersatzkarte, Tagesabschluss räumt Reste ab, Bildschirm bleibt wach | ✅ |
 | Nach M7: Manuell zuweisen auch in laufende Touren, Fahrer je Bestellung sperren, Verlauf über die Tage, Code-Beispiele für die Kasse | ✅ |
 | Nach M7: Neuladen und Bereitschaft setzen den Tag fort oder beginnen den neuen, statt auszugehen oder zu löschen | ✅ |
+| Nach M7: Restaurant-Tablet, Offline-Alarm aufs Handy, Springer bei Überlast, Fahrer im Tagesbericht | ✅ |
 
 Architektur, Datenmodell und Meilensteine: [PLAN.md](PLAN.md). Annahmen und verworfene Alternativen: [DECISIONS.md](DECISIONS.md).
 

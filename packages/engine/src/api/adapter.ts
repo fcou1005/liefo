@@ -1,6 +1,7 @@
 import type { Engine } from '../engine';
 import { InvalidTransitionError } from '../fsm/machines';
 import type { Customer, Id, Order, OrderItem, Restaurant, Volume } from '../types';
+import { ACCEPT_TIMEOUT_SEC } from '../comms';
 import { DETOUR_FACTOR } from '../config';
 import { DEFAULT_DELIVERY_RADIUS_M, deliveryFeeCents } from '../pricing';
 import { haversine } from '../util/geo';
@@ -146,6 +147,7 @@ export class OrderApi {
     try {
       if (req.method === 'POST' && path === '/api/v1/orders') return this.createOrder(restaurant, req);
       if (req.method === 'GET' && path === '/api/v1/capacity') return json(200, this.capacityView());
+      if (req.method === 'GET' && path === '/api/v1/orders') return json(200, { orders: this.listView(restaurant) });
       if (path === '/api/v1/restaurant' || path === '/api/v1/restaurant/pause') return this.restaurantRoute(restaurant, req, path);
       const m = /^\/api\/v1\/orders\/([^/]+)(?:\/([a-z-]+))?$/.exec(path);
       if (!m) return problem(404, 'not_found', `no route for ${req.method} ${req.path}`);
@@ -420,6 +422,35 @@ export class OrderApi {
       distance_m: order.distanceM ?? null,
       delivery_fee_cents: order.deliveryFeeCents ?? null,
       proof: order.proof ? { kind: order.proof.kind, reason: order.proof.reason, at: iso(order.proof.at) } : null,
+      // the platform cancels unanswered orders at this time (D-82)
+      accept_by: order.status === 'created' ? iso((order.createdAt ?? order.orderedAt) + ACCEPT_TIMEOUT_SEC) : null,
     };
+  }
+
+  /**
+   * The restaurant's own orders for a tablet without a POS (D-96): everything still open, plus what closed in
+   * the last 3 hours, newest first, at most 60. With items and the customer's first name, nothing more.
+   */
+  listView(restaurant: Restaurant): Record<string, unknown>[] {
+    const now = this.engine.now;
+    const FINAL = ['delivered', 'cancelled', 'rejected', 'failed'];
+    const closedAt = (o: Order) => o.deliveredAt ?? o.cancelledAt ?? o.pickedUpAt ?? o.orderedAt;
+    const items = new Map<Id, { name: string; qty: number }[]>();
+    for (const i of this.store.values('orderItems')) {
+      const list = items.get(i.orderId) ?? [];
+      list.push({ name: i.name, qty: i.qty });
+      items.set(i.orderId, list);
+    }
+    return [...this.store.values('orders')]
+      .filter((o) => o.restaurantId === restaurant.id && (!FINAL.includes(o.status) || now - closedAt(o) <= 3 * 3600))
+      .sort((a, b) => b.orderedAt - a.orderedAt)
+      .slice(0, 60)
+      .map((o) => ({
+        ...this.view(o),
+        items: items.get(o.id) ?? [],
+        customer_first_name: (this.store.get('customers', o.customerId)?.name ?? '').split(' ')[0] ?? '',
+        total_cents: o.totalCents,
+        paid: o.paid,
+      }));
   }
 }

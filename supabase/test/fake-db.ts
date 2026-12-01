@@ -1,4 +1,4 @@
-import type { ConsoleState, Db, InboxEntry, Row, RpcItem } from '../functions/liefo/handler.ts';
+import type { ConsoleState, Db, InboxEntry, OpsState, Row, RpcItem } from '../functions/liefo/handler.ts';
 import type { DbTable } from '../functions/liefo/util.ts';
 import type { PushSubscriptionJson } from '../functions/liefo/webpush.ts';
 
@@ -91,6 +91,23 @@ export class FakeDb implements Db {
   }
   async deleteCustomerSubscriptions(endpoints: string[]) {
     for (const e of endpoints) this.customerPush.delete(e);
+  }
+  opsPush = new Map<string, { endpoint: string; subscription: PushSubscriptionJson; label: string }>();
+  ops: OpsState | null = null;
+  async saveOpsSubscription(endpoint: string, subscription: PushSubscriptionJson, label: string) {
+    this.opsPush.set(endpoint, { endpoint, subscription, label });
+  }
+  async opsSubscriptions() {
+    return [...this.opsPush.values()];
+  }
+  async deleteOpsSubscription(endpoint: string) {
+    this.opsPush.delete(endpoint);
+  }
+  async opsState() {
+    return this.ops;
+  }
+  async putOpsState(s: OpsState) {
+    this.ops = s;
   }
   async enqueueRpc(kind: RpcItem['kind'], payload: unknown) {
     const id = ++this.seq;

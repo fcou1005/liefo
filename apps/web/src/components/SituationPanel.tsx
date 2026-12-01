@@ -114,6 +114,8 @@ export function useAlerts(): { alerts: Alert[]; risky: { d: Driver; score: numbe
           });
         }
       }
+      const springer = s.all('drivers').filter((d) => d.reserve && d.status !== 'offline').length;
+      if (springer > 0) alerts.push({ key: 'rsv', level: 'info', text: `${springer} Springer im Dienst (gerufen wegen Überlast, D-95)` });
       for (const d of s.values('drivers')) {
         const shift = s.get('shifts', d.currentShiftId);
         if (shift && d.status !== 'offline' && workState(d, shift, now).overdue) {

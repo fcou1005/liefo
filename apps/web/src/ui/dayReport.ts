@@ -1,4 +1,4 @@
-import { computeKpis, type SimTime, type Store } from '@liefo/engine';
+import { assignmentId, computeKpis, DRIVER_PAY, type SimTime, type Store } from '@liefo/engine';
 import { berlinDay } from './day';
 import { settlement, settlementCsv, type SettlementRow } from './settlement';
 
@@ -24,6 +24,24 @@ export interface DayReport {
   restaurants: SettlementRow[];
   /** Per hour of ordering (D-84); missing in reports written before 30.11.2026. */
   hours?: DayHour[];
+  /** Per driver (D-94): first names of the fictional demo drivers, no other personal data. */
+  driverRows?: DayDriver[];
+}
+
+export interface DayDriver {
+  name: string;
+  hours: number;
+  delivered: number;
+  perHour: number | null;
+  km: number;
+  emptyKmShare: number | null;
+  avgDeliveryMin: number | null;
+  onTimeShare: number | null;
+  /** Ratings other than "ok" from customers. */
+  complaints: number;
+  tipsCents: number;
+  /** Same tariff as the driver app shows (D-63): per order, per km, plus tips. */
+  payCents: number;
 }
 
 /** One hour of the day by order time: what came in, what became of it, and who was on shift. */
@@ -63,7 +81,35 @@ export function buildDayReport(store: Store, epochMs: number, now: SimTime, maxD
     drivers: drivers.size,
     restaurants,
     hours: dayHours(store, now),
+    driverRows: dayDrivers(store, now),
   };
+}
+
+export function dayDrivers(store: Store, now: SimTime): DayDriver[] {
+  const rows: DayDriver[] = [];
+  for (const d of store.values('drivers')) {
+    let shiftSec = 0;
+    for (const s of store.values('shifts')) if (s.driverId === d.id && s.startedAt !== null) shiftSec += Math.max(0, (s.endedAt ?? now) - s.startedAt);
+    const mine = [...store.values('orders')].filter((o) => o.status === 'delivered' && o.deliveredAt !== null && store.get('assignments', assignmentId(o.id))?.driverId === d.id);
+    if (shiftSec === 0 && mine.length === 0) continue;
+    const km = d.metersTotal / 1000;
+    const tipsCents = mine.reduce((a, o) => a + (o.tipCents ?? 0), 0);
+    const minutes = mine.reduce((a, o) => a + ((o.deliveredAt as number) - o.orderedAt) / 60, 0);
+    rows.push({
+      name: d.firstName,
+      hours: Math.round((shiftSec / 3600) * 10) / 10,
+      delivered: mine.length,
+      perHour: shiftSec >= 1800 ? Math.round((mine.length / (shiftSec / 3600)) * 10) / 10 : null,
+      km: Math.round(km * 10) / 10,
+      emptyKmShare: d.metersTotal > 0 ? Math.round((d.metersEmpty / d.metersTotal) * 100) / 100 : null,
+      avgDeliveryMin: mine.length ? finite(minutes / mine.length) : null,
+      onTimeShare: mine.length ? Math.round((mine.filter((o) => (o.deliveredAt as number) <= o.promisedAt).length / mine.length) * 100) / 100 : null,
+      complaints: mine.filter((o) => o.feedback && o.feedback.rating !== 'ok').length,
+      tipsCents,
+      payCents: mine.length * DRIVER_PAY.perOrderCents + Math.round(km * DRIVER_PAY.perKmCents) + tipsCents,
+    });
+  }
+  return rows.sort((a, b) => b.delivered - a.delivered || a.name.localeCompare(b.name));
 }
 
 export function dayHours(store: Store, now: SimTime): DayHour[] {
@@ -105,5 +151,13 @@ export function dayReportCsv(r: DayReport): string {
   const rows = r.hours.map((h) =>
     [`${String(h.hour % 24).padStart(2, '0')}:00`, h.orders, h.delivered, h.cancelled, h.avgDeliveryMin === null ? '' : String(h.avgDeliveryMin).replace('.', ','), h.driversOnShift].join(';'),
   );
-  return `${base}\r\n${[head, ...rows].join('\r\n')}\r\n`;
+  let out = `${base}\r\n${[head, ...rows].join('\r\n')}\r\n`;
+  if (r.driverRows?.length) {
+    const num = (v: number | null) => (v === null ? '' : String(v).replace('.', ','));
+    const eur = (c: number) => (c / 100).toFixed(2).replace('.', ',');
+    const dh = 'Fahrer;Stunden im Dienst;zugestellt;je Stunde;km;Leer-km-Anteil;Ø Lieferzeit min;pünktlich;Beschwerden;Trinkgeld EUR;Verdienst EUR';
+    const dr = r.driverRows.map((d) => [d.name, num(d.hours), d.delivered, num(d.perHour), num(d.km), num(d.emptyKmShare), num(d.avgDeliveryMin), num(d.onTimeShare), d.complaints, eur(d.tipsCents), eur(d.payCents)].join(';'));
+    out += `\r\n${[dh, ...dr].join('\r\n')}\r\n`;
+  }
+  return out;
 }

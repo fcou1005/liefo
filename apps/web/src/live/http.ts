@@ -34,6 +34,14 @@ export async function callFn<T = unknown>(
   }
 }
 
+/** Short name of this browser for lists of paired devices, e.g. „Safari · iOS“. */
+export function browserLabel(): string {
+  const ua = navigator.userAgent;
+  const browser = /Edg\//.test(ua) ? 'Edge' : /Firefox\//.test(ua) ? 'Firefox' : /Chrome\//.test(ua) ? 'Chrome' : /Safari\//.test(ua) ? 'Safari' : 'Browser';
+  const os = /iPhone|iPad/.test(ua) ? 'iOS' : /Android/.test(ua) ? 'Android' : /Mac OS X/.test(ua) ? 'Mac' : /Windows/.test(ua) ? 'Windows' : /Linux/.test(ua) ? 'Linux' : '';
+  return os ? `${browser} · ${os}` : browser;
+}
+
 export function errorText(r: FnResult): string {
   const e = (r.body as { error?: { code?: string; message?: string } } | null)?.error;
   return r.status === 0 ? `keine Verbindung (${e?.message ?? ''})` : `HTTP ${r.status}${e ? ` · ${e.code}: ${e.message}` : ''}`;

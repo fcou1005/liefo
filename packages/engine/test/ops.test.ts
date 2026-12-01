@@ -439,3 +439,30 @@ describe('resume after a gap (D-93)', () => {
     expect(restored.skipArrivalsUntil(14 * 3600)).toBe(0);
   });
 });
+
+describe('Springer under overload (D-95)', () => {
+  it('calls in up to the set number of extra drivers after 10 minutes of overload', () => {
+    const config = cloneDispatchConfig();
+    config.reserveDrivers = 4;
+    const sim = new Simulation({ seed: 7, strategy: 'optimized', startAt: 12 * 3600, demandScale: 4, config });
+    const before = sim.store.count('drivers');
+    let firstAt: number | null = null;
+    for (let t = 0; t < 60 * 60; t += 60) {
+      sim.run(60);
+      if (firstAt === null && sim.store.all('drivers').some((d) => d.reserve)) firstAt = sim.now;
+    }
+    const reserves = sim.store.all('drivers').filter((d) => d.reserve);
+    expect(reserves.length).toBeGreaterThanOrEqual(2);
+    expect(reserves.length).toBeLessThanOrEqual(4);
+    expect(sim.store.count('drivers')).toBe(before + reserves.length);
+    expect(reserves.every((d) => d.firstName.endsWith('(Springer)'))).toBe(true);
+    expect(firstAt).not.toBeNull();
+    expect((firstAt as number) - 12 * 3600).toBeGreaterThanOrEqual(10 * 60);
+  });
+
+  it('stays off by default', () => {
+    const sim = new Simulation({ seed: 7, strategy: 'optimized', startAt: 12 * 3600, demandScale: 4 });
+    sim.run(45 * 60);
+    expect(sim.store.all('drivers').some((d) => d.reserve)).toBe(false);
+  });
+});

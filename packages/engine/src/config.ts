@@ -42,6 +42,11 @@ export interface DispatchConfig {
   overloadStop?: boolean;
   /** Free simulated drivers wait where the forecast expects orders, not at their fixed hotspot (D-76). */
   repositionIdle?: boolean;
+  /**
+   * Springer (D-95): after 10 min of overload up to this many extra simulated drivers clock in, two every
+   * 5 min, and go home after 30 min of normal load. 0 or missing: off (the benchmark runs without).
+   */
+  reserveDrivers?: number;
 }
 
 export interface ProfileSpeeds {

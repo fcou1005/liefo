@@ -266,6 +266,8 @@ export interface Driver {
   shiftTips?: { shiftId: Id; cents: number };
   /** metersTotal when the current shift started, for the pay of this shift (D-63). */
   metersAtShiftStart?: number;
+  /** Called in when the fleet was overloaded (D-95). */
+  reserve?: boolean;
 }
 
 export interface DriverBreaks {

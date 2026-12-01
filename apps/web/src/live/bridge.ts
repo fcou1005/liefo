@@ -7,7 +7,7 @@ import type { DayReport } from '../ui/dayReport';
 import { mirror } from '../state/mirror';
 import { randomToken, sha256Hex } from './b64';
 import { CONSOLE_TOPIC, FUNCTION_URL } from './config';
-import { callFn, errorText, type FnResult } from './http';
+import { browserLabel, callFn, errorText, type FnResult } from './http';
 import { listen } from './realtime';
 import { berlinMidnight, DeltaBuffer, flushDue, maxIdSeq, phoneTargets, resumable, storeFromRows, type PhoneOffer } from './sync';
 
@@ -84,13 +84,6 @@ function settingsOf(store: Store): Record<Id, RestaurantSettings> {
 }
 
 /** Short name of this browser for the token list, e.g. „Edge · Mac“. */
-function browserLabel(): string {
-  const ua = navigator.userAgent;
-  const browser = /Edg\//.test(ua) ? 'Edge' : /Firefox\//.test(ua) ? 'Firefox' : /Chrome\//.test(ua) ? 'Chrome' : /Safari\//.test(ua) ? 'Safari' : 'Browser';
-  const os = /iPhone|iPad/.test(ua) ? 'iOS' : /Android/.test(ua) ? 'Android' : /Mac OS X/.test(ua) ? 'Mac' : /Windows/.test(ua) ? 'Windows' : /Linux/.test(ua) ? 'Linux' : '';
-  return os ? `${browser} · ${os}` : browser;
-}
-
 /**
  * Live bridge of the dispatcher console (M7, DECISIONS D-35). Runs in the leader tab next to the worker:
  * fetches queued API calls and driver actions from the Edge Function, executes them in the unchanged engine
@@ -218,6 +211,22 @@ class LiveBridge {
     return null;
   }
 
+  /** One-time code with which a phone signs up for the offline alarm (D-97). */
+  async alarmCode(): Promise<{ code: string; expiresAt: string; phones: string[] } | { error: string }> {
+    const r = await this.post<{ code: string; expires_at: string; phones: string[] }>('/console/alarm-code', {});
+    return r.status === 200 ? { code: r.body.code, expiresAt: r.body.expires_at, phones: r.body.phones } : { error: errorText(r) };
+  }
+
+  async alarmPhones(): Promise<string[] | { error: string }> {
+    const r = await this.post<{ phones: string[] }>('/console/alarm-phones', {});
+    return r.status === 200 ? r.body.phones : { error: errorText(r) };
+  }
+
+  async alarmTest(): Promise<{ sent: number; failed: number } | { error: string }> {
+    const r = await this.post<{ sent: number; failed: number }>('/console/alarm-test', {});
+    return r.status === 200 ? r.body : { error: errorText(r) };
+  }
+
   async loadIntegrationKeys(): Promise<void> {
     const r = await this.post<{ integration_keys?: { restaurant_id: Id; created_at: string }[] }>('/console/status', {});
     if (r.status !== 200) return;
@@ -276,6 +285,8 @@ class LiveBridge {
   async stop() {
     storage.remove(ACTIVE_KEY);
     await this.flush(true);
+    // ended on purpose: no offline alarm, no standby takeover (D-97)
+    await this.post('/console/stop', {}).catch(() => undefined);
     this.detach();
     simClient.command({ type: 'live_stop' });
     simClient.reset(42, 'optimized');
@@ -377,7 +388,9 @@ class LiveBridge {
     this.buffer.take();
     this.expectFullStore = true;
     const seed = (crypto.getRandomValues(new Uint32Array(1))[0] as number) % 1_000_000;
-    simClient.command({ type: 'live_start', seed, epochMs: berlinMidnight(Date.now()), demandScale, webhookBase: FUNCTION_URL, secrets, settings });
+    // the rules set in the console (Springer, weights, limits) carry into the new day (D-95)
+    const config = mirror.meta?.config ? structuredClone(mirror.meta.config) : undefined;
+    simClient.command({ type: 'live_start', seed, epochMs: berlinMidnight(Date.now()), demandScale, webhookBase: FUNCTION_URL, secrets, settings, ...(config ? { config } : {}) });
     void this.loadIntegrationKeys();
     return true;
   }
@@ -406,8 +419,8 @@ class LiveBridge {
     this.set('standby', 'Bereitschaft: übernimmt automatisch, sobald die aktive Konsole 30 s nichts meldet.');
     const check = async () => {
       if (this.status !== 'standby' || simClient.role !== 'leader') return;
-      const r = await this.post<{ other_console_active: boolean; live: LiveInfo | null }>('/console/status', {});
-      if (r.status !== 200 || r.body.other_console_active || !r.body.live) return;
+      const r = await this.post<{ other_console_active: boolean; live: LiveInfo | null; stopped?: boolean }>('/console/status', {});
+      if (r.status !== 200 || r.body.other_console_active || !r.body.live || r.body.stopped) return;
       this.stopStandby();
       this.status = 'off';
       await this.start({ resume: true, takeover: true });

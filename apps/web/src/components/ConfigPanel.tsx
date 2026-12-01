@@ -83,6 +83,22 @@ export function ConfigPanel() {
         Freie Sim-Fahrer dort warten lassen, wo die Prognose die meisten Bestellungen erwartet. Im Benchmark über 4 Seeds mit „optimized“ 0,4 min langsamer
         und 4 % mehr km je Auftrag, deshalb aus (D-76).
       </label>
+      <label className="toggle">
+        Springer bei Überlast: bis zu{' '}
+        <select
+          value={config.reserveDrivers ?? 0}
+          onChange={(e) => simClient.setConfig({ ...structuredClone(config), reserveDrivers: Number(e.target.value) })}
+          data-testid="reserve-drivers"
+        >
+          {[0, 2, 4, 6, 10].map((n) => (
+            <option key={n} value={n}>
+              {n === 0 ? 'aus' : `${n} Fahrer`}
+            </option>
+          ))}
+        </select>{' '}
+        . Nach 10 min Überlast stempeln sich je 5 min zwei simulierte Springer ein, nach 30 min normaler Lage gehen freie Springer heim. Für den Live-Betrieb;
+        das Benchmark läuft ohne (D-95).
+      </label>
       <h4>Harte Grenzen und Bündelregeln</h4>
       <Rows fields={LIMITS} config={config} />
       <button className="btn small" style={{ marginTop: 12 }} onClick={() => simClient.setConfig(structuredClone(DEFAULT_DISPATCH_CONFIG))}>

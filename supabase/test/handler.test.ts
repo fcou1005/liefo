@@ -678,3 +678,83 @@ describe('webhook receiver', () => {
     expect(await sha256Hex('demo_burgerwerk')).toBe(engineSha256('demo_burgerwerk'));
   });
 });
+
+describe('offline alarm (D-97)', () => {
+  async function setup() {
+    const h = harness();
+    const pair = (await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign'])) as CryptoKeyPair;
+    const pub = new Uint8Array(await crypto.subtle.exportKey('raw', pair.publicKey));
+    const d = (await crypto.subtle.exportKey('jwk', pair.privateKey)).d as string;
+    const ua = (await crypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, true, ['deriveBits'])) as CryptoKeyPair;
+    const p256dh = b64url(new Uint8Array(await crypto.subtle.exportKey('raw', ua.publicKey)));
+    const sub = { endpoint: 'https://push.example.test/ops1', keys: { p256dh, auth: b64url(crypto.getRandomValues(new Uint8Array(16))) } };
+    const fetched: string[] = [];
+    const handle = createHandler({
+      db: h.db,
+      env: { appUrl: 'https://app.test/' },
+      vapid: async () => ({ publicKey: b64url(pub), privateKey: d, subject: 'https://app.test/' }),
+      broadcast: async () => undefined,
+      fetch: (async (url: string) => {
+        fetched.push(String(url));
+        return new Response(null, { status: 201 });
+      }) as unknown as typeof fetch,
+      now: () => h.now.t,
+      sleep: async () => undefined,
+    });
+    h.handle = handle;
+    await startConsole(h);
+    h.db.secrets.set('liefo_cron', 'cron-token-generated-in-db-0123456789abcdef');
+    const cron = (token = 'cron-token-generated-in-db-0123456789abcdef') =>
+      handle(req('/cron/watch', { method: 'POST', headers: { 'X-Cron-Token': token }, json: {} }));
+    return { h, handle, sub, fetched, cron };
+  }
+
+  it('signs up a phone with a one-time code, warns once per outage and once when back', async () => {
+    const { h, handle, sub, fetched, cron } = await setup();
+    const code = await (await handle(consoleReq('/console/alarm-code'))).json();
+    expect(code.code).toMatch(/^\d{6}$/);
+    // a console pairing code is no alarm code and the reverse
+    const wrong = await handle(req('/alarm/subscribe', { method: 'POST', json: { code: code.code === '000000' ? '111111' : '000000', subscription: sub } }));
+    expect(wrong.status).toBe(401);
+    expect((await handle(req('/pair/claim', { method: 'POST', json: { code: code.code, tokenHash: 'a'.repeat(64) } }))).status).toBe(401);
+    expect((await handle(req('/alarm/subscribe', { method: 'POST', json: { code: code.code, subscription: sub, label: 'iPhone <b>' } }))).status).toBe(200);
+    expect((await handle(req('/alarm/subscribe', { method: 'POST', json: { code: code.code, subscription: sub } }))).status).toBe(401);
+    expect([...h.db.opsPush.values()].map((p) => p.label)).toEqual(['iPhone b']);
+
+    expect((await cron('wrong')).status).toBe(401);
+    h.now.t += 60_000;
+    expect(await (await cron()).json()).toEqual({ alerted: false });
+    h.now.t += 2 * 60_000;
+    expect(await (await cron()).json()).toEqual({ alerted: true, sent: 1, failed: 0 });
+    h.now.t += 60_000;
+    expect(await (await cron()).json()).toEqual({ alerted: true });
+    expect(fetched).toEqual([sub.endpoint]);
+
+    await handle(consoleReq('/console/push', { live: { epochMs: h.now.t - 11 * 3600_000, demandScale: 1 } }));
+    expect(await (await cron()).json()).toEqual({ recovered: true, sent: 1, failed: 0 });
+    expect(fetched).toHaveLength(2);
+
+    const test = await (await handle(consoleReq('/console/alarm-test'))).json();
+    expect(test).toEqual({ sent: 1, failed: 0 });
+  });
+
+  it('stays quiet after an intentional stop, at night and without live; a claim ends the stop', async () => {
+    const { h, handle, sub, fetched, cron } = await setup();
+    await h.db.saveOpsSubscription(sub.endpoint, sub, 'Handy');
+    expect((await handle(consoleReq('/console/stop'))).status).toBe(200);
+    const status = await (await handle(consoleReq('/console/status'))).json();
+    expect(status.stopped).toBe(true);
+    h.now.t += 10 * 60_000;
+    expect(await (await cron()).json()).toEqual({ alerted: false });
+
+    expect((await handle(consoleReq('/console/claim'))).status).toBe(200);
+    expect((await h.db.consoleState())?.data.stopped).toBeUndefined();
+
+    // 23:45 in Berlin: outside the service hours
+    h.now.t = Date.UTC(2026, 10, 28, 22, 45, 0);
+    await handle(consoleReq('/console/push', { live: { epochMs: h.now.t - 11 * 3600_000, demandScale: 1 } }));
+    h.now.t += 5 * 60_000;
+    expect(await (await cron()).json()).toEqual({ alerted: false });
+    expect(fetched).toEqual([]);
+  });
+});

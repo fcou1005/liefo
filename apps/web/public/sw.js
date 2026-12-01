@@ -52,8 +52,10 @@ self.addEventListener('notificationclick', (event) => {
   const url = (event.notification.data && event.notification.data.url) || `${self.registration.scope}#/driver?live=1`;
   event.waitUntil(
     self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((list) => {
+      // focus an open tab of the same page (driver app, tracking, console), else open one
+      const page = (url.split('#')[1] || '/driver').split('?')[0];
       for (const c of list) {
-        if (c.url.startsWith(self.registration.scope) && c.url.includes('/driver')) return c.focus();
+        if (c.url.startsWith(self.registration.scope) && c.url.includes(page)) return c.focus();
       }
       return self.clients.openWindow(url);
     }),
