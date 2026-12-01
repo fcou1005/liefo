@@ -10,6 +10,7 @@ import { SimControls } from '../components/SimControls';
 import { LOAD_LABELS, SituationPanel, useAlerts } from '../components/SituationPanel';
 import { useAlarm } from '../ui/alarm';
 import { useKeepAwake } from '../ui/wakeLock';
+import { useBridge } from '../live/bridge';
 import { useRole } from '../hooks/useRole';
 import { useMeta, useMirror } from '../state/mirror';
 
@@ -27,7 +28,9 @@ export function DispatchPage() {
   const [showDone, setShowDone] = useState(false);
   const role = useRole();
   useAlarm(alerts, capacity?.level, role === 'leader');
-  useKeepAwake(!!live && role === 'leader');
+  const bridge = useBridge();
+  // a console in standby must be awake to take over (D-89)
+  useKeepAwake((!!live || bridge.status === 'standby') && role === 'leader');
   const counts = useMirror((m) => ({
     open: m.store.all('orders').filter((o) => !['delivered', 'cancelled', 'rejected', 'failed'].includes(o.status)).length,
     drivers: m.store.all('drivers').filter((d) => d.status !== 'offline').length,
