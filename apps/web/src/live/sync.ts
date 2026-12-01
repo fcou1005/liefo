@@ -1,4 +1,5 @@
 import { assignmentId, TABLES, type Delta, type Id, type SerializedStore, type Store, type TableName } from '@liefo/engine';
+import { berlinHour } from '../ui/day';
 
 /**
  * Collects store deltas between two pushes to the database. Later changes of the same row replace earlier
@@ -163,4 +164,14 @@ export function berlinMidnight(ms: number): number {
   const wallAsUtc = Date.UTC(get('year'), get('month') - 1, get('day'), get('hour'), get('minute'), get('second'));
   const offset = wallAsUtc - Math.floor(ms / 1000) * 1000;
   return Date.UTC(get('year'), get('month') - 1, get('day')) - offset;
+}
+
+/**
+ * Whether a stored live day can be continued (D-93): today's, or yesterday's until the day closes at the
+ * rollover hour, so a reload or a standby takeover at 1 am goes on with the evening instead of starting over.
+ */
+export function resumable(epochMs: number, nowMs: number, rolloverHour = 4): boolean {
+  const today = berlinMidnight(nowMs);
+  if (epochMs === today) return true;
+  return epochMs === berlinMidnight(today - 12 * 3600_000) && berlinHour(nowMs) < rolloverHour;
 }

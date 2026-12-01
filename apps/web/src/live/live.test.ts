@@ -2,7 +2,7 @@ import { demoApiKey, hmacSha256Hex, Simulation, Store, type Delta } from '@liefo
 import { describe, expect, it } from 'vitest';
 import type { WebhookSend } from '../sim/protocol';
 import { applyWebhookResults, attachLive, AutoArrival, IN_FLIGHT } from './engine';
-import { berlinMidnight, DeltaBuffer, flushDue, maxIdSeq, phoneTargets, storeFromRows } from './sync';
+import { berlinMidnight, DeltaBuffer, flushDue, maxIdSeq, phoneTargets, resumable, storeFromRows } from './sync';
 
 const LIVE_DAY = Date.UTC(2026, 10, 27, 23, 0, 0); // 2026-11-28 00:00 Europe/Berlin
 
@@ -199,5 +199,16 @@ describe('push cadence (D-86)', () => {
     expect(flushDue({ ...base, offers: 1 })).toBe(true);
     expect(flushDue({ ...base, customerEvents: 1 })).toBe(true);
     expect(flushDue({ ...base, afterCall: true })).toBe(true);
+  });
+});
+
+describe('resuming a live day (D-93)', () => {
+  const nov30 = Date.UTC(2026, 10, 29, 23, 0, 0); // 30.11. 00:00 Berlin
+  it('continues today, and yesterday only until the day closes at 4 am', () => {
+    expect(resumable(nov30, Date.UTC(2026, 10, 30, 18, 0))).toBe(true);
+    expect(resumable(nov30, Date.UTC(2026, 10, 30, 23, 30))).toBe(true); // 01.12. 00:30
+    expect(resumable(nov30, Date.UTC(2026, 11, 1, 2, 59))).toBe(true); // 01.12. 03:59
+    expect(resumable(nov30, Date.UTC(2026, 11, 1, 3, 0))).toBe(false); // 01.12. 04:00
+    expect(resumable(nov30, Date.UTC(2026, 11, 2, 1, 0))).toBe(false); // two days later
   });
 });

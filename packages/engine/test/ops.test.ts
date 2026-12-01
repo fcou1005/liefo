@@ -422,3 +422,20 @@ describe('manual dispatch (D-90)', () => {
     expect(sim.store.must('assignments', `a_${id}`).blockedDrivers).not.toContain((free[0] as Driver).id);
   });
 });
+
+describe('resume after a gap (D-93)', () => {
+  it('drops the simulated orders of the gap and keeps the rest of the day', () => {
+    const sim = new Simulation({ seed: 7, strategy: 'optimized', startAt: 11 * 3600 });
+    sim.run(30 * 60);
+    const before = sim.store.count('orders');
+    const restored = Simulation.restore(sim.serialize());
+    const skipped = restored.skipArrivalsUntil(14 * 3600);
+    expect(skipped).toBeGreaterThan(10);
+    restored.run(3 * 3600);
+    // nothing ordered between 11:30 and 14:00, orders again after
+    const orders = restored.store.all('orders');
+    expect(orders.filter((o) => o.orderedAt > 11.5 * 3600 + 60 && o.orderedAt < 14 * 3600)).toEqual([]);
+    expect(orders.length).toBeGreaterThan(before);
+    expect(restored.skipArrivalsUntil(14 * 3600)).toBe(0);
+  });
+});

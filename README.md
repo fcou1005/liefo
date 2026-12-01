@@ -89,7 +89,7 @@ pnpm benchmark --seed 42 --minutes 180 --strategy naive,greedy,optimized
 
 ## Live-Modus (M7)
 
-Im Live-Modus rechnet die Dispatcher-Konsole weiter im Browser, mit derselben, unveränderten Engine. Eine Supabase Edge Function nimmt die Bestell-API und die Aktionen der Fahrer-Handys an, legt sie in eine Warteschlange und wartet auf die Antwort der Konsole. Die Konsole schreibt ihren Zustand in Postgres, die Function verschickt daraus Webhooks und Web Push (Ablauf in [PLAN.md §12](PLAN.md#12-live-modus-m7), Entscheidungen D-34 bis D-92).
+Im Live-Modus rechnet die Dispatcher-Konsole weiter im Browser, mit derselben, unveränderten Engine. Eine Supabase Edge Function nimmt die Bestell-API und die Aktionen der Fahrer-Handys an, legt sie in eine Warteschlange und wartet auf die Antwort der Konsole. Die Konsole schreibt ihren Zustand in Postgres, die Function verschickt daraus Webhooks und Web Push (Ablauf in [PLAN.md §12](PLAN.md#12-live-modus-m7), Entscheidungen D-34 bis D-93).
 
 | | |
 |---|---|
@@ -149,6 +149,7 @@ Jede Entscheidung landet mit Kandidaten, Kostenaufschlüsselung und Grund im Log
 | Nach M7: Abendspitze mit 9 Fahrern, Webhooks pro Versuch signiert, eingebauter Empfänger ohne zweiten Function-Aufruf, Hinweis „Restaurant nimmt nicht an“ | ✅ |
 | Nach M7: ETA-Webhooks gedrosselt, Benchmark unabhängig von Protokollen, Storno nach 10 min ohne Annahme, Prognose mit gemessener Kapazität, Tagesbericht je Stunde, Warnung im Stresstest, Sync alle 5 s, OSM-Kacheln als Ersatzkarte, Tagesabschluss räumt Reste ab, Bildschirm bleibt wach | ✅ |
 | Nach M7: Manuell zuweisen auch in laufende Touren, Fahrer je Bestellung sperren, Verlauf über die Tage, Code-Beispiele für die Kasse | ✅ |
+| Nach M7: Neuladen und Bereitschaft setzen den Tag fort oder beginnen den neuen, statt auszugehen oder zu löschen | ✅ |
 
 Architektur, Datenmodell und Meilensteine: [PLAN.md](PLAN.md). Annahmen und verworfene Alternativen: [DECISIONS.md](DECISIONS.md).
 

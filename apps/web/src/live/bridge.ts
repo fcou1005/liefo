@@ -9,7 +9,7 @@ import { randomToken, sha256Hex } from './b64';
 import { CONSOLE_TOPIC, FUNCTION_URL } from './config';
 import { callFn, errorText, type FnResult } from './http';
 import { listen } from './realtime';
-import { berlinMidnight, DeltaBuffer, flushDue, maxIdSeq, phoneTargets, storeFromRows, type PhoneOffer } from './sync';
+import { berlinMidnight, DeltaBuffer, flushDue, maxIdSeq, phoneTargets, resumable, storeFromRows, type PhoneOffer } from './sync';
 
 const TOKEN_KEY = 'liefo-dispatch-token';
 const CONSOLE_KEY = 'liefo-console-id';
@@ -256,10 +256,11 @@ class LiveBridge {
       const resumed = opts.fresh ? { result: 'none' as const } : await this.tryResume();
       if (resumed.result === 'error') return this.detach();
       if (resumed.result === 'none') {
-        if (opts.resume) {
+        // a reload or a standby takeover on a new day closes yesterday and starts today, instead of going off (D-93)
+        if (opts.resume && !resumed.previous) {
           this.detach();
           storage.remove(ACTIVE_KEY);
-          return this.set('off', 'Keine fortsetzbare Live-Sitzung von heute gefunden.');
+          return this.set('off', 'Keine fortsetzbare Live-Sitzung gefunden.');
         }
         // a day that was never closed (console off at 4 am) gets its report now
         if (resumed.previous) await this.archive(resumed.previous.store, resumed.previous.live);
@@ -303,12 +304,13 @@ class LiveBridge {
     }
     const { sim, live, tables } = r.body;
     const previous = tables.restaurants?.length ? { store: Store.deserialize(storeFromRows(tables, 0)), live } : undefined;
-    if (!sim || !live || live.epochMs !== berlinMidnight(Date.now()) || !tables.drivers?.length) return { result: 'none', previous };
-    if ((Date.now() - live.epochMs) / 1000 - sim.now > RESUME_MAX_GAP_SEC) return { result: 'none', previous };
+    if (!sim || !live || !tables.drivers?.length || !resumable(live.epochMs, Date.now())) return { result: 'none', previous };
+    // after a long gap the day goes on without the simulated orders of the dark hours; before, it was wiped (D-93)
+    const skipArrivals = (Date.now() - live.epochMs) / 1000 - sim.now > RESUME_MAX_GAP_SEC;
     const store = storeFromRows(tables, 0);
     store.seq = Math.max(sim.storeSeq ?? 0, maxIdSeq(store)) + SEQ_MARGIN;
     const { storeSeq: _seq, ...state } = sim;
-    simClient.command({ type: 'live_restore', snapshot: { ...state, store }, epochMs: live.epochMs, demandScale: live.demandScale });
+    simClient.command({ type: 'live_restore', snapshot: { ...state, store }, epochMs: live.epochMs, demandScale: live.demandScale, skipArrivals });
     return { result: 'ok' };
   }
 
@@ -709,4 +711,9 @@ export const liveBridge = new LiveBridge();
 export function useBridge(): LiveBridge {
   useSyncExternalStore(liveBridge.subscribe, liveBridge.getVersion);
   return liveBridge;
+}
+
+/** Only the status, so a page does not re-render on every sync (the console page, D-89). */
+export function useBridgeStatus(): BridgeStatus {
+  return useSyncExternalStore(liveBridge.subscribe, () => liveBridge.status);
 }

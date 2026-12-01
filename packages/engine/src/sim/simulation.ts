@@ -348,6 +348,16 @@ export class Simulation {
     return res;
   }
 
+  /**
+   * Drops the simulated orders due up to `t` (D-93): a live console that resumes after a long gap catches up
+   * on drivers and kitchens, but customers did not order from a dark platform. Returns how many were dropped.
+   */
+  skipArrivalsUntil(t: SimTime): number {
+    const from = this.nextArrival;
+    while (this.nextArrival < this.arrivals.length && (this.arrivals[this.nextArrival] as Arrival).at <= t) this.nextArrival++;
+    return this.nextArrival - from;
+  }
+
   private processArrivals(now: SimTime): void {
     while (this.nextArrival < this.arrivals.length && (this.arrivals[this.nextArrival] as Arrival).at <= now) {
       const index = this.nextArrival++;

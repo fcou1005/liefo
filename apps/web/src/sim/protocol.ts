@@ -165,7 +165,8 @@ export type ToWorker =
       settings?: Record<Id, RestaurantSettings>;
     }
   /** Continue a live session from the database or from a closed leader tab. */
-  | { type: 'live_restore'; snapshot: SimSnapshot; epochMs: number; demandScale: number }
+  /** skipArrivals: resumed after a long gap, no simulated orders for the time the console was away (D-93). */
+  | { type: 'live_restore'; snapshot: SimSnapshot; epochMs: number; demandScale: number; skipArrivals?: boolean }
   | { type: 'live_stop' }
   | { type: 'webhook_results'; results: WebhookResult[] };
 

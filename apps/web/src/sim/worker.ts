@@ -364,6 +364,7 @@ ctx.onmessage = (ev: MessageEvent<ToWorker>) => {
       }
       case 'live_restore': {
         const s = Simulation.restore(msg.snapshot, graphRouter ?? undefined);
+        if (msg.skipArrivals) s.skipArrivalsUntil(Math.floor((Date.now() - msg.epochMs) / 1000));
         sim = s;
         setupLive(s, { epochMs: msg.epochMs, demandScale: msg.demandScale });
         snapshot();
