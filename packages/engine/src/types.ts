@@ -360,6 +360,8 @@ export interface Assignment {
   routePlanId: Id | null;
   /** Drivers that rejected or let an offer for this order time out. */
   declinedBy: { driverId: Id; at: SimTime }[];
+  /** Drivers the dispatcher excluded for this order (D-90); no strategy offers it to them. */
+  blockedDrivers?: Id[];
   unassignedSince: SimTime;
   /** First dispatch tick at which the order was due for assignment (optimized, delayed assignment). */
   dueSince: SimTime | null;

@@ -179,6 +179,8 @@ function handleCall(call: Call): CallResult {
       return { ok: true };
     case 'reassign':
       return fromAction(e.reassign(call.orderId, call.driverId));
+    case 'block_driver':
+      return fromAction(e.blockDriver(call.orderId, call.driverId, call.blocked));
     case 'customer_feedback': {
       const order = s.store.all('orders').find((o) => o.trackingToken === call.token);
       if (!order) return { ok: false, error: 'unknown_order' };

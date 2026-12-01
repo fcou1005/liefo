@@ -100,6 +100,8 @@ export type Call =
   | ({ kind: 'driver' } & DriverAction)
   | { kind: 'restaurant_manual'; restaurantId: Id; manual: boolean }
   | { kind: 'reassign'; orderId: Id; driverId: Id }
+  /** Dispatcher excludes a driver for one order or lifts that (D-90). */
+  | { kind: 'block_driver'; orderId: Id; driverId: Id; blocked: boolean }
   /** Live test tools (Live tab): end a drive at once, make food ready now. */
   | { kind: 'test_skip_leg'; driverId: Id }
   | { kind: 'test_ready'; orderId: Id }

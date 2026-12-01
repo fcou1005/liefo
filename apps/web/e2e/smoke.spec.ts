@@ -59,3 +59,32 @@ test('without WebGL the console draws the map from raster tiles', async ({ page 
   await expect.poll(async () => map.locator('path.leaflet-interactive').count(), { timeout: 20_000 }).toBeGreaterThan(0);
   expect(errors).toEqual([]);
 });
+
+test('dispatcher hands an order to a driver or excludes one (D-90)', async ({ page }) => {
+  const errors: string[] = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  await page.goto('./#/dispatch?speed=20');
+  await page.getByRole('button', { name: /Bestellungen/ }).click();
+  // the first order that the kitchen has accepted shows the manual dispatch controls
+  const panel = page.getByTestId('manual-dispatch');
+  await expect
+    .poll(
+      async () => {
+        const close = page.getByTestId('order-detail').getByRole('button', { name: '✕' });
+        if (await close.isVisible()) await close.click();
+        const oldest = page.getByTestId('order-list').locator('li').last();
+        if (!(await oldest.isVisible())) return false;
+        await oldest.click();
+        return panel.isVisible();
+      },
+      { timeout: 60_000, intervals: [2000] },
+    )
+    .toBe(true);
+  const select = panel.getByLabel('Fahrer für manuelle Zuweisung');
+  const name = (await select.locator('option').nth(1).textContent())?.split(' · ')[0] ?? '';
+  await select.selectOption({ index: 1 });
+  await panel.getByTestId('manual-block').click();
+  await expect(panel).toContainText(`Gesperrt: ${name}`);
+  await expect(page.getByTestId('order-detail')).toContainText('Fahrer gesperrt');
+  expect(errors).toEqual([]);
+});

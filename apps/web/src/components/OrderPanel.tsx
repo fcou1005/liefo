@@ -3,7 +3,7 @@ import { useState } from 'react';
 import { ProofPhoto } from './ProofPhoto';
 import { simClient } from '../sim/client';
 import { useMeta, useMirror } from '../state/mirror';
-import { ASSIGNMENT_LABELS, clock, DRIVER_COLORS, euro, ORDER_COLORS, ORDER_LABELS } from '../ui/format';
+import { ASSIGNMENT_LABELS, clock, DRIVER_COLORS, DRIVER_LABELS, euro, ORDER_COLORS, ORDER_LABELS } from '../ui/format';
 import { atDoorSince } from '../ui/stops';
 
 const FINAL = ['delivered', 'cancelled', 'rejected', 'failed'];
@@ -53,6 +53,20 @@ export function OrderList(props: { selected: Id | null; onSelect(id: Id): void; 
   );
 }
 
+/** Events that do not change a status (D-90 and earlier). */
+const EVENT_LABELS: Record<string, string> = {
+  driver_blocked: 'Fahrer gesperrt',
+  driver_unblocked: 'Sperre aufgehoben',
+  pickup_abandoned: 'Abholung abgebrochen',
+  not_ready_reported: 'Fahrer: Essen noch nicht fertig',
+  wrong_code: 'falscher Übergabe-Code',
+  photo_reused: 'Foto doppelt verwendet',
+  photo_similar: 'Foto ähnelt einer anderen Zustellung',
+  note_set: 'Lieferhinweis',
+  note_cleared: 'Lieferhinweis gelöscht',
+  tip: 'Trinkgeld',
+};
+
 function Timeline({ order }: { order: Order }) {
   const events = useMirror((m) => m.store.all('orderEvents').filter((e) => e.orderId === order.id), [order.id]);
   return (
@@ -62,8 +76,14 @@ function Timeline({ order }: { order: Order }) {
           <span className="t">{clock(e.at, true)}</span>
           <span className={`kind ${e.entity}`}>{e.entity === 'order' ? 'Bestellung' : 'Zuweisung'}</span>
           <span>
-            {e.from ? `${e.from} → ` : ''}
-            <b>{e.to}</b>
+            {e.from === e.to ? (
+              <b>{EVENT_LABELS[e.event] ?? e.event}</b>
+            ) : (
+              <>
+                {e.from ? `${e.from} → ` : ''}
+                <b>{e.to}</b>
+              </>
+            )}
           </span>
           <span className="muted">{e.actor}</span>
         </li>
@@ -72,31 +92,80 @@ function Timeline({ order }: { order: Order }) {
   );
 }
 
+const MANUAL_ERRORS: Record<string, string> = {
+  driver_not_free: 'Fahrer hat ein offenes Angebot, Pause oder keine Schicht.',
+  tour_full: 'Die Tour ist voll (Bündelgrenze).',
+  driver_blocked: 'Fahrer ist für diese Bestellung gesperrt.',
+  same_driver: 'Hat die Bestellung schon.',
+  not_dispatchable: 'Die Bestellung ist nicht mehr zuweisbar.',
+};
+
+/**
+ * Manual dispatch (D-90): offer the order to a free driver or into a running tour, or exclude a driver for
+ * this order. Every strategy respects the exclusion.
+ */
 function Reassign({ order }: { order: Order }) {
   const [target, setTarget] = useState('');
   const [msg, setMsg] = useState('');
-  const free = useMirror((m) => m.store.all('drivers').filter((d) => d.status === 'idle' || d.status === 'returning'));
+  const data = useMirror(
+    (m) => {
+      const asg = m.store.get('assignments', assignmentId(order.id));
+      const blocked = new Set(asg?.blockedDrivers ?? []);
+      return m.store
+        .all('drivers')
+        .filter((d) => d.status !== 'offline')
+        .map((d) => {
+          const plan = m.store.get('routePlans', d.routePlanId);
+          const stops =
+            plan?.status === 'active' ? plan.stopIds.map((id) => m.store.get('routeStops', id)).filter((st) => st && (st.status === 'pending' || st.status === 'arrived')).length : 0;
+          return { id: d.id, name: d.firstName, status: d.status, free: d.status === 'idle' || d.status === 'returning', stops, blocked: blocked.has(d.id), current: asg?.driverId === d.id };
+        })
+        .sort((a, b) => Number(b.free) - Number(a.free) || a.stops - b.stops || a.name.localeCompare(b.name));
+    },
+    [order.id],
+  );
   if (!['accepted', 'preparing', 'ready'].includes(order.status)) return null;
+  const pick = data.find((d) => d.id === target);
+  const say = (r: { ok: boolean; error?: string }, ok: string) => setMsg(r.ok ? ok : `Nicht möglich: ${MANUAL_ERRORS[r.error ?? ''] ?? r.error}`);
+  const block = async (driverId: Id, blocked: boolean) =>
+    say(await simClient.call({ kind: 'block_driver', orderId: order.id, driverId, blocked }), blocked ? 'Fahrer für diese Bestellung gesperrt.' : 'Sperre aufgehoben.');
+  const blockedList = data.filter((d) => d.blocked);
   return (
-    <div className="reassign">
-      <select value={target} onChange={(e) => setTarget(e.target.value)} aria-label="Fahrer für Umzuweisung">
-        <option value="">Fahrer wählen …</option>
-        {free.map((d) => (
-          <option key={d.id} value={d.id}>
-            {d.firstName}
-          </option>
-        ))}
-      </select>
-      <button
-        className="btn small"
-        disabled={!target}
-        onClick={async () => {
-          const r = await simClient.call({ kind: 'reassign', orderId: order.id, driverId: target });
-          setMsg(r.ok ? 'Angebot an neuen Fahrer gesendet.' : `Nicht möglich: ${r.error}`);
-        }}
-      >
-        Manuell umzuweisen
-      </button>
+    <div className="reassign" data-testid="manual-dispatch">
+      <div className="row-btns">
+        <select value={target} onChange={(e) => setTarget(e.target.value)} aria-label="Fahrer für manuelle Zuweisung">
+          <option value="">Fahrer wählen …</option>
+          {data
+            .filter((d) => !d.current)
+            .map((d) => (
+              <option key={d.id} value={d.id}>
+                {d.name} · {d.free ? 'frei' : d.stops > 0 ? `auf Tour, ${d.stops} Stopps` : (DRIVER_LABELS[d.status] ?? d.status)}
+                {d.blocked ? ' · gesperrt' : ''}
+              </option>
+            ))}
+        </select>
+        <button
+          className="btn small"
+          disabled={!pick || pick.blocked}
+          onClick={async () => say(await simClient.call({ kind: 'reassign', orderId: order.id, driverId: target }), 'Angebot gesendet, der Fahrer muss noch annehmen.')}
+          data-testid="manual-offer"
+        >
+          {pick && !pick.free ? 'In die Tour geben' : 'Anbieten'}
+        </button>
+        <button className="btn small" disabled={!pick || pick.blocked} onClick={() => void block(target, true)} data-testid="manual-block">
+          Für diese Bestellung sperren
+        </button>
+      </div>
+      {blockedList.length > 0 && (
+        <div className="small">
+          Gesperrt:{' '}
+          {blockedList.map((d) => (
+            <button key={d.id} className="btn small" onClick={() => void block(d.id, false)} title="Sperre aufheben">
+              {d.name} ✕
+            </button>
+          ))}
+        </div>
+      )}
       {msg && <span className="muted small">{msg}</span>}
     </div>
   );

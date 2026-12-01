@@ -375,3 +375,50 @@ describe('closing the live day (D-88)', () => {
     sim.run(60);
   });
 });
+
+describe('manual dispatch (D-90)', () => {
+  const dispatchable = (sim: Simulation) =>
+    sim.store.all('orders').filter((o) => ['accepted', 'preparing', 'ready'].includes(o.status) && sim.store.must('assignments', `a_${o.id}`).status === 'unassigned');
+
+  it('gives an order to a driver who is on a tour, as an insertion offer', () => {
+    const sim = new Simulation({ seed: 7, strategy: 'naive', startAt: 12 * 3600, demandScale: 2.5 });
+    let order: Order | undefined;
+    let driver: Driver | undefined;
+    for (let i = 0; i < 120 && !(order && driver); i++) {
+      sim.run(30);
+      order = dispatchable(sim)[0];
+      driver = sim.store.all('drivers').find((d) => {
+        const plan = sim.store.get('routePlans', d.routePlanId);
+        if (!plan || plan.status !== 'active' || sim.engine.openOfferFor(d.id)) return false;
+        const open = plan.stopIds.map((id) => sim.store.must('routeStops', id)).filter((s) => s.status === 'pending' || s.status === 'arrived');
+        return new Set(open.map((s) => s.orderId)).size < 3;
+      });
+    }
+    expect(order && driver).toBeTruthy();
+    const r = sim.engine.reassign((order as Order).id, (driver as Driver).id);
+    expect(r).toEqual({ ok: true });
+    const offer = sim.engine.openOfferFor((driver as Driver).id);
+    expect(offer?.kind).toBe('insert');
+    expect(offer?.orderIds).toEqual([(order as Order).id]);
+  });
+
+  it('keeps a blocked driver away from the order until the block is lifted', () => {
+    const sim = new Simulation({ seed: 42, strategy: 'optimized', startAt: 12 * 3600 });
+    let order: Order | undefined;
+    for (let i = 0; i < 120 && !order; i++) {
+      sim.run(20);
+      order = dispatchable(sim)[0];
+    }
+    expect(order).toBeDefined();
+    const id = (order as Order).id;
+    const free = sim.store.all('drivers').filter((d) => (d.status === 'idle' || d.status === 'returning') && sim.engine.activeShift(d) && !sim.engine.openOfferFor(d.id));
+    for (const d of free) expect(sim.engine.blockDriver(id, d.id, true)).toEqual({ ok: true });
+    expect(sim.engine.reassign(id, (free[0] as Driver).id)).toEqual({ ok: false, error: 'driver_blocked' });
+    sim.run(5 * 60);
+    const offeredTo = sim.store.all('offers').filter((o) => o.orderIds.includes(id)).map((o) => o.driverId);
+    for (const d of free) expect(offeredTo).not.toContain(d.id);
+    expect(sim.store.all('orderEvents').some((e) => e.orderId === id && e.event === 'driver_blocked')).toBe(true);
+    expect(sim.engine.blockDriver(id, (free[0] as Driver).id, false)).toEqual({ ok: true });
+    expect(sim.store.must('assignments', `a_${id}`).blockedDrivers).not.toContain((free[0] as Driver).id);
+  });
+});

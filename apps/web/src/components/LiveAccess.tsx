@@ -1,12 +1,15 @@
-import { type Id } from '@liefo/engine';
+import { RESTAURANTS, type Id } from '@liefo/engine';
 import { Fragment, useState } from 'react';
 import { useBridge } from '../live/bridge';
+import { FUNCTION_URL } from '../live/config';
+import { integrationSnippets } from '../ui/integration';
 import { useMirror } from '../state/mirror';
 import { berlinDay } from '../ui/day';
 import { dayReportCsv, type DayHour, type DayReport } from '../ui/dayReport';
 import { downloadCsv } from '../ui/settlement';
 import { euro } from '../ui/format';
 import { Copy } from './Copy';
+import { DayTrend } from './DayTrend';
 
 /** This browser has no working token yet: redeem a code from a registered console (D-70). */
 export function PairWithCode() {
@@ -127,7 +130,51 @@ export function FixedKeys() {
         </div>
       )}
       {msg && <p className="err small">{msg}</p>}
+      <IntegrationExamples fresh={fresh} />
     </>
+  );
+}
+
+/** Copy-ready calls for a restaurant's own POS (D-92), with the key that was just created. */
+function IntegrationExamples({ fresh }: { fresh: { restaurantId: Id; key: string } | null }) {
+  const [picked, setPicked] = useState<Id>('rst_burgerwerk');
+  const restaurantId = fresh?.restaurantId ?? picked;
+  const r = RESTAURANTS.find((x) => `rst_${x.slug}` === restaurantId) ?? RESTAURANTS[0];
+  if (!r) return null;
+  const snippets = integrationSnippets({ base: FUNCTION_URL, restaurant: r, key: fresh?.restaurantId === restaurantId ? fresh.key : undefined, nowMs: Date.now() });
+  return (
+    <details className="integration" data-testid="integration-examples">
+      <summary>Code-Beispiele für die Kasse</summary>
+      <p className="muted small">
+        {fresh ? (
+          <>Mit dem eben erzeugten Key von {r.name}.</>
+        ) : (
+          <>
+            Für{' '}
+            <select value={picked} onChange={(e) => setPicked(e.target.value)} aria-label="Restaurant für die Beispiele">
+              {RESTAURANTS.map((x) => (
+                <option key={x.slug} value={`rst_${x.slug}`}>
+                  {x.name}
+                </option>
+              ))}
+            </select>
+            ; <code>&lt;API-KEY&gt;</code> durch den festen Key ersetzen.
+          </>
+        )}{' '}
+        Vollständige Beschreibung: <a href="https://github.com/fcou1005/liefo/blob/main/api/openapi.yaml">api/openapi.yaml</a>.
+      </p>
+      {snippets.map((s) => (
+        <div key={s.title} className="snippet">
+          <div className="snippet-head">
+            <span className="small">{s.title}</span>
+            <Copy text={s.code} />
+          </div>
+          <pre>
+            <code>{s.code}</code>
+          </pre>
+        </div>
+      ))}
+    </details>
   );
 }
 
@@ -155,6 +202,7 @@ export function DayReports() {
         Berichte laden
       </button>
       {list && list.length === 0 && <p className="muted small">Noch kein Tag abgeschlossen.</p>}
+      {list && list.length > 1 && <DayTrend reports={list} />}
       {list && list.length > 0 && (
         <table className="keys small" data-testid="day-reports">
           <thead>

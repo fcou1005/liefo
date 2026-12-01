@@ -43,13 +43,14 @@ test('contactless order: driver leaves it at the door with a photo, customer see
   await dispatch.getByTestId('order-list').getByText(externalId).click();
   const detail = dispatch.getByTestId('order-detail');
   await expect(detail).toContainText('Kontaktlos');
-  for (let i = 0; i < 60; i++) {
-    const options = await detail.getByLabel('Fahrer für Umzuweisung').locator('option').allTextContents().catch(() => []);
-    if (options.includes('Lea')) break;
-    await dispatch.waitForTimeout(500);
+  let lea = '';
+  for (let i = 0; i < 60 && !lea; i++) {
+    const options = await detail.getByLabel('Fahrer für manuelle Zuweisung').locator('option').allTextContents().catch(() => []);
+    lea = options.find((o) => o.startsWith('Lea · frei')) ?? '';
+    if (!lea) await dispatch.waitForTimeout(500);
   }
-  await detail.getByLabel('Fahrer für Umzuweisung').selectOption({ label: 'Lea' });
-  await detail.getByRole('button', { name: 'Manuell umzuweisen' }).click();
+  await detail.getByLabel('Fahrer für manuelle Zuweisung').selectOption({ label: lea });
+  await detail.getByTestId('manual-offer').click();
   await app.getByRole('button', { name: 'Annehmen' }).click({ timeout: 20_000 });
 
   // bag check: last 3 characters of the order number (D-47)

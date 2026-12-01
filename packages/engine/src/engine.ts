@@ -1,4 +1,5 @@
 import { cloneDispatchConfig, type DispatchConfig } from './config';
+import { cheapestInsertion } from './dispatch/sequence';
 import { getStrategy } from './dispatch/strategies';
 import type { DispatchContext, DispatchPlan, DispatchStrategy, OfferProposal, WaitLog } from './dispatch/types';
 import {
@@ -576,8 +577,11 @@ export class Engine {
       availableDrivers,
       busyDrivers,
       avgOrdersInShift,
-      recentlyDeclined: (orderId, driverId) =>
-        this.assignmentOf(orderId).declinedBy.some((x) => x.driverId === driverId && this.now - x.at < DECLINE_COOLDOWN_SEC),
+      recentlyDeclined: (orderId, driverId) => {
+        const asg = this.assignmentOf(orderId);
+        // excluded by the dispatcher counts like a fresh decline, for every strategy (D-90)
+        return asg.declinedBy.some((x) => x.driverId === driverId && this.now - x.at < DECLINE_COOLDOWN_SEC) || !!asg.blockedDrivers?.includes(driverId);
+      },
     };
   }
 
@@ -663,10 +667,13 @@ export class Engine {
     const order = this.store.must('orders', orderId);
     const target = this.store.must('drivers', driverId);
     if (!ORDER_DISPATCHABLE.includes(order.status)) return { ok: false, error: 'not_dispatchable' };
-    if ((target.status !== 'idle' && target.status !== 'returning') || this.openOfferFor(target.id) || !this.activeShift(target))
-      return { ok: false, error: 'driver_not_free' };
+    const free = target.status === 'idle' || target.status === 'returning';
+    const onTour = !free && !!target.routePlanId && this.store.get('routePlans', target.routePlanId)?.status === 'active';
+    if ((!free && !onTour) || this.openOfferFor(target.id) || !this.activeShift(target) || this.onBreak(target)) return { ok: false, error: 'driver_not_free' };
     const asg = this.assignmentOf(orderId);
     if (asg.driverId === driverId) return { ok: false, error: 'same_driver' };
+    if (asg.blockedDrivers?.includes(driverId)) return { ok: false, error: 'driver_blocked' };
+    if (onTour) return this.offerIntoTour(order, target);
     if (asg.status === 'offered') {
       const offer = [...this.store.values('offers')].find((o) => o.response === null && o.orderIds.includes(orderId));
       if (offer) this.respondOffer(offer.id, 'withdrawn', 'dispatcher');
@@ -686,6 +693,64 @@ export class Engine {
       reason: 'manuell umgewiesen in der Dispatcher-Konsole',
     });
     return offer ? { ok: true } : { ok: false, error: 'offer_failed' };
+  }
+
+  /**
+   * Dispatcher hands an order to a driver who is on a tour (D-90): it goes in at the cheapest place of the
+   * remaining stops, without the strategy's rules for a nearby restaurant; the bundle size limit still holds.
+   * The driver gets it as an insertion offer and can decline.
+   */
+  private offerIntoTour(order: Order, driver: Driver): ActionResult {
+    const plan = this.store.get('routePlans', driver.routePlanId);
+    if (!plan || plan.status !== 'active') return { ok: false, error: 'driver_not_free' };
+    const open = plan.stopIds.map((id) => this.store.must('routeStops', id)).filter((s) => s.status === 'pending' || s.status === 'arrived');
+    if (new Set(open.map((s) => s.orderId)).size + 1 > this.config.limits.maxBundleSize) return { ok: false, error: 'tour_full' };
+    const asg = this.assignmentOf(order.id);
+    if (asg.status === 'offered') {
+      const offer = [...this.store.values('offers')].find((o) => o.response === null && o.orderIds.includes(order.id));
+      if (offer) this.respondOffer(offer.id, 'withdrawn', 'dispatcher');
+    } else if (asg.status === 'assigned' || asg.status === 'driver_at_restaurant') {
+      this.unassign(order, 'dispatcher');
+    }
+    if (asg.status !== 'unassigned') return { ok: false, error: `cannot_reassign_${asg.status}` };
+    const existing = open.map((s) => ({ kind: s.kind, orderId: s.orderId, id: s.id, arrivedAt: s.arrivedAt }));
+    // a stop the driver stands at stays first
+    const fixedPrefix = open[0]?.status === 'arrived' ? 1 : 0;
+    const ins = cheapestInsertion(this.buildContext(), driver, existing, order.id, [order.id], { fixedPrefix, relax: true });
+    const offer = this.sendProposal({
+      driverId: driver.id,
+      orderIds: [order.id],
+      stops: ins.stops,
+      kind: 'insert',
+      candidates: [],
+      reason: 'manuell in die laufende Tour gegeben (Dispatcher-Konsole)',
+    });
+    return offer ? { ok: true } : { ok: false, error: 'offer_failed' };
+  }
+
+  /**
+   * Dispatcher excludes a driver for one order, or lifts that again (D-90). An open offer to that driver is
+   * withdrawn, a tour that has the order but not yet picked it up gives it back to dispatch.
+   */
+  blockDriver(orderId: Id, driverId: Id, blocked: boolean): ActionResult {
+    const order = this.store.get('orders', orderId);
+    if (!order || !this.store.get('drivers', driverId)) return { ok: false, error: 'unknown' };
+    const asg = this.assignmentOf(orderId);
+    const list = new Set(asg.blockedDrivers ?? []);
+    if (blocked) list.add(driverId);
+    else list.delete(driverId);
+    asg.blockedDrivers = [...list];
+    this.store.touch('assignments', asg.id);
+    this.logEvent(orderId, 'assignment', asg.status, asg.status, blocked ? 'driver_blocked' : 'driver_unblocked', 'dispatcher');
+    if (blocked && asg.driverId === driverId) {
+      if (asg.status === 'offered') {
+        const offer = [...this.store.values('offers')].find((o) => o.response === null && o.orderIds.includes(orderId));
+        if (offer) this.respondOffer(offer.id, 'withdrawn', 'dispatcher');
+      } else if (asg.status === 'assigned' || asg.status === 'driver_at_restaurant') {
+        this.unassign(order, 'dispatcher');
+      }
+    }
+    return { ok: true };
   }
 
   /** Takes a not yet picked up order out of its driver's tour; the driver goes on with the rest. */

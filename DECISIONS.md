@@ -250,6 +250,12 @@ Die Engine nimmt das Foto nur an, wenn der Fahrer am Zustellstopp angekommen ist
 
 **D-89 Bildschirm wach halten.** Am 29.11. und 30.11. abends schlief der Mac mit der Konsole ein, die Bestell-API antwortete dann 503. Solange die Konsole live rechnet und ihr Tab sichtbar ist, hält sie eine Screen Wake Lock. Abschaltbar im Reiter „Live“; Browser ohne Wake Lock bekommen einen Hinweis.
 
+**D-90 Manuell zuweisen und Fahrer sperren.** Die Disposition konnte eine Bestellung schon an einen freien Fahrer umweisen. Jetzt geht sie auch an einen Fahrer auf Tour: Sie wird an der günstigsten Stelle der offenen Stopps eingefügt, ohne die Regel „gleiches oder nahes Restaurant“ der Strategie, die Bündelgrenze gilt weiter; der Fahrer bekommt ein Einfüge-Angebot und kann ablehnen. Außerdem lässt sich ein Fahrer für eine Bestellung sperren. Jede Strategie behandelt das wie eine frische Ablehnung, ein offenes Angebot an ihn wird zurückgezogen, eine noch nicht abgeholte Zuweisung geht zurück an die Disposition. Im Verlauf steht „Fahrer gesperrt“. Die Auswahl zeigt alle Fahrer im Dienst mit „frei“ oder „auf Tour, n Stopps“. Das Benchmark ist unverändert.
+
+**D-91 Verlauf über die Tage.** Im Reiter „Live“ zeigen zwei kleine Diagramme die abgeschlossenen Tage: Bestellungen je Tag (Balken) und Ø Lieferzeit je Tag (Linie, gestrichelt die Zusage von 40 min). Je eine Reihe, keine zweite Achse; Werte beim Überfahren, die Tabelle darunter ist die Tabellenansicht.
+
+**D-92 Code-Beispiele für die Kasse.** Unter „Feste Keys“ stehen kopierfertig: Bestellung anlegen (curl), Webhook-URL setzen (curl) und Signatur prüfen (Node.js, mit Zeitfenster 5 min). Direkt nach dem Erzeugen steckt der neue Key schon drin; das Webhook-Secret bleibt ein Platzhalter mit eigenem Kopierknopf. Ein Test schickt die Beispiel-Bestellung durch die echte API der Engine und prüft das Signatur-Beispiel gegen eine Signatur wie vom Empfänger.
+
 ### Nächster Schritt: Dispatch-Takt in eine Edge Function
 
 Die Engine ist DOM-frei und läuft in Deno. Eine Function `liefo-tick` lädt den Zustand aus `engine_state` und den Tabellen, führt die anstehenden Aufrufe aus `rpc_queue` und die Sim-Sekunden seit dem letzten Takt aus und schreibt die Änderungen zurück. `pg_cron` ruft sie alle 5 s auf (`select cron.schedule('liefo-tick', '5 seconds', …)` mit `net.http_post`). Die Konsole wird dann zur reinen Ansicht. Offene Punkte: Laufzeit pro Takt bei vollem Store (Graph-Laden pro Kaltstart, 3,6 MB) und eine Sperre, damit sich zwei Takte nicht überholen (`pg_try_advisory_lock`).
