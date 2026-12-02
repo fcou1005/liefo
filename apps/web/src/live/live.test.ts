@@ -1,9 +1,11 @@
+import { qrPath } from '../components/Qr';
+import { tabletTopic } from './b64';
 import { retryDelayMs } from './realtime';
 import { demoApiKey, hmacSha256Hex, Simulation, Store, type Delta } from '@liefo/engine';
 import { describe, expect, it } from 'vitest';
 import type { WebhookSend } from '../sim/protocol';
 import { applyWebhookResults, attachLive, AutoArrival, IN_FLIGHT } from './engine';
-import { berlinMidnight, DeltaBuffer, flushDue, isRead, maxIdSeq, phoneTargets, resumable, storeFromRows } from './sync';
+import { berlinMidnight, DeltaBuffer, flushDue, inRestWindow, isRead, maxIdSeq, phoneTargets, restEnd, resumable, storeFromRows } from './sync';
 
 const LIVE_DAY = Date.UTC(2026, 10, 27, 23, 0, 0); // 2026-11-28 00:00 Europe/Berlin
 
@@ -223,5 +225,36 @@ describe('resuming a live day (D-93)', () => {
 describe('realtime rejoin (D-98)', () => {
   it('waits 5 s, then doubles up to a minute', () => {
     expect([0, 1, 2, 3, 4, 9].map(retryDelayMs)).toEqual([5000, 10_000, 20_000, 40_000, 60_000, 60_000]);
+  });
+});
+
+describe('tablet topic (D-101)', () => {
+  it('matches the function for the same key', async () => {
+    expect(await tabletTopic('lk_vector')).toBe('tab-13662ebcfea889df05fb01e10a88a177');
+  });
+});
+
+describe('night rest window (D-102)', () => {
+  const at = (iso: string) => Date.parse(iso);
+  it('covers 0:30 to 10:30 Berlin time', () => {
+    expect(inRestWindow(at('2026-12-02T23:29:00Z'))).toBe(false); // 0:29 CET
+    expect(inRestWindow(at('2026-12-02T23:30:00Z'))).toBe(true); // 0:30
+    expect(inRestWindow(at('2026-12-03T09:29:00Z'))).toBe(true); // 10:29
+    expect(inRestWindow(at('2026-12-03T09:30:00Z'))).toBe(false); // 10:30
+    expect(inRestWindow(at('2026-07-01T08:00:00Z'))).toBe(true); // 10:00 CEST
+  });
+  it('ends at the next 10:30, also across the clock change', () => {
+    expect(new Date(restEnd(at('2026-12-02T23:45:00Z'))).toISOString()).toBe('2026-12-03T09:30:00.000Z');
+    expect(new Date(restEnd(at('2026-12-03T10:00:00Z'))).toISOString()).toBe('2026-12-04T09:30:00.000Z');
+    // 29 March 2026: clocks go forward at 2:00, 10:30 CEST is 8:30 UTC
+    expect(new Date(restEnd(at('2026-03-29T00:15:00Z'))).toISOString()).toBe('2026-03-29T08:30:00.000Z');
+    // 25 October 2026: clocks go back at 3:00, 10:30 CET is 9:30 UTC
+    expect(new Date(restEnd(at('2026-10-24T23:00:00Z'))).toISOString()).toBe('2026-10-25T09:30:00.000Z');
+  });
+});
+
+describe('QR code drawing (D-103)', () => {
+  it('draws each run of dark modules as one bar', () => {
+    expect(qrPath([[true, true, false, true], [false, false, false, false], [true, false, true, true]])).toBe('M0 0h2v1h-2zM3 0h1v1h-1zM0 2h1v1h-1zM2 2h2v1h-2z');
   });
 });

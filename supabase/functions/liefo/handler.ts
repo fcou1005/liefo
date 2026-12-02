@@ -13,6 +13,7 @@ import {
   safeEqual,
   sha256Hex,
   sha256HexBytes,
+  tabletTopic,
   type Bytes,
   TABLE_MAP,
   verifySignature,
@@ -51,6 +52,8 @@ export interface ConsoleState {
   capacity?: { level: LoadLevel; extraMin: number };
   /** Live was ended on purpose; the offline alarm stays quiet (D-97). */
   stopped?: boolean;
+  /** The console rests at night until then (unix ms); a standby waits for it (D-102). */
+  restUntil?: number;
 }
 
 /** Offline alarm (D-97): whether the phones were told the console is gone, and since when. */
@@ -97,6 +100,8 @@ export interface Db {
   /** Fixed key of one restaurant for a real integration, replaced only on request (D-71). */
   setIntegrationKey(restaurantId: string, keyHash: string): Promise<void>;
   integrationKeys(): Promise<{ restaurantId: string; createdAt: string }[]>;
+  /** Hashes of the fixed keys of these restaurants, for waking their tablets (D-101). */
+  integrationKeyHashes(restaurantIds: string[]): Promise<string[]>;
   /** Day reports (D-72): aggregates only, no personal data. */
   putReport(day: string, data: unknown): Promise<void>;
   reports(limit: number): Promise<{ day: string; data: unknown; createdAt: string }[]>;
@@ -448,6 +453,7 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
         other_console_active: ownerAlive && state?.data.consoleId !== consoleId,
         live: state?.data.live ?? null,
         stopped: !!state?.data.stopped,
+        rest_until: state?.data.restUntil ?? null,
         state_age_ms: state ? deps.now() - state.updatedAt : null,
         push_configured: !!(await vapid()),
         subscriptions: await db.countSubscriptions(),
@@ -467,7 +473,7 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
       if (ownerAlive && state?.data.consoleId !== consoleId && body.takeover !== true) {
         return problem(409, 'console_conflict', 'Eine andere Konsole ist gerade aktiv.');
       }
-      const { stopped: _stopped, ...rest } = state?.data ?? ({} as Partial<ConsoleState>);
+      const { stopped: _stopped, restUntil: _restUntil, ...rest } = state?.data ?? ({} as Partial<ConsoleState>);
       await db.putConsoleState({ ...rest, consoleId });
       return json(200, { ok: true });
     }
@@ -564,6 +570,13 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
         await db.putConsoleState({ ...state.data, stopped: true });
         return json(200, { ok: true });
       }
+      case '/console/rest': {
+        // night rest (D-102): no `stopped`, so the alarm applies if it does not come back
+        const until = Number(body.until);
+        if (!Number.isFinite(until) || until <= deps.now() || until > deps.now() + 24 * 3600_000) return problem(400, 'validation_failed', 'until (Unix-ms, binnen 24 h) nötig');
+        await db.putConsoleState({ ...state.data, restUntil: until });
+        return json(200, { ok: true });
+      }
     }
     return problem(404, 'not_found', path);
   }
@@ -605,6 +618,12 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
     if (wake.length) {
       const topics = await db.topicsFor([...new Set(wake)]);
       if (topics.length) await deps.broadcast(topics, 'state').catch(() => undefined);
+    }
+    // tablets of restaurants with a new or changed order fetch at once instead of on their next poll (D-101)
+    const rst = (Array.isArray(body.wake_restaurants) ? body.wake_restaurants : []).filter((r): r is string => typeof r === 'string' && /^rst_[a-z0-9_-]+$/.test(r));
+    if (rst.length) {
+      const hashes = await db.integrationKeyHashes([...new Set(rst)].slice(0, 100));
+      if (hashes.length) await deps.broadcast(await Promise.all(hashes.map(tabletTopic)), 'orders').catch(() => undefined);
     }
     return json(200, { ok: true, webhook_results: webhookResults, pushes, customer_pushes: customerPushes });
   }
@@ -790,6 +809,8 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
         body: `Seit ${min} min kein Lebenszeichen. Die Bestell-API antwortet 503, bis eine Konsole übernimmt.`,
         tag: 'liefo-alarm',
       });
+      // only a push that arrived counts; otherwise the next minute tries again (D-100)
+      if (r.sent === 0) return json(200, { alerted: false, ...r });
       await db.putOpsState({ alerted: true, at: now });
       return json(200, { alerted: true, ...r });
     }

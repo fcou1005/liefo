@@ -10,7 +10,7 @@ import {
   SESSION_MAX_AGE_MS,
   type Deps,
 } from '../functions/liefo/handler.ts';
-import { b64url, sha256Hex, sha256HexBytes as sha256HexOf, verifySignature } from '../functions/liefo/util.ts';
+import { b64url, sha256Hex, sha256HexBytes as sha256HexOf, tabletTopic, verifySignature } from '../functions/liefo/util.ts';
 import { FakeDb } from './fake-db.ts';
 
 const BASE = 'https://ref.supabase.co/functions/v1/liefo';
@@ -657,7 +657,7 @@ describe('webhook receiver', () => {
       consoleReq('/console/push', {
         webhooks: [
           { id: wh.id, attempt: 1, url, event: wh.event, payload: wh.payload, signature: wh.signature },
-          { id: 'wh_bad', attempt: 1, url, event: wh.event, payload: wh.payload, signature: wh.signature.replace(/.$/, '0') },
+          { id: 'wh_bad', attempt: 1, url, event: wh.event, payload: wh.payload, signature: wh.signature.slice(0, -1) + (wh.signature.endsWith('0') ? '1' : '0') },
           { id: 'wh_x', attempt: 1, url: `${SELF_URL}/sink/rst_unbekannt`, event: 'x', payload: '{}', signature: 't=1,v1=ab' },
         ],
       }),
@@ -688,6 +688,7 @@ describe('offline alarm (D-97)', () => {
     const ua = (await crypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, true, ['deriveBits'])) as CryptoKeyPair;
     const p256dh = b64url(new Uint8Array(await crypto.subtle.exportKey('raw', ua.publicKey)));
     const sub = { endpoint: 'https://push.example.test/ops1', keys: { p256dh, auth: b64url(crypto.getRandomValues(new Uint8Array(16))) } };
+    const push = { status: 201 };
     const fetched: string[] = [];
     const handle = createHandler({
       db: h.db,
@@ -696,7 +697,7 @@ describe('offline alarm (D-97)', () => {
       broadcast: async () => undefined,
       fetch: (async (url: string) => {
         fetched.push(String(url));
-        return new Response(null, { status: 201 });
+        return new Response(null, { status: push.status });
       }) as unknown as typeof fetch,
       now: () => h.now.t,
       sleep: async () => undefined,
@@ -706,8 +707,20 @@ describe('offline alarm (D-97)', () => {
     h.db.secrets.set('liefo_cron', 'cron-token-generated-in-db-0123456789abcdef');
     const cron = (token = 'cron-token-generated-in-db-0123456789abcdef') =>
       handle(req('/cron/watch', { method: 'POST', headers: { 'X-Cron-Token': token }, json: {} }));
-    return { h, handle, sub, fetched, cron };
+    return { h, handle, sub, fetched, cron, push };
   }
+
+  it('tries again the next minute when no push arrived (D-100)', async () => {
+    const { h, sub, fetched, cron, push } = await setup();
+    await h.db.saveOpsSubscription(sub.endpoint, sub, 'Handy');
+    push.status = 503;
+    h.now.t += 3 * 60_000;
+    expect(await (await cron()).json()).toEqual({ alerted: false, sent: 0, failed: 1 });
+    push.status = 201;
+    h.now.t += 60_000;
+    expect(await (await cron()).json()).toEqual({ alerted: true, sent: 1, failed: 0 });
+    expect(fetched).toHaveLength(2);
+  });
 
   it('signs up a phone with a one-time code, warns once per outage and once when back', async () => {
     const { h, handle, sub, fetched, cron } = await setup();
@@ -756,5 +769,41 @@ describe('offline alarm (D-97)', () => {
     h.now.t += 5 * 60_000;
     expect(await (await cron()).json()).toEqual({ alerted: false });
     expect(fetched).toEqual([]);
+  });
+});
+
+describe('tablet wake-up (D-101)', () => {
+  it('derives the topic from the key hash like the tablet does', async () => {
+    expect(await tabletTopic(await sha256Hex('lk_vector'))).toBe('tab-13662ebcfea889df05fb01e10a88a177');
+  });
+
+  it('wakes the tablets of restaurants with a fixed key, content-free', async () => {
+    const h = harness();
+    await startConsole(h);
+    const keyHash = await sha256Hex('lk_burgerwerk_fix');
+    await h.db.setIntegrationKey('rst_burgerwerk', keyHash);
+    h.broadcasts.length = 0;
+    const r = await h.handle(consoleReq('/console/push', { wake_restaurants: ['rst_burgerwerk', 'rst_pizzaria', 'nicht-gültig'] }));
+    expect(r.status).toBe(200);
+    expect(h.broadcasts).toEqual([{ topics: [await tabletTopic(keyHash)], event: 'orders' }]);
+    h.broadcasts.length = 0;
+    await h.handle(consoleReq('/console/push', { wake_restaurants: ['rst_pizzaria'] }));
+    expect(h.broadcasts).toEqual([]);
+  });
+});
+
+describe('night rest (D-102)', () => {
+  it('stores until when the console rests, reports it and forgets it on the next claim', async () => {
+    const h = harness();
+    await startConsole(h);
+    expect((await h.handle(consoleReq('/console/rest', { until: h.now.t - 1 }))).status).toBe(400);
+    const until = h.now.t + 8 * 3600_000;
+    expect((await h.handle(consoleReq('/console/rest', { until }))).status).toBe(200);
+    const status = await (await h.handle(consoleReq('/console/status'))).json();
+    expect(status.rest_until).toBe(until);
+    expect(status.stopped).toBe(false);
+    expect((await h.db.consoleState())?.data.live).toBeDefined();
+    expect((await h.handle(consoleReq('/console/claim'))).status).toBe(200);
+    expect((await h.db.consoleState())?.data.restUntil).toBeUndefined();
   });
 });

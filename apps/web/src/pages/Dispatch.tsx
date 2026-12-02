@@ -29,8 +29,8 @@ export function DispatchPage() {
   const role = useRole();
   useAlarm(alerts, capacity?.level, role === 'leader');
   const bridgeStatus = useBridgeStatus();
-  // a console in standby must be awake to take over (D-89)
-  useKeepAwake((!!live || bridgeStatus === 'standby') && role === 'leader');
+  // a console in standby must be awake to take over (D-89), a resting one to wake at 10:30 (D-102)
+  useKeepAwake((!!live || bridgeStatus === 'standby' || bridgeStatus === 'rest') && role === 'leader');
   const counts = useMirror((m) => ({
     open: m.store.all('orders').filter((o) => !['delivered', 'cancelled', 'rejected', 'failed'].includes(o.status)).length,
     drivers: m.store.all('drivers').filter((d) => d.status !== 'offline').length,

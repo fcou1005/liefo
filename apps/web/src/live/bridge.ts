@@ -9,13 +9,17 @@ import { randomToken, sha256Hex } from './b64';
 import { CONSOLE_TOPIC, FUNCTION_URL } from './config';
 import { browserLabel, callFn, errorText, type FnResult } from './http';
 import { listen } from './realtime';
-import { berlinMidnight, DeltaBuffer, flushDue, isRead, maxIdSeq, phoneTargets, resumable, storeFromRows, type PhoneOffer } from './sync';
+import { berlinMidnight, DeltaBuffer, flushDue, inRestWindow, isRead, maxIdSeq, phoneTargets, restEnd, resumable, storeFromRows, type PhoneOffer } from './sync';
 
 const TOKEN_KEY = 'liefo-dispatch-token';
 const CONSOLE_KEY = 'liefo-console-id';
 const KEYS_KEY = 'liefo-live-keys';
 const ACTIVE_KEY = 'liefo-live-active';
 const STANDBY_KEY = 'liefo-live-standby';
+/** Night rest (D-102): on unless switched off; set while this console rests, so a reload rests on. */
+const NIGHT_KEY = 'liefo-night-rest';
+const RESTING_KEY = 'liefo-live-resting';
+const REST_CHECK_MS = 30_000;
 /** Standby polls this often and takes over after this long without a sign of the active console (D-98). */
 const STANDBY_POLL_MS = 30_000;
 const STANDBY_TAKEOVER_MS = 45_000;
@@ -40,7 +44,7 @@ const ROLLOVER_CHECK_MS = 60_000;
 const SEQ_MARGIN = 100_000;
 const DRIVER_CALLS = new Set(['login', 'logout', 'start_shift', 'end_shift', 'accept', 'reject', 'arrive', 'pickup', 'dropoff', 'report_not_ready', 'dropoff_photo', 'position', 'abandon_pickup', 'start_break', 'end_break', 'message', 'resume']);
 
-export type BridgeStatus = 'off' | 'connecting' | 'on' | 'conflict' | 'error' | 'standby';
+export type BridgeStatus = 'off' | 'connecting' | 'on' | 'conflict' | 'error' | 'standby' | 'rest';
 
 /** Order moments a customer can be notified about (D-50). */
 export interface CustomerEvent {
@@ -114,6 +118,8 @@ class LiveBridge {
   private webhooks: WebhookSend[] = [];
   private offers: PhoneOffer[] = [];
   private wake = new Set<Id>();
+  /** Restaurants with a new order or a changed status: their tablets are woken (D-101). */
+  private wakeRestaurants = new Set<Id>();
   private customerEvents: CustomerEvent[] = [];
   /** Drivers handed back to the simulation because their phone fell silent (D-65). */
   handedBack: { driverId: Id; name: string; at: number }[] = [];
@@ -141,12 +147,18 @@ class LiveBridge {
   integrationKeys: { restaurantId: Id; createdAt: string }[] = [];
   private rolling = false;
   private lastRolloverCheck = 0;
+  private lastRestCheck = 0;
+  private restTimer: number | null = null;
+  /** A console started by hand at night stays up until the morning (D-102). */
+  private restSkipUntil = 0;
 
   /** Resume automatically after a reload or when this tab takes over from a closed leader tab. */
   init() {
     simClient.onLeader((tookOver) => {
       if (storage.get(STANDBY_KEY) === '1' && storage.get(ACTIVE_KEY) !== '1' && this.token) return this.enterStandby();
       if (storage.get(ACTIVE_KEY) !== '1' || !this.token) return;
+      // reloaded during the night rest: rest on instead of starting the day at 2 am (D-102)
+      if (storage.get(RESTING_KEY) === '1' && this.nightRest && inRestWindow(Date.now())) return this.resting();
       if (tookOver && mirror.meta?.live) void this.start({ attach: true });
       else void this.start({ resume: true });
     });
@@ -262,11 +274,21 @@ class LiveBridge {
   }
 
   async start(
-    opts: { demandScale?: number; fresh?: boolean; takeover?: boolean; resume?: boolean; attach?: boolean; settings?: Record<Id, RestaurantSettings> } = {},
+    opts: {
+      demandScale?: number;
+      fresh?: boolean;
+      takeover?: boolean;
+      resume?: boolean;
+      attach?: boolean;
+      settings?: Record<Id, RestaurantSettings>;
+      /** started from the button: no night rest until the morning */
+      manual?: boolean;
+    } = {},
   ) {
     if (simClient.role !== 'leader') return this.set('error', 'Der Live-Modus läuft im rechnenden Tab (Badge „rechnet“).');
     if (!this.token) return this.set('error', 'Dispatch-Token fehlt.');
     if (this.status === 'on' || this.status === 'connecting') return;
+    if (opts.manual && inRestWindow(Date.now())) this.restSkipUntil = restEnd(Date.now());
     this.set('connecting', 'Verbinde mit Supabase …');
     const claim = await this.post('/console/claim', { takeover: opts.takeover === true });
     if (claim.status === 409) return this.set('conflict', 'Eine andere Konsole ist aktiv. „Übernehmen“ beendet sie.');
@@ -291,12 +313,15 @@ class LiveBridge {
       }
     }
     storage.set(ACTIVE_KEY, '1');
+    storage.remove(RESTING_KEY);
     this.loops();
     this.set('on', '');
   }
 
   async stop() {
     storage.remove(ACTIVE_KEY);
+    storage.remove(RESTING_KEY);
+    this.stopRestTimer();
     await this.flush(true);
     // ended on purpose: no offline alarm, no standby takeover (D-97)
     await this.post('/console/stop', {}).catch(() => undefined);
@@ -412,6 +437,66 @@ class LiveBridge {
     return storage.get(STANDBY_KEY) === '1';
   }
 
+  get nightRest(): boolean {
+    return storage.get(NIGHT_KEY) !== '0';
+  }
+
+  setNightRest(on: boolean) {
+    storage.set(NIGHT_KEY, on ? '1' : '0');
+    if (!on && this.status === 'rest') void this.wakeUp(true);
+    this.bump();
+  }
+
+  /**
+   * Night rest (D-102): between 0:30 and 10:30, with nothing open, the console stops calling the function.
+   * The function learns until when (rest_until), so a standby does not take over. Orders of the night wait
+   * in the queue (D-52) and are created at 10:30, when the console starts again the way a reload does: it
+   * closes the day and begins the new one. Nothing sets `stopped`: if it does not wake, the offline alarm
+   * from 11:00 applies (D-97).
+   */
+  private async maybeRest() {
+    const now = Date.now();
+    if (this.status !== 'on' || this.rolling || !this.nightRest || now - this.lastRestCheck < ROLLOVER_CHECK_MS) return;
+    this.lastRestCheck = now;
+    if (!inRestWindow(now) || now < this.restSkipUntil) return;
+    if (openOrders(mirror.store) > 0 || this.answers.length > 0 || this.inflight.size > 0) return;
+    const until = restEnd(now);
+    await this.flush(true);
+    const r = await this.post('/console/rest', { until });
+    if (r.status === 409) return this.lost();
+    if (r.status !== 200 || (this.status as BridgeStatus) !== 'on') return;
+    this.detach();
+    simClient.command({ type: 'live_stop' });
+    storage.set(RESTING_KEY, '1');
+    this.resting();
+  }
+
+  private resting() {
+    const until = restEnd(Date.now());
+    const hhmm = new Date(until).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Berlin' });
+    this.set('rest', `Nachtruhe bis ${hhmm}: keine Aufrufe. Bestellungen der Nacht werden dann angelegt, der Tag wird abgeschlossen.`);
+    this.stopRestTimer();
+    this.restTimer = window.setInterval(() => {
+      if (this.status === 'rest' && !inRestWindow(Date.now())) void this.wakeUp();
+    }, REST_CHECK_MS);
+  }
+
+  private stopRestTimer() {
+    if (this.restTimer !== null) window.clearInterval(this.restTimer);
+    this.restTimer = null;
+  }
+
+  /** Ends the night rest: in the morning by itself, at night by hand (then it stays up until the morning). */
+  async wakeUp(manual = false) {
+    if (this.status !== 'rest') return;
+    this.stopRestTimer();
+    if (manual && inRestWindow(Date.now())) this.restSkipUntil = restEnd(Date.now());
+    this.status = 'off';
+    await this.start({ resume: true });
+    // e.g. offline at 10:30: rest on and try again; the alarm from 11:00 covers a console that never comes
+    if ((this.status as BridgeStatus) !== 'on' && storage.get(ACTIVE_KEY) === '1') this.resting();
+  }
+
   /**
    * Standby console (D-51): a second browser watches the active console and takes over with the stored
    * state as soon as it has not reported for 30 s (laptop closed, tab gone).
@@ -432,9 +517,14 @@ class LiveBridge {
     this.set('standby', 'Bereitschaft: übernimmt automatisch, sobald die aktive Konsole 45 s nichts meldet.');
     const check = async () => {
       if (this.status !== 'standby' || simClient.role !== 'leader') return;
-      const r = await this.post<{ other_console_active: boolean; live: LiveInfo | null; stopped?: boolean; state_age_ms: number | null }>('/console/status', {});
+      const r = await this.post<{ other_console_active: boolean; live: LiveInfo | null; stopped?: boolean; state_age_ms: number | null; rest_until?: number | null }>(
+        '/console/status',
+        {},
+      );
       if (r.status !== 200 || r.body.other_console_active || !r.body.live || r.body.stopped) return;
       if ((r.body.state_age_ms ?? Infinity) < STANDBY_TAKEOVER_MS) return;
+      // the active console rests at night (D-102); it gets its own time to wake up before a takeover
+      if (r.body.rest_until && Date.now() < r.body.rest_until + STANDBY_TAKEOVER_MS) return;
       this.stopStandby();
       this.status = 'off';
       await this.start({ resume: true, takeover: true });
@@ -500,6 +590,7 @@ class LiveBridge {
     for (const o of delta.upserts.orders ?? []) {
       const prev = this.orderStatus.get(o.id);
       this.orderStatus.set(o.id, o.status);
+      if (prev !== o.status) this.wakeRestaurants.add(o.restaurantId);
       if (prev !== undefined && prev !== o.status && (o.status === 'picked_up' || o.status === 'delivered')) {
         this.customerEvents.push({ orderId: o.id, kind: o.status });
       }
@@ -518,6 +609,7 @@ class LiveBridge {
     if (this.status !== 'on') return;
     const now = Date.now();
     void this.maybeRollover();
+    void this.maybeRest();
     const due = flushDue({
       sinceLastPushMs: now - this.lastPushAt,
       offers: this.offers.length,
@@ -588,6 +680,8 @@ class LiveBridge {
     const offers = this.offers.splice(0);
     const wake = [...this.wake];
     this.wake.clear();
+    const wakeRestaurants = [...this.wakeRestaurants];
+    this.wakeRestaurants.clear();
     const customer = this.customerEvents.splice(0);
     const sim = this.simDirty ? this.sim : null;
     this.simDirty = false;
@@ -600,6 +694,7 @@ class LiveBridge {
         webhooks,
         offers,
         wake,
+        ...(wakeRestaurants.length ? { wake_restaurants: wakeRestaurants } : {}),
         customer,
         ...(sim ? { sim } : {}),
         ...(mirror.meta?.live ? { live: mirror.meta.live } : {}),
@@ -625,6 +720,7 @@ class LiveBridge {
       this.offers.unshift(...offers);
       this.customerEvents.unshift(...customer);
       for (const w of wake) this.wake.add(w);
+      for (const w of wakeRestaurants) this.wakeRestaurants.add(w);
       if (sim) this.simDirty = true;
       this.stats.pushErrors++;
       this.message = `Sync-Fehler, wird wiederholt: ${e instanceof Error ? e.message : String(e)}`;

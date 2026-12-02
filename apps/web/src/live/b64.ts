@@ -15,6 +15,11 @@ export function randomToken(bytes = 24): string {
   return b64url(crypto.getRandomValues(new Uint8Array(bytes)));
 }
 
+/** Realtime topic that wakes the tablet of a fixed key (D-101); the function derives the same from the key hash. */
+export async function tabletTopic(key: string): Promise<string> {
+  return `tab-${(await sha256Hex(`tablet:${await sha256Hex(key)}`)).slice(0, 32)}`;
+}
+
 export async function sha256Hex(text: string): Promise<string> {
   const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
   return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('');

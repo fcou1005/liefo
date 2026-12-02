@@ -34,6 +34,11 @@ export async function sha256Hex(text: string): Promise<string> {
   return hex(await crypto.subtle.digest('SHA-256', enc.encode(text)));
 }
 
+/** Realtime topic of a restaurant tablet, from the hash of its fixed key (D-101); the tablet derives the same. */
+export async function tabletTopic(keyHash: string): Promise<string> {
+  return `tab-${(await sha256Hex(`tablet:${keyHash}`)).slice(0, 32)}`;
+}
+
 export async function sha256HexBytes(bytes: Bytes): Promise<string> {
   return hex(await crypto.subtle.digest('SHA-256', bytes));
 }

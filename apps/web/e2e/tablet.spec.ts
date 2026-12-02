@@ -79,3 +79,19 @@ test('restaurant tablet: sign in with the fixed key, see the countdown, accept a
   // the key stays on this device only
   expect(await page.evaluate(() => localStorage.getItem('liefo-tablet-key'))).toBe('lk_burgerwerk_fix_test');
 });
+
+test('the QR code of a fixed key signs the tablet in and drops the key from the address (D-103)', async ({ page }) => {
+  await page.route('**/functions/v1/liefo/**', async (route) => {
+    const req = route.request();
+    const path = new URL(req.url()).pathname.replace(/.*\/liefo/, '');
+    if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': '*' } });
+    const json = (status: number, body: unknown) => route.fulfill({ status, contentType: 'application/json', headers: { 'access-control-allow-origin': '*' }, body: JSON.stringify(body) });
+    if (req.headers()['x-api-key'] !== 'lk_burgerwerk_fix_test') return json(401, { error: { code: 'unauthorized', message: 'X-Api-Key ungültig' } });
+    if (path === '/api/v1/restaurant') return json(200, { id: 'rst_burgerwerk', name: 'Burgerwerk Rotebühl', paused_until: null, extra_prep_min: 0 });
+    return json(200, { orders: [] });
+  });
+  await page.goto('./#/tablet?key=lk_burgerwerk_fix_test');
+  await expect(page.getByTestId('tablet')).toContainText('Burgerwerk Rotebühl');
+  expect(new URL(page.url()).hash).toBe('#/tablet');
+  expect(await page.evaluate(() => localStorage.getItem('liefo-tablet-key'))).toBe('lk_burgerwerk_fix_test');
+});

@@ -2,7 +2,7 @@ import { Simulation } from '@liefo/engine';
 import { describe, expect, it } from 'vitest';
 import { newRinging } from './alarm';
 import { berlinDay, berlinHour, openOrders } from './day';
-import { buildDayReport, dayReportCsv } from './dayReport';
+import { buildDayReport, dayReportCsv, driverTrend } from './dayReport';
 
 describe('day report (D-72)', () => {
   it('sums the settlement of the day and carries no personal data', () => {
@@ -59,5 +59,44 @@ describe('dispatcher alarm (D-77)', () => {
     expect(newRinging(seen, [a, b, info], false)).toEqual([]);
     const c = { key: 'acc-o3', text: 'Restaurant nimmt seit 6 min nicht an' };
     expect(newRinging(seen, [a, b, c, info], false)).toEqual([c]);
+  });
+});
+
+describe('driver trend over the last days (D-104)', () => {
+  const row = (name: string, delivered: number, onTimeShare: number | null, complaints = 0): import('./dayReport').DayDriver => ({
+    name,
+    hours: 4,
+    delivered,
+    perHour: delivered / 4,
+    km: 30,
+    emptyKmShare: 0.3,
+    avgDeliveryMin: 35,
+    onTimeShare,
+    complaints,
+    tipsCents: 0,
+    payCents: delivered * 350,
+  });
+  const report = (day: string, driverRows: import('./dayReport').DayDriver[] | undefined) =>
+    ({ day, data: { day, orders: 10, delivered: 10, driverRows } as unknown as import('./dayReport').DayReport });
+
+  it('adds up the days of each driver, weights punctuality by deliveries and shows the direction', () => {
+    const t = driverTrend([
+      report('2026-11-29', undefined),
+      report('2026-11-30', [row('Lea', 10, 0.9), row('Can', 8, 0.5, 2)]),
+      report('2026-12-01', [row('Lea', 10, 0.7)]),
+      report('2026-12-02', [row('Lea', 20, 0.95), row('Can', 4, 0.25, 1)]),
+    ]);
+    expect(t.map((d) => d.name)).toEqual(['Lea', 'Can']);
+    const lea = t[0];
+    expect(lea).toMatchObject({ days: 3, hours: 12, delivered: 40, perHour: 3.3, complaints: 0, payCents: 14_000 });
+    expect(lea?.onTimeShare).toBeCloseTo((10 * 0.9 + 10 * 0.7 + 20 * 0.95) / 40, 3);
+    expect(lea?.direction).toBe('up');
+    expect(lea?.onTimeByDay.map((d) => d.day)).toEqual(['2026-11-30', '2026-12-01', '2026-12-02']);
+    expect(t[1]).toMatchObject({ days: 2, complaints: 3, direction: 'down' });
+  });
+
+  it('keeps only the last seven reported days', () => {
+    const reports = Array.from({ length: 9 }, (_, i) => report(`2026-11-${String(10 + i).padStart(2, '0')}`, [row('Lea', 1, 1)]));
+    expect(driverTrend(reports)[0]?.days).toBe(7);
   });
 });

@@ -12,3 +12,9 @@ test('alarm page asks for the 6-digit code from the console', async ({ page }) =
   await page.getByTestId('alarm-code-input').fill('123 456');
   await expect(send).toBeEnabled();
 });
+
+test('the QR code of the console opens the alarm page with the code filled in (D-103)', async ({ page }) => {
+  await page.goto('./#/alarm?code=482913');
+  await expect(page.getByTestId('alarm-code-input')).toHaveValue('482 913');
+  await expect(page.getByTestId('alarm-enable')).toBeEnabled();
+});

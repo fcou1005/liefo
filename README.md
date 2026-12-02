@@ -91,7 +91,7 @@ pnpm benchmark --seed 42 --minutes 180 --strategy naive,greedy,optimized
 
 ## Live-Modus (M7)
 
-Im Live-Modus rechnet die Dispatcher-Konsole weiter im Browser, mit derselben, unveränderten Engine. Eine Supabase Edge Function nimmt die Bestell-API und die Aktionen der Fahrer-Handys an, legt sie in eine Warteschlange und wartet auf die Antwort der Konsole. Die Konsole schreibt ihren Zustand in Postgres, die Function verschickt daraus Webhooks und Web Push (Ablauf in [PLAN.md §12](PLAN.md#12-live-modus-m7), Entscheidungen D-34 bis D-99).
+Im Live-Modus rechnet die Dispatcher-Konsole weiter im Browser, mit derselben, unveränderten Engine. Eine Supabase Edge Function nimmt die Bestell-API und die Aktionen der Fahrer-Handys an, legt sie in eine Warteschlange und wartet auf die Antwort der Konsole. Die Konsole schreibt ihren Zustand in Postgres, die Function verschickt daraus Webhooks und Web Push (Ablauf in [PLAN.md §12](PLAN.md#12-live-modus-m7), Entscheidungen D-34 bis D-104).
 
 | | |
 |---|---|
@@ -154,6 +154,7 @@ Jede Entscheidung landet mit Kandidaten, Kostenaufschlüsselung und Grund im Log
 | Nach M7: Neuladen und Bereitschaft setzen den Tag fort oder beginnen den neuen, statt auszugehen oder zu löschen | ✅ |
 | Nach M7: Restaurant-Tablet, Offline-Alarm aufs Handy, Springer bei Überlast, Fahrer im Tagesbericht | ✅ |
 | Nach M7: Function-Aufrufe auf ein Drittel gesenkt (Free-Plan), Realtime baut sich selbst wieder auf, Tablet liest aus der Datenbank | ✅ |
+| Nach M7: Nachtruhe, Tablet per Realtime geweckt, QR-Codes für Handys und Tablets, Fahrer über 7 Tage, robuster Alarm | ✅ |
 
 Architektur, Datenmodell und Meilensteine: [PLAN.md](PLAN.md). Annahmen und verworfene Alternativen: [DECISIONS.md](DECISIONS.md).
 

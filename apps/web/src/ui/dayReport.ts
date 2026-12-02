@@ -161,3 +161,58 @@ export function dayReportCsv(r: DayReport): string {
   }
   return out;
 }
+
+/** One driver over the last days (D-104), from the driver rows of the day reports (D-94). */
+export interface DriverTrend {
+  name: string;
+  days: number;
+  hours: number;
+  delivered: number;
+  perHour: number | null;
+  /** Weighted by deliveries. */
+  onTimeShare: number | null;
+  complaints: number;
+  payCents: number;
+  /** On-time share per worked day, oldest first, for the eye; null where nothing was delivered. */
+  onTimeByDay: { day: string; share: number | null }[];
+  /** Last worked day against the days before it: up, down or level (±5 points). */
+  direction: 'up' | 'down' | 'level' | null;
+}
+
+export function driverTrend(reports: { day: string; data: DayReport }[], lastDays = 7): DriverTrend[] {
+  const days = [...reports]
+    .filter((r) => r.data.driverRows?.length)
+    .sort((a, b) => (a.day < b.day ? 1 : -1))
+    .slice(0, lastDays)
+    .reverse();
+  const by = new Map<string, { day: string; row: DayDriver }[]>();
+  for (const { day, data } of days) for (const row of data.driverRows ?? []) by.set(row.name, [...(by.get(row.name) ?? []), { day, row }]);
+  const round = (x: number, d = 1) => Math.round(x * 10 ** d) / 10 ** d;
+  const out: DriverTrend[] = [];
+  for (const [name, list] of by) {
+    const hours = list.reduce((s, x) => s + x.row.hours, 0);
+    const delivered = list.reduce((s, x) => s + x.row.delivered, 0);
+    const timed = list.filter((x) => x.row.onTimeShare !== null && x.row.delivered > 0);
+    const timedN = timed.reduce((s, x) => s + x.row.delivered, 0);
+    const onTimeShare = timedN > 0 ? round(timed.reduce((s, x) => s + (x.row.onTimeShare as number) * x.row.delivered, 0) / timedN, 3) : null;
+    const byDay = list.map((x) => ({ day: x.day, share: x.row.delivered > 0 ? x.row.onTimeShare : null }));
+    const last = byDay[byDay.length - 1]?.share ?? null;
+    const before = timed.slice(0, -1).filter((x) => x.day !== list[list.length - 1]?.day);
+    const beforeN = before.reduce((s, x) => s + x.row.delivered, 0);
+    const beforeShare = beforeN > 0 ? before.reduce((s, x) => s + (x.row.onTimeShare as number) * x.row.delivered, 0) / beforeN : null;
+    const direction = last === null || beforeShare === null ? null : last - beforeShare >= 0.05 ? 'up' : beforeShare - last >= 0.05 ? 'down' : 'level';
+    out.push({
+      name,
+      days: list.length,
+      hours: round(hours),
+      delivered,
+      perHour: hours > 0 ? round(delivered / hours) : null,
+      onTimeShare,
+      complaints: list.reduce((s, x) => s + x.row.complaints, 0),
+      payCents: list.reduce((s, x) => s + x.row.payCents, 0),
+      onTimeByDay: byDay,
+      direction,
+    });
+  }
+  return out.sort((a, b) => b.delivered - a.delivered || a.name.localeCompare(b.name));
+}

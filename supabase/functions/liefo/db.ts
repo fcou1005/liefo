@@ -123,6 +123,11 @@ export function supabaseDb(url: string, serviceKey: string): Db {
       const r = check(await sb.from('api_keys').select('restaurant_id, created_at').eq('kind', 'integration')) as { restaurant_id: string; created_at: string }[];
       return r.map((x) => ({ restaurantId: x.restaurant_id, createdAt: x.created_at }));
     },
+    async integrationKeyHashes(restaurantIds) {
+      if (restaurantIds.length === 0) return [];
+      const r = check(await sb.from('api_keys').select('key_hash').eq('kind', 'integration').in('restaurant_id', restaurantIds)) as { key_hash: string }[];
+      return r.map((x) => x.key_hash);
+    },
     async putReport(day, data) {
       check(await sb.from('daily_reports').upsert({ day, data }, { onConflict: 'day' }));
     },

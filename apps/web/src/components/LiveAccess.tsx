@@ -5,11 +5,12 @@ import { appUrl, FUNCTION_URL } from '../live/config';
 import { integrationSnippets } from '../ui/integration';
 import { useMirror } from '../state/mirror';
 import { berlinDay } from '../ui/day';
-import { dayReportCsv, type DayDriver, type DayHour, type DayReport } from '../ui/dayReport';
+import { dayReportCsv, driverTrend, type DayDriver, type DayHour, type DayReport } from '../ui/dayReport';
 import { downloadCsv } from '../ui/settlement';
 import { euro } from '../ui/format';
 import { Copy } from './Copy';
 import { DayTrend } from './DayTrend';
+import { QrCode, QrToggle } from './Qr';
 
 /** This browser has no working token yet: redeem a code from a registered console (D-70). */
 export function PairWithCode() {
@@ -122,10 +123,13 @@ export function OfflineAlarm() {
         </button>
       </div>
       {code && (
-        <p className="small">
-          Auf dem Handy <code>{`${appUrl()}#/alarm`}</code> <Copy text={`${appUrl()}#/alarm`} /> öffnen (iPhone: erst zum Home-Bildschirm hinzufügen), Code{' '}
-          <b className="pair-code" data-testid="alarm-code">{`${code.code.slice(0, 3)} ${code.code.slice(3)}`}</b> eingeben · gültig bis {until}, nur einmal.
-        </p>
+        <>
+          <p className="small">
+            Auf dem Handy <code>{`${appUrl()}#/alarm`}</code> <Copy text={`${appUrl()}#/alarm`} /> öffnen (iPhone: erst zum Home-Bildschirm hinzufügen), Code{' '}
+            <b className="pair-code" data-testid="alarm-code">{`${code.code.slice(0, 3)} ${code.code.slice(3)}`}</b> eingeben · gültig bis {until}, nur einmal.
+          </p>
+          <QrCode text={`${appUrl()}#/alarm?code=${code.code}`} label="Mit der iPhone-Kamera scannen: öffnet die Alarm-Seite mit dem Code" />
+        </>
       )}
       {msg && <p className="small" data-testid="alarm-console-msg">{msg}</p>}
     </details>
@@ -183,9 +187,16 @@ export function FixedKeys() {
           <Copy text={fresh.key} />
         </div>
       )}
+      {fresh && (
+        <QrCode
+          text={`${appUrl()}#/tablet?key=${encodeURIComponent(fresh.key)}`}
+          label="Mit der Tablet-Kamera scannen: meldet das Tablet mit diesem Key an. Nur dort zeigen, der Key steckt im Code."
+        />
+      )}
       {msg && <p className="err small">{msg}</p>}
       <p className="muted small">
-        Restaurant ohne Kasse? Auf dem Tablet <a href="#/tablet">#/tablet</a> öffnen und mit dem festen Key anmelden <Copy text={`${appUrl()}#/tablet`} label="Link kopieren" />
+        Restaurant ohne Kasse? Auf dem Tablet <a href="#/tablet">#/tablet</a> öffnen und mit dem festen Key anmelden <Copy text={`${appUrl()}#/tablet`} label="Link kopieren" />{' '}
+        <QrToggle text={`${appUrl()}#/tablet`} label="Tablet-Seite" />
       </p>
       <IntegrationExamples fresh={fresh} />
     </>
@@ -241,6 +252,7 @@ export function DayReports() {
   const [list, setList] = useState<{ day: string; data: DayReport }[] | null>(null);
   const [msg, setMsg] = useState('');
   const [open, setOpen] = useState<{ day: string; view: 'hours' | 'drivers' } | null>(null);
+  const [trend, setTrend] = useState(false);
   const toggle = (day: string, view: 'hours' | 'drivers') => setOpen(open?.day === day && open.view === view ? null : { day, view });
   const load = async () => {
     const r = await b.reports();
@@ -261,6 +273,14 @@ export function DayReports() {
       </button>
       {list && list.length === 0 && <p className="muted small">Noch kein Tag abgeschlossen.</p>}
       {list && list.length > 1 && <DayTrend reports={list} />}
+      {list?.some((r) => r.data.driverRows?.length) && (
+        <p>
+          <button className="btn small" onClick={() => setTrend(!trend)} aria-expanded={trend} data-testid="driver-trend-toggle">
+            {trend ? 'Fahrer über 7 Tage ausblenden' : 'Fahrer über 7 Tage'}
+          </button>
+        </p>
+      )}
+      {trend && list && <DriverTrendTable reports={list} />}
       {list && list.length > 0 && (
         <table className="keys small" data-testid="day-reports">
           <thead>
@@ -364,6 +384,54 @@ function DayHours({ hours }: { hours: DayHour[] }) {
 }
 
 /** Drivers of one archived day (D-94): output, speed, distance, complaints, pay. */
+/** Each driver over the last seven reported days (D-104): who carries the evenings, who slips. */
+function DriverTrendTable({ reports }: { reports: { day: string; data: DayReport }[] }) {
+  const rows = driverTrend(reports);
+  const pct = (v: number | null) => (v === null ? '–' : `${Math.round(v * 100)} %`);
+  const num = (v: number | null) => (v === null ? '–' : String(v).replace('.', ','));
+  const arrow = { up: { s: '↑', t: 'pünktlicher als an den Tagen davor' }, down: { s: '↓', t: 'unpünktlicher als an den Tagen davor' }, level: { s: '→', t: 'wie an den Tagen davor' } };
+  return (
+    <table className="keys small day-hours" data-testid="driver-trend">
+      <caption className="muted small">Letzte {Math.min(7, reports.filter((r) => r.data.driverRows?.length).length)} Berichtstage mit Fahrerdaten. Pünktlich nach Zustellungen gewichtet, Pfeil: letzter Tag gegen die Tage davor.</caption>
+      <thead>
+        <tr>
+          <th>Fahrer</th>
+          <th>Tage</th>
+          <th>Std.</th>
+          <th>zugestellt</th>
+          <th>je Std.</th>
+          <th>pünktlich</th>
+          <th>je Tag</th>
+          <th>Beschw.</th>
+          <th>Verdienst</th>
+        </tr>
+      </thead>
+      <tbody>
+        {rows.map((d) => (
+          <tr key={d.name} className={d.complaints > 2 || (d.onTimeShare !== null && d.onTimeShare < 0.6) ? 'late' : ''}>
+            <td>{d.name}</td>
+            <td>{d.days}</td>
+            <td>{num(d.hours)}</td>
+            <td>{d.delivered}</td>
+            <td>{num(d.perHour)}</td>
+            <td>
+              {pct(d.onTimeShare)}{' '}
+              {d.direction && (
+                <span title={arrow[d.direction].t} aria-label={arrow[d.direction].t}>
+                  {arrow[d.direction].s}
+                </span>
+              )}
+            </td>
+            <td className="muted" style={{ whiteSpace: 'nowrap' }}>{d.onTimeByDay.map((x) => (x.share === null ? '–' : Math.round(x.share * 100))).join(' · ')}</td>
+            <td>{d.complaints || '–'}</td>
+            <td>{euro(d.payCents)}</td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  );
+}
+
 function DayDrivers({ rows }: { rows: DayDriver[] }) {
   const pct = (v: number | null) => (v === null ? '–' : `${Math.round(v * 100)} %`);
   const num = (v: number | null) => (v === null ? '–' : String(v).replace('.', ','));

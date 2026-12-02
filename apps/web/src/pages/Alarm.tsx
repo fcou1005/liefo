@@ -7,7 +7,11 @@ import { browserLabel, callFn, errorText } from '../live/http';
  * dispatcher console goes silent during service hours. Admitted with a one-time code from a running console.
  */
 export function AlarmPage() {
-  const [code, setCode] = useState('');
+  // opened from the QR code in the console (D-103): the code is already filled in
+  const [code, setCode] = useState(() => {
+    const c = new URLSearchParams(window.location.hash.split('?')[1] ?? '').get('code') ?? '';
+    return /^\d{6}$/.test(c) ? `${c.slice(0, 3)} ${c.slice(3)}` : '';
+  });
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const supported = typeof navigator !== 'undefined' && 'serviceWorker' in navigator && typeof window !== 'undefined' && 'PushManager' in window;

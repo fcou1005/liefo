@@ -186,3 +186,29 @@ export function resumable(epochMs: number, nowMs: number, rolloverHour = 4): boo
   if (epochMs === today) return true;
   return epochMs === berlinMidnight(today - 12 * 3600_000) && berlinHour(nowMs) < rolloverHour;
 }
+
+/** Night rest (D-102): the console pauses from 0:30 to 10:30 Berlin time when nothing is open. */
+export const REST_FROM_MIN = 30;
+export const REST_TO_MIN = 10 * 60 + 30;
+
+/** Minutes since local midnight in Europe/Berlin. */
+export function berlinMinutes(ms: number): number {
+  const parts = new Intl.DateTimeFormat('en-GB', { timeZone: 'Europe/Berlin', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(ms);
+  const get = (t: string) => Number(parts.find((p) => p.type === t)?.value ?? 0);
+  return get('hour') * 60 + get('minute');
+}
+
+export function inRestWindow(ms: number): boolean {
+  const m = berlinMinutes(ms);
+  return m >= REST_FROM_MIN && m < REST_TO_MIN;
+}
+
+/** Unix ms of the next 10:30 in Berlin (the end of the night rest), also on the days the clocks change. */
+export function restEnd(ms: number): number {
+  const at = (midnight: number) => {
+    const t = midnight + REST_TO_MIN * 60_000;
+    return t + (REST_TO_MIN - berlinMinutes(t)) * 60_000;
+  };
+  const today = at(berlinMidnight(ms));
+  return today > ms ? today : at(berlinMidnight(today + 14 * 3600_000));
+}

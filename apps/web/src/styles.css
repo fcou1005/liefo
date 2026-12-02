@@ -1727,3 +1727,19 @@ figcaption .muted {
   letter-spacing: 0.15em;
   width: 9rem;
 }
+
+/* QR codes for phone links (D-103) */
+.qr {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.25rem;
+  margin: 0.5rem 0;
+  padding: 0.5rem;
+  background: #fff;
+  border-radius: 8px;
+}
+.qr figcaption {
+  max-width: 12rem;
+  text-align: center;
+}

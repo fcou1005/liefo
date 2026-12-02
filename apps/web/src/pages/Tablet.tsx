@@ -1,18 +1,22 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { tabletTopic } from '../live/b64';
 import { callFn, errorText } from '../live/http';
+import { listen } from '../live/realtime';
 
 /**
  * Restaurant tablet for the live mode (D-96): a restaurant without its own POS signs in with its fixed key
  * and works its orders over the real API: accept within the 10 minutes, reject, report ready, pause, add
- * prep time. Nothing personal beyond the customer's first name. The reads come from the stored state (D-99):
- * orders every 20 s, every 60 s while the screen is off or the tab hidden, the restaurant every 60 s, both
- * at once after an action.
+ * prep time. Nothing personal beyond the customer's first name. The reads come from the stored state (D-99).
+ * A Realtime wake-up on the key's own topic fetches at once when an order is new or changes (D-101); then
+ * the tablet only polls every 60 s, without Realtime every 20 s. The restaurant every 60 s and after actions.
  */
 
 const KEY = 'liefo-tablet-key';
 const POLL_MS = 20_000;
-const POLL_HIDDEN_MS = 60_000;
+const POLL_QUIET_MS = 60_000;
 const RESTAURANT_MS = 60_000;
+/** Wake-ups closer together than this are merged into one fetch. */
+const WAKE_MERGE_MS = 1500;
 
 interface TabletOrder {
   id: string;
@@ -72,7 +76,16 @@ const STATUS: Record<string, string> = {
 };
 
 export function TabletPage() {
-  const [key, setKey] = useState(() => read(KEY));
+  // scanned from the QR code of the console (D-103): keep the key on this device, drop it from the address
+  const [key, setKey] = useState(() => {
+    const fromLink = new URLSearchParams(window.location.hash.split('?')[1] ?? '').get('key');
+    if (fromLink && /^lk_[A-Za-z0-9_-]{6,80}$/.test(fromLink)) {
+      write(KEY, fromLink);
+      window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}#/tablet`);
+      return fromLink;
+    }
+    return read(KEY);
+  });
   const [rest, setRest] = useState<RestaurantInfo | null>(null);
   const [orders, setOrders] = useState<TabletOrder[]>([]);
   const [msg, setMsg] = useState('');
@@ -119,15 +132,40 @@ export function TabletPage() {
     if (!key) return;
     void load(true);
     let last = Date.now();
-    // one timer: 20 s while visible, 60 s while hidden, at once when it comes back after more than 20 s
+    let realtime = false;
+    let woken: number | null = null;
+    // one timer: 60 s with Realtime or while hidden, otherwise 20 s
     const poll = window.setInterval(() => {
-      const every = document.visibilityState === 'hidden' ? POLL_HIDDEN_MS : POLL_MS;
+      const every = realtime || document.visibilityState === 'hidden' ? POLL_QUIET_MS : POLL_MS;
       if (Date.now() - last < every) return;
       last = Date.now();
       void load();
     }, 1000);
     const tick = window.setInterval(() => setNow(Date.now()), 1000);
+    let unlisten: (() => void) | null = null;
+    let stopped = false;
+    void tabletTopic(key).then((topic) => {
+      if (stopped) return;
+      unlisten = listen(
+        topic,
+        'orders',
+        () => {
+          if (woken !== null) return;
+          woken = window.setTimeout(() => {
+            woken = null;
+            last = Date.now();
+            void load();
+          }, WAKE_MERGE_MS);
+        },
+        (ok) => {
+          realtime = ok;
+        },
+      );
+    });
     return () => {
+      stopped = true;
+      unlisten?.();
+      if (woken !== null) window.clearTimeout(woken);
       window.clearInterval(poll);
       window.clearInterval(tick);
     };

@@ -10,6 +10,7 @@ import { Copy } from './Copy';
 import { DayReports, FixedKeys, OfflineAlarm, PairAnother, PairWithCode } from './LiveAccess';
 import { setWakeLock, useWakeLockState, wakeLockSupported } from '../ui/wakeLock';
 import { LiveTools } from './LiveTools';
+import { QrToggle } from './Qr';
 import { DEMO_PINS } from '../ui/demo';
 
 const STATUS: Record<BridgeStatus, { label: string; cls: string }> = {
@@ -19,6 +20,7 @@ const STATUS: Record<BridgeStatus, { label: string; cls: string }> = {
   conflict: { label: 'andere Konsole aktiv', cls: 'warn' },
   error: { label: 'Fehler', cls: 'warn' },
   standby: { label: 'Bereitschaft', cls: '' },
+  rest: { label: 'Nachtruhe', cls: '' },
 };
 
 
@@ -79,7 +81,7 @@ export function LivePanel() {
         <span className={`badge ${st.cls}`} data-testid="live-status">
           {st.label}
         </span>
-        {b.status === 'on' && <span className="muted small">{b.realtime ? 'Echtzeit verbunden' : 'Abfrage alle 3 s'}</span>}
+        {b.status === 'on' && <span className="muted small">{b.realtime ? 'Echtzeit verbunden' : 'Abfrage alle 5 s'}</span>}
       </div>
       {b.message && <p className={b.status === 'error' || b.status === 'conflict' ? 'err' : 'muted small'}>{b.message}</p>}
       <p className="muted small">
@@ -132,7 +134,21 @@ export function LivePanel() {
             <input type="checkbox" checked={b.standby} onChange={(e) => b.setStandby(e.target.checked)} data-testid="live-standby" /> Bereitschaft: automatisch
             übernehmen, wenn die aktive Konsole 45 s nichts meldet
           </label>
-          {b.status !== 'on' && b.status !== 'connecting' && b.status !== 'standby' && (
+          <label className="toggle" title="D-102: spart nachts rund 2 400 Function-Aufrufe">
+            <input type="checkbox" checked={b.nightRest} onChange={(e) => b.setNightRest(e.target.checked)} data-testid="live-night-rest" /> Nachtruhe 0:30–10:30:
+            ohne offene Bestellungen pausiert die Konsole; Bestellungen der Nacht werden um 10:30 angelegt
+          </label>
+          {b.status === 'rest' && (
+            <div className="row-btns">
+              <button className="btn btn-primary" onClick={() => void b.wakeUp(true)} data-testid="live-wake">
+                Jetzt starten
+              </button>
+              <button className="btn" onClick={() => void b.stop()}>
+                Live beenden
+              </button>
+            </div>
+          )}
+          {b.status !== 'on' && b.status !== 'connecting' && b.status !== 'standby' && b.status !== 'rest' && (
             <div className="live-start">
               <label className="field">
                 <span>Simulierte Bestellungen</span>
@@ -147,11 +163,11 @@ export function LivePanel() {
               </label>
               <div className="row-btns">
                 {b.status === 'conflict' ? (
-                  <button className="btn btn-primary" disabled={!b.token} onClick={() => void b.start({ takeover: true, demandScale: demand, fresh })}>
+                  <button className="btn btn-primary" disabled={!b.token} onClick={() => void b.start({ takeover: true, demandScale: demand, fresh, manual: true })}>
                     Übernehmen
                   </button>
                 ) : (
-                  <button className="btn btn-primary" disabled={!b.token} onClick={() => void b.start({ demandScale: demand, fresh })} data-testid="live-start">
+                  <button className="btn btn-primary" disabled={!b.token} onClick={() => void b.start({ demandScale: demand, fresh, manual: true })} data-testid="live-start">
                     Live starten
                   </button>
                 )}
@@ -180,7 +196,7 @@ export function LivePanel() {
             <a href={driverUrl} target="_blank" rel="noreferrer">
               {driverUrl}
             </a>{' '}
-            <Copy text={driverUrl} />
+            <Copy text={driverUrl} /> <QrToggle text={driverUrl} label="Fahrer-App: mit der Handy-Kamera scannen" />
           </p>
           <p className="muted small">
             Anmeldung mit PIN {DEMO_PINS}. Push braucht einen Tipp auf „Benachrichtigungen aktivieren“, auf dem iPhone erst „Zum Home-Bildschirm“.

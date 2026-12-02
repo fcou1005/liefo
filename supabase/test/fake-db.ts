@@ -149,6 +149,9 @@ export class FakeDb implements Db {
   async setIntegrationKey(restaurantId: string, keyHash: string) {
     this.integration.set(restaurantId, { keyHash, createdAt: new Date(this.clock()).toISOString() });
   }
+  async integrationKeyHashes(restaurantIds: string[]) {
+    return [...this.integration.entries()].filter(([r]) => restaurantIds.includes(r)).map(([, k]) => k.keyHash);
+  }
   async integrationKeys() {
     return [...this.integration.entries()].map(([restaurantId, k]) => ({ restaurantId, createdAt: k.createdAt }));
   }
