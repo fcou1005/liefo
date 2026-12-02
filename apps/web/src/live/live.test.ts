@@ -1,8 +1,9 @@
+import { retryDelayMs } from './realtime';
 import { demoApiKey, hmacSha256Hex, Simulation, Store, type Delta } from '@liefo/engine';
 import { describe, expect, it } from 'vitest';
 import type { WebhookSend } from '../sim/protocol';
 import { applyWebhookResults, attachLive, AutoArrival, IN_FLIGHT } from './engine';
-import { berlinMidnight, DeltaBuffer, flushDue, maxIdSeq, phoneTargets, resumable, storeFromRows } from './sync';
+import { berlinMidnight, DeltaBuffer, flushDue, isRead, maxIdSeq, phoneTargets, resumable, storeFromRows } from './sync';
 
 const LIVE_DAY = Date.UTC(2026, 10, 27, 23, 0, 0); // 2026-11-28 00:00 Europe/Berlin
 
@@ -189,16 +190,22 @@ describe('automatic check-in (D-42)', () => {
   });
 });
 
-describe('push cadence (D-86)', () => {
+describe('push cadence (D-86, D-98)', () => {
   const base = { sinceLastPushMs: 0, offers: 0, customerEvents: 0, webhooks: 0, afterCall: false };
-  it('pushes plain state every 5 s, webhooks within 1.5 s and offers, customer events and call effects at once', () => {
-    expect(flushDue({ ...base, sinceLastPushMs: 4999 })).toBe(false);
-    expect(flushDue({ ...base, sinceLastPushMs: 5000 })).toBe(true);
+  it('pushes plain state every 10 s, webhooks within 1.5 s and offers, customer events and call effects at once', () => {
+    expect(flushDue({ ...base, sinceLastPushMs: 9999 })).toBe(false);
+    expect(flushDue({ ...base, sinceLastPushMs: 10_000 })).toBe(true);
     expect(flushDue({ ...base, sinceLastPushMs: 1000, webhooks: 3 })).toBe(false);
     expect(flushDue({ ...base, sinceLastPushMs: 1500, webhooks: 3 })).toBe(true);
     expect(flushDue({ ...base, offers: 1 })).toBe(true);
     expect(flushDue({ ...base, customerEvents: 1 })).toBe(true);
     expect(flushDue({ ...base, afterCall: true })).toBe(true);
+  });
+  it('treats only GET calls on the order API as reads', () => {
+    expect(isRead('api', { restaurantId: 'rst_a', request: { method: 'GET', path: '/api/v1/orders' } })).toBe(true);
+    expect(isRead('api', { request: { method: 'POST', path: '/api/v1/orders' } })).toBe(false);
+    expect(isRead('driver', { action: 'position' })).toBe(false);
+    expect(isRead('api', null)).toBe(false);
   });
 });
 
@@ -210,5 +217,11 @@ describe('resuming a live day (D-93)', () => {
     expect(resumable(nov30, Date.UTC(2026, 11, 1, 2, 59))).toBe(true); // 01.12. 03:59
     expect(resumable(nov30, Date.UTC(2026, 11, 1, 3, 0))).toBe(false); // 01.12. 04:00
     expect(resumable(nov30, Date.UTC(2026, 11, 2, 1, 0))).toBe(false); // two days later
+  });
+});
+
+describe('realtime rejoin (D-98)', () => {
+  it('waits 5 s, then doubles up to a minute', () => {
+    expect([0, 1, 2, 3, 4, 9].map(retryDelayMs)).toEqual([5000, 10_000, 20_000, 40_000, 60_000, 60_000]);
   });
 });

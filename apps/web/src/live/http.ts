@@ -3,6 +3,8 @@ import { FUNCTION_URL } from './config';
 export interface FnResult<T = unknown> {
   status: number;
   body: T;
+  /** `X-Liefo-Console` of reads served from the stored state (D-99). */
+  console?: 'online' | 'offline';
 }
 
 /** Calls the Edge Function. Network errors come back as status 0. */
@@ -26,7 +28,8 @@ export async function callFn<T = unknown>(
     } catch {
       body = text;
     }
-    return { status: res.status, body: body as T };
+    const c = res.headers.get('x-liefo-console');
+    return { status: res.status, body: body as T, ...(c === 'online' || c === 'offline' ? { console: c } : {}) };
   } catch (e) {
     return { status: 0, body: { error: { code: 'network', message: e instanceof Error ? e.message : String(e) } } as T };
   } finally {

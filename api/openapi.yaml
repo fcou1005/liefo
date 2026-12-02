@@ -52,9 +52,14 @@ paths:
       tags: [Orders]
       operationId: listOrders
       summary: Eigene Bestellungen (offen und die letzten 3 Stunden) für ein Restaurant-Tablet (D-96)
+      description: Im Live-Modus aus dem gespeicherten Stand beantwortet, höchstens einen Sync (10 s) alt (D-99).
       responses:
         '200':
           description: Neueste zuerst, höchstens 60, mit Positionen und Vornamen des Kunden
+          headers:
+            X-Liefo-Console:
+              description: Nur im Live-Modus. `offline`, wenn gerade keine Dispositions-Konsole läuft; Schreibaufrufe antworten dann 503.
+              schema: { type: string, enum: [online, offline] }
           content:
             application/json:
               schema:

@@ -9,19 +9,29 @@ import { randomToken, sha256Hex } from './b64';
 import { CONSOLE_TOPIC, FUNCTION_URL } from './config';
 import { browserLabel, callFn, errorText, type FnResult } from './http';
 import { listen } from './realtime';
-import { berlinMidnight, DeltaBuffer, flushDue, maxIdSeq, phoneTargets, resumable, storeFromRows, type PhoneOffer } from './sync';
+import { berlinMidnight, DeltaBuffer, flushDue, isRead, maxIdSeq, phoneTargets, resumable, storeFromRows, type PhoneOffer } from './sync';
 
 const TOKEN_KEY = 'liefo-dispatch-token';
 const CONSOLE_KEY = 'liefo-console-id';
 const KEYS_KEY = 'liefo-live-keys';
 const ACTIVE_KEY = 'liefo-live-active';
 const STANDBY_KEY = 'liefo-live-standby';
-const STANDBY_POLL_MS = 10_000;
+/** Standby polls this often and takes over after this long without a sign of the active console (D-98). */
+const STANDBY_POLL_MS = 30_000;
+const STANDBY_TAKEOVER_MS = 45_000;
 /** A phone that has not called for this long gives its driver back to the simulation (D-65). */
 export const PHONE_SILENT_MS = 10 * 60_000;
-const PULL_MS = 3000;
-const PULL_MS_REALTIME = 10_000;
-const HEARTBEAT_MS = 10_000;
+/**
+ * Pull cadence (D-98): the pull is the console's heartbeat (CONSOLE_STALE_MS 30 s in the function); with Realtime
+ * a call wakes the console at once, the pull is only the safety net. After a failed pull the next comes soon.
+ */
+const PULL_MS = 5000;
+const PULL_MS_REALTIME = 20_000;
+const PULL_RETRY_MS = 3000;
+/** The simulation state alone is saved at most this often; it rides along with every other push (D-98). */
+const SIM_SAVE_MS = 60_000;
+/** Function invocations of this console in the last hour, for the budget line (D-98). */
+const CALL_WINDOW_MS = 3600_000;
 /** A session from today is continued if its last saved state is at most this old. */
 const RESUME_MAX_GAP_SEC = 30 * 60;
 /** A live day closes after this hour (Europe/Berlin), once no order is open (D-72). */
@@ -115,6 +125,8 @@ class LiveBridge {
   private expectFullStore = false;
   private lastPushAt = 0;
   private lastPullAt = 0;
+  private callTimes: number[] = [];
+  private countingSince = Date.now();
   private fallbackTimer: number | null = null;
   private stopRealtime: (() => void) | null = null;
   private untap: (() => void) | null = null;
@@ -192,6 +204,7 @@ class LiveBridge {
   }
 
   private post<T>(path: string, body: Record<string, unknown>): Promise<FnResult<T>> {
+    this.noteCall();
     return callFn<T>(path, { body: { consoleId: this.consoleId, ...body }, headers: { 'X-Dispatch-Token': this.token ?? '' }, timeoutMs: 20_000 });
   }
 
@@ -416,11 +429,12 @@ class LiveBridge {
 
   private enterStandby() {
     if (this.standbyTimer !== null) return;
-    this.set('standby', 'Bereitschaft: übernimmt automatisch, sobald die aktive Konsole 30 s nichts meldet.');
+    this.set('standby', 'Bereitschaft: übernimmt automatisch, sobald die aktive Konsole 45 s nichts meldet.');
     const check = async () => {
       if (this.status !== 'standby' || simClient.role !== 'leader') return;
-      const r = await this.post<{ other_console_active: boolean; live: LiveInfo | null; stopped?: boolean }>('/console/status', {});
+      const r = await this.post<{ other_console_active: boolean; live: LiveInfo | null; stopped?: boolean; state_age_ms: number | null }>('/console/status', {});
       if (r.status !== 200 || r.body.other_console_active || !r.body.live || r.body.stopped) return;
+      if ((r.body.state_age_ms ?? Infinity) < STANDBY_TAKEOVER_MS) return;
       this.stopStandby();
       this.status = 'off';
       await this.start({ resume: true, takeover: true });
@@ -512,7 +526,7 @@ class LiveBridge {
       afterCall: this.afterCall,
     });
     if (due) void this.flush();
-    if (now - this.lastPullAt >= (this.realtime ? PULL_MS_REALTIME : PULL_MS)) void this.pull();
+    if (now - this.lastPullAt >= this.pullEvery()) void this.pull();
   }
 
   private loops() {
@@ -531,12 +545,31 @@ class LiveBridge {
     void this.pull();
   }
 
+  private pullEvery(): number {
+    return this.realtime ? PULL_MS_REALTIME : PULL_MS;
+  }
+
+  private noteCall() {
+    const now = Date.now();
+    this.callTimes.push(now);
+    while ((this.callTimes[0] ?? now) < now - CALL_WINDOW_MS) this.callTimes.shift();
+  }
+
+  /** Function invocations per hour of this console, over the last hour or since it started counting (D-98). */
+  get callsPerHour(): number | null {
+    const first = this.callTimes[0];
+    if (first === undefined) return null;
+    const span = Math.max(5 * 60_000, Math.min(CALL_WINDOW_MS, Date.now() - this.countingSince));
+    return Math.round((this.callTimes.length * 3600_000) / span);
+  }
+
   private async flush(force = false) {
     if (this.status !== 'on' && !force) return;
     if (this.flushing) {
       this.flushAgain = true;
       return;
     }
+    // the simulation state (clock, random state) changes every tick; alone it is no reason to call (D-98)
     const hasWork =
       this.buffer.size > 0 ||
       this.answers.length > 0 ||
@@ -544,8 +577,8 @@ class LiveBridge {
       this.offers.length > 0 ||
       this.wake.size > 0 ||
       this.customerEvents.length > 0 ||
-      this.simDirty;
-    if (!hasWork && Date.now() - this.lastPushAt < HEARTBEAT_MS) return;
+      (this.simDirty && (force || Date.now() - this.lastPushAt >= SIM_SAVE_MS));
+    if (!hasWork) return;
     this.flushing = true;
     this.afterCall = false;
     this.lastPushAt = Date.now();
@@ -627,6 +660,7 @@ class LiveBridge {
       if (r.status === 409) return this.lost();
       if (r.status !== 200) {
         this.message = `Abruf fehlgeschlagen: ${errorText(r)}`;
+        this.lastPullAt = Date.now() - this.pullEvery() + PULL_RETRY_MS;
         return;
       }
       this.inbox = r.body.inbox ?? [];
@@ -638,7 +672,8 @@ class LiveBridge {
       if (answers.length) {
         this.answers.push(...answers);
         this.stats.calls += answers.length;
-        this.afterCall = true;
+        // reading calls (tablet, POS polling) change nothing, so no extra push for them (D-98)
+        if (items.some((it) => !isRead(it.kind, it.payload))) this.afterCall = true;
         void this.sendAnswers();
       }
     } finally {

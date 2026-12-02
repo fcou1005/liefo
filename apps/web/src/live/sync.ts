@@ -107,7 +107,18 @@ export interface PhoneOffer {
  * a third of all function calls: state alone goes every 5 s, webhooks within 1.5 s, and offers, customer
  * notifications and the effects of a call from a phone or the API at once.
  */
-export const FLUSH = { stateMs: 5000, soonMs: 1500 } as const;
+/**
+ * Push cadence (D-86, D-98): plain state every 10 s (the tracking page polls every 8 s anyway), waiting
+ * webhooks after 1.5 s, offers, customer events and the effects of a call at once.
+ */
+export const FLUSH = { stateMs: 10_000, soonMs: 1500 } as const;
+
+/** A queued call that only reads (GET on the order API): its answer goes out, no state push follows (D-98). */
+export function isRead(kind: string, payload: unknown): boolean {
+  if (kind !== 'api') return false;
+  const req = (payload as { request?: { method?: unknown } } | null)?.request;
+  return req?.method === 'GET';
+}
 
 export function flushDue(p: { sinceLastPushMs: number; offers: number; customerEvents: number; webhooks: number; afterCall: boolean }): boolean {
   if (p.offers > 0 || p.customerEvents > 0 || p.afterCall) return true;

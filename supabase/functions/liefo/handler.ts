@@ -236,6 +236,10 @@ const PAIR_MAX_OPEN = 5;
 export const ALARM_AFTER_MS = 2 * 60_000;
 export const ALARM_HOURS = { from: 11, to: 23.5 } as const;
 const MAX_OPS_PHONES = 5;
+/** Same values as the engine (comms.ts ACCEPT_TIMEOUT_SEC, pricing.ts DEFAULT_DELIVERY_RADIUS_M); the function does not bundle it. */
+const ACCEPT_TIMEOUT_SEC = 10 * 60;
+const DEFAULT_DELIVERY_RADIUS_M = 6000;
+const FINAL_STATUS = ['delivered', 'cancelled', 'rejected', 'failed'];
 
 type Body = { value: unknown };
 
@@ -312,6 +316,9 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
     if (!key) return problem(401, 'unauthorized', 'X-Api-Key fehlt');
     const restaurantId = await db.restaurantForKey(await sha256Hex(key));
     if (!restaurantId) return problem(401, 'unauthorized', 'X-Api-Key ungültig (Demo-Keys gelten im Live-Modus nicht)');
+    // reading views come from the stored state, like /track: no console round trip (D-99)
+    const plain = path.replace(/\/+$/, '');
+    if (method === 'GET' && (plain === '/api/v1/orders' || plain === '/api/v1/restaurant')) return await readView(restaurantId, plain);
     const body = await readBody(req);
     if (body instanceof Response) return body;
     const idem = req.headers.get('idempotency-key');
@@ -332,6 +339,90 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
     if (r instanceof Response) return r;
     const res = obj(r.response);
     return json(typeof res.status === 'number' ? res.status : 502, res.body ?? null, (res.headers as Record<string, string>) ?? {});
+  }
+
+  /**
+   * GET /api/v1/orders and GET /api/v1/restaurant from the tables the console pushes (D-99). The tablet polls
+   * these; through the console each poll cost four function calls, from here one. The shapes are the engine's
+   * (packages/engine/src/api/adapter.ts view, listView, restaurantView); a test compares both. At most one
+   * state sync behind (10 s). `X-Liefo-Console` says whether a console is running, so writes will work.
+   */
+  async function readView(restaurantId: string, path: string): Promise<Response> {
+    const state = await db.consoleState();
+    const epochMs = state?.data.live?.epochMs;
+    const [restaurant] = await db.rows('restaurants', 'id', [restaurantId]);
+    if (epochMs === undefined || !restaurant) return problem(503, 'console_offline', 'Es läuft kein Live-Tag (Konsole: #/dispatch, Reiter „Live“).');
+    const headers = { 'X-Liefo-Console': deps.now() - (state?.updatedAt ?? 0) < CONSOLE_STALE_MS ? 'online' : 'offline' };
+    const now = (deps.now() - epochMs) / 1000;
+    const iso = (t: unknown) => (typeof t === 'number' ? new Date(epochMs + Math.round(t * 1000)).toISOString() : null);
+    if (path === '/api/v1/restaurant') {
+      return json(
+        200,
+        {
+          id: restaurant.id,
+          name: restaurant.name,
+          paused_until: typeof restaurant.pausedUntil === 'number' && now < restaurant.pausedUntil ? iso(restaurant.pausedUntil) : null,
+          extra_prep_min: restaurant.extraPrepMin ?? 0,
+          webhook_url: restaurant.webhookUrl,
+          delivery_radius_m: restaurant.deliveryRadiusM ?? DEFAULT_DELIVERY_RADIUS_M,
+        },
+        headers,
+      );
+    }
+    const num = (v: unknown) => (typeof v === 'number' ? v : 0);
+    const closedAt = (o: Row) => num(o.deliveredAt ?? o.cancelledAt ?? o.pickedUpAt ?? o.orderedAt);
+    const orders = (await db.rows('orders', 'restaurant_id', [restaurantId]))
+      .filter((o) => !FINAL_STATUS.includes(String(o.status)) || now - closedAt(o) <= 3 * 3600)
+      .sort((a, b) => num(b.orderedAt) - num(a.orderedAt))
+      .slice(0, 60);
+    const ids = orders.map((o) => o.id);
+    const items = ids.length ? await db.rows('order_items', 'order_id', ids) : [];
+    const asgs = new Map((ids.length ? await db.rows('assignments', 'order_id', ids) : []).map((a) => [String(a.orderId), a]));
+    const driverIds = [...asgs.values()].filter((a) => a.driverId && a.status !== 'offered').map((a) => String(a.driverId));
+    const drivers = new Map((driverIds.length ? await db.rows('drivers', 'id', driverIds) : []).map((d) => [d.id, d]));
+    const stops = driverIds.length ? await db.rows('route_stops', 'order_id', ids) : [];
+    const customerIds = [...new Set(orders.map((o) => String(o.customerId)))];
+    const customers = new Map((customerIds.length ? await db.rows('customers', 'id', customerIds) : []).map((c) => [c.id, c]));
+    // the engine lists items in insertion order; stored rows come unordered, so sort by id (itm_<seq in base 36>)
+    const seq = (id: string) => parseInt(id.slice(id.lastIndexOf('_') + 1), 36) || 0;
+    const itemsOf = (orderId: string) =>
+      items
+        .filter((i) => i.orderId === orderId)
+        .sort((a, b) => seq(a.id) - seq(b.id))
+        .map((i) => ({ name: i.name, qty: i.qty }));
+    const view = (o: Row) => {
+      const asg = asgs.get(o.id);
+      const driver = asg?.driverId && asg.status !== 'offered' ? drivers.get(String(asg.driverId)) : undefined;
+      const pickup = driver ? stops.find((s) => s.orderId === o.id && s.kind === 'pickup' && s.routePlanId === asg?.routePlanId) : undefined;
+      const eta = obj(o.currentEta);
+      const proof = o.proof ? obj(o.proof) : null;
+      return {
+        id: o.id,
+        external_id: o.externalId,
+        status: o.status,
+        assignment_status: asg?.status ?? 'unassigned',
+        possible_duplicate_of: o.possibleDuplicateOf,
+        duplicate_confirmed: o.duplicateConfirmed,
+        est_prep_min: o.estPrepMin,
+        ordered_at: iso(o.orderedAt),
+        promised_at: iso(o.promisedAt),
+        ready_at: iso(o.readyAt),
+        picked_up_at: iso(o.pickedUpAt),
+        delivered_at: iso(o.deliveredAt),
+        driver: driver ? { first_name: driver.firstName, eta_at_restaurant: pickup && pickup.status === 'pending' ? iso(pickup.eta) : null } : null,
+        eta: o.currentEta ? { from: iso(eta.from), to: iso(eta.to) } : null,
+        dropoff: o.dropoffMode ?? 'handover',
+        distance_m: o.distanceM ?? null,
+        delivery_fee_cents: o.deliveryFeeCents ?? null,
+        proof: proof ? { kind: proof.kind, reason: proof.reason, at: iso(proof.at) } : null,
+        accept_by: o.status === 'created' ? iso(num(o.createdAt ?? o.orderedAt) + ACCEPT_TIMEOUT_SEC) : null,
+        items: itemsOf(o.id),
+        customer_first_name: String(customers.get(String(o.customerId))?.name ?? '').split(' ')[0] ?? '',
+        total_cents: o.totalCents,
+        paid: o.paid,
+      };
+    };
+    return json(200, { orders: orders.map(view) }, headers);
   }
 
   // ------------------------------------------------------------------ console

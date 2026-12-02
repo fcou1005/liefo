@@ -130,7 +130,7 @@ export function LivePanel() {
 
           <label className="toggle" title="Für einen zweiten Rechner: übernimmt die Live-Sitzung, wenn die aktive Konsole ausfällt (D-51)">
             <input type="checkbox" checked={b.standby} onChange={(e) => b.setStandby(e.target.checked)} data-testid="live-standby" /> Bereitschaft: automatisch
-            übernehmen, wenn die aktive Konsole 30 s nichts meldet
+            übernehmen, wenn die aktive Konsole 45 s nichts meldet
           </label>
           {b.status !== 'on' && b.status !== 'connecting' && b.status !== 'standby' && (
             <div className="live-start">
@@ -195,6 +195,8 @@ export function LivePanel() {
                 {b.stats.pushes}
                 {b.stats.pushErrors ? ` · ${b.stats.pushErrors} Fehler` : ''}
               </dd>
+              <dt>Function-Aufrufe dieser Konsole</dt>
+              <dd data-testid="live-budget">{budgetText(b.callsPerHour)}</dd>
               <dt>Webhook-Zustellungen</dt>
               <dd>{b.stats.webhooks}</dd>
               <dt>Push-Abos · gesendet</dt>
@@ -267,4 +269,12 @@ function KeepAwake() {
       {w.enabled && <span className="muted"> · {w.held ? 'aktiv' : 'greift, sobald der Tab sichtbar ist'}</span>}
     </label>
   );
+}
+
+/** Free plan: 500 000 function calls a month for everything (D-98). The console should stay well below. */
+function budgetText(perHour: number | null): string {
+  if (perHour === null) return '–';
+  const month = perHour * 24 * 30;
+  const n = (x: number) => Math.round(x).toLocaleString('de-DE');
+  return `≈ ${n(perHour)} pro Stunde · durchgehend so ≈ ${n(month)} im Monat${month > 300_000 ? ' (viel: Free-Plan hat 500 000 für alles)' : ''}`;
 }

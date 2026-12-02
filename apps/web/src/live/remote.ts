@@ -14,7 +14,7 @@ import { storeFromRows } from './sync';
  */
 
 const SESSION_KEY = 'liefo-live-driver';
-const POLL_MS = 3000;
+const POLL_MS = 5000;
 const POLL_MS_REALTIME = 8000;
 
 export type RemoteKind = 'driver' | 'track';

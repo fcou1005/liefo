@@ -22,12 +22,19 @@ test('restaurant tablet: sign in with the fixed key, see the countdown, accept a
     paid: true,
   };
   const calls: { method: string; path: string; key: string | null; body: string | null }[] = [];
+  let consoleState = 'online';
   await page.route('**/functions/v1/liefo/**', async (route) => {
     const req = route.request();
     const path = new URL(req.url()).pathname.replace(/.*\/liefo/, '');
     if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': '*' } });
     calls.push({ method: req.method(), path, key: req.headers()['x-api-key'] ?? null, body: req.postData() });
-    const json = (status: number, body: unknown) => route.fulfill({ status, contentType: 'application/json', headers: { 'access-control-allow-origin': '*' }, body: JSON.stringify(body) });
+    const json = (status: number, body: unknown) =>
+      route.fulfill({
+        status,
+        contentType: 'application/json',
+        headers: { 'access-control-allow-origin': '*', 'access-control-expose-headers': 'x-liefo-console', 'x-liefo-console': consoleState },
+        body: JSON.stringify(body),
+      });
     if (req.headers()['x-api-key'] !== 'lk_burgerwerk_fix_test') return json(401, { error: { code: 'unauthorized', message: 'X-Api-Key ungültig' } });
     if (path === '/api/v1/restaurant') return json(200, { id: 'rst_burgerwerk', name: 'Burgerwerk Rotebühl', paused_until: null, extra_prep_min: 0 });
     if (path === '/api/v1/orders') return json(200, { orders: [order] });
@@ -61,8 +68,14 @@ test('restaurant tablet: sign in with the fixed key, see the countdown, accept a
   const accept = calls.find((c) => c.path.endsWith('/accept'));
   expect(accept?.key).toBe('lk_burgerwerk_fix_test');
   expect(JSON.parse(accept?.body ?? '{}')).toEqual({ prep_min: 20 });
+  await expect(page.getByTestId('tablet-offline')).toHaveCount(0);
+  // the reads come from the stored state (D-99) and say when no console runs
+  consoleState = 'offline';
   await card.getByTestId('tablet-ready').click();
   await expect(page.getByRole('heading', { name: /Fertig, wartet auf den Fahrer/ })).toContainText('1');
+  await expect(page.getByTestId('tablet-offline')).toContainText('nicht erreichbar');
+  // one restaurant read at sign-in and one after each action, not one per poll
+  expect(calls.filter((c) => c.path === '/api/v1/restaurant').length).toBeLessThanOrEqual(5);
   // the key stays on this device only
   expect(await page.evaluate(() => localStorage.getItem('liefo-tablet-key'))).toBe('lk_burgerwerk_fix_test');
 });

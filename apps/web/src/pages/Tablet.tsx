@@ -4,11 +4,15 @@ import { callFn, errorText } from '../live/http';
 /**
  * Restaurant tablet for the live mode (D-96): a restaurant without its own POS signs in with its fixed key
  * and works its orders over the real API: accept within the 10 minutes, reject, report ready, pause, add
- * prep time. Polls every 10 s, at once after every action. Nothing personal beyond the customer's first name.
+ * prep time. Nothing personal beyond the customer's first name. The reads come from the stored state (D-99):
+ * orders every 20 s, every 60 s while the screen is off or the tab hidden, the restaurant every 60 s, both
+ * at once after an action.
  */
 
 const KEY = 'liefo-tablet-key';
-const POLL_MS = 10_000;
+const POLL_MS = 20_000;
+const POLL_HIDDEN_MS = 60_000;
+const RESTAURANT_MS = 60_000;
 
 interface TabletOrder {
   id: string;
@@ -76,26 +80,33 @@ export function TabletPage() {
   const [sound, setSound] = useState(false);
   const audio = useRef<AudioContext | null>(null);
   const seen = useRef<Set<string> | null>(null);
+  const restAt = useRef(0);
+  const [offline, setOffline] = useState(false);
 
   const call = useCallback(
     (method: 'GET' | 'POST' | 'PATCH', path: string, body?: unknown) => callFn<unknown>(path, { method, ...(body !== undefined ? { body } : {}), headers: { 'X-Api-Key': key }, timeoutMs: 15_000 }),
     [key],
   );
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (all = false) => {
     if (!key) return;
-    const [r, o] = await Promise.all([call('GET', '/api/v1/restaurant'), call('GET', '/api/v1/orders')]);
-    if (r.status === 401) {
+    const withRestaurant = all || Date.now() - restAt.current >= RESTAURANT_MS;
+    const [r, o] = await Promise.all([withRestaurant ? call('GET', '/api/v1/restaurant') : Promise.resolve(null), call('GET', '/api/v1/orders')]);
+    if (r?.status === 401 || o.status === 401) {
       setMsg('Key unbekannt. In der Konsole unter „Feste Keys“ einen Key erzeugen.');
       setRest(null);
       return;
     }
-    if (r.status !== 200 || o.status !== 200) {
-      setMsg(r.status === 503 || o.status === 503 ? 'Die Disposition ist gerade nicht erreichbar, neue Bestellungen kommen danach.' : errorText(r.status !== 200 ? r : o));
+    if ((r && r.status !== 200) || o.status !== 200) {
+      setMsg(r?.status === 503 || o.status === 503 ? 'Es läuft gerade kein Live-Tag, neue Bestellungen kommen, sobald die Disposition startet.' : errorText(r && r.status !== 200 ? r : o));
       return;
     }
     setMsg('');
-    setRest(r.body as RestaurantInfo);
+    setOffline(o.console === 'offline');
+    if (r) {
+      restAt.current = Date.now();
+      setRest(r.body as RestaurantInfo);
+    }
     const list = (o.body as { orders: TabletOrder[] }).orders;
     // a short tone for orders that arrived since the last poll (not for those already there at sign-in)
     const fresh = list.filter((x) => x.status === 'created' && seen.current && !seen.current.has(x.id));
@@ -106,8 +117,15 @@ export function TabletPage() {
 
   useEffect(() => {
     if (!key) return;
-    void load();
-    const poll = window.setInterval(() => void load(), POLL_MS);
+    void load(true);
+    let last = Date.now();
+    // one timer: 20 s while visible, 60 s while hidden, at once when it comes back after more than 20 s
+    const poll = window.setInterval(() => {
+      const every = document.visibilityState === 'hidden' ? POLL_HIDDEN_MS : POLL_MS;
+      if (Date.now() - last < every) return;
+      last = Date.now();
+      void load();
+    }, 1000);
     const tick = window.setInterval(() => setNow(Date.now()), 1000);
     return () => {
       window.clearInterval(poll);
@@ -117,8 +135,8 @@ export function TabletPage() {
 
   const act = async (method: 'POST' | 'PATCH', path: string, body: unknown, ok: string) => {
     const r = await call(method, path, body);
-    setMsg(r.status < 300 ? ok : errorText(r));
-    void load();
+    setMsg(r.status < 300 ? ok : r.status === 503 ? 'Die Disposition ist gerade nicht erreichbar, bitte gleich nochmal.' : errorText(r));
+    void load(true);
   };
 
   if (!key || !rest) return <SignIn current={key} message={msg} onKey={(k) => {
@@ -190,6 +208,11 @@ export function TabletPage() {
           </button>
         </span>
       </header>
+      {offline && (
+        <p className="tablet-msg" data-testid="tablet-offline">
+          Die Disposition ist gerade nicht erreichbar. Die Liste ist der letzte Stand; Annehmen und Fertig melden gehen wieder, sobald sie läuft.
+        </p>
+      )}
       {msg && <p className="tablet-msg">{msg}</p>}
       <div className="tablet-cols">
         {groups.map(([title, list]) => (
