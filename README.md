@@ -100,6 +100,8 @@ Im Live-Modus rechnet die Dispatcher-Konsole weiter im Browser, mit derselben, u
 | Bestell-API | `https://ypzqwdewnzuebpzjokcz.supabase.co/functions/v1/liefo/api/v1/orders`, Vertrag wie [/api/](https://fcou1005.github.io/liefo/api/). Die API-Keys erzeugt jede Live-Sitzung neu, die Demo-Keys gelten nicht |
 | Zugang | Konsolen-Token aus [#/admin/keys](https://fcou1005.github.io/liefo/#/admin/keys), er bleibt im Browser. In Supabase steht nur sein Hash. Die VAPID-Schlüssel erzeugt die Function selbst im Vault (D-40) |
 
+Deploy der Functions `liefo` und `liefo-tick`: Der Einstieg ist eine Zeile, die `supabase/functions/liefo/index.ts` bzw. `tick.ts` von raw.githubusercontent.com mit fester Commit-ID importiert; Supabase bündelt den Stand dieses Commits (D-105). `pnpm build` erzeugt dafür `supabase/functions/liefo/server-console.js`, CI bricht ab, wenn die eingecheckte Datei veraltet ist.
+
 Einrichtung, einmalig für den ersten Browser: auf `#/admin/keys` einen Token erzeugen, den angezeigten Hash in `console_tokens` eintragen lassen, dann in der Konsole „Live starten“. Jeden weiteren Browser koppelt eine laufende Konsole mit einem 6-stelligen Einmal-Code (D-70). Der Workflow `keepalive.yml` liest alle 3 Tage, damit das Free-Projekt nicht pausiert.
 
 Im Reiter „Live“ liegen Testwerkzeuge: ein Lastgenerator, der echte Bestellungen über die API schickt (Presets leicht bis Dauerlast), „+10 Fahrer“ (bis 100 Fahrer insgesamt) und je Handy-Fahrer „Fahrt beenden“, „Essen fertig“ und „Zustellung bestätigen“. Am Stopp meldet die App nach 10 s selbst „angekommen“ (D-42). Ruft ein Handy 10 min nicht an, fährt die Simulation seinen Fahrer weiter, bis das Handy zurück ist (D-65); im Funkloch puffert die App Abholen und Zustellen und sendet nach (D-66).
