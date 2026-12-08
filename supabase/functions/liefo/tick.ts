@@ -3,8 +3,8 @@ import { createHandler } from './handler.ts';
 import { createTicker } from './ticker.ts';
 import { randomToken } from './util.ts';
 import { vapidLoader } from './vapid.ts';
-// the server console (apps/web/src/server), pinned by content hash; Supabase bundles it at deploy time (D-105)
-import { routerFromGraph, runServerConsole } from 'https://fcou1005.github.io/liefo/server/runner-9859790e96f75a4e.js';
+// the server console (apps/web/src/server), built into this folder by `pnpm build` (D-105)
+import { routerFromGraph, runServerConsole } from './server-console.js';
 
 /**
  * Edge Function `liefo-tick` (D-105, deployed with verify_jwt = false; X-Cron-Token from Vault as in /cron/watch).

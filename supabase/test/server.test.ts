@@ -6,6 +6,7 @@ import { runServerConsole, type ConsoleApi } from '../../apps/web/src/server/con
 import { createHandler, SERVER_CONSOLE, type Deps } from '../functions/liefo/handler.ts';
 import { createTicker, runDeadline, WORKER_LIFE_MS, type RunOptions, type RunReport } from '../functions/liefo/ticker.ts';
 import { b64url, sha256Hex } from '../functions/liefo/util.ts';
+import * as bundle from '../functions/liefo/server-console.js';
 import { FakeDb } from './fake-db.ts';
 
 const LIEFO = 'https://ref.supabase.co/functions/v1/liefo';
@@ -255,6 +256,11 @@ describe('server console (D-105)', () => {
 });
 
 describe('liefo-tick (D-105)', () => {
+  it('loads the committed bundle', () => {
+    expect(typeof bundle.runServerConsole).toBe('function');
+    expect(typeof bundle.routerFromGraph).toBe('function');
+  });
+
   function ticker(o: { run?: (x: RunOptions) => Promise<RunReport> } = {}) {
     const now = { t: Date.UTC(2026, 11, 8, 12, 0, 10) };
     const db = new FakeDb(() => now.t);
