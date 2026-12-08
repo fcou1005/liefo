@@ -327,9 +327,22 @@ class LiveBridge {
     return { key };
   }
 
-  async reports(): Promise<{ day: string; data: DayReport }[] | { error: string }> {
-    const r = await this.post<{ reports: { day: string; data: DayReport }[] }>('/console/reports', {});
+  /** Day reports of the last `days` days (default 31; 62 covers the previous month for the invoice CSV, D-118). */
+  async reports(days?: number): Promise<{ day: string; data: DayReport }[] | { error: string }> {
+    const r = await this.post<{ reports: { day: string; data: DayReport }[] }>('/console/reports', days ? { days } : {});
     return r.status === 200 ? r.body.reports : { error: errorText(r) };
+  }
+
+  /** Push to every driver off duty with notifications on: "Kannst du einspringen?" (D-117). At most every 10 min. */
+  async callDrivers(): Promise<{ asked: number; sent: number; failed: number } | { error: string }> {
+    const r = await this.post<{ asked: number; sent: number; failed: number }>('/console/call-drivers', {});
+    return r.status === 200 ? r.body : { error: errorText(r) };
+  }
+
+  /** Shift wishes of all drivers from today on (D-120). */
+  async wishes(): Promise<{ day: string; driver_id: string; first_name: string; from_min: number; to_min: number }[] | { error: string }> {
+    const r = await this.post<{ wishes: { day: string; driver_id: string; first_name: string; from_min: number; to_min: number }[] }>('/console/wishes', {});
+    return r.status === 200 ? r.body.wishes : { error: errorText(r) };
   }
 
   async start(

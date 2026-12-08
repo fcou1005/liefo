@@ -15,6 +15,8 @@ export interface SettlementRow {
   revenueCents: number;
   feeCents: number;
   tipsCents: number;
+  /** Taken in cash by the drivers for delivered, unpaid orders (D-116); missing in reports before 08.12.2026. */
+  cashCents?: number;
   avgDeliveryMin: number | null;
   /** Driver time at the counter from arrival to pickup. */
   avgCounterWaitMin: number | null;
@@ -39,6 +41,7 @@ export function settlement(store: Store, from: SimTime, to: SimTime, restaurantI
       revenueCents: 0,
       feeCents: 0,
       tipsCents: 0,
+      cashCents: 0,
       avgDeliveryMin: null,
       avgCounterWaitMin: null,
       lateReady: 0,
@@ -62,6 +65,7 @@ export function settlement(store: Store, from: SimTime, to: SimTime, restaurantI
     row.revenueCents += o.totalCents;
     row.feeCents += o.deliveryFeeCents ?? 0;
     row.tipsCents += o.tipCents ?? 0;
+    if (o.paid === false) row.cashCents = (row.cashCents ?? 0) + o.totalCents;
     row.delivery.push((o.deliveredAt - o.orderedAt) / 60);
     const p = pickups.get(o.id);
     if (p?.arrivedAt != null && p.doneAt != null) row.counter.push(Math.max(0, p.doneAt - p.arrivedAt) / 60);
@@ -72,10 +76,83 @@ export function settlement(store: Store, from: SimTime, to: SimTime, restaurantI
 const num = (x: number | null, digits = 1) => (x === null ? '' : x.toFixed(digits).replace('.', ','));
 const money = (cents: number) => (cents / 100).toFixed(2).replace('.', ',');
 
-/** Semicolon CSV with decimal commas, as German spreadsheet programs open it directly. */
-export function settlementCsv(rows: SettlementRow[]): string {
+/**
+ * A month of day reports per restaurant (D-118), as the basis for invoices: counts and money summed, average
+ * times weighted by deliveries, days with at least one order. Cash is summed over the days that recorded it.
+ */
+export function monthSettlement(
+  reports: { day: string; data: { restaurants?: SettlementRow[] } }[],
+  month: string,
+): (SettlementRow & { days: number; cashDays: number })[] {
+  const rows = new Map<Id, SettlementRow & { days: number; cashDays: number; dw: number; cw: number }>();
+  for (const r of reports) {
+    if (!r.day.startsWith(`${month}-`)) continue;
+    for (const x of r.data.restaurants ?? []) {
+      const row =
+        rows.get(x.restaurantId) ??
+        ({
+          restaurantId: x.restaurantId,
+          name: x.name,
+          orders: 0,
+          delivered: 0,
+          cancelled: 0,
+          rejected: 0,
+          revenueCents: 0,
+          feeCents: 0,
+          tipsCents: 0,
+          cashCents: 0,
+          avgDeliveryMin: 0,
+          avgCounterWaitMin: 0,
+          lateReady: 0,
+          ratings: { ok: 0, missing: 0, cold: 0, not_arrived: 0 },
+          days: 0,
+          cashDays: 0,
+          dw: 0,
+          cw: 0,
+        } satisfies SettlementRow & { days: number; cashDays: number; dw: number; cw: number });
+      rows.set(x.restaurantId, row);
+      row.name = x.name;
+      if (x.orders > 0) row.days++;
+      row.orders += x.orders;
+      row.delivered += x.delivered;
+      row.cancelled += x.cancelled;
+      row.rejected += x.rejected;
+      row.revenueCents += x.revenueCents;
+      row.feeCents += x.feeCents;
+      row.tipsCents += x.tipsCents;
+      if (x.cashCents !== undefined) {
+        row.cashCents = (row.cashCents ?? 0) + x.cashCents;
+        if (x.orders > 0) row.cashDays++;
+      }
+      row.lateReady += x.lateReady;
+      for (const k of ['ok', 'missing', 'cold', 'not_arrived'] as const) row.ratings[k] += x.ratings?.[k] ?? 0;
+      if (x.avgDeliveryMin !== null && x.delivered > 0) {
+        row.avgDeliveryMin = (row.avgDeliveryMin ?? 0) + x.avgDeliveryMin * x.delivered;
+        row.dw += x.delivered;
+      }
+      if (x.avgCounterWaitMin !== null && x.delivered > 0) {
+        row.avgCounterWaitMin = (row.avgCounterWaitMin ?? 0) + x.avgCounterWaitMin * x.delivered;
+        row.cw += x.delivered;
+      }
+    }
+  }
+  const round = (sum: number | null, w: number) => (w > 0 && sum !== null ? Math.round((sum / w) * 10) / 10 : null);
+  return [...rows.values()]
+    .map(({ dw, cw, ...row }) => ({ ...row, avgDeliveryMin: round(row.avgDeliveryMin, dw), avgCounterWaitMin: round(row.avgCounterWaitMin, cw) }))
+    .sort((a, b) => a.name.localeCompare(b.name, 'de'));
+}
+
+/** Months (YYYY-MM) that the reports cover, newest first. */
+export function reportMonths(reports: { day: string }[]): string[] {
+  return [...new Set(reports.map((r) => r.day.slice(0, 7)))].sort().reverse();
+}
+
+/** Semicolon CSV with decimal commas, as German spreadsheet programs open it directly. Month rows add „Tage“. */
+export function settlementCsv(rows: (SettlementRow & { days?: number })[]): string {
+  const month = rows.some((r) => r.days !== undefined);
   const head = [
     'Restaurant',
+    ...(month ? ['Tage mit Bestellungen'] : []),
     'Bestellungen',
     'zugestellt',
     'storniert',
@@ -83,6 +160,7 @@ export function settlementCsv(rows: SettlementRow[]): string {
     'Warenwert EUR',
     'Liefergebühren EUR',
     'Trinkgeld EUR',
+    'davon bar beim Fahrer EUR',
     'Ø Lieferzeit min',
     'Ø Wartezeit Fahrer am Tresen min',
     'später fertig als geplant',
@@ -98,6 +176,7 @@ export function settlementCsv(rows: SettlementRow[]): string {
   const lines = rows.map((r) =>
     [
       r.name,
+      ...(month ? [r.days ?? 0] : []),
       r.orders,
       r.delivered,
       r.cancelled,
@@ -105,6 +184,7 @@ export function settlementCsv(rows: SettlementRow[]): string {
       money(r.revenueCents),
       money(r.feeCents),
       money(r.tipsCents),
+      r.cashCents === undefined ? '' : money(r.cashCents),
       num(r.avgDeliveryMin),
       num(r.avgCounterWaitMin),
       r.lateReady,

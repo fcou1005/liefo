@@ -1909,3 +1909,27 @@ figcaption .muted {
 .avail-down {
   background: var(--avail-down);
 }
+
+/* D-120 shift wishes in the driver app */
+.drv-wishes {
+  padding: 4px 16px 16px;
+}
+.drv-wishes summary {
+  cursor: pointer;
+  padding: 6px 0;
+}
+.drv-wishes .row-btns {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+.drv-wishes select {
+  min-height: 36px;
+}
+.drv-wishes ul {
+  padding-left: 18px;
+}
+.drv-wishes li {
+  margin: 4px 0;
+}

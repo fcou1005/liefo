@@ -567,7 +567,7 @@ describe('overload alarm (D-114) and availability strip (D-115)', () => {
     expect(await cron()).toMatchObject({ sent: 0, skipped: 'no_overload' });
     await t.post('/console/push', { live, capacity: { level: 'overload', extraMin: 20, need: 3, backlog: 7, sinceMs: t.now.t - 16 * 60_000 } });
     expect((await t.db.consoleState())?.data.capacity).toEqual({ level: 'overload', extraMin: 20, need: 3, backlog: 7, sinceMs: t.now.t - 16 * 60_000 });
-    expect(await cron()).toEqual({ sent: 1, failed: 0 });
+    expect(await cron()).toEqual({ sent: 1, failed: 0, asked: 0 });
     expect(t.pushes).toEqual([sub.endpoint]);
     // nonsense from a console is dropped, not stored
     await t.post('/console/push', { live, capacity: { level: 'busy', extraMin: 5, sinceMs: 1 } });
@@ -581,5 +581,67 @@ describe('overload alarm (D-114) and availability strip (D-115)', () => {
     const status = await (await t.post('/console/status', {})).json();
     expect(status.availability_days).toEqual(t.db.uptimeRows);
     expect(status.availability).toEqual({ server: 30 });
+  });
+});
+
+describe('drivers step in, shift wishes, yesterday (D-117, D-119, D-120)', () => {
+  async function driverSub(t: Awaited<ReturnType<typeof setup>>, driverId: string) {
+    const sub = await opsSubscription();
+    sub.endpoint = `https://push.example.test/${driverId}`;
+    await t.db.saveSubscription(sub.endpoint, driverId, sub);
+    return sub.endpoint;
+  }
+
+  it('asks the phones of drivers who are off, not those on shift, at most every 10 minutes', async () => {
+    const t = await setup();
+    await t.browserDay({ demandScale: 0 });
+    const drivers = [...(t.db.tables.get('drivers')?.values() ?? [])] as unknown as { id: string; manual: boolean; status: string }[];
+    const [a, b] = drivers;
+    // b works on its phone right now
+    b!.manual = true;
+    b!.status = 'idle';
+    const offEndpoint = await driverSub(t, a!.id);
+    await driverSub(t, b!.id);
+    const r = await (await t.post('/console/call-drivers', {})).json();
+    expect(r).toEqual({ asked: 1, sent: 1, failed: 0 });
+    expect(t.pushes).toEqual([offEndpoint]);
+    expect((await t.post('/console/call-drivers', {})).status).toBe(429);
+    t.now.t += 11 * 60_000;
+    expect((await (await t.post('/console/call-drivers', {})).json()).asked).toBe(1);
+  });
+
+  it('keeps the shift wishes a driver enters on the phone and shows them in the console', async () => {
+    const t = await setup();
+    await t.browserDay({ demandScale: 0 });
+    const driver = [...(t.db.tables.get('drivers')?.values() ?? [])][0] as unknown as { id: string; firstName: string };
+    await t.db.createSession({ tokenHash: await sha256Hex('driver-token-0123456789'), driverId: driver.id, topic: 'drv-x' });
+    const call = (path: string, body: unknown) =>
+      t.handle(new Request(`${LIEFO}${path}`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Driver-Token': 'driver-token-0123456789' }, body: JSON.stringify(body) }));
+    expect((await call('/driver/wish', { day: '2026-12-09', from_min: 660, to_min: 900 })).status).toBe(200);
+    expect((await call('/driver/wish', { day: '2026-12-11', from_min: 1080, to_min: 1320 })).status).toBe(200);
+    expect((await call('/driver/wish', { day: '2026-12-09', from_min: 665, to_min: 900 })).status).toBe(400);
+    expect((await call('/driver/wish', { day: '2026-12-20', from_min: 660, to_min: 900 })).status).toBe(400);
+    expect((await call('/driver/wish', { day: '2026-12-07', from_min: 660, to_min: 900 })).status).toBe(400);
+    expect(await (await call('/driver/wishes', {})).json()).toEqual({
+      wishes: [
+        { day: '2026-12-09', from_min: 660, to_min: 900 },
+        { day: '2026-12-11', from_min: 1080, to_min: 1320 },
+      ],
+    });
+    const list = await (await t.post('/console/wishes', {})).json();
+    expect(list.wishes[0]).toEqual({ day: '2026-12-09', driver_id: driver.id, first_name: driver.firstName, from_min: 660, to_min: 900 });
+    expect((await (await call('/driver/wish', { day: '2026-12-11', clear: true })).json()).wishes).toHaveLength(1);
+  });
+
+  it('gives the tablet yesterday from the day report (D-119)', async () => {
+    const t = await setup();
+    await t.browserDay({ demandScale: 0 });
+    const get = () => t.handle(new Request(`${LIEFO}/api/v1/yesterday`, { headers: { 'X-Api-Key': API_KEY } }));
+    expect((await get()).status).toBe(404);
+    await t.db.putReport('2026-12-07', {
+      day: '2026-12-07',
+      restaurants: [{ restaurantId: 'rst_burgerwerk', name: 'Burgerwerk', orders: 31, delivered: 29, cancelled: 1, rejected: 1, revenueCents: 61200, feeCents: 9860, tipsCents: 1200, cashCents: 15400, avgDeliveryMin: 33.5, avgCounterWaitMin: 2.4, lateReady: 3, ratings: { ok: 7, missing: 1, cold: 0, not_arrived: 0 } }],
+    });
+    expect(await (await get()).json()).toMatchObject({ day: '2026-12-07', orders: 31, delivered: 29, cash_cents: 15400, avg_delivery_min: 33.5, late_ready: 3, ratings: { ok: 7 } });
   });
 });

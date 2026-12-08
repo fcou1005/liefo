@@ -7,6 +7,7 @@ import { clock } from '../ui/format';
 import { downloadCsv, settlement, settlementCsv } from '../ui/settlement';
 import { atDoorSince } from '../ui/stops';
 import { setAlarm, useAlarmEnabled } from '../ui/alarm';
+import { CallDrivers } from './LiveAccess';
 
 export const LOAD_LABELS = { normal: 'normal', busy: 'hoch', overload: 'Überlast' } as const;
 
@@ -192,6 +193,7 @@ export function SituationPanel({ onOrder, onDriver }: { onOrder(id: Id): void; o
           )
         )}
         {addMsg && <div className="small">{addMsg}</div>}
+        {c.level !== 'normal' && meta.live && <CallDrivers />}
       </div>
 
       <ForecastBox />

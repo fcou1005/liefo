@@ -301,6 +301,7 @@ export function TabletPage() {
       {receipt?.order && createPortal(<Receipt key={receipt.n} o={receipt.order} restaurant={rest.name} />, document.body)}
       {receipt?.day && createPortal(<DayClose key={receipt.n} v={receipt.day} restaurant={rest.name} />, document.body)}
       <Today call={call} onTestPrint={() => print(TEST_ORDER())} onDayClose={printDay} />
+      <Yesterday call={call} />
       <details className="tablet-done">
         <summary>Abgeschlossen in den letzten 3 Stunden ({done.length})</summary>
         <ul>
@@ -452,6 +453,71 @@ interface TodayView {
   revenue_cents: number;
   /** Cash the drivers took at the door (D-116); missing before D-116. */
   cash_cents?: number;
+}
+
+/** The restaurant's row of yesterday's day report (D-119); 404 until the console has closed the day. */
+interface YesterdayView {
+  day: string;
+  orders: number;
+  delivered: number;
+  cancelled: number;
+  rejected: number;
+  revenue_cents: number;
+  fee_cents: number;
+  tips_cents: number;
+  cash_cents: number | null;
+  avg_delivery_min: number | null;
+  avg_counter_wait_min: number | null;
+  late_ready: number;
+  ratings: { ok?: number; missing?: number; cold?: number; not_arrived?: number };
+}
+
+function Yesterday({ call }: { call: (m: 'GET', p: string) => Promise<{ status: number; body: unknown }> }) {
+  const [view, setView] = useState<YesterdayView | null>(null);
+  const [err, setErr] = useState('');
+  const load = async () => {
+    const r = await call('GET', '/api/v1/yesterday');
+    if (r.status === 200) {
+      setView(r.body as YesterdayView);
+      setErr('');
+    } else setErr(errorText(r as Parameters<typeof errorText>[0]));
+  };
+  const min = (v: number | null) => (v === null ? '–' : `${String(v).replace('.', ',')} min`);
+  const complaints = view ? (view.ratings.missing ?? 0) + (view.ratings.cold ?? 0) + (view.ratings.not_arrived ?? 0) : 0;
+  return (
+    <details className="tablet-today" onToggle={(e) => (e.currentTarget.open && !view ? void load() : undefined)} data-testid="tablet-yesterday">
+      <summary>Gestern{view ? ` (${view.day.split('-').reverse().join('.')})` : ''}</summary>
+      {view && (
+        <dl className="today-grid">
+          <dt>Bestellungen</dt>
+          <dd>{view.orders}</dd>
+          <dt>zugestellt</dt>
+          <dd>{view.delivered}</dd>
+          <dt>abgelehnt / storniert</dt>
+          <dd>
+            {view.rejected} / {view.cancelled}
+          </dd>
+          <dt>Ø Lieferzeit</dt>
+          <dd>{min(view.avg_delivery_min)}</dd>
+          <dt>Ø Fahrer an der Theke</dt>
+          <dd>{min(view.avg_counter_wait_min)}</dd>
+          <dt>später fertig als geplant</dt>
+          <dd>{view.late_ready}</dd>
+          <dt>Kunden: alles gut / Beschwerde</dt>
+          <dd>
+            {view.ratings.ok ?? 0} / {complaints}
+          </dd>
+          <dt>Umsatz zugestellt</dt>
+          <dd>{euro(view.revenue_cents)}</dd>
+          <dt>Trinkgeld</dt>
+          <dd>{euro(view.tips_cents)}</dd>
+          <dt>davon bar beim Fahrer</dt>
+          <dd>{view.cash_cents === null ? '–' : euro(view.cash_cents)}</dd>
+        </dl>
+      )}
+      {err && <p className="muted small">{err}</p>}
+    </details>
+  );
 }
 
 /** „Heute“ for the restaurant (D-113), loaded when opened; test receipt (D-112) and day close (D-116) sit here too. */

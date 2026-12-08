@@ -17,7 +17,7 @@ import {
 } from '@liefo/engine';
 import { useEffect, useRef, useState } from 'react';
 import { MiniMap } from '../components/MiniMap';
-import { remote, useRemote } from '../live/remote';
+import { remote, useRemote, type ShiftWish } from '../live/remote';
 import { photoDHash, preparePhoto, putLocalPhoto, sha256OfBlob } from '../photos';
 import { simClient } from '../sim/client';
 import type { CallResult, DriverAction } from '../sim/protocol';
@@ -572,6 +572,11 @@ export function DriverPage() {
   if (!driverId || !data) {
     return (
       <div className="drv">
+        {called() && (
+          <p className="hint" data-testid="driver-call">
+            Die Disposition sucht gerade Fahrer. Wenn du kannst: mit deiner PIN anmelden und die Schicht starten.
+          </p>
+        )}
         <Login
           onLogin={(id) => {
             storeDriver(id);
@@ -611,6 +616,11 @@ export function DriverPage() {
         line={d.leg ? d.leg.coords : undefined}
       />
       {offer && <OfferCard offer={offer} driver={d} />}
+      {d.status === 'offline' && called() && (
+        <p className="hint" data-testid="driver-call">
+          Die Disposition sucht gerade Fahrer. Wenn du kannst, starte jetzt deine Schicht; sonst einfach ignorieren.
+        </p>
+      )}
       {d.status === 'offline' && (
         <button className="btn-big ok" onClick={() => void driverCall({ action: 'start_shift', driverId: d.id })} data-testid="start-shift">
           Schicht starten
@@ -627,7 +637,91 @@ export function DriverPage() {
         </div>
       )}
       <ShiftPay driver={d} />
+      {isLive() && <ShiftWishes />}
     </div>
+  );
+}
+
+/** Opened from the request to step in (D-117): the push links to #/driver?live=1&call=1. */
+function called(): boolean {
+  return /[?&]call=1\b/.test(location.hash);
+}
+
+const WISH_TIMES = Array.from({ length: 29 }, (_, i) => 600 + i * 30);
+const hhmm = (min: number) => `${String(Math.floor(min / 60)).padStart(2, '0')}:${String(min % 60).padStart(2, '0')}`;
+
+/** Next seven days in Berlin as YYYY-MM-DD with a short label. */
+function nextDays(): { day: string; label: string }[] {
+  return Array.from({ length: 7 }, (_, i) => {
+    const t = Date.now() + (i + 1) * 86_400_000;
+    const day = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Berlin' }).format(t);
+    const label = new Date(t).toLocaleDateString('de-DE', { weekday: 'short', day: '2-digit', month: '2-digit', timeZone: 'Europe/Berlin' });
+    return { day, label: i === 0 ? `morgen, ${label}` : label };
+  });
+}
+
+/** When the driver can work in the next days (D-120); the dispatcher sees it next to the expected need. */
+function ShiftWishes() {
+  const days = nextDays();
+  const [list, setList] = useState<ShiftWish[] | null>(null);
+  const [day, setDay] = useState(days[0]?.day ?? '');
+  const [from, setFrom] = useState(660);
+  const [to, setTo] = useState(900);
+  const [err, setErr] = useState('');
+  const apply = (r: ShiftWish[] | { error: string }) => {
+    if ('error' in r) setErr(r.error);
+    else {
+      setList(r);
+      setErr('');
+    }
+  };
+  const label = (d: string) => days.find((x) => x.day === d)?.label ?? d;
+  return (
+    <details className="drv-wishes" onToggle={(e) => (e.currentTarget.open && !list ? void remote.wishes().then(apply) : undefined)} data-testid="driver-wishes">
+      <summary>Wann kannst du in den nächsten Tagen?</summary>
+      <p className="row-btns">
+        <select value={day} onChange={(e) => setDay(e.target.value)} aria-label="Tag" data-testid="wish-day">
+          {days.map((d) => (
+            <option key={d.day} value={d.day}>
+              {d.label}
+            </option>
+          ))}
+        </select>
+        <select value={from} onChange={(e) => setFrom(Number(e.target.value))} aria-label="von">
+          {WISH_TIMES.filter((m) => m <= 1380).map((m) => (
+            <option key={m} value={m}>
+              {hhmm(m)}
+            </option>
+          ))}
+        </select>
+        bis
+        <select value={to} onChange={(e) => setTo(Number(e.target.value))} aria-label="bis" data-testid="wish-to">
+          {WISH_TIMES.filter((m) => m >= from + 60).map((m) => (
+            <option key={m} value={m}>
+              {hhmm(m)}
+            </option>
+          ))}
+        </select>
+        <button className="btn small" onClick={() => void remote.setWish({ day, from_min: from, to_min: Math.max(to, from + 60) }).then(apply)} data-testid="wish-save">
+          Eintragen
+        </button>
+      </p>
+      {list && list.length === 0 && <p className="muted small">Noch nichts eingetragen.</p>}
+      {list && list.length > 0 && (
+        <ul className="small" data-testid="wish-list">
+          {list.map((w) => (
+            <li key={w.day}>
+              {label(w.day)}: {hhmm(w.from_min)}–{hhmm(w.to_min)}{' '}
+              <button className="btn small" onClick={() => void remote.setWish({ day: w.day, clear: true }).then(apply)}>
+                Löschen
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      {err && <p className="err small">{err}</p>}
+      <p className="muted small">Ein Eintrag pro Tag; ein neuer ersetzt den alten. Die Disposition plant damit, verbindlich ist er nicht.</p>
+    </details>
   );
 }
 

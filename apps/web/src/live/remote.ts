@@ -356,6 +356,22 @@ class Remote {
   }
 
   /** Web Push needs a click (permission prompt); on iPhone only from the app on the home screen. */
+  /** Own shift wishes from today on (D-120). */
+  async wishes(): Promise<ShiftWish[] | { error: string }> {
+    const s = this.session;
+    if (!s) return { error: 'nicht angemeldet' };
+    const r = await callFn<{ wishes: ShiftWish[] }>('/driver/wishes', { body: {}, headers: { 'X-Driver-Token': s.token } });
+    return r.status === 200 ? r.body.wishes : { error: errorText(r) };
+  }
+
+  /** Enters (or with `clear` removes) the wish for one day; answers with the new list. */
+  async setWish(w: { day: string; from_min?: number; to_min?: number; clear?: boolean }): Promise<ShiftWish[] | { error: string }> {
+    const s = this.session;
+    if (!s) return { error: 'nicht angemeldet' };
+    const r = await callFn<{ wishes: ShiftWish[] }>('/driver/wish', { body: w, headers: { 'X-Driver-Token': s.token } });
+    return r.status === 200 ? r.body.wishes : { error: errorText(r) };
+  }
+
   async enablePush(): Promise<string | null> {
     const s = this.session;
     if (!s || this.push === 'unsupported') return 'Push wird von diesem Browser nicht unterstützt.';
@@ -390,6 +406,13 @@ class Remote {
       this.bump();
     }
   }
+}
+
+/** When a driver can work on a day (D-120), minutes after midnight Berlin. */
+export interface ShiftWish {
+  day: string;
+  from_min: number;
+  to_min: number;
 }
 
 export const remote = new Remote();

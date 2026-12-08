@@ -69,6 +69,16 @@ export interface OpsState {
   at: number;
   /** ISO week of the last weekly report push (D-108), set by pg_cron. */
   weekly?: string;
+  /** Last request to off-duty drivers to step in (D-117). */
+  calledAt?: number;
+}
+
+/** A driver's offer to work on a day (D-120): minutes after midnight, Berlin. */
+export interface ShiftWish {
+  driverId: string;
+  day: string;
+  fromMin: number;
+  toMin: number;
 }
 
 /** Row `server` of engine_state: the server console (D-105). */
@@ -120,6 +130,10 @@ function selftestView(t: { createdAt: number; respondedAt: number | null; respon
   };
 }
 
+function wishView(w: ShiftWish) {
+  return { day: w.day, from_min: w.fromMin, to_min: w.toMin };
+}
+
 /** Push text for the overload alarm (D-114). */
 export function overloadText(cap: NonNullable<ConsoleState['capacity']>, now: number): { title: string; body: string } {
   const min = cap.sinceMs ? Math.max(1, Math.round((now - cap.sinceMs) / 60_000)) : null;
@@ -131,6 +145,11 @@ export function overloadText(cap: NonNullable<ConsoleState['capacity']>, now: nu
     body: `${parts.join(', ')}.${cap.stop ? ' Neue Bestellungen werden abgelehnt.' : ''}`,
   };
 }
+
+/** A request to step in goes out at most this often (D-117). */
+export const CALL_COOLDOWN_MS = 10 * 60_000;
+/** Shift wishes reach this many days ahead (D-120). */
+export const WISH_DAYS = 7;
 
 /** consoleId of the server console (D-105); browser consoles have random ids `console_…`. */
 export const SERVER_CONSOLE = 'liefo-server';
@@ -216,6 +235,12 @@ export interface Db {
 
   saveSubscription(endpoint: string, driverId: string, sub: PushSubscriptionJson): Promise<void>;
   subscriptionsFor(driverIds: string[]): Promise<{ endpoint: string; driverId: string; subscription: PushSubscriptionJson }[]>;
+  /** Every driver phone with push (D-117). */
+  allSubscriptions(): Promise<{ endpoint: string; driverId: string; subscription: PushSubscriptionJson }[]>;
+  /** Shift wishes (D-120) from day `from` on (YYYY-MM-DD), optionally of one driver. */
+  wishes(from: string, driverId?: string): Promise<ShiftWish[]>;
+  putWish(w: ShiftWish): Promise<void>;
+  deleteWish(driverId: string, day: string): Promise<void>;
   deleteSubscription(endpoint: string): Promise<void>;
   countSubscriptions(): Promise<number>;
   /** Inserts offer ids into push_sent and returns those that were not there yet. */
@@ -437,6 +462,7 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
     // reading views come from the stored state, like /track: no console round trip (D-99)
     const plain = path.replace(/\/+$/, '');
     if (method === 'GET' && (plain === '/api/v1/orders' || plain === '/api/v1/restaurant' || plain === '/api/v1/today')) return await readView(restaurantId, plain);
+    if (method === 'GET' && plain === '/api/v1/yesterday') return await yesterday(restaurantId);
     const body = await readBody(req);
     if (body instanceof Response) return body;
     const idem = req.headers.get('idempotency-key');
@@ -600,7 +626,9 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
       });
     }
     if (path === '/console/reports') {
-      return json(200, { reports: (await db.reports(31)).map((r) => ({ day: r.day, data: r.data, created_at: r.createdAt })) });
+      // up to two months for the month settlement (D-118)
+      const days = Math.max(1, Math.min(62, Math.round(Number(body.days) || 31)));
+      return json(200, { reports: (await db.reports(days)).map((r) => ({ day: r.day, data: r.data, created_at: r.createdAt })) });
     }
     if (path === '/console/photo') {
       const photoId = str(body.photoId) ?? '';
@@ -629,6 +657,18 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
       return json(200, { ok: true });
     }
     if (path === '/console/webhook-test') return await webhookTest(String(body.restaurant_id ?? ''));
+    if (path === '/console/call-drivers') {
+      const r = await callDrivers();
+      return 'wait_min' in r ? problem(429, 'too_soon', `Die letzte Anfrage ging vor weniger als 10 min raus, nächste in ${r.wait_min} min.`) : json(200, r);
+    }
+    if (path === '/console/wishes') {
+      const today = berlinDate(deps.now());
+      const list = await db.wishes(today);
+      const names = new Map((await db.rows('drivers', 'id', [...new Set(list.map((w) => w.driverId))])).map((d) => [String(d.id), String(d.firstName ?? '')]));
+      return json(200, {
+        wishes: list.map((w) => ({ day: w.day, driver_id: w.driverId, first_name: names.get(w.driverId) ?? '', from_min: w.fromMin, to_min: w.toMin })),
+      });
+    }
     if (path === '/console/server') {
       // on or off for the server console, from any registered browser (D-105)
       if (typeof body.enabled !== 'boolean') return problem(400, 'validation_failed', 'enabled (true/false) nötig');
@@ -891,6 +931,31 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
     );
   }
 
+  /** Yesterday for the restaurant (D-119): its row of yesterday's day report, once the console has closed the day. */
+  async function yesterday(restaurantId: string): Promise<Response> {
+    const day = berlinDate(deps.now() - 86_400_000);
+    const report = (await db.reports(3)).find((r) => r.day === day);
+    const rows = (obj(report?.data).restaurants ?? []) as Record<string, unknown>[];
+    const row = rows.find((x) => x.restaurantId === restaurantId);
+    if (!row) return problem(404, 'not_found', `Für ${day} gibt es noch keinen Tagesbericht.`);
+    const n = (v: unknown) => (typeof v === 'number' ? v : null);
+    return json(200, {
+      day,
+      orders: n(row.orders) ?? 0,
+      delivered: n(row.delivered) ?? 0,
+      cancelled: n(row.cancelled) ?? 0,
+      rejected: n(row.rejected) ?? 0,
+      revenue_cents: n(row.revenueCents) ?? 0,
+      fee_cents: n(row.feeCents) ?? 0,
+      tips_cents: n(row.tipsCents) ?? 0,
+      cash_cents: n(row.cashCents),
+      avg_delivery_min: n(row.avgDeliveryMin),
+      avg_counter_wait_min: n(row.avgCounterWaitMin),
+      late_ready: n(row.lateReady) ?? 0,
+      ratings: obj(row.ratings),
+    });
+  }
+
   /**
    * Signed `ping` to a restaurant's webhook target, from the console (D-112): checks URL, reachability and the
    * signature check of the POS before real orders arrive. Same headers and signature as order events (D-79).
@@ -946,6 +1011,49 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
       }
     }
     return { sent, failed };
+  }
+
+  /**
+   * Push to the phones of drivers who are not working right now (D-117): logged out, or logged in but off
+   * shift. The push opens the driver app with a hint; starting the shift is the driver's choice.
+   */
+  async function callDrivers(cap?: ConsoleState['capacity']): Promise<{ asked: number; sent: number; failed: number } | { wait_min: number }> {
+    const ops = (await db.opsState()) ?? { alerted: false, at: 0 };
+    const since = deps.now() - (ops.calledAt ?? 0);
+    if (since < CALL_COOLDOWN_MS) return { wait_min: Math.ceil((CALL_COOLDOWN_MS - since) / 60_000) };
+    const keys = await vapid();
+    const subs = await db.allSubscriptions();
+    const drivers = new Map((await db.rows('drivers', 'id', [...new Set(subs.map((s) => s.driverId))])).map((d) => [String(d.id), d]));
+    const working = (id: string) => {
+      const d = drivers.get(id);
+      return !!d && d.manual === true && d.status !== 'offline';
+    };
+    const targets = subs.filter((s) => !working(s.driverId));
+    await db.putOpsState({ ...ops, calledAt: deps.now() });
+    if (!keys || targets.length === 0) return { asked: 0, sent: 0, failed: 0 };
+    let sent = 0;
+    let failed = 0;
+    for (const s of targets) {
+      try {
+        const status = await sendWebPush(
+          s.subscription,
+          {
+            title: 'Liefo: Kannst du einspringen?',
+            body: `Gerade fehlen Fahrer${cap?.extraMin ? `, Lieferzeiten etwa +${cap.extraMin} min` : ''}. Wenn du kannst: App öffnen und Schicht starten.`,
+            tag: 'liefo-call',
+            url: `${deps.env.appUrl}#/driver?live=1&call=1`,
+          },
+          keys,
+          { fetch: deps.fetch, ttlSec: 900, nowSec: Math.floor(deps.now() / 1000) },
+        );
+        if (status === 404 || status === 410) await db.deleteSubscription(s.endpoint);
+        if (status >= 200 && status < 300) sent++;
+        else failed++;
+      } catch {
+        failed++;
+      }
+    }
+    return { asked: new Set(targets.map((t) => t.driverId)).size, sent, failed };
   }
 
   // ------------------------------------------------------------------ offline alarm (D-97)
@@ -1052,7 +1160,9 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
     const fresh = !!state && deps.now() - state.updatedAt < CONSOLE_STALE_MS;
     if (!fresh || cap?.level !== 'overload') return json(200, { sent: 0, failed: 0, skipped: 'no_overload' });
     const r = await alarm({ ...overloadText(cap, deps.now()), tag: 'liefo-overload' });
-    return json(200, r);
+    // and the drivers who are off: maybe someone can step in (D-117)
+    const asked = await callDrivers(cap);
+    return json(200, { ...r, asked: 'wait_min' in asked ? 0 : asked.asked });
   }
 
   /** Monday morning: last week against the week before, from the day reports, to the alarm phones (D-108). */
@@ -1177,6 +1287,24 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
         const r = await rpc('driver', { driverId: session.driverId, action: 'logout' });
         await db.deleteSession(tokenHash);
         return json(200, r instanceof Response ? { ok: true, console: 'offline' } : r.response);
+      }
+      case '/driver/wishes':
+        return json(200, { wishes: (await db.wishes(berlinDate(deps.now()), session.driverId)).map(wishView) });
+      case '/driver/wish': {
+        // when the driver can work in the next days (D-120); written directly, no console needed
+        const day = String(body.day ?? '');
+        const today = berlinDate(deps.now());
+        const last = berlinDate(deps.now() + WISH_DAYS * 86_400_000);
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || day < today || day > last) return problem(400, 'validation_failed', `Tag zwischen ${today} und ${last}`);
+        if (body.clear === true) await db.deleteWish(session.driverId, day);
+        else {
+          const from = Number(body.from_min);
+          const to = Number(body.to_min);
+          const ok = (m: number) => Number.isInteger(m) && m % 30 === 0 && m >= 600 && m <= 1440;
+          if (!ok(from) || !ok(to) || to - from < 60) return problem(400, 'validation_failed', 'Von/bis in halben Stunden zwischen 10:00 und 24:00, mindestens 1 h');
+          await db.putWish({ driverId: session.driverId, day, fromMin: from, toMin: to });
+        }
+        return json(200, { wishes: (await db.wishes(today, session.driverId)).map(wishView) });
       }
       case '/driver/subscribe': {
         if (!isPushSubscription(body.subscription)) return problem(400, 'validation_failed', 'subscription fehlt');

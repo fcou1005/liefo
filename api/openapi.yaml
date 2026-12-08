@@ -195,6 +195,43 @@ paths:
         '503':
           description: Es läuft kein Live-Tag.
           content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+  /api/v1/yesterday:
+    get:
+      tags: [Restaurant]
+      operationId: getYesterday
+      summary: Gestern für das Restaurant (nur Live-Modus, D-119)
+      description: Die Zeile des Restaurants aus dem Tagesbericht des Vortags (Berliner Datum). Zeiten in Minuten, eine Nachkommastelle.
+      responses:
+        '200':
+          description: Kennzahlen des Vortags
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  day: { type: string, format: date }
+                  orders: { type: integer }
+                  delivered: { type: integer }
+                  cancelled: { type: integer }
+                  rejected: { type: integer }
+                  revenue_cents: { type: integer, description: Warenwert der zugestellten Bestellungen }
+                  fee_cents: { type: integer, description: Liefergebühren }
+                  tips_cents: { type: integer }
+                  cash_cents: { type: [integer, 'null'], description: 'davon bar beim Fahrer; null in Berichten vor dem 08.12.2026' }
+                  avg_delivery_min: { type: [number, 'null'] }
+                  avg_counter_wait_min: { type: [number, 'null'], description: 'Fahrer an der Theke, Ankunft bis Abholung' }
+                  late_ready: { type: integer, description: später fertig als geplant }
+                  ratings:
+                    type: object
+                    properties:
+                      ok: { type: integer }
+                      missing: { type: integer }
+                      cold: { type: integer }
+                      not_arrived: { type: integer }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404':
+          description: Für den Vortag gibt es noch keinen Tagesbericht.
+          content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
   /api/v1/restaurant:
     get:
       tags: [Restaurant]

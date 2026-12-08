@@ -1,4 +1,4 @@
-import type { ConsoleState, Db, InboxEntry, OpsState, Row, RpcItem, ServerState, Uptime } from '../functions/liefo/handler.ts';
+import type { ConsoleState, Db, InboxEntry, OpsState, Row, RpcItem, ServerState, ShiftWish, Uptime } from '../functions/liefo/handler.ts';
 import type { DbTable } from '../functions/liefo/util.ts';
 import type { PushSubscriptionJson } from '../functions/liefo/webpush.ts';
 
@@ -265,6 +265,21 @@ export class FakeDb implements Db {
 
   async saveSubscription(endpoint: string, driverId: string, subscription: PushSubscriptionJson) {
     this.subs.set(endpoint, { endpoint, driverId, subscription });
+  }
+  async allSubscriptions() {
+    return [...this.subs.values()];
+  }
+  wishRows = new Map<string, ShiftWish>();
+  async wishes(from: string, driverId?: string) {
+    return [...this.wishRows.values()]
+      .filter((w) => w.day >= from && (!driverId || w.driverId === driverId))
+      .sort((a, b) => a.day.localeCompare(b.day) || a.fromMin - b.fromMin);
+  }
+  async putWish(w: ShiftWish) {
+    this.wishRows.set(`${w.driverId}|${w.day}`, { ...w });
+  }
+  async deleteWish(driverId: string, day: string) {
+    this.wishRows.delete(`${driverId}|${day}`);
   }
   async subscriptionsFor(driverIds: string[]) {
     return [...this.subs.values()].filter((s) => driverIds.includes(s.driverId));

@@ -1,5 +1,5 @@
 import { createClient } from 'npm:@supabase/supabase-js@2.119.2';
-import type { ConsoleState, Db, InboxEntry, OpsState, Row, RpcItem, ServerState, Uptime } from './handler.ts';
+import type { ConsoleState, Db, InboxEntry, OpsState, Row, RpcItem, ServerState, ShiftWish, Uptime } from './handler.ts';
 import { ENGINE_TABLES, TABLE_MAP, type DbTable } from './util.ts';
 import type { PushSubscriptionJson } from './webpush.ts';
 
@@ -251,6 +251,26 @@ export function supabaseDb(url: string, serviceKey: string): Db {
 
     async saveSubscription(endpoint, driverId, sub) {
       check(await sb.from('push_subscriptions').upsert({ endpoint, driver_id: driverId, subscription: sub }));
+    },
+    async allSubscriptions() {
+      const r = check(await sb.from('push_subscriptions').select('endpoint, driver_id, subscription')) as {
+        endpoint: string;
+        driver_id: string;
+        subscription: PushSubscriptionJson;
+      }[];
+      return r.map((x) => ({ endpoint: x.endpoint, driverId: x.driver_id, subscription: x.subscription }));
+    },
+    async wishes(from, driverId) {
+      let q = sb.from('shift_wishes').select('driver_id, day, from_min, to_min').gte('day', from).order('day').order('from_min');
+      if (driverId) q = q.eq('driver_id', driverId);
+      const r = check(await q) as { driver_id: string; day: string; from_min: number; to_min: number }[];
+      return r.map((x): ShiftWish => ({ driverId: x.driver_id, day: x.day, fromMin: x.from_min, toMin: x.to_min }));
+    },
+    async putWish(w) {
+      check(await sb.from('shift_wishes').upsert({ driver_id: w.driverId, day: w.day, from_min: w.fromMin, to_min: w.toMin, updated_at: new Date().toISOString() }));
+    },
+    async deleteWish(driverId, day) {
+      check(await sb.from('shift_wishes').delete().eq('driver_id', driverId).eq('day', day));
     },
     async subscriptionsFor(driverIds) {
       if (driverIds.length === 0) return [];

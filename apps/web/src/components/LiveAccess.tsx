@@ -6,7 +6,7 @@ import { integrationSnippets } from '../ui/integration';
 import { useMirror } from '../state/mirror';
 import { berlinDay } from '../ui/day';
 import { dayReportCsv, driverTrend, type DayDriver, type DayHour, type DayReport } from '../ui/dayReport';
-import { downloadCsv } from '../ui/settlement';
+import { downloadCsv, monthSettlement, reportMonths, settlementCsv } from '../ui/settlement';
 import { euro } from '../ui/format';
 import { Copy } from './Copy';
 import { DayTrend } from './DayTrend';
@@ -287,15 +287,18 @@ export function DayReports() {
   const [msg, setMsg] = useState('');
   const [open, setOpen] = useState<{ day: string; view: 'hours' | 'drivers' } | null>(null);
   const [trend, setTrend] = useState(false);
+  const [month, setMonth] = useState('');
   const toggle = (day: string, view: 'hours' | 'drivers') => setOpen(open?.day === day && open.view === view ? null : { day, view });
   const load = async () => {
-    const r = await b.reports();
+    const r = await b.reports(62);
     if ('error' in r) setMsg(`Nicht geladen: ${r.error}`);
     else {
       setList(r);
+      setMonth(reportMonths(r)[0] ?? '');
       setMsg('');
     }
   };
+  const months = list ? reportMonths(list) : [];
   return (
     <>
       <h4>Tagesberichte</h4>
@@ -306,7 +309,27 @@ export function DayReports() {
         Berichte laden
       </button>
       {list && list.length === 0 && <p className="muted small">Noch kein Tag abgeschlossen.</p>}
-      {list && list.length > 1 && <DayTrend reports={list} />}
+      {list && months.length > 0 && (
+        <p className="row-btns small" data-testid="month-settlement">
+          Monatsabrechnung je Restaurant:{' '}
+          <select value={month} onChange={(e) => setMonth(e.target.value)} aria-label="Monat" data-testid="month-select">
+            {months.map((m) => (
+              <option key={m} value={m}>
+                {m}
+              </option>
+            ))}
+          </select>{' '}
+          <button
+            className="btn small"
+            onClick={() => downloadCsv(`liefo-abrechnung-${month}.csv`, settlementCsv(monthSettlement(list, month)))}
+            data-testid="month-csv"
+          >
+            CSV
+          </button>{' '}
+          <span className="muted">aus den Tagesberichten, Tage ohne Bericht fehlen.</span>
+        </p>
+      )}
+      {list && list.length > 1 && <DayTrend reports={list.slice(0, 31)} />}
       {list?.some((r) => r.data.driverRows?.length) && (
         <p>
           <button className="btn small" onClick={() => setTrend(!trend)} aria-expanded={trend} data-testid="driver-trend-toggle">
@@ -328,7 +351,7 @@ export function DayReports() {
             </tr>
           </thead>
           <tbody>
-            {list.map(({ day, data }) => (
+            {list.slice(0, 31).map(({ day, data }) => (
               <Fragment key={day}>
                 <tr>
                   <td>{day}</td>
@@ -374,6 +397,108 @@ export function DayReports() {
             ))}
           </tbody>
         </table>
+      )}
+      {msg && <p className="err small">{msg}</p>}
+    </>
+  );
+}
+
+/** Ask drivers off duty by push whether they can start a shift now (D-117); the watchdog does it by itself after 15 min of overload. */
+export function CallDrivers() {
+  const b = useBridge();
+  const [msg, setMsg] = useState('');
+  const [busy, setBusy] = useState(false);
+  return (
+    <div className="small">
+      <button
+        className="btn small"
+        disabled={busy}
+        onClick={async () => {
+          setBusy(true);
+          const r = await b.callDrivers();
+          setBusy(false);
+          setMsg(
+            'error' in r
+              ? r.error
+              : r.asked === 0
+                ? 'Kein Fahrer außer Dienst hat Benachrichtigungen an.'
+                : `${r.asked} Fahrer gefragt, ${r.sent} Push zugestellt${r.failed ? `, ${r.failed} fehlgeschlagen` : ''}.`,
+          );
+        }}
+        data-testid="call-drivers"
+      >
+        Fahrer außer Dienst um Einspringen bitten
+      </button>
+      {msg && <span data-testid="call-drivers-msg"> {msg}</span>}
+    </div>
+  );
+}
+
+const hhmm = (min: number) => `${String(Math.floor(min / 60)).padStart(2, '0')}:${String(min % 60).padStart(2, '0')}`;
+
+/** When drivers said they can work (D-120), per day; for tomorrow also how many per hour. */
+export function ShiftWishes() {
+  const b = useBridge();
+  const [list, setList] = useState<{ day: string; driver_id: string; first_name: string; from_min: number; to_min: number }[] | null>(null);
+  const [msg, setMsg] = useState('');
+  const load = async () => {
+    const r = await b.wishes();
+    if ('error' in r) setMsg(`Nicht geladen: ${r.error}`);
+    else {
+      setList(r);
+      setMsg('');
+    }
+  };
+  const tomorrow = berlinDay(Date.now() + 86_400_000);
+  const perHour = list
+    ? Array.from({ length: 14 }, (_, i) => {
+        const h = 10 + i;
+        return { h, n: list.filter((w) => w.day === tomorrow && w.from_min < (h + 1) * 60 && w.to_min > h * 60).length };
+      })
+    : [];
+  return (
+    <>
+      <h4>Schichtwünsche</h4>
+      <p className="muted small">Fahrer tragen in ihrer App ein, wann sie in den nächsten 7 Tagen können. Unverbindlich; zum Planen neben der Prognose.</p>
+      <p className="row-btns">
+        <button className="btn small" onClick={() => void load()} data-testid="wishes-load">
+          Wünsche laden
+        </button>
+      </p>
+      <CallDrivers />
+      {list && list.length === 0 && <p className="muted small">Noch keine Wünsche eingetragen.</p>}
+      {list && list.length > 0 && (
+        <>
+          {perHour.some((x) => x.n > 0) && (
+            <p className="small" data-testid="wishes-tomorrow">
+              Morgen ({tomorrow}):{' '}
+              {perHour
+                .filter((x) => x.n > 0)
+                .map((x) => `${x.h} Uhr ${x.n}`)
+                .join(' · ')}
+            </p>
+          )}
+          <table className="keys small" data-testid="wishes">
+            <thead>
+              <tr>
+                <th>Tag</th>
+                <th>Fahrer</th>
+                <th>Zeit</th>
+              </tr>
+            </thead>
+            <tbody>
+              {list.map((w) => (
+                <tr key={`${w.day}-${w.driver_id}`}>
+                  <td>{w.day}</td>
+                  <td>{w.first_name}</td>
+                  <td>
+                    {hhmm(w.from_min)}–{hhmm(w.to_min)}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </>
       )}
       {msg && <p className="err small">{msg}</p>}
     </>

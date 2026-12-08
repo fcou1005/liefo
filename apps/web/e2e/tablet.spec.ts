@@ -162,9 +162,10 @@ test('kitchen receipt with the bag code: on accept if switched on, and by hand (
   expect(await page.evaluate(() => localStorage.getItem('liefo-tablet-autoprint'))).toBe('1');
 });
 
-test('fleet load banner, today for the restaurant and a test receipt (D-110, D-112, D-113)', async ({ page }) => {
+test('fleet load banner, today and yesterday for the restaurant and a test receipt (D-110, D-112, D-113, D-119)', async ({ page }) => {
   let load = 'busy;extra=10';
   let todayCalls = 0;
+  let yesterdayReady = false;
   await page.addInitScript(() => {
     (window as unknown as { prints: number }).prints = 0;
     window.print = () => {
@@ -183,6 +184,30 @@ test('fleet load banner, today for the restaurant and a test receipt (D-110, D-1
         body: JSON.stringify(body),
       });
     if (path === '/api/v1/restaurant') return json({ id: 'rst_burgerwerk', name: 'Burgerwerk Rotebühl', paused_until: null, extra_prep_min: 0 });
+    if (path === '/api/v1/yesterday') {
+      if (!yesterdayReady)
+        return route.fulfill({
+          status: 404,
+          contentType: 'application/json',
+          headers: { 'access-control-allow-origin': '*' },
+          body: JSON.stringify({ error: { code: 'not_found', message: 'Für 2026-12-07 gibt es noch keinen Tagesbericht.' } }),
+        });
+      return json({
+        day: '2026-12-07',
+        orders: 31,
+        delivered: 28,
+        cancelled: 2,
+        rejected: 1,
+        revenue_cents: 61040,
+        fee_cents: 8400,
+        tips_cents: 1250,
+        cash_cents: 12030,
+        avg_delivery_min: 33.5,
+        avg_counter_wait_min: 2.5,
+        late_ready: 3,
+        ratings: { ok: 9, missing: 1, cold: 1, not_arrived: 0 },
+      });
+    }
     if (path === '/api/v1/today') {
       todayCalls++;
       return json({
@@ -231,6 +256,18 @@ test('fleet load banner, today for the restaurant and a test receipt (D-110, D-1
   await expect(close).toContainText('Noch 3 offen');
   await expect(page.getByTestId('tablet-receipt')).toHaveCount(0);
   expect(todayCalls).toBe(2);
+
+  // yesterday (D-119): no report yet, then the restaurant's row of the closed day
+  const yesterday = page.getByTestId('tablet-yesterday');
+  await yesterday.locator('summary').click();
+  await expect(yesterday).toContainText('noch keinen Tagesbericht');
+  yesterdayReady = true;
+  await yesterday.locator('summary').click();
+  await yesterday.locator('summary').click();
+  await expect(yesterday.locator('summary')).toHaveText('Gestern (07.12.2026)');
+  await expect(yesterday).toContainText('Ø Lieferzeit33,5 min');
+  await expect(yesterday).toContainText('Kunden: alles gut / Beschwerde9 / 2');
+  await expect(yesterday).toContainText('davon bar beim Fahrer120,30 €');
 
   // all drivers busy and the rule refuses orders: the restaurant learns before the POS gets 503s
   load = 'overload;extra=20;stop';
