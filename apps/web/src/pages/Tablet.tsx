@@ -99,13 +99,14 @@ export function TabletPage() {
   const restAt = useRef(0);
   const [offline, setOffline] = useState(false);
   const [fleet, setFleet] = useState<FleetLoad | null>(null);
-  // kitchen receipt (D-107): which order is on the receipt, printed once per request
-  const [receipt, setReceipt] = useState<{ order: TabletOrder; n: number } | null>(null);
+  // kitchen receipt (D-107) or day close (D-116): what is on the receipt, printed once per request
+  const [receipt, setReceipt] = useState<{ order?: TabletOrder; day?: TodayView; n: number } | null>(null);
   const [autoPrint, setAutoPrint] = useState(() => read(AUTO_PRINT) === '1');
   useEffect(() => {
     if (receipt) window.print();
   }, [receipt]);
   const print = (order: TabletOrder) => setReceipt((r) => ({ order, n: (r?.n ?? 0) + 1 }));
+  const printDay = (day: TodayView) => setReceipt((r) => ({ day, n: (r?.n ?? 0) + 1 }));
 
   const call = useCallback(
     (method: 'GET' | 'POST' | 'PATCH', path: string, body?: unknown) => callFn<unknown>(path, { method, ...(body !== undefined ? { body } : {}), headers: { 'X-Api-Key': key }, timeoutMs: 15_000 }),
@@ -297,8 +298,9 @@ export function TabletPage() {
           </section>
         ))}
       </div>
-      {receipt && createPortal(<Receipt key={receipt.n} o={receipt.order} restaurant={rest.name} />, document.body)}
-      <Today call={call} onTestPrint={() => print(TEST_ORDER())} />
+      {receipt?.order && createPortal(<Receipt key={receipt.n} o={receipt.order} restaurant={rest.name} />, document.body)}
+      {receipt?.day && createPortal(<DayClose key={receipt.n} v={receipt.day} restaurant={rest.name} />, document.body)}
+      <Today call={call} onTestPrint={() => print(TEST_ORDER())} onDayClose={printDay} />
       <details className="tablet-done">
         <summary>Abgeschlossen in den letzten 3 Stunden ({done.length})</summary>
         <ul>
@@ -448,18 +450,31 @@ interface TodayView {
   avg_delivery_min: number | null;
   on_time_share: number | null;
   revenue_cents: number;
+  /** Cash the drivers took at the door (D-116); missing before D-116. */
+  cash_cents?: number;
 }
 
-/** „Heute“ for the restaurant (D-113), loaded when opened; the test receipt sits here too (D-112). */
-function Today({ call, onTestPrint }: { call: (m: 'GET', p: string) => Promise<{ status: number; body: unknown }>; onTestPrint: () => void }) {
+/** „Heute“ for the restaurant (D-113), loaded when opened; test receipt (D-112) and day close (D-116) sit here too. */
+function Today({
+  call,
+  onTestPrint,
+  onDayClose,
+}: {
+  call: (m: 'GET', p: string) => Promise<{ status: number; body: unknown }>;
+  onTestPrint: () => void;
+  onDayClose: (v: TodayView) => void;
+}) {
   const [view, setView] = useState<TodayView | null>(null);
   const [err, setErr] = useState('');
-  const load = async () => {
+  const load = async (): Promise<TodayView | null> => {
     const r = await call('GET', '/api/v1/today');
     if (r.status === 200) {
       setView(r.body as TodayView);
       setErr('');
-    } else setErr(errorText(r as Parameters<typeof errorText>[0]));
+      return r.body as TodayView;
+    }
+    setErr(errorText(r as Parameters<typeof errorText>[0]));
+    return null;
   };
   const min = (v: number | null) => (v === null ? '–' : `${String(v).replace('.', ',')} min`);
   return (
@@ -489,6 +504,8 @@ function Today({ call, onTestPrint }: { call: (m: 'GET', p: string) => Promise<{
           <dd>{view.on_time_share === null ? '–' : `${Math.round(view.on_time_share * 100)} %`}</dd>
           <dt>Umsatz zugestellt</dt>
           <dd>{euro(view.revenue_cents)}</dd>
+          <dt>davon bar beim Fahrer</dt>
+          <dd>{euro(view.cash_cents ?? 0)}</dd>
         </dl>
       )}
       {err && <p className="err small">{err}</p>}
@@ -499,8 +516,61 @@ function Today({ call, onTestPrint }: { call: (m: 'GET', p: string) => Promise<{
         <button className="btn small" onClick={onTestPrint} data-testid="tablet-testprint">
           Testbon drucken
         </button>
+        <button
+          className="btn small"
+          onClick={() =>
+            void load().then((v) => {
+              if (v) onDayClose(v);
+            })
+          }
+          data-testid="tablet-dayclose"
+        >
+          Tagesabschluss drucken
+        </button>
       </p>
     </details>
+  );
+}
+
+/** Day close for the 80 mm printer (D-116): the day's figures and the cash the drivers hold for the restaurant. */
+function DayClose({ v, restaurant }: { v: TodayView; restaurant: string }) {
+  const min = (x: number | null) => (x === null ? '–' : `${String(x).replace('.', ',')} min`);
+  const rows: [string, string][] = [
+    ['Bestellungen', String(v.orders)],
+    ['angenommen', String(v.accepted)],
+    ['zugestellt', String(v.delivered)],
+    ['abgelehnt', String(v.rejected)],
+    ['storniert', String(v.cancelled + v.failed)],
+    ['noch offen', String(v.open)],
+    ['Ø Zubereitung', min(v.avg_prep_min)],
+    ['Ø Warten auf Fahrer', min(v.avg_wait_min)],
+    ['Ø Lieferzeit', min(v.avg_delivery_min)],
+    ['pünktlich', v.on_time_share === null ? '–' : `${Math.round(v.on_time_share * 100)} %`],
+  ];
+  return (
+    <div className="receipt" data-testid="tablet-dayclose-receipt">
+      <div className="r-name">{restaurant}</div>
+      <div className="r-bag">Tagesabschluss</div>
+      <div>{v.day.split('-').reverse().join('.')}</div>
+      <ul>
+        {rows.map(([k, val]) => (
+          <li key={k} className="r-row">
+            <span>{k}</span>
+            <b>{val}</b>
+          </li>
+        ))}
+      </ul>
+      <div className="r-row">
+        <span>Umsatz zugestellt</span>
+        <b>{euro(v.revenue_cents)}</b>
+      </div>
+      <div className="r-row">
+        <span>davon bar beim Fahrer</span>
+        <b>{euro(v.cash_cents ?? 0)}</b>
+      </div>
+      {v.open > 0 && <div className="r-small">Noch {v.open} offen: Zahlen können sich noch ändern.</div>}
+      <div className="r-small">Gedruckt {new Date().toLocaleString('de-DE', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Berlin' })}</div>
+    </div>
   );
 }
 

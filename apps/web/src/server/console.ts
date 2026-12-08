@@ -197,7 +197,14 @@ class Session {
       customer,
       sim: this.simState(),
       live: this.live,
-      capacity: { level: cap.level, extraMin: cap.extraMin, stop: this.sim.engine.refusesOrders },
+      capacity: {
+        level: cap.level,
+        extraMin: cap.extraMin,
+        stop: this.sim.engine.refusesOrders,
+        need: cap.driversNeeded,
+        backlog: cap.backlog,
+        sinceMs: this.live.epochMs + cap.since * 1000,
+      },
     });
     if (r.status === 409) throw new Lost();
     if (r.status !== 200) {

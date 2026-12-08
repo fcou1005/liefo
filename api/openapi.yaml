@@ -190,6 +190,7 @@ paths:
                   avg_delivery_min: { type: [number, 'null'], description: bestellt bis zugestellt }
                   on_time_share: { type: [number, 'null'] }
                   revenue_cents: { type: integer, description: Warenwert der zugestellten Bestellungen }
+                  cash_cents: { type: integer, description: 'davon bar beim Fahrer bezahlt (D-116)' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '503':
           description: Es läuft kein Live-Tag.

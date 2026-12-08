@@ -199,6 +199,7 @@ test('fleet load banner, today for the restaurant and a test receipt (D-110, D-1
         avg_delivery_min: 36,
         on_time_share: 0.833,
         revenue_cents: 41250,
+        cash_cents: 8990,
       });
     }
     return json({ orders: [] });
@@ -220,6 +221,16 @@ test('fleet load banner, today for the restaurant and a test receipt (D-110, D-1
   await expect.poll(() => page.evaluate(() => (window as unknown as { prints: number }).prints)).toBe(1);
   await expect(page.getByTestId('tablet-receipt')).toContainText('Tüte 000');
   await expect(page.getByTestId('tablet-receipt')).toContainText('Testbon – Umlaute äöüß');
+
+  // day close: fresh figures and the cash the drivers hold for the restaurant (D-116)
+  await page.getByTestId('tablet-dayclose').click();
+  await expect.poll(() => page.evaluate(() => (window as unknown as { prints: number }).prints)).toBe(2);
+  const close = page.getByTestId('tablet-dayclose-receipt');
+  await expect(close).toContainText('08.12.2026');
+  await expect(close).toContainText('davon bar beim Fahrer89,90 €');
+  await expect(close).toContainText('Noch 3 offen');
+  await expect(page.getByTestId('tablet-receipt')).toHaveCount(0);
+  expect(todayCalls).toBe(2);
 
   // all drivers busy and the rule refuses orders: the restaurant learns before the POS gets 503s
   load = 'overload;extra=20;stop';

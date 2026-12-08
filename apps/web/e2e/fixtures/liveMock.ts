@@ -20,7 +20,7 @@ export async function mockFunction(page: Page, extra: (path: string, body: Recor
     if (path === '/health') return json({ ok: true, console_online: true, push_configured: false });
     if (path === '/console/server') server.enabled = body.enabled === true;
     if (path === '/console/status' || path === '/console/server') {
-      return json({ owner_is_me: true, other_console_active: false, live: null, stopped: false, rest_until: null, state_age_ms: null, push_configured: false, subscriptions: 0, integration_keys: [], server, server_active: false, selftest, availability: { browser: 192, server: 14 } });
+      return json({ owner_is_me: true, other_console_active: false, live: null, stopped: false, rest_until: null, state_age_ms: null, push_configured: false, subscriptions: 0, integration_keys: [], server, server_active: false, selftest, availability: { browser: 192, server: 14 }, availability_days: { '2026-12-07': { browser: 640, server: 25, ready: 10, down: 3 }, '2026-12-08': { browser: 192, server: 14 } } });
     }
     if (path === '/console/snapshot') return json({ tables: {}, sim: null, live: null });
     if (path === '/console/pull') return json({ rpc: [], phones: [], inbox: [], subscriptions: 0, server_time: Date.now() });

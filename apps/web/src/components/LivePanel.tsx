@@ -7,7 +7,7 @@ import { appUrl, FUNCTION_URL } from '../live/config';
 import { callFn } from '../live/http';
 import { useMeta } from '../state/mirror';
 import { Copy } from './Copy';
-import { availabilityText, DayReports, FixedKeys, OfflineAlarm, PairAnother, PairWithCode } from './LiveAccess';
+import { AvailabilityStrip, availabilityText, DayReports, FixedKeys, OfflineAlarm, PairAnother, PairWithCode } from './LiveAccess';
 import { setWakeLock, useWakeLockState, wakeLockSupported } from '../ui/wakeLock';
 import { LiveTools } from './LiveTools';
 import { QrToggle } from './Qr';
@@ -346,6 +346,7 @@ function ServerFallback() {
           Heute: {availabilityText(b.availability)}
         </p>
       )}
+      {Object.keys(b.availabilityDays).length > 1 && <AvailabilityStrip days={b.availabilityDays} />}
       {b.selftest && (
         <p className={`small ${b.selftest.ok ? 'muted' : 'err'}`} data-testid="live-selftest">
           {selftestLine(b.selftest)}

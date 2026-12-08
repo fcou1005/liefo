@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { applyRestaurantSettings } from '../../apps/web/src/live/engine.ts';
 import { berlinMidnight, DeltaBuffer } from '../../apps/web/src/live/sync.ts';
 import { runServerConsole, type ConsoleApi } from '../../apps/web/src/server/console.ts';
-import { createHandler, SERVER_CONSOLE, type Deps } from '../functions/liefo/handler.ts';
+import { createHandler, overloadText, SERVER_CONSOLE, type Deps } from '../functions/liefo/handler.ts';
 import { createTicker, runDeadline, RUNS_KEPT, WORKER_LIFE_MS, type RunOptions, type RunReport } from '../functions/liefo/ticker.ts';
 import { todaySummary } from '../functions/liefo/today.ts';
 import { isoWeek, weekSummary, weekText } from '../functions/liefo/weekly.ts';
@@ -486,7 +486,7 @@ describe('tablet and restaurant tools (D-110, D-112, D-113)', () => {
     const s = todaySummary(
       [
         { status: 'delivered', orderedAt: at(0), acceptedAt: at(1), readyAt: at(13), pickedUpAt: at(16), deliveredAt: at(30), promisedAt: at(35), totalCents: 2000 },
-        { status: 'delivered', orderedAt: at(10), acceptedAt: at(11), readyAt: at(19), pickedUpAt: at(20), deliveredAt: at(50), promisedAt: at(45), totalCents: 1500 },
+        { status: 'delivered', orderedAt: at(10), acceptedAt: at(11), readyAt: at(19), pickedUpAt: at(20), deliveredAt: at(50), promisedAt: at(45), totalCents: 1500, paid: false },
         { status: 'rejected', orderedAt: at(20), acceptedAt: null },
         { status: 'preparing', orderedAt: at(40), acceptedAt: at(41), readyAt: null },
       ],
@@ -506,6 +506,7 @@ describe('tablet and restaurant tools (D-110, D-112, D-113)', () => {
       avg_delivery_min: 35,
       on_time_share: 0.5,
       revenue_cents: 3500,
+      cash_cents: 1500,
     });
   });
 
@@ -543,5 +544,42 @@ describe('tablet and restaurant tools (D-110, D-112, D-113)', () => {
     expect((await (await t.post('/console/status', {})).json()).availability).toEqual({ browser: 90 });
     const week = weekSummary([{ day: '2026-12-07', data: t.db.dayReports.get('2026-12-07') }], '2026-12-08');
     expect(weekText(week).body).toContain('Server-Notbetrieb 12 min, Ausfall 4 min.');
+  });
+});
+
+describe('overload alarm (D-114) and availability strip (D-115)', () => {
+  it('words the alarm with extra minutes, waiting orders and missing drivers', () => {
+    const now = Date.UTC(2026, 11, 8, 18, 0);
+    expect(overloadText({ level: 'overload', extraMin: 20, need: 3, backlog: 7, sinceMs: now - 17 * 60_000 }, now)).toEqual({
+      title: 'Liefo: Überlast seit 17 min',
+      body: 'Lieferzeiten etwa +20 min, 7 Bestellungen ohne Fahrer, etwa 3 Fahrer zusätzlich nötig.',
+    });
+    expect(overloadText({ level: 'overload', extraMin: 25, stop: true }, now).body).toBe('Lieferzeiten etwa +25 min. Neue Bestellungen werden abgelehnt.');
+  });
+
+  it('keeps the details of the load from the console and pushes once asked by cron', async () => {
+    const t = await setup();
+    await t.browserDay({ demandScale: 0 });
+    const live = (await t.db.consoleState())?.data.live;
+    const sub = await opsSubscription();
+    await t.db.saveOpsSubscription(sub.endpoint, sub, 'Handy');
+    const cron = async () => (await t.handle(new Request(`${LIEFO}/cron/overload`, { method: 'POST', headers: { 'X-Cron-Token': CRON }, body: '{}' }))).json();
+    expect(await cron()).toMatchObject({ sent: 0, skipped: 'no_overload' });
+    await t.post('/console/push', { live, capacity: { level: 'overload', extraMin: 20, need: 3, backlog: 7, sinceMs: t.now.t - 16 * 60_000 } });
+    expect((await t.db.consoleState())?.data.capacity).toEqual({ level: 'overload', extraMin: 20, need: 3, backlog: 7, sinceMs: t.now.t - 16 * 60_000 });
+    expect(await cron()).toEqual({ sent: 1, failed: 0 });
+    expect(t.pushes).toEqual([sub.endpoint]);
+    // nonsense from a console is dropped, not stored
+    await t.post('/console/push', { live, capacity: { level: 'busy', extraMin: 5, sinceMs: 1 } });
+    expect((await t.db.consoleState())?.data.capacity).toEqual({ level: 'busy', extraMin: 5 });
+  });
+
+  it('gives the console all stored days for the strip', async () => {
+    const t = await setup();
+    await t.browserDay({ demandScale: 0 });
+    t.db.uptimeRows = { '2026-12-07': { browser: 600, down: 4 }, '2026-12-08': { server: 30 } };
+    const status = await (await t.post('/console/status', {})).json();
+    expect(status.availability_days).toEqual(t.db.uptimeRows);
+    expect(status.availability).toEqual({ server: 30 });
   });
 });

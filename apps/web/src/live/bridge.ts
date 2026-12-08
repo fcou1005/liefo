@@ -163,6 +163,8 @@ class LiveBridge {
   server: ServerInfo | null = null;
   /** Minutes today by who could answer calls (D-111). */
   availability: Availability = {};
+  /** The stored days, at most 14 (D-115). */
+  availabilityDays: Record<string, Availability> = {};
   /** The daily self-test at 10:55 (D-106). */
   selftest: { at: number; answeredAt: number | null; ok: boolean } | null = null;
   private rolling = false;
@@ -280,11 +282,13 @@ class LiveBridge {
       server_active?: boolean;
       selftest?: { at: number; answered_at: number | null; ok: boolean } | null;
       availability?: Availability;
+      availability_days?: Record<string, Availability>;
     }>('/console/status', {});
     if (r.status !== 200) return;
     this.integrationKeys = (r.body.integration_keys ?? []).map((k) => ({ restaurantId: k.restaurant_id, createdAt: k.created_at }));
     if (r.body.server) this.server = { ...r.body.server, runs: r.body.server.runs ?? [], active: r.body.server_active === true };
     this.availability = r.body.availability ?? {};
+    this.availabilityDays = r.body.availability_days ?? {};
     const t = r.body.selftest;
     this.selftest = t ? { at: t.at, answeredAt: t.answered_at, ok: t.ok } : null;
     this.bump();
@@ -752,6 +756,10 @@ class LiveBridge {
                 level: mirror.meta.capacity.level,
                 extraMin: mirror.meta.capacity.extraMin,
                 stop: mirror.meta.config.overloadStop === true && mirror.meta.capacity.level === 'overload',
+                // for the overload alarm (D-114)
+                need: mirror.meta.capacity.driversNeeded,
+                backlog: mirror.meta.capacity.backlog,
+                ...(mirror.meta.live ? { sinceMs: mirror.meta.live.epochMs + mirror.meta.capacity.since * 1000 } : {}),
               },
             }
           : {}),

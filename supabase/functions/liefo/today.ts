@@ -20,6 +20,8 @@ export interface TodaySummary {
   avg_delivery_min: number | null;
   on_time_share: number | null;
   revenue_cents: number;
+  /** Cash the drivers took at the door for delivered, unpaid orders (D-116). */
+  cash_cents: number;
 }
 
 const FINAL = ['delivered', 'cancelled', 'rejected', 'failed'];
@@ -49,5 +51,6 @@ export function todaySummary(orders: Record<string, unknown>[], epochMs: number)
     avg_delivery_min: avgMin(delivered.map((o) => [o.orderedAt, o.deliveredAt])),
     on_time_share: delivered.length ? Math.round((onTime / delivered.length) * 1000) / 1000 : null,
     revenue_cents: delivered.reduce((s, o) => s + (n(o.totalCents) ?? 0), 0),
+    cash_cents: delivered.filter((o) => o.paid === false).reduce((s, o) => s + (n(o.totalCents) ?? 0), 0),
   };
 }

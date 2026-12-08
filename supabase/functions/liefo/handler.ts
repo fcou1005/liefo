@@ -52,8 +52,11 @@ export type LoadLevel = 'normal' | 'busy' | 'overload';
 export interface ConsoleState {
   consoleId: string;
   live?: LiveInfo;
-  /** stop: new orders are refused right now (rule „bei Überlast ablehnen“, D-46). */
-  capacity?: { level: LoadLevel; extraMin: number; stop?: boolean };
+  /**
+   * stop: new orders are refused right now (rule „bei Überlast ablehnen“, D-46). need, backlog and sinceMs
+   * (wall clock of the level change) feed the overload alarm (D-114).
+   */
+  capacity?: { level: LoadLevel; extraMin: number; stop?: boolean; need?: number; backlog?: number; sinceMs?: number };
   /** Live was ended on purpose; the offline alarm stays quiet (D-97). */
   stopped?: boolean;
   /** The console rests at night until then (unix ms); a standby waits for it (D-102). */
@@ -114,6 +117,18 @@ function selftestView(t: { createdAt: number; respondedAt: number | null; respon
     at: t.createdAt,
     answered_at: t.respondedAt,
     ok: t.respondedAt !== null && typeof status === 'number' && status < 400,
+  };
+}
+
+/** Push text for the overload alarm (D-114). */
+export function overloadText(cap: NonNullable<ConsoleState['capacity']>, now: number): { title: string; body: string } {
+  const min = cap.sinceMs ? Math.max(1, Math.round((now - cap.sinceMs) / 60_000)) : null;
+  const parts = [`Lieferzeiten etwa +${cap.extraMin} min`];
+  if (cap.backlog) parts.push(`${cap.backlog} Bestellung${cap.backlog === 1 ? '' : 'en'} ohne Fahrer`);
+  if (cap.need) parts.push(`etwa ${cap.need} Fahrer zusätzlich nötig`);
+  return {
+    title: min ? `Liefo: Überlast seit ${min} min` : 'Liefo: Überlast',
+    body: `${parts.join(', ')}.${cap.stop ? ' Neue Bestellungen werden abgelehnt.' : ''}`,
   };
 }
 
@@ -563,7 +578,11 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
         other_console_active: ownerAlive && state?.data.consoleId !== consoleId && !serverHolds,
         server_active: ownerAlive && serverHolds && consoleId !== SERVER_CONSOLE,
         selftest: selftestView(await db.lastSelftest().catch(() => null)),
-        availability: (await db.uptime().catch(() => ({}) as Record<string, Uptime>))[berlinDate(deps.now())] ?? {},
+        ...(await (async () => {
+          const days = await db.uptime().catch(() => ({}) as Record<string, Uptime>);
+          // today for the line, the stored days for the strip in the Live tab (D-111, D-115)
+          return { availability: days[berlinDate(deps.now())] ?? {}, availability_days: days };
+        })()),
         server: {
           enabled: srv?.enabled !== false,
           running: (srv?.until ?? 0) > deps.now(),
@@ -739,8 +758,17 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
     if (body.sim !== undefined) await db.putSimState(body.sim);
     const live = obj(body.live);
     const cap = obj(body.capacity);
+    const int = (v: unknown, max: number) => Math.max(0, Math.min(max, Math.round(Number(v) || 0)));
+    const since = Number(cap.sinceMs);
     const capacity = LOAD_LEVELS.has(String(cap.level))
-      ? { level: cap.level as LoadLevel, extraMin: Math.max(0, Math.min(600, Math.round(Number(cap.extraMin) || 0))), ...(cap.stop === true ? { stop: true } : {}) }
+      ? {
+          level: cap.level as LoadLevel,
+          extraMin: int(cap.extraMin, 600),
+          ...(cap.stop === true ? { stop: true } : {}),
+          ...(cap.need !== undefined ? { need: int(cap.need, 99) } : {}),
+          ...(cap.backlog !== undefined ? { backlog: int(cap.backlog, 999) } : {}),
+          ...(Number.isFinite(since) && Math.abs(deps.now() - since) < 2 * 86_400_000 ? { sinceMs: Math.round(since) } : {}),
+        }
       : state.capacity;
     if (typeof live.epochMs === 'number') {
       await db.putConsoleState({
@@ -1010,6 +1038,21 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
       return json(200, { recovered: true, ...r });
     }
     return json(200, { alerted: ops.alerted });
+  }
+
+  /**
+   * Overload for 15 minutes (D-114): pg_cron calls this once per overload episode; the alarm phones learn how
+   * many drivers are missing, while there is still time to call someone in.
+   */
+  async function cronOverload(req: Request): Promise<Response> {
+    const secret = await db.getSecret('liefo_cron');
+    if (!secret || !safeEqual(req.headers.get('x-cron-token') ?? '', secret)) return problem(401, 'unauthorized', 'Cron-Token fehlt');
+    const state = await db.consoleState();
+    const cap = state?.data.capacity;
+    const fresh = !!state && deps.now() - state.updatedAt < CONSOLE_STALE_MS;
+    if (!fresh || cap?.level !== 'overload') return json(200, { sent: 0, failed: 0, skipped: 'no_overload' });
+    const r = await alarm({ ...overloadText(cap, deps.now()), tag: 'liefo-overload' });
+    return json(200, r);
   }
 
   /** Monday morning: last week against the week before, from the day reports, to the alarm phones (D-108). */
@@ -1379,6 +1422,7 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
       if (path === '/alarm/subscribe') return await alarmSubscribe(req);
       if (path === '/cron/watch' && req.method === 'POST') return await cronWatch(req);
       if (path === '/cron/weekly' && req.method === 'POST') return await cronWeekly(req);
+      if (path === '/cron/overload' && req.method === 'POST') return await cronOverload(req);
       if (path.startsWith('/driver/')) return await driverRoute(req, path);
       if (path === '/track') return await track(url.searchParams.get('token') ?? '');
       if (path === '/track/photo') return await trackPhoto(url.searchParams.get('token') ?? '');

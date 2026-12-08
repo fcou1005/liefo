@@ -1832,3 +1832,80 @@ figcaption .muted {
   font-weight: 600;
   font-variant-numeric: tabular-nums;
 }
+@media print {
+  .receipt .r-row {
+    display: flex;
+    justify-content: space-between;
+    gap: 2mm;
+  }
+}
+
+/* availability per day (D-115): one stacked bar per day, 2px surface gaps, square at the baseline */
+.avail {
+  margin: 8px 0;
+  --avail-browser: #257de0;
+  --avail-server: #f47230;
+  --avail-ready: #00b894;
+  --avail-down: #dc3c3d;
+}
+.avail figcaption {
+  color: #666;
+}
+.avail-legend {
+  display: flex;
+  gap: 12px;
+  list-style: none;
+  padding: 0;
+  margin: 4px 0 6px;
+  color: #666;
+}
+.avail-legend i {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+  vertical-align: -1px;
+}
+.avail-row {
+  display: grid;
+  grid-template-columns: 5.5em 1fr 7.5em;
+  align-items: center;
+  gap: 8px;
+  margin: 3px 0;
+}
+.avail-day,
+.avail-down-min {
+  color: #666;
+  font-variant-numeric: tabular-nums;
+}
+.avail-down-min {
+  color: #191919;
+}
+.avail-track {
+  display: block;
+}
+.avail-bar {
+  display: flex;
+  gap: 2px;
+  height: 10px;
+  min-width: 2px;
+}
+.avail-bar > span {
+  flex-basis: 0;
+  min-width: 2px;
+}
+.avail-bar > span:last-child {
+  border-radius: 0 4px 4px 0;
+}
+.avail-browser {
+  background: var(--avail-browser);
+}
+.avail-server {
+  background: var(--avail-server);
+}
+.avail-ready {
+  background: var(--avail-ready);
+}
+.avail-down {
+  background: var(--avail-down);
+}

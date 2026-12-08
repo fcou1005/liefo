@@ -380,6 +380,56 @@ export function DayReports() {
   );
 }
 
+const AVAIL_PARTS = [
+  { key: 'browser', label: 'Browser' },
+  { key: 'server', label: 'Server' },
+  { key: 'ready', label: 'bereit' },
+  { key: 'down', label: 'Ausfall' },
+] as const;
+
+/**
+ * The stored days as one stacked bar each (D-115): who could answer calls, in minutes. One scale for all days,
+ * so a short day looks short; the outage minutes stand next to the bar, the full numbers in the tooltip.
+ */
+export function AvailabilityStrip({ days }: { days: Record<string, { browser?: number; server?: number; ready?: number; down?: number }> }) {
+  const list = Object.entries(days).sort(([a], [b]) => b.localeCompare(a));
+  if (!list.length) return null;
+  const total = (a: (typeof list)[number][1]) => AVAIL_PARTS.reduce((s, p) => s + (a[p.key] ?? 0), 0);
+  const max = Math.max(1, ...list.map(([, a]) => total(a)));
+  const label = (day: string) =>
+    new Date(`${day}T12:00:00Z`).toLocaleDateString('de-DE', { weekday: 'short', day: '2-digit', month: '2-digit', timeZone: 'Europe/Berlin' });
+  return (
+    <figure className="avail" data-testid="live-availability-days">
+      <figcaption className="small">
+        Verfügbarkeit der letzten {list.length} {list.length === 1 ? 'Tag' : 'Tage'} (Minuten; bereit und Ausfall nur 11:00–23:30)
+      </figcaption>
+      <ul className="avail-legend small">
+        {AVAIL_PARTS.map((p) => (
+          <li key={p.key}>
+            <i className={`avail-${p.key}`} aria-hidden /> {p.label}
+          </li>
+        ))}
+      </ul>
+      {list.map(([day, a]) => {
+        const parts = AVAIL_PARTS.filter((p) => (a[p.key] ?? 0) > 0);
+        return (
+          <div className="avail-row" key={day} title={availabilityText(a)} aria-label={`${label(day)}: ${availabilityText(a)}`} data-testid={`avail-${day}`}>
+            <span className="avail-day small">{label(day)}</span>
+            <span className="avail-track">
+              <span className="avail-bar" style={{ width: `${(total(a) / max) * 100}%` }}>
+                {parts.map((p) => (
+                  <span key={p.key} className={`avail-${p.key}`} style={{ flexGrow: a[p.key] ?? 0 }} title={`${p.label}: ${a[p.key]} min`} />
+                ))}
+              </span>
+            </span>
+            <span className="avail-down-min small">{a.down ? `${a.down} min Ausfall` : ''}</span>
+          </div>
+        );
+      })}
+    </figure>
+  );
+}
+
 /** Minutes of a day by who could answer calls (D-111), as one line. */
 export function availabilityText(a: { browser?: number; server?: number; ready?: number; down?: number }): string {
   const d = (m = 0) => (m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${String(m % 60).padStart(2, '0')} min`);
