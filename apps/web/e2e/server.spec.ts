@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { mockFunction } from './fixtures/liveMock';
+import { mockFunction, startLive } from './fixtures/liveMock';
 
 test('live tab: the server console is shown and can be switched off for all consoles (D-105)', async ({ page }) => {
   const calls = await mockFunction(page);
@@ -20,4 +20,16 @@ test('live tab: the server console is shown and can be switched off for all cons
   await page.getByTestId('live-server-toggle').uncheck();
   await expect(page.getByTestId('live-server-line')).toContainText('Aus: ohne Konsole antwortet die API mit 503');
   expect(calls.filter((c) => c.path === '/console/server').map((c) => c.body.enabled)).toEqual([false]);
+});
+
+test('live tab: webhook test, availability today and outage per day (D-111, D-112)', async ({ page }) => {
+  const calls = await mockFunction(page);
+  await startLive(page);
+  await expect(page.getByTestId('live-availability')).toHaveText('Heute: Browser 3 h 12 min · Server 14 min · bereit 0 min · Ausfall 0 min');
+  await page.getByTestId('webhook-test-rst_burgerwerk').click();
+  await expect(page.getByTestId('webhook-test-result-rst_burgerwerk')).toHaveText('Test-Ereignis „ping“ an Liefo-Testempfänger: 200 in 84 ms. Signatur gültig.');
+  expect(calls.filter((c) => c.path === '/console/webhook-test').map((c) => c.body.restaurant_id)).toEqual(['rst_burgerwerk']);
+  await page.getByTestId('reports-load').click();
+  await expect(page.getByTestId('report-down-2026-12-07')).toHaveText('3 min');
+  await expect(page.getByTestId('report-down-2026-12-07')).toHaveAttribute('title', 'Browser 10 h 40 min · Server 25 min · bereit 10 min · Ausfall 3 min');
 });

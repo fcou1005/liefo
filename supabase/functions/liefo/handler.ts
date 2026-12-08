@@ -11,6 +11,7 @@ import {
   randomToken,
   routePath,
   safeEqual,
+  hmacSha256Hex,
   sha256Hex,
   sha256HexBytes,
   tabletTopic,
@@ -20,6 +21,7 @@ import {
   type DbTable,
 } from './util.ts';
 import { isPushSubscription, sendWebPush, type PushSubscriptionJson, type VapidKeys } from './webpush.ts';
+import { todaySummary } from './today.ts';
 import { weekSummary, weekText } from './weekly.ts';
 
 /**
@@ -50,7 +52,8 @@ export type LoadLevel = 'normal' | 'busy' | 'overload';
 export interface ConsoleState {
   consoleId: string;
   live?: LiveInfo;
-  capacity?: { level: LoadLevel; extraMin: number };
+  /** stop: new orders are refused right now (rule „bei Überlast ablehnen“, D-46). */
+  capacity?: { level: LoadLevel; extraMin: number; stop?: boolean };
   /** Live was ended on purpose; the offline alarm stays quiet (D-97). */
   stopped?: boolean;
   /** The console rests at night until then (unix ms); a standby waits for it (D-102). */
@@ -92,6 +95,15 @@ export interface ServerRun {
   lagSec: number;
   newDay?: boolean;
   error?: string;
+}
+
+/** Minutes of one day by who could answer calls (D-111): a browser console, the server console, nobody yet but the
+ * server would start (ready), or nobody (down). Counted by pg_cron each minute; ready and down only 11:00–23:30. */
+export interface Uptime {
+  browser?: number;
+  server?: number;
+  ready?: number;
+  down?: number;
 }
 
 /** Result of the daily self-test (D-106) for the console: when, after how long, and whether the answer was fine. */
@@ -143,6 +155,8 @@ export interface Db {
   openRpc(limit: number): Promise<RpcItem[]>;
   answerRpc(answers: { id: number; response: unknown }[]): Promise<void>;
   pruneRpc(beforeMs: number): Promise<void>;
+  /** Minutes per Berlin day and who could answer: browser, server, ready, down (D-111); written by pg_cron. */
+  uptime(): Promise<Record<string, Uptime>>;
   /** The newest daily self-test call (D-106). */
   lastSelftest(): Promise<{ createdAt: number; respondedAt: number | null; response: unknown } | null>;
 
@@ -407,7 +421,7 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
     if (!restaurantId) return problem(401, 'unauthorized', 'X-Api-Key ungültig (Demo-Keys gelten im Live-Modus nicht)');
     // reading views come from the stored state, like /track: no console round trip (D-99)
     const plain = path.replace(/\/+$/, '');
-    if (method === 'GET' && (plain === '/api/v1/orders' || plain === '/api/v1/restaurant')) return await readView(restaurantId, plain);
+    if (method === 'GET' && (plain === '/api/v1/orders' || plain === '/api/v1/restaurant' || plain === '/api/v1/today')) return await readView(restaurantId, plain);
     const body = await readBody(req);
     if (body instanceof Response) return body;
     const idem = req.headers.get('idempotency-key');
@@ -444,8 +458,12 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
     const [restaurant] = await db.rows('restaurants', 'id', [restaurantId]);
     if (epochMs === undefined || !restaurant) return problem(503, 'console_offline', 'Es läuft kein Live-Tag (Konsole: #/dispatch, Reiter „Live“).');
     // with the server console a write is answered even while no browser runs (D-105)
-    const online = deps.now() - (state?.updatedAt ?? 0) < CONSOLE_STALE_MS || (!state?.data.stopped && (await serverOn()));
-    const headers = { 'X-Liefo-Console': online ? 'online' : 'offline' };
+    const fresh = deps.now() - (state?.updatedAt ?? 0) < CONSOLE_STALE_MS;
+    const online = fresh || (!state?.data.stopped && (await serverOn()));
+    const headers: Record<string, string> = { 'X-Liefo-Console': online ? 'online' : 'offline' };
+    // load of the fleet for the tablet banner (D-110): only from a console that reports right now
+    const cap = fresh ? state?.data.capacity : undefined;
+    if (cap) headers['X-Liefo-Load'] = `${cap.level};extra=${cap.extraMin}${cap.stop ? ';stop' : ''}`;
     const now = (deps.now() - epochMs) / 1000;
     const iso = (t: unknown) => (typeof t === 'number' ? new Date(epochMs + Math.round(t * 1000)).toISOString() : null);
     if (path === '/api/v1/restaurant') {
@@ -463,6 +481,7 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
       );
     }
     const num = (v: unknown) => (typeof v === 'number' ? v : 0);
+    if (path === '/api/v1/today') return json(200, todaySummary(await db.rows('orders', 'restaurant_id', [restaurantId]), epochMs), headers);
     const closedAt = (o: Row) => num(o.deliveredAt ?? o.cancelledAt ?? o.pickedUpAt ?? o.orderedAt);
     const orders = (await db.rows('orders', 'restaurant_id', [restaurantId]))
       .filter((o) => !FINAL_STATUS.includes(String(o.status)) || now - closedAt(o) <= 3 * 3600)
@@ -544,6 +563,7 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
         other_console_active: ownerAlive && state?.data.consoleId !== consoleId && !serverHolds,
         server_active: ownerAlive && serverHolds && consoleId !== SERVER_CONSOLE,
         selftest: selftestView(await db.lastSelftest().catch(() => null)),
+        availability: (await db.uptime().catch(() => ({}) as Record<string, Uptime>))[berlinDate(deps.now())] ?? {},
         server: {
           enabled: srv?.enabled !== false,
           running: (srv?.until ?? 0) > deps.now(),
@@ -589,6 +609,7 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
       }
       return json(200, { ok: true });
     }
+    if (path === '/console/webhook-test') return await webhookTest(String(body.restaurant_id ?? ''));
     if (path === '/console/server') {
       // on or off for the server console, from any registered browser (D-105)
       if (typeof body.enabled !== 'boolean') return problem(400, 'validation_failed', 'enabled (true/false) nötig');
@@ -678,7 +699,9 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
       case '/console/report': {
         const day = String(body.day ?? '');
         if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || typeof body.data !== 'object' || body.data === null) return problem(400, 'validation_failed', 'day (YYYY-MM-DD) und data nötig');
-        await db.putReport(day, body.data);
+        // the day's availability from pg_cron goes into the report (D-111)
+        const availability = (await db.uptime().catch(() => ({}) as Record<string, Uptime>))[day];
+        await db.putReport(day, availability ? { ...(body.data as Record<string, unknown>), availability } : body.data);
         return json(200, { ok: true });
       }
       case '/console/push':
@@ -717,7 +740,7 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
     const live = obj(body.live);
     const cap = obj(body.capacity);
     const capacity = LOAD_LEVELS.has(String(cap.level))
-      ? { level: cap.level as LoadLevel, extraMin: Math.max(0, Math.min(600, Math.round(Number(cap.extraMin) || 0))) }
+      ? { level: cap.level as LoadLevel, extraMin: Math.max(0, Math.min(600, Math.round(Number(cap.extraMin) || 0))), ...(cap.stop === true ? { stop: true } : {}) }
       : state.capacity;
     if (typeof live.epochMs === 'number') {
       await db.putConsoleState({
@@ -838,6 +861,29 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
         return { id, attempt, status };
       }),
     );
+  }
+
+  /**
+   * Signed `ping` to a restaurant's webhook target, from the console (D-112): checks URL, reachability and the
+   * signature check of the POS before real orders arrive. Same headers and signature as order events (D-79).
+   */
+  async function webhookTest(restaurantId: string): Promise<Response> {
+    const [r] = /^rst_[a-z0-9_-]+$/.test(restaurantId) ? await db.rows('restaurants', 'id', [restaurantId]) : [];
+    if (!r) return problem(404, 'not_found', 'Restaurant unbekannt (läuft ein Live-Tag?)');
+    const url = String(r.webhookUrl ?? '');
+    if (!ownSink(url) && !/^https:\/\//.test(url)) return problem(400, 'webhook_url_invalid', 'Webhook-Ziel muss mit https:// beginnen');
+    const t = Math.floor(deps.now() / 1000);
+    const id = `evt_test_${randomToken(9)}`;
+    const payload = JSON.stringify({
+      id,
+      type: 'ping',
+      created_at: new Date(deps.now()).toISOString(),
+      data: { restaurant_id: restaurantId, message: 'Testereignis aus der Liefo-Konsole' },
+    });
+    const signature = `t=${t},v1=${await hmacSha256Hex(String(r.webhookSecret ?? ''), `${t}.${payload}`)}`;
+    const started = Date.now();
+    const [res] = await deliverWebhooks([{ id, attempt: 1, url, event: 'ping', payload, signature }]);
+    return json(200, { status: res?.status ?? 0, ms: Date.now() - started, url, own_sink: !!ownSink(url) });
   }
 
   async function notifyOffers(offers: Record<string, unknown>[]) {

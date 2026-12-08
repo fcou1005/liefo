@@ -1,4 +1,4 @@
-import type { ConsoleState, Db, InboxEntry, OpsState, Row, RpcItem, ServerState } from '../functions/liefo/handler.ts';
+import type { ConsoleState, Db, InboxEntry, OpsState, Row, RpcItem, ServerState, Uptime } from '../functions/liefo/handler.ts';
 import type { DbTable } from '../functions/liefo/util.ts';
 import type { PushSubscriptionJson } from '../functions/liefo/webpush.ts';
 
@@ -149,6 +149,10 @@ export class FakeDb implements Db {
   }
   async pruneRpc(beforeMs: number) {
     this.rpc = this.rpc.filter((r) => r.response === null || r.createdAt >= beforeMs || (r.payload as { selftest?: boolean }).selftest === true);
+  }
+  uptimeRows: Record<string, Uptime> = {};
+  async uptime() {
+    return structuredClone(this.uptimeRows);
   }
   async lastSelftest() {
     const r = [...this.rpc].reverse().find((x) => (x.payload as { selftest?: boolean }).selftest === true);

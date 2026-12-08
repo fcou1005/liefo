@@ -20,12 +20,15 @@ export async function mockFunction(page: Page, extra: (path: string, body: Recor
     if (path === '/health') return json({ ok: true, console_online: true, push_configured: false });
     if (path === '/console/server') server.enabled = body.enabled === true;
     if (path === '/console/status' || path === '/console/server') {
-      return json({ owner_is_me: true, other_console_active: false, live: null, stopped: false, rest_until: null, state_age_ms: null, push_configured: false, subscriptions: 0, integration_keys: [], server, server_active: false, selftest });
+      return json({ owner_is_me: true, other_console_active: false, live: null, stopped: false, rest_until: null, state_age_ms: null, push_configured: false, subscriptions: 0, integration_keys: [], server, server_active: false, selftest, availability: { browser: 192, server: 14 } });
     }
     if (path === '/console/snapshot') return json({ tables: {}, sim: null, live: null });
     if (path === '/console/pull') return json({ rpc: [], phones: [], inbox: [], subscriptions: 0, server_time: Date.now() });
     if (path === '/console/push') return json({ ok: true, webhook_results: [], pushes: { sent: 0, failed: 0 }, customer_pushes: { sent: 0, failed: 0 } });
-    if (path === '/console/reports') return json({ reports: [] });
+    if (path === '/console/reports') {
+      return json({ reports: [{ day: '2026-12-07', data: { day: '2026-12-07', orders: 12, delivered: 11, cancelled: 1, rejected: 0, avgDeliveryMin: 34, revenueCents: 30100, availability: { browser: 640, server: 25, ready: 10, down: 3 } } }] });
+    }
+    if (path === '/console/webhook-test') return json({ status: 200, ms: 84, url: 'https://ref.supabase.co/functions/v1/liefo/sink/rst_burgerwerk', own_sink: true });
     return json({ ok: true, count: 18 });
   });
   return calls;

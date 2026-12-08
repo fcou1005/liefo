@@ -1,5 +1,5 @@
 import { createClient } from 'npm:@supabase/supabase-js@2.119.2';
-import type { ConsoleState, Db, InboxEntry, OpsState, Row, RpcItem, ServerState } from './handler.ts';
+import type { ConsoleState, Db, InboxEntry, OpsState, Row, RpcItem, ServerState, Uptime } from './handler.ts';
 import { ENGINE_TABLES, TABLE_MAP, type DbTable } from './util.ts';
 import type { PushSubscriptionJson } from './webpush.ts';
 
@@ -108,6 +108,10 @@ export function supabaseDb(url: string, serviceKey: string): Db {
     async pruneRpc(beforeMs) {
       // the daily self-test stays until the retention job, so the console can show its result (D-106)
       check(await sb.from('rpc_queue').delete().not('response', 'is', null).lt('created_at', new Date(beforeMs).toISOString()).is('payload->>selftest', null));
+    },
+    async uptime() {
+      const r = check(await sb.from('engine_state').select('data').eq('id', 'uptime').maybeSingle());
+      return r ? (r.data as Record<string, Uptime>) : {};
     },
     async lastSelftest() {
       const r = check(

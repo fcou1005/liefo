@@ -10,6 +10,7 @@ interface DayFigures {
   avgDeliveryMin?: number | null;
   onTimeShare?: number | null;
   revenueCents?: number;
+  availability?: { browser?: number; server?: number; ready?: number; down?: number };
 }
 
 export interface WeekFigures {
@@ -22,6 +23,9 @@ export interface WeekFigures {
   onTimeShare: number | null;
   revenueCents: number;
   best: { day: string; orders: number } | null;
+  /** Minutes the server console ran and minutes nobody could answer, 11:00–23:30 (D-111). */
+  serverMin: number;
+  downMin: number;
 }
 
 export interface WeekSummary {
@@ -64,8 +68,12 @@ function figures(reports: { day: string; data: unknown }[]): WeekFigures {
   let onTimeSum = 0;
   let onTimeWeight = 0;
   let best: WeekFigures['best'] = null;
+  let serverMin = 0;
+  let downMin = 0;
   for (const r of reports) {
     const f = (r.data ?? {}) as DayFigures;
+    serverMin += f.availability?.server ?? 0;
+    downMin += f.availability?.down ?? 0;
     const o = f.orders ?? 0;
     const d = f.delivered ?? 0;
     orders += o;
@@ -91,6 +99,8 @@ function figures(reports: { day: string; data: unknown }[]): WeekFigures {
     onTimeShare: onTimeWeight ? Math.round((onTimeSum / onTimeWeight) * 1000) / 1000 : null,
     revenueCents,
     best,
+    serverMin,
+    downMin,
   };
 }
 
@@ -112,6 +122,10 @@ export function weekSummary(reports: { day: string; data: unknown }[], today: st
 
 const WEEKDAY = ['So', 'Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa'];
 
+function duration(min: number): string {
+  return min < 60 ? `${min} min` : `${Math.floor(min / 60)} h ${String(min % 60).padStart(2, '0')} min`;
+}
+
 function signed(n: number, unit = ''): string {
   const r = Math.round(n * 10) / 10;
   return `${r > 0 ? '+' : r < 0 ? '−' : '±'}${String(Math.abs(r)).replace('.', ',')}${unit}`;
@@ -132,5 +146,7 @@ export function weekText(s: WeekSummary): { title: string; body: string } {
     parts.push(`pünktlich ${pct} %${p.onTimeShare !== null ? ` (${signed(pct - Math.round(p.onTimeShare * 100), ' Pkt.')})` : ''}`);
   }
   if (c.best) parts.push(`stärkster Tag ${WEEKDAY[new Date(dayMs(c.best.day)).getUTCDay()]} mit ${c.best.orders}`);
+  if (c.serverMin > 0) parts.push(`Server-Notbetrieb ${duration(c.serverMin)}`);
+  if (c.downMin > 0) parts.push(`Ausfall ${duration(c.downMin)}`);
   return { title, body: `${parts.join(', ')}.` };
 }

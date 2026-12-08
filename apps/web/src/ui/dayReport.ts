@@ -26,6 +26,8 @@ export interface DayReport {
   hours?: DayHour[];
   /** Per driver (D-94): first names of the fictional demo drivers, no other personal data. */
   driverRows?: DayDriver[];
+  /** Minutes by who could answer calls, added by the function when the report is stored (D-111). */
+  availability?: { browser?: number; server?: number; ready?: number; down?: number };
 }
 
 export interface DayDriver {

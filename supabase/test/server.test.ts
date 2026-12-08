@@ -5,7 +5,9 @@ import { berlinMidnight, DeltaBuffer } from '../../apps/web/src/live/sync.ts';
 import { runServerConsole, type ConsoleApi } from '../../apps/web/src/server/console.ts';
 import { createHandler, SERVER_CONSOLE, type Deps } from '../functions/liefo/handler.ts';
 import { createTicker, runDeadline, RUNS_KEPT, WORKER_LIFE_MS, type RunOptions, type RunReport } from '../functions/liefo/ticker.ts';
+import { todaySummary } from '../functions/liefo/today.ts';
 import { isoWeek, weekSummary, weekText } from '../functions/liefo/weekly.ts';
+import { hmacSha256Hex } from '../functions/liefo/util.ts';
 import { b64url, sha256Hex } from '../functions/liefo/util.ts';
 import * as bundle from '../functions/liefo/server-console.js';
 import { FakeDb } from './fake-db.ts';
@@ -25,6 +27,7 @@ async function setup(at = Date.UTC(2026, 11, 8, 12, 0, 0)) {
   db.secrets.set('liefo_cron', CRON);
   const kicks: number[] = [];
   const pushes: string[] = [];
+  const requests: { url: string; init: RequestInit }[] = [];
   const pair = (await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign'])) as CryptoKeyPair;
   const pub = new Uint8Array(await crypto.subtle.exportKey('raw', pair.publicKey));
   const d = (await crypto.subtle.exportKey('jwk', pair.privateKey)).d as string;
@@ -33,8 +36,9 @@ async function setup(at = Date.UTC(2026, 11, 8, 12, 0, 0)) {
     env: { appUrl: 'https://app.test/', selfUrl: LIEFO, dispatchToken: INTERNAL },
     vapid: async () => ({ publicKey: b64url(pub), privateKey: d, subject: 'https://app.test/' }),
     broadcast: async () => undefined,
-    fetch: (async (url: string) => {
+    fetch: (async (url: string, init: RequestInit) => {
       pushes.push(String(url));
+      requests.push({ url: String(url), init });
       return new Response(null, { status: 201 });
     }) as unknown as typeof fetch,
     now: () => now.t,
@@ -98,7 +102,7 @@ async function setup(at = Date.UTC(2026, 11, 8, 12, 0, 0)) {
   }
 
   const orders = () => [...(db.tables.get('orders')?.values() ?? [])];
-  return { now, db, handle, post, api, run, browserDay, kicks, pushes, orders };
+  return { now, db, handle, post, api, run, browserDay, kicks, pushes, requests, orders };
 }
 
 const order = (n: number, nowMs: number) => ({
@@ -446,5 +450,98 @@ describe('weekly report (D-108)', () => {
     const r = await (await call(CRON)).json();
     expect(r).toMatchObject({ sent: 1, failed: 0, summary: { week: '2026-W49', current: { orders: 60 } } });
     expect(t.pushes).toEqual([sub.endpoint]);
+  });
+});
+
+describe('tablet and restaurant tools (D-110, D-112, D-113)', () => {
+  const get = (t: Awaited<ReturnType<typeof setup>>, path: string) => t.handle(new Request(`${LIEFO}${path}`, { headers: { 'X-Api-Key': API_KEY } }));
+
+  it('tells the tablet about the fleet load while a console reports (D-110)', async () => {
+    const t = await setup();
+    await t.browserDay({ demandScale: 0 });
+    const live = (await t.db.consoleState())?.data.live;
+    await t.post('/console/push', { live, capacity: { level: 'busy', extraMin: 10 } });
+    expect((await get(t, '/api/v1/orders')).headers.get('x-liefo-load')).toBe('busy;extra=10');
+    await t.post('/console/push', { live, capacity: { level: 'overload', extraMin: 20, stop: true } });
+    expect((await get(t, '/api/v1/restaurant')).headers.get('x-liefo-load')).toBe('overload;extra=20;stop');
+    // a silent console's load is old news
+    t.now.t += 2 * 60_000;
+    expect((await get(t, '/api/v1/orders')).headers.get('x-liefo-load')).toBeNull();
+  });
+
+  it('sums up today for the restaurant from the stored orders (D-113)', async () => {
+    const t = await setup();
+    await t.browserDay({ minutes: 90 });
+    const r = await get(t, '/api/v1/today');
+    expect(r.status).toBe(200);
+    const body = await r.json();
+    const mine = t.orders().filter((o) => o.restaurantId === 'rst_burgerwerk');
+    expect(body).toMatchObject({ day: '2026-12-08', orders: mine.length, delivered: mine.filter((o) => o.status === 'delivered').length });
+    expect(body.orders).toBeGreaterThan(0);
+    expect(body.accepted).toBeGreaterThanOrEqual(body.delivered);
+  });
+
+  it('computes preparation, waiting and punctuality from the order times', () => {
+    const at = (min: number) => min * 60;
+    const s = todaySummary(
+      [
+        { status: 'delivered', orderedAt: at(0), acceptedAt: at(1), readyAt: at(13), pickedUpAt: at(16), deliveredAt: at(30), promisedAt: at(35), totalCents: 2000 },
+        { status: 'delivered', orderedAt: at(10), acceptedAt: at(11), readyAt: at(19), pickedUpAt: at(20), deliveredAt: at(50), promisedAt: at(45), totalCents: 1500 },
+        { status: 'rejected', orderedAt: at(20), acceptedAt: null },
+        { status: 'preparing', orderedAt: at(40), acceptedAt: at(41), readyAt: null },
+      ],
+      Date.UTC(2026, 11, 7, 23),
+    );
+    expect(s).toEqual({
+      day: '2026-12-08',
+      orders: 4,
+      accepted: 3,
+      rejected: 1,
+      cancelled: 0,
+      failed: 0,
+      delivered: 2,
+      open: 1,
+      avg_prep_min: 10,
+      avg_wait_min: 2,
+      avg_delivery_min: 35,
+      on_time_share: 0.5,
+      revenue_cents: 3500,
+    });
+  });
+
+  it('sends a signed ping to the webhook target and reports what came back (D-112)', async () => {
+    const t = await setup();
+    await t.browserDay({ demandScale: 0 });
+    // the restaurant's own target in Liefo: received in-process, signature checked
+    const own = await (await t.post('/console/webhook-test', { restaurant_id: 'rst_burgerwerk' })).json();
+    expect(own).toMatchObject({ status: 200, own_sink: true });
+    expect(t.db.inbox.at(-1)).toMatchObject({ restaurantId: 'rst_burgerwerk', event: 'ping', signatureValid: true });
+
+    // a real POS: the same headers and signature as order events
+    const row = t.db.tables.get('restaurants')?.get('rst_burgerwerk') as unknown as { webhookUrl: string; webhookSecret: string };
+    row.webhookUrl = 'https://pos.example.test/liefo';
+    const res = await (await t.post('/console/webhook-test', { restaurant_id: 'rst_burgerwerk' })).json();
+    expect(res).toMatchObject({ status: 201, own_sink: false, url: 'https://pos.example.test/liefo' });
+    const sent = t.requests.at(-1);
+    const headers = sent?.init.headers as Record<string, string>;
+    expect(sent?.url).toBe('https://pos.example.test/liefo');
+    expect(headers['X-Liefo-Event']).toBe('ping');
+    const [, ts, v1] = /^t=(\d+),v1=([0-9a-f]{64})$/.exec(headers['X-Liefo-Signature'] ?? '') ?? [];
+    expect(v1).toBe(await hmacSha256Hex(row.webhookSecret, `${ts}.${String(sent?.init.body)}`));
+    expect(JSON.parse(String(sent?.init.body))).toMatchObject({ type: 'ping', data: { restaurant_id: 'rst_burgerwerk' } });
+    expect((await t.post('/console/webhook-test', { restaurant_id: 'rst_nope' })).status).toBe(404);
+    row.webhookUrl = 'http://pos.example.test/liefo';
+    expect((await t.post('/console/webhook-test', { restaurant_id: 'rst_burgerwerk' })).status).toBe(400);
+  });
+
+  it('puts the availability of the day into its report and the status (D-111)', async () => {
+    const t = await setup();
+    await t.browserDay({ demandScale: 0 });
+    t.db.uptimeRows = { '2026-12-07': { browser: 600, server: 12, ready: 30, down: 4 }, '2026-12-08': { browser: 90 } };
+    expect((await t.post('/console/report', { day: '2026-12-07', data: { day: '2026-12-07', orders: 3 } })).status).toBe(200);
+    expect(t.db.dayReports.get('2026-12-07')).toEqual({ day: '2026-12-07', orders: 3, availability: { browser: 600, server: 12, ready: 30, down: 4 } });
+    expect((await (await t.post('/console/status', {})).json()).availability).toEqual({ browser: 90 });
+    const week = weekSummary([{ day: '2026-12-07', data: t.db.dayReports.get('2026-12-07') }], '2026-12-08');
+    expect(weekText(week).body).toContain('Server-Notbetrieb 12 min, Ausfall 4 min.');
   });
 });

@@ -60,6 +60,9 @@ paths:
             X-Liefo-Console:
               description: Nur im Live-Modus. `online`, wenn eine Dispositions-Konsole läuft oder die Server-Konsole einspringt (D-105); `offline`, wenn beides nicht geht, Schreibaufrufe antworten dann 503.
               schema: { type: string, enum: [online, offline] }
+            X-Liefo-Load:
+              description: 'Nur live, solange eine Konsole meldet: Auslastung der Fahrer, z. B. `busy;extra=10` oder `overload;extra=20;stop` (stop = neue Bestellungen werden gerade abgelehnt, D-110).'
+              schema: { type: string, example: 'busy;extra=10' }
           content:
             application/json:
               schema:
@@ -160,6 +163,37 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/Capacity' }
         '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/v1/today:
+    get:
+      tags: [Restaurant]
+      operationId: getToday
+      summary: Heute für das Restaurant (nur Live-Modus, D-113)
+      description: Kennzahlen des laufenden Live-Tags aus dem gespeicherten Stand, für das Tablet. Zeiten in Minuten, eine Nachkommastelle.
+      responses:
+        '200':
+          description: Kennzahlen
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  day: { type: string, format: date }
+                  orders: { type: integer }
+                  accepted: { type: integer }
+                  rejected: { type: integer }
+                  cancelled: { type: integer }
+                  failed: { type: integer }
+                  delivered: { type: integer }
+                  open: { type: integer }
+                  avg_prep_min: { type: [number, 'null'], description: angenommen bis fertig gemeldet }
+                  avg_wait_min: { type: [number, 'null'], description: fertig bis abgeholt }
+                  avg_delivery_min: { type: [number, 'null'], description: bestellt bis zugestellt }
+                  on_time_share: { type: [number, 'null'] }
+                  revenue_cents: { type: integer, description: Warenwert der zugestellten Bestellungen }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '503':
+          description: Es läuft kein Live-Tag.
+          content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
   /api/v1/restaurant:
     get:
       tags: [Restaurant]
@@ -495,7 +529,7 @@ components:
       type: object
       properties:
         id: { type: string }
-        type: { type: string, enum: [order.created, order.status_changed, assignment.status_changed, eta.updated, order.ready_disputed, order.feedback, order.pickup_abandoned] }
+        type: { type: string, enum: [order.created, order.status_changed, assignment.status_changed, eta.updated, order.ready_disputed, order.feedback, order.pickup_abandoned, ping], description: '`ping` nur als Test aus der Konsole (D-112)' }
         created_at: { type: string, format: date-time }
         data:
           type: object

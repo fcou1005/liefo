@@ -5,6 +5,21 @@ export interface FnResult<T = unknown> {
   body: T;
   /** `X-Liefo-Console` of reads served from the stored state (D-99). */
   console?: 'online' | 'offline';
+  /** `X-Liefo-Load` of those reads: fleet load while a console reports (D-110). */
+  load?: FleetLoad;
+}
+
+export interface FleetLoad {
+  level: 'normal' | 'busy' | 'overload';
+  extraMin: number;
+  /** New orders are refused (rule „bei Überlast ablehnen“). */
+  stop: boolean;
+}
+
+/** `busy;extra=10` or `overload;extra=20;stop` */
+export function parseLoad(v: string | null): FleetLoad | undefined {
+  const m = /^(normal|busy|overload);extra=(\d{1,3})(;stop)?$/.exec(v ?? '');
+  return m ? { level: m[1] as FleetLoad['level'], extraMin: Number(m[2]), stop: !!m[3] } : undefined;
 }
 
 /** Calls the Edge Function. Network errors come back as status 0. */
@@ -29,7 +44,8 @@ export async function callFn<T = unknown>(
       body = text;
     }
     const c = res.headers.get('x-liefo-console');
-    return { status: res.status, body: body as T, ...(c === 'online' || c === 'offline' ? { console: c } : {}) };
+    const load = parseLoad(res.headers.get('x-liefo-load'));
+    return { status: res.status, body: body as T, ...(c === 'online' || c === 'offline' ? { console: c } : {}), ...(load ? { load } : {}) };
   } catch (e) {
     return { status: 0, body: { error: { code: 'network', message: e instanceof Error ? e.message : String(e) } } as T };
   } finally {

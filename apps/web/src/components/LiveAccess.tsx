@@ -143,6 +143,12 @@ export function FixedKeys() {
   const [fresh, setFresh] = useState<{ restaurantId: Id; key: string } | null>(null);
   const [msg, setMsg] = useState('');
   const since = new Map(b.integrationKeys.map((k) => [k.restaurantId, k.createdAt]));
+  const [tested, setTested] = useState<{ restaurantId: Id; text: string; ok: boolean } | null>(null);
+  const test = async (restaurantId: Id) => {
+    setTested({ restaurantId, text: 'sendet …', ok: true });
+    const r = await b.webhookTest(restaurantId);
+    setTested({ restaurantId, ...webhookTestText(r) });
+  };
   const rotate = async (restaurantId: Id) => {
     const r = await b.rotateIntegrationKey(restaurantId);
     if ('error' in r) setMsg(`Nicht erneuert: ${r.error}`);
@@ -174,7 +180,17 @@ export function FixedKeys() {
                     {since.has(r.id) ? 'Erneuern' : 'Erzeugen'}
                   </button>
                 )}{' '}
-                <Copy text={r.secret} label="Webhook-Secret" />
+                <Copy text={r.secret} label="Webhook-Secret" />{' '}
+                {b.token && (
+                  <button className="btn small" onClick={() => void test(r.id)} data-testid={`webhook-test-${r.id}`}>
+                    Webhook testen
+                  </button>
+                )}
+                {tested?.restaurantId === r.id && (
+                  <div className={`small ${tested.ok ? 'muted' : 'err'}`} data-testid={`webhook-test-result-${r.id}`}>
+                    {tested.text}
+                  </div>
+                )}
               </td>
             </tr>
           ))}
@@ -201,6 +217,24 @@ export function FixedKeys() {
       <IntegrationExamples fresh={fresh} />
     </>
   );
+}
+
+/** Result of the webhook test (D-112) in words: where it went, what came back, what that means. */
+export function webhookTestText(r: { status: number; ms: number; url: string; ownSink: boolean } | { error: string }): { text: string; ok: boolean } {
+  if ('error' in r) return { text: `Nicht gesendet: ${r.error}`, ok: false };
+  let target = 'Liefo-Testempfänger';
+  if (!r.ownSink) {
+    try {
+      target = new URL(r.url).host;
+    } catch {
+      target = r.url;
+    }
+  }
+  if (r.status >= 200 && r.status < 300) return { text: `Test-Ereignis „ping“ an ${target}: ${r.status} in ${r.ms} ms.${r.ownSink ? ' Signatur gültig.' : ''}`, ok: true };
+  if (r.status === 0) return { text: `${target} antwortet nicht (Zeitüberschreitung oder keine Verbindung).`, ok: false };
+  if (r.status === 401 || r.status === 403) return { text: `${target}: ${r.status}, vermutlich passt das Webhook-Secret nicht (Signatur abgelehnt).`, ok: false };
+  if (r.status >= 300 && r.status < 400) return { text: `${target}: ${r.status}. Weiterleitungen folgt Liefo nicht, bitte die Ziel-URL direkt eintragen.`, ok: false };
+  return { text: `${target}: ${r.status} in ${r.ms} ms.`, ok: false };
 }
 
 /** Copy-ready calls for a restaurant's own POS (D-92), with the key that was just created. */
@@ -289,6 +323,7 @@ export function DayReports() {
               <th>zugestellt</th>
               <th>Ø min</th>
               <th>Warenwert</th>
+              <th title="Minuten 11:00–23:30, in denen weder Konsole noch Server Anfragen beantwortet hätten (D-111)">Ausfall</th>
               <th />
             </tr>
           </thead>
@@ -302,6 +337,9 @@ export function DayReports() {
                   </td>
                   <td>{data.avgDeliveryMin ?? '–'}</td>
                   <td>{euro(data.revenueCents)}</td>
+                  <td title={data.availability ? availabilityText(data.availability) : 'erst ab D-111 erfasst'} data-testid={`report-down-${day}`}>
+                    {data.availability ? `${data.availability.down ?? 0} min` : '–'}
+                  </td>
                   <td>
                     {data.hours?.length ? (
                       <button className="btn small" onClick={() => toggle(day, 'hours')} data-testid={`report-hours-${day}`}>
@@ -320,14 +358,14 @@ export function DayReports() {
                 </tr>
                 {open?.day === day && open.view === 'hours' && data.hours && (
                   <tr>
-                    <td colSpan={5}>
+                    <td colSpan={6}>
                       <DayHours hours={data.hours} />
                     </td>
                   </tr>
                 )}
                 {open?.day === day && open.view === 'drivers' && data.driverRows && (
                   <tr>
-                    <td colSpan={5}>
+                    <td colSpan={6}>
                       <DayDrivers rows={data.driverRows} />
                     </td>
                   </tr>
@@ -340,6 +378,12 @@ export function DayReports() {
       {msg && <p className="err small">{msg}</p>}
     </>
   );
+}
+
+/** Minutes of a day by who could answer calls (D-111), as one line. */
+export function availabilityText(a: { browser?: number; server?: number; ready?: number; down?: number }): string {
+  const d = (m = 0) => (m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${String(m % 60).padStart(2, '0')} min`);
+  return `Browser ${d(a.browser)} · Server ${d(a.server)} · bereit ${d(a.ready)} · Ausfall ${d(a.down)}`;
 }
 
 /** Hours of one archived day (D-84): where orders outran the drivers on shift. */

@@ -161,3 +161,68 @@ test('kitchen receipt with the bag code: on accept if switched on, and by hand (
   await expect.poll(prints).toBe(2);
   expect(await page.evaluate(() => localStorage.getItem('liefo-tablet-autoprint'))).toBe('1');
 });
+
+test('fleet load banner, today for the restaurant and a test receipt (D-110, D-112, D-113)', async ({ page }) => {
+  let load = 'busy;extra=10';
+  let todayCalls = 0;
+  await page.addInitScript(() => {
+    (window as unknown as { prints: number }).prints = 0;
+    window.print = () => {
+      (window as unknown as { prints: number }).prints++;
+    };
+  });
+  await page.route('**/functions/v1/liefo/**', async (route) => {
+    const req = route.request();
+    const path = new URL(req.url()).pathname.replace(/.*\/liefo/, '');
+    if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': '*' } });
+    const json = (body: unknown) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        headers: { 'access-control-allow-origin': '*', 'access-control-expose-headers': 'x-liefo-console, x-liefo-load', 'x-liefo-console': 'online', 'x-liefo-load': load },
+        body: JSON.stringify(body),
+      });
+    if (path === '/api/v1/restaurant') return json({ id: 'rst_burgerwerk', name: 'Burgerwerk Rotebühl', paused_until: null, extra_prep_min: 0 });
+    if (path === '/api/v1/today') {
+      todayCalls++;
+      return json({
+        day: '2026-12-08',
+        orders: 23,
+        accepted: 21,
+        rejected: 1,
+        cancelled: 1,
+        failed: 0,
+        delivered: 18,
+        open: 3,
+        avg_prep_min: 13.4,
+        avg_wait_min: 2.1,
+        avg_delivery_min: 36,
+        on_time_share: 0.833,
+        revenue_cents: 41250,
+      });
+    }
+    return json({ orders: [] });
+  });
+  await page.clock.install();
+  await page.goto('./#/tablet?key=lk_burgerwerk_fix_test');
+  await expect(page.getByTestId('tablet-load')).toHaveText('Viel los: Lieferzeiten etwa 10 min länger als sonst. Fertige Bestellungen warten länger auf den Fahrer.');
+
+  // today is loaded only when opened
+  expect(todayCalls).toBe(0);
+  await page.getByTestId('tablet-today').locator('summary').click();
+  const today = page.getByTestId('tablet-today');
+  await expect(today).toContainText('Ø Zubereitung13,4 min');
+  await expect(today).toContainText('pünktlich83 %');
+  await expect(today).toContainText('Umsatz zugestellt412,50 €');
+  expect(todayCalls).toBe(1);
+
+  await page.getByTestId('tablet-testprint').click();
+  await expect.poll(() => page.evaluate(() => (window as unknown as { prints: number }).prints)).toBe(1);
+  await expect(page.getByTestId('tablet-receipt')).toContainText('Tüte 000');
+  await expect(page.getByTestId('tablet-receipt')).toContainText('Testbon – Umlaute äöüß');
+
+  // all drivers busy and the rule refuses orders: the restaurant learns before the POS gets 503s
+  load = 'overload;extra=20;stop';
+  await page.clock.fastForward(21_000);
+  await expect(page.getByTestId('tablet-load')).toContainText('neue Bestellungen über die Kasse werden gerade abgelehnt');
+});

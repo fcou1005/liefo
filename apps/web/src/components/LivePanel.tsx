@@ -7,7 +7,7 @@ import { appUrl, FUNCTION_URL } from '../live/config';
 import { callFn } from '../live/http';
 import { useMeta } from '../state/mirror';
 import { Copy } from './Copy';
-import { DayReports, FixedKeys, OfflineAlarm, PairAnother, PairWithCode } from './LiveAccess';
+import { availabilityText, DayReports, FixedKeys, OfflineAlarm, PairAnother, PairWithCode } from './LiveAccess';
 import { setWakeLock, useWakeLockState, wakeLockSupported } from '../ui/wakeLock';
 import { LiveTools } from './LiveTools';
 import { QrToggle } from './Qr';
@@ -339,6 +339,11 @@ function ServerFallback() {
       {line && (
         <p className="muted small" data-testid="live-server-line">
           {line}
+        </p>
+      )}
+      {Object.keys(b.availability).length > 0 && (
+        <p className="muted small" data-testid="live-availability" title="Minuten heute; bereit und Ausfall nur 11:00–23:30 (D-111)">
+          Heute: {availabilityText(b.availability)}
         </p>
       )}
       {b.selftest && (

@@ -1803,3 +1803,32 @@ figcaption .muted {
     margin-top: 2mm;
   }
 }
+
+/* tablet: fleet load (D-110) and today (D-113) */
+.tablet-msg.busy,
+.tablet-msg.stop {
+  padding: 10px 12px;
+  border-radius: 8px;
+  font-weight: 600;
+}
+.tablet-msg.busy {
+  background: #fff4de;
+}
+.tablet-msg.stop {
+  background: #fde8e6;
+  color: #c0392b;
+}
+.tablet-today {
+  margin-top: 16px;
+}
+.today-grid {
+  display: grid;
+  grid-template-columns: max-content max-content;
+  gap: 4px 18px;
+  margin: 8px 0;
+}
+.today-grid dd {
+  margin: 0;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}

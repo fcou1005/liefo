@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { tabletTopic } from '../live/b64';
-import { callFn, errorText } from '../live/http';
+import { callFn, errorText, type FleetLoad } from '../live/http';
 import { listen } from '../live/realtime';
 import { bagCode } from '../ui/receipt';
 
@@ -98,6 +98,7 @@ export function TabletPage() {
   const seen = useRef<Set<string> | null>(null);
   const restAt = useRef(0);
   const [offline, setOffline] = useState(false);
+  const [fleet, setFleet] = useState<FleetLoad | null>(null);
   // kitchen receipt (D-107): which order is on the receipt, printed once per request
   const [receipt, setReceipt] = useState<{ order: TabletOrder; n: number } | null>(null);
   const [autoPrint, setAutoPrint] = useState(() => read(AUTO_PRINT) === '1');
@@ -126,6 +127,7 @@ export function TabletPage() {
     }
     setMsg('');
     setOffline(o.console === 'offline');
+    setFleet(o.load ?? null);
     if (r) {
       restAt.current = Date.now();
       setRest(r.body as RestaurantInfo);
@@ -274,6 +276,13 @@ export function TabletPage() {
           Die Disposition ist gerade nicht erreichbar. Die Liste ist der letzte Stand; Annehmen und Fertig melden gehen wieder, sobald sie läuft.
         </p>
       )}
+      {fleet && fleet.level !== 'normal' && (
+        <p className={`tablet-msg ${fleet.stop ? 'stop' : 'busy'}`} data-testid="tablet-load">
+          {fleet.stop
+            ? 'Alle Fahrer ausgelastet: neue Bestellungen über die Kasse werden gerade abgelehnt. Kunden am Telefon auf später vertrösten.'
+            : `${fleet.level === 'overload' ? 'Fahrer überlastet' : 'Viel los'}: Lieferzeiten etwa ${fleet.extraMin} min länger als sonst. Fertige Bestellungen warten länger auf den Fahrer.`}
+        </p>
+      )}
       {msg && <p className="tablet-msg">{msg}</p>}
       <div className="tablet-cols">
         {groups.map(([title, list]) => (
@@ -289,6 +298,7 @@ export function TabletPage() {
         ))}
       </div>
       {receipt && createPortal(<Receipt key={receipt.n} o={receipt.order} restaurant={rest.name} />, document.body)}
+      <Today call={call} onTestPrint={() => print(TEST_ORDER())} />
       <details className="tablet-done">
         <summary>Abgeschlossen in den letzten 3 Stunden ({done.length})</summary>
         <ul>
@@ -398,6 +408,99 @@ function OrderCard({
         </p>
       )}
     </div>
+  );
+}
+
+/** Sample order for the test receipt (D-112): checks printer, paper width and font before the first order. */
+const TEST_ORDER = (): TabletOrder => ({
+  id: 'ord_test',
+  external_id: 'TEST-000',
+  status: 'accepted',
+  assignment_status: 'unassigned',
+  possible_duplicate_of: null,
+  duplicate_confirmed: false,
+  est_prep_min: 15,
+  ordered_at: new Date().toISOString(),
+  ready_at: null,
+  accept_by: null,
+  driver: null,
+  dropoff: 'hand_over',
+  items: [
+    { name: 'Testbon – Position 1', qty: 1 },
+    { name: 'Testbon – Umlaute äöüß', qty: 2 },
+  ],
+  customer_first_name: 'Test',
+  total_cents: 1234,
+  paid: true,
+});
+
+interface TodayView {
+  day: string;
+  orders: number;
+  accepted: number;
+  rejected: number;
+  cancelled: number;
+  failed: number;
+  delivered: number;
+  open: number;
+  avg_prep_min: number | null;
+  avg_wait_min: number | null;
+  avg_delivery_min: number | null;
+  on_time_share: number | null;
+  revenue_cents: number;
+}
+
+/** „Heute“ for the restaurant (D-113), loaded when opened; the test receipt sits here too (D-112). */
+function Today({ call, onTestPrint }: { call: (m: 'GET', p: string) => Promise<{ status: number; body: unknown }>; onTestPrint: () => void }) {
+  const [view, setView] = useState<TodayView | null>(null);
+  const [err, setErr] = useState('');
+  const load = async () => {
+    const r = await call('GET', '/api/v1/today');
+    if (r.status === 200) {
+      setView(r.body as TodayView);
+      setErr('');
+    } else setErr(errorText(r as Parameters<typeof errorText>[0]));
+  };
+  const min = (v: number | null) => (v === null ? '–' : `${String(v).replace('.', ',')} min`);
+  return (
+    <details className="tablet-today" onToggle={(e) => (e.currentTarget.open ? void load() : undefined)} data-testid="tablet-today">
+      <summary>Heute</summary>
+      {view && (
+        <dl className="today-grid">
+          <dt>Bestellungen</dt>
+          <dd>{view.orders}</dd>
+          <dt>angenommen</dt>
+          <dd>{view.accepted}</dd>
+          <dt>zugestellt</dt>
+          <dd>{view.delivered}</dd>
+          <dt>abgelehnt / storniert</dt>
+          <dd>
+            {view.rejected} / {view.cancelled + view.failed}
+          </dd>
+          <dt>offen</dt>
+          <dd>{view.open}</dd>
+          <dt>Ø Zubereitung</dt>
+          <dd>{min(view.avg_prep_min)}</dd>
+          <dt>Ø Warten auf Fahrer</dt>
+          <dd>{min(view.avg_wait_min)}</dd>
+          <dt>Ø Lieferzeit</dt>
+          <dd>{min(view.avg_delivery_min)}</dd>
+          <dt>pünktlich</dt>
+          <dd>{view.on_time_share === null ? '–' : `${Math.round(view.on_time_share * 100)} %`}</dd>
+          <dt>Umsatz zugestellt</dt>
+          <dd>{euro(view.revenue_cents)}</dd>
+        </dl>
+      )}
+      {err && <p className="err small">{err}</p>}
+      <p className="row-btns">
+        <button className="btn small" onClick={() => void load()}>
+          Aktualisieren
+        </button>
+        <button className="btn small" onClick={onTestPrint} data-testid="tablet-testprint">
+          Testbon drucken
+        </button>
+      </p>
+    </details>
   );
 }
 

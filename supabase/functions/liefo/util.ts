@@ -149,7 +149,7 @@ export const CORS_HEADERS: Record<string, string> = {
   'Access-Control-Allow-Methods': 'GET, POST, PATCH, OPTIONS',
   'Access-Control-Allow-Headers':
     'authorization, apikey, content-type, x-api-key, idempotency-key, x-dispatch-token, x-driver-token, x-client-info',
-  'Access-Control-Expose-Headers': 'idempotent-replayed, x-liefo-console',
+  'Access-Control-Expose-Headers': 'idempotent-replayed, x-liefo-console, x-liefo-load',
   'Access-Control-Max-Age': '86400',
 };
 

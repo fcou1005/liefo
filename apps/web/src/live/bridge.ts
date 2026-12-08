@@ -44,6 +44,14 @@ const SEQ_MARGIN = 100_000;
 
 export type BridgeStatus = 'off' | 'connecting' | 'on' | 'conflict' | 'error' | 'standby' | 'rest';
 
+/** Minutes of a day by who could answer calls (D-111); ready and down only 11:00–23:30. */
+export interface Availability {
+  browser?: number;
+  server?: number;
+  ready?: number;
+  down?: number;
+}
+
 /** Server console (D-105) as /console/status reports it. */
 export interface ServerInfo {
   enabled: boolean;
@@ -153,6 +161,8 @@ class LiveBridge {
   /** Restaurants with a fixed key for a real integration (D-71). */
   integrationKeys: { restaurantId: Id; createdAt: string }[] = [];
   server: ServerInfo | null = null;
+  /** Minutes today by who could answer calls (D-111). */
+  availability: Availability = {};
   /** The daily self-test at 10:55 (D-106). */
   selftest: { at: number; answeredAt: number | null; ok: boolean } | null = null;
   private rolling = false;
@@ -269,13 +279,22 @@ class LiveBridge {
       server?: Omit<ServerInfo, 'active'>;
       server_active?: boolean;
       selftest?: { at: number; answered_at: number | null; ok: boolean } | null;
+      availability?: Availability;
     }>('/console/status', {});
     if (r.status !== 200) return;
     this.integrationKeys = (r.body.integration_keys ?? []).map((k) => ({ restaurantId: k.restaurant_id, createdAt: k.created_at }));
     if (r.body.server) this.server = { ...r.body.server, runs: r.body.server.runs ?? [], active: r.body.server_active === true };
+    this.availability = r.body.availability ?? {};
     const t = r.body.selftest;
     this.selftest = t ? { at: t.at, answeredAt: t.answered_at, ok: t.ok } : null;
     this.bump();
+  }
+
+  /** Signed test event to a restaurant's webhook target (D-112). */
+  async webhookTest(restaurantId: Id): Promise<{ status: number; ms: number; url: string; ownSink: boolean } | { error: string }> {
+    const r = await this.post<{ status: number; ms: number; url: string; own_sink: boolean }>('/console/webhook-test', { restaurant_id: restaurantId });
+    if (r.status !== 200) return { error: errorText(r) };
+    return { status: r.body.status, ms: r.body.ms, url: r.body.url, ownSink: r.body.own_sink };
   }
 
   /** Server console on or off for every console (D-105). */
@@ -726,8 +745,16 @@ class LiveBridge {
         customer,
         ...(sim ? { sim } : {}),
         ...(mirror.meta?.live ? { live: mirror.meta.live } : {}),
-        // for the busy notice on customer tracking pages (D-56)
-        ...(mirror.meta?.capacity ? { capacity: { level: mirror.meta.capacity.level, extraMin: mirror.meta.capacity.extraMin } } : {}),
+        // for the busy notice on customer tracking pages (D-56) and the tablet banner (D-110)
+        ...(mirror.meta?.capacity
+          ? {
+              capacity: {
+                level: mirror.meta.capacity.level,
+                extraMin: mirror.meta.capacity.extraMin,
+                stop: mirror.meta.config.overloadStop === true && mirror.meta.capacity.level === 'overload',
+              },
+            }
+          : {}),
       });
       if (r.status === 409) return this.lost();
       if (r.status !== 200) throw new Error(errorText(r));
