@@ -81,11 +81,12 @@ begin
   weekly := extract(isodow from berlin) = 1 and h >= 10.5 and h < 10.75 and phones and coalesce(ops ->> 'weekly', '') <> wk;
   -- overload alarm (D-114): once per overload episode, after 15 minutes, while a console reports it
   since := case when jsonb_typeof(st.data -> 'capacity' -> 'sinceMs') = 'number' then (st.data -> 'capacity' ->> 'sinceMs')::bigint end;
-  overload := st.updated_at > now() - interval '60 seconds'
+  overload := coalesce(
+    st.updated_at > now() - interval '60 seconds'
     and st.data -> 'capacity' ->> 'level' = 'overload'
     and since is not null and since < now_ms - 15 * 60000
     and h >= 11 and h < 23.5 and phones
-    and coalesce((ops ->> 'overload')::bigint, 0) <> since;
+    and coalesce((ops ->> 'overload')::bigint, 0) <> since, false);
   if not (alarm or weekly or overload) then
     return;
   end if;
