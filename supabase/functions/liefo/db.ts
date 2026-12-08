@@ -106,7 +106,14 @@ export function supabaseDb(url: string, serviceKey: string): Db {
       );
     },
     async pruneRpc(beforeMs) {
-      check(await sb.from('rpc_queue').delete().not('response', 'is', null).lt('created_at', new Date(beforeMs).toISOString()));
+      // the daily self-test stays until the retention job, so the console can show its result (D-106)
+      check(await sb.from('rpc_queue').delete().not('response', 'is', null).lt('created_at', new Date(beforeMs).toISOString()).is('payload->>selftest', null));
+    },
+    async lastSelftest() {
+      const r = check(
+        await sb.from('rpc_queue').select('created_at, responded_at, response').eq('payload->>selftest', 'true').order('id', { ascending: false }).limit(1).maybeSingle(),
+      ) as { created_at: string; responded_at: string | null; response: unknown } | null;
+      return r ? { createdAt: Date.parse(r.created_at), respondedAt: r.responded_at ? Date.parse(r.responded_at) : null, response: r.response } : null;
     },
 
     async upsert(table: DbTable, rows: Row[]) {

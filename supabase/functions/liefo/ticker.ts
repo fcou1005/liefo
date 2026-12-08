@@ -1,4 +1,4 @@
-import { SERVER_CONSOLE, type Db, type ServerState } from './handler.ts';
+import { SERVER_CONSOLE, type Db, type ServerRun, type ServerState } from './handler.ts';
 import { CORS_HEADERS, json, problem, safeEqual } from './util.ts';
 
 /**
@@ -60,6 +60,8 @@ export const CPU_BUDGET_MS = 1300;
 /** A worker lives 150 s; runs end before that. */
 export const WORKER_LIFE_MS = 140_000;
 const MIN_RUN_MS = 8_000;
+/** Runs kept for the history in the Live tab (D-109). */
+export const RUNS_KEPT = 20;
 const LEASE_SLACK_MS = 15_000;
 
 /** End of a run: shortly before the next cron minute, so that run starts the following one (D-105). */
@@ -85,7 +87,7 @@ export function createTicker(deps: TickerDeps): (req: Request) => Promise<Respon
     },
   };
 
-  async function work(run: string, startedAt: number, deadline: number, safeMode: boolean): Promise<void> {
+  async function work(run: string, startedAt: number, deadline: number, safeMode: boolean, before: ServerRun[]): Promise<void> {
     let patch: Partial<ServerState>;
     try {
       const { router, cpuMs } = await deps.loadRouter();
@@ -109,6 +111,7 @@ export function createTicker(deps: TickerDeps): (req: Request) => Promise<Respon
       console.error('[liefo-tick]', error);
       patch = { clean: true, busy: true, last: { at: startedAt, endedAt: deps.now(), result: 'error', steps: 0, calls: 0, pushes: 0, cpuMs: 0, lagSec: 0, error } };
     }
+    if (patch.last) patch.runs = [patch.last, ...before].slice(0, RUNS_KEPT);
     await db.serverRelease(run, patch).catch((e) => console.error('[liefo-tick] release', e));
   }
 
@@ -128,7 +131,9 @@ export function createTicker(deps: TickerDeps): (req: Request) => Promise<Respon
       const safeMode = srv?.clean === false && (srv.until ?? 0) < now;
       const run = deps.randomId();
       if (!(await db.serverLease(run, deadline + LEASE_SLACK_MS))) return json(200, { started: false, reason: 'running' });
-      deps.waitUntil(work(run, now, deadline, safeMode));
+      // read again under the lease: a run that ended just before this one is in the list
+      const runs = (await db.serverState())?.runs ?? [];
+      deps.waitUntil(work(run, now, deadline, safeMode, runs));
       return json(202, { started: true, run, deadline, safe_mode: safeMode });
     } catch (e) {
       console.error('[liefo-tick]', e);

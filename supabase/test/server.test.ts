@@ -4,7 +4,8 @@ import { applyRestaurantSettings } from '../../apps/web/src/live/engine.ts';
 import { berlinMidnight, DeltaBuffer } from '../../apps/web/src/live/sync.ts';
 import { runServerConsole, type ConsoleApi } from '../../apps/web/src/server/console.ts';
 import { createHandler, SERVER_CONSOLE, type Deps } from '../functions/liefo/handler.ts';
-import { createTicker, runDeadline, WORKER_LIFE_MS, type RunOptions, type RunReport } from '../functions/liefo/ticker.ts';
+import { createTicker, runDeadline, RUNS_KEPT, WORKER_LIFE_MS, type RunOptions, type RunReport } from '../functions/liefo/ticker.ts';
+import { isoWeek, weekSummary, weekText } from '../functions/liefo/weekly.ts';
 import { b64url, sha256Hex } from '../functions/liefo/util.ts';
 import * as bundle from '../functions/liefo/server-console.js';
 import { FakeDb } from './fake-db.ts';
@@ -242,7 +243,7 @@ describe('server console (D-105)', () => {
     expect(await cron()).toEqual({ alerted: false });
     await t.db.enqueueRpc('driver', { driverId: 'drv_1', action: 'resume' });
     t.now.t += 3 * 60_000;
-    expect(await cron()).toEqual({ alerted: true, sent: 1, failed: 0 });
+    expect(await cron()).toEqual({ alerted: true, reason: 'calls', sent: 1, failed: 0 });
   });
 
   it('dispatches greedily in safe mode but saves the optimizer for the browser', async () => {
@@ -346,11 +347,104 @@ describe('liefo-tick (D-105)', () => {
     expect(e.db.server).toMatchObject({ busy: true, clean: true, last: { result: 'error', error: 'boom' } });
   });
 
+  it('keeps the last 20 runs, newest first (D-109)', async () => {
+    const k = ticker();
+    for (let i = 0; i < RUNS_KEPT + 2; i++) {
+      k.now.t += 2_000;
+      expect((await k.call()).status).toBe(202);
+      await Promise.all(k.waits);
+    }
+    const runs = k.db.server?.runs ?? [];
+    expect(runs).toHaveLength(RUNS_KEPT);
+    expect(runs[0]?.at).toBe(k.now.t);
+    expect(runs[0]?.at).toBeGreaterThan(runs[1]?.at ?? Infinity);
+  });
+
   it('ends runs before the worker is stopped', () => {
     const start = Date.UTC(2026, 11, 8, 12, 0, 0);
     expect(runDeadline(start + 1_000, start)).toBe(start + 58_000);
     // less than 20 s to the minute: the run goes to the next one
     expect(runDeadline(start + 45_000, start)).toBe(start + 118_000);
     expect(runDeadline(start + 125_000, start)).toBe(start + WORKER_LIFE_MS);
+  });
+});
+
+describe('daily self-test (D-106)', () => {
+  const selftest = (rid: string) => ({ restaurantId: rid, request: { method: 'GET', path: '/api/v1/restaurant' }, selftest: true });
+
+  it('is answered by the server, kept after pruning and shown in the status', async () => {
+    const t = await setup();
+    await t.browserDay({ demandScale: 0 });
+    t.now.t += 3 * 60_000;
+    await t.db.enqueueRpc('api', selftest('rst_burgerwerk'));
+    const report = await t.run({ seconds: 5 });
+    expect(report.calls).toBe(1);
+    t.now.t += 30 * 60_000;
+    await t.db.pruneRpc(t.now.t - 10 * 60_000);
+    const status = await (await t.post('/console/status', {})).json();
+    expect(status.selftest).toMatchObject({ ok: true });
+    expect(status.selftest.answered_at - status.selftest.at).toBeLessThan(10_000);
+  });
+
+  it('alarms when nobody answers it, also with the server console off', async () => {
+    const t = await setup();
+    await t.browserDay();
+    await t.post('/console/server', { enabled: false });
+    const sub = await opsSubscription();
+    await t.db.saveOpsSubscription(sub.endpoint, sub, 'Handy');
+    const cron = async () => (await t.handle(new Request(`${LIEFO}/cron/watch`, { method: 'POST', headers: { 'X-Cron-Token': CRON }, body: '{}' }))).json();
+    // the browser keeps reporting, but does not answer the test
+    await t.db.enqueueRpc('api', selftest('rst_burgerwerk'));
+    t.now.t += 3 * 60_000;
+    await t.db.touchConsoleState();
+    expect(await cron()).toEqual({ alerted: true, reason: 'selftest', sent: 1, failed: 0 });
+    expect((await t.db.opsState())?.alerted).toBe(true);
+  });
+});
+
+describe('weekly report (D-108)', () => {
+  const day = (d: string, orders: number, delivered: number, avg: number | null, onTime: number | null) => ({
+    day: d,
+    data: { day: d, orders, delivered, cancelled: orders - delivered, avgDeliveryMin: avg, onTimeShare: onTime, revenueCents: orders * 2000 },
+  });
+
+  it('compares the seven days before Monday with the seven before, weighted by deliveries', () => {
+    const reports = [
+      day('2026-12-07', 99, 99, 10, 1), // today: not in the week
+      day('2026-12-05', 60, 50, 40, 0.8),
+      day('2026-12-01', 20, 10, 30, 0.6),
+      day('2026-11-30', 20, 20, 50, 0.5),
+      day('2026-11-28', 40, 40, 44, 0.7), // week before
+      day('2026-11-22', 7, 7, 30, 1), // older
+    ];
+    const s = weekSummary(reports, '2026-12-07');
+    expect(s).toMatchObject({ week: '2026-W49', from: '2026-11-30', to: '2026-12-06' });
+    expect(s.current).toMatchObject({ days: 3, orders: 100, delivered: 80, best: { day: '2026-12-05', orders: 60 } });
+    expect(s.current.avgDeliveryMin).toBe(41.3);
+    expect(s.current.onTimeShare).toBe(0.7);
+    expect(s.previous).toMatchObject({ days: 1, orders: 40 });
+    expect(weekText(s)).toEqual({
+      title: 'Liefo: Woche 49',
+      body: '100 Bestellungen (+150 %), 80 zugestellt, Ø 41,3 min (−2,7), pünktlich 70 % (±0 Pkt.), stärkster Tag Sa mit 60.',
+    });
+    expect(weekText(weekSummary([], '2026-12-07')).body).toBe('Keine Live-Bestellungen vom 30.11. bis 06.12.');
+  });
+
+  it('numbers ISO weeks across the turn of the year', () => {
+    expect(isoWeek('2026-12-28')).toBe('2026-W53');
+    expect(isoWeek('2027-01-04')).toBe('2027-W01');
+    expect(isoWeek('2027-01-01')).toBe('2026-W53');
+  });
+
+  it('pushes to the alarm phones with the cron token only', async () => {
+    const t = await setup(Date.UTC(2026, 11, 7, 9, 30));
+    const sub = await opsSubscription();
+    await t.db.saveOpsSubscription(sub.endpoint, sub, 'Handy');
+    await t.db.putReport('2026-12-05', day('2026-12-05', 60, 50, 40, 0.8).data);
+    const call = (token: string) => t.handle(new Request(`${LIEFO}/cron/weekly`, { method: 'POST', headers: { 'X-Cron-Token': token }, body: '{}' }));
+    expect((await call('wrong')).status).toBe(401);
+    const r = await (await call(CRON)).json();
+    expect(r).toMatchObject({ sent: 1, failed: 0, summary: { week: '2026-W49', current: { orders: 60 } } });
+    expect(t.pushes).toEqual([sub.endpoint]);
   });
 });

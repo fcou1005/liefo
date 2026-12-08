@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { tabletTopic } from '../live/b64';
 import { callFn, errorText } from '../live/http';
 import { listen } from '../live/realtime';
+import { bagCode } from '../ui/receipt';
 
 /**
  * Restaurant tablet for the live mode (D-96): a restaurant without its own POS signs in with its fixed key
@@ -12,6 +14,7 @@ import { listen } from '../live/realtime';
  */
 
 const KEY = 'liefo-tablet-key';
+const AUTO_PRINT = 'liefo-tablet-autoprint';
 const POLL_MS = 20_000;
 const POLL_QUIET_MS = 60_000;
 const RESTAURANT_MS = 60_000;
@@ -95,6 +98,13 @@ export function TabletPage() {
   const seen = useRef<Set<string> | null>(null);
   const restAt = useRef(0);
   const [offline, setOffline] = useState(false);
+  // kitchen receipt (D-107): which order is on the receipt, printed once per request
+  const [receipt, setReceipt] = useState<{ order: TabletOrder; n: number } | null>(null);
+  const [autoPrint, setAutoPrint] = useState(() => read(AUTO_PRINT) === '1');
+  useEffect(() => {
+    if (receipt) window.print();
+  }, [receipt]);
+  const print = (order: TabletOrder) => setReceipt((r) => ({ order, n: (r?.n ?? 0) + 1 }));
 
   const call = useCallback(
     (method: 'GET' | 'POST' | 'PATCH', path: string, body?: unknown) => callFn<unknown>(path, { method, ...(body !== undefined ? { body } : {}), headers: { 'X-Api-Key': key }, timeoutMs: 15_000 }),
@@ -171,10 +181,11 @@ export function TabletPage() {
     };
   }, [key, load]);
 
-  const act = async (method: 'POST' | 'PATCH', path: string, body: unknown, ok: string) => {
+  const act = async (method: 'POST' | 'PATCH', path: string, body: unknown, ok: string): Promise<boolean> => {
     const r = await call(method, path, body);
     setMsg(r.status < 300 ? ok : r.status === 503 ? 'Die Disposition ist gerade nicht erreichbar, bitte gleich nochmal.' : errorText(r));
     void load(true);
+    return r.status < 300;
   };
 
   if (!key || !rest) return <SignIn current={key} message={msg} onKey={(k) => {
@@ -220,6 +231,18 @@ export function TabletPage() {
               ))}
             </select>
           </label>
+          <label title="Druckt beim Annehmen einen Küchenbon (80 mm) über den Druckdialog des Tablets">
+            <input
+              type="checkbox"
+              checked={autoPrint}
+              onChange={(e) => {
+                setAutoPrint(e.target.checked);
+                write(AUTO_PRINT, e.target.checked ? '1' : null);
+              }}
+              data-testid="tablet-autoprint"
+            />{' '}
+            Bon beim Annehmen
+          </label>
           <label>
             <input
               type="checkbox"
@@ -260,11 +283,12 @@ export function TabletPage() {
             </h2>
             {list.length === 0 && <p className="muted">Keine.</p>}
             {list.map((o) => (
-              <OrderCard key={o.id} o={o} now={now} act={act} />
+              <OrderCard key={o.id} o={o} now={now} act={act} print={print} autoPrint={autoPrint} />
             ))}
           </section>
         ))}
       </div>
+      {receipt && createPortal(<Receipt key={receipt.n} o={receipt.order} restaurant={rest.name} />, document.body)}
       <details className="tablet-done">
         <summary>Abgeschlossen in den letzten 3 Stunden ({done.length})</summary>
         <ul>
@@ -279,7 +303,19 @@ export function TabletPage() {
   );
 }
 
-function OrderCard({ o, now, act }: { o: TabletOrder; now: number; act: (m: 'POST' | 'PATCH', p: string, b: unknown, ok: string) => Promise<void> }) {
+function OrderCard({
+  o,
+  now,
+  act,
+  print,
+  autoPrint,
+}: {
+  o: TabletOrder;
+  now: number;
+  act: (m: 'POST' | 'PATCH', p: string, b: unknown, ok: string) => Promise<boolean>;
+  print: (o: TabletOrder) => void;
+  autoPrint: boolean;
+}) {
   const [prep, setPrep] = useState(o.est_prep_min);
   const base = `/api/v1/orders/${encodeURIComponent(o.id)}`;
   const left = o.accept_by ? Math.max(0, Math.round((Date.parse(o.accept_by) - now) / 1000)) : null;
@@ -327,7 +363,15 @@ function OrderCard({ o, now, act }: { o: TabletOrder; now: number; act: (m: 'POS
               +
             </button>
           </span>
-          <button className="btn btn-big ok" onClick={() => void act('POST', `${base}/accept`, { prep_min: prep }, `${o.external_id} angenommen.`)} data-testid="tablet-accept">
+          <button
+            className="btn btn-big ok"
+            onClick={() =>
+              void act('POST', `${base}/accept`, { prep_min: prep }, `${o.external_id} angenommen.`).then((ok) => {
+                if (ok && autoPrint) print({ ...o, status: 'accepted', est_prep_min: prep });
+              })
+            }
+            data-testid="tablet-accept"
+          >
             Annehmen
           </button>
           <button className="btn" onClick={() => void act('POST', `${base}/reject`, { reason: 'Küche ausgelastet' }, `${o.external_id} abgelehnt.`)}>
@@ -342,12 +386,48 @@ function OrderCard({ o, now, act }: { o: TabletOrder; now: number; act: (m: 'POS
           </button>
         </div>
       )}
+      {o.status !== 'created' && (
+        <button className="btn small tcard-print" onClick={() => print(o)} data-testid="tablet-print">
+          Bon drucken
+        </button>
+      )}
       {o.driver && (
         <p className="small">
           Fahrer {o.driver.first_name}
           {o.driver.eta_at_restaurant ? `, kommt gegen ${hhmm(o.driver.eta_at_restaurant)}` : ''}
         </p>
       )}
+    </div>
+  );
+}
+
+/** Kitchen receipt for an 80 mm printer (D-107); only visible when printing. The bag code goes on the bag. */
+function Receipt({ o, restaurant }: { o: TabletOrder; restaurant: string }) {
+  return (
+    <div className="receipt" data-testid="tablet-receipt">
+      <div className="r-name">{restaurant}</div>
+      <div className="r-bag">
+        Tüte <b>{bagCode(o.external_id)}</b>
+      </div>
+      <div>Bestellung {o.external_id}</div>
+      <div>
+        Bestellt {hhmm(o.ordered_at)} · Zubereitung {o.est_prep_min} min
+      </div>
+      <div>
+        {o.customer_first_name || 'Kunde'}
+        {o.dropoff === 'leave_at_door' ? ' · kontaktlos' : ''}
+      </div>
+      <ul>
+        {o.items.map((i) => (
+          <li key={i.name}>
+            <b>{i.qty}×</b> {i.name}
+          </li>
+        ))}
+      </ul>
+      <div>
+        {euro(o.total_cents)} · {o.paid ? 'bezahlt' : 'bar beim Fahrer'}
+      </div>
+      <div className="r-small">Gedruckt {new Date().toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Berlin' })}</div>
     </div>
   );
 }

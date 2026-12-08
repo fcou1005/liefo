@@ -20,6 +20,7 @@ import {
   type DbTable,
 } from './util.ts';
 import { isPushSubscription, sendWebPush, type PushSubscriptionJson, type VapidKeys } from './webpush.ts';
+import { weekSummary, weekText } from './weekly.ts';
 
 /**
  * Live backend of Liefo (M7, PLAN.md §12). The dispatcher console in the browser runs the unchanged engine
@@ -60,6 +61,8 @@ export interface ConsoleState {
 export interface OpsState {
   alerted: boolean;
   at: number;
+  /** ISO week of the last weekly report push (D-108), set by pg_cron. */
+  weekly?: string;
 }
 
 /** Row `server` of engine_state: the server console (D-105). */
@@ -73,7 +76,33 @@ export interface ServerState {
   busy?: boolean;
   /** False while a run is going; still false afterwards means the worker was stopped (next run: safe mode). */
   clean?: boolean;
-  last?: { at: number; endedAt: number; result: string; steps: number; calls: number; pushes: number; cpuMs: number; lagSec: number; newDay?: boolean; error?: string };
+  last?: ServerRun;
+  /** The last runs, newest first (D-109). */
+  runs?: ServerRun[];
+}
+
+export interface ServerRun {
+  at: number;
+  endedAt: number;
+  result: string;
+  steps: number;
+  calls: number;
+  pushes: number;
+  cpuMs: number;
+  lagSec: number;
+  newDay?: boolean;
+  error?: string;
+}
+
+/** Result of the daily self-test (D-106) for the console: when, after how long, and whether the answer was fine. */
+function selftestView(t: { createdAt: number; respondedAt: number | null; response: unknown } | null) {
+  if (!t) return null;
+  const status = (t.response as { status?: unknown } | null)?.status;
+  return {
+    at: t.createdAt,
+    answered_at: t.respondedAt,
+    ok: t.respondedAt !== null && typeof status === 'number' && status < 400,
+  };
 }
 
 /** consoleId of the server console (D-105); browser consoles have random ids `console_…`. */
@@ -114,6 +143,8 @@ export interface Db {
   openRpc(limit: number): Promise<RpcItem[]>;
   answerRpc(answers: { id: number; response: unknown }[]): Promise<void>;
   pruneRpc(beforeMs: number): Promise<void>;
+  /** The newest daily self-test call (D-106). */
+  lastSelftest(): Promise<{ createdAt: number; respondedAt: number | null; response: unknown } | null>;
 
   upsert(table: DbTable, rows: Row[]): Promise<void>;
   remove(table: DbTable, ids: string[]): Promise<void>;
@@ -512,11 +543,13 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
         // the server console gives way to any browser, so it does not count as another console here (D-105)
         other_console_active: ownerAlive && state?.data.consoleId !== consoleId && !serverHolds,
         server_active: ownerAlive && serverHolds && consoleId !== SERVER_CONSOLE,
+        selftest: selftestView(await db.lastSelftest().catch(() => null)),
         server: {
           enabled: srv?.enabled !== false,
           running: (srv?.until ?? 0) > deps.now(),
           busy: !!srv?.busy,
           last: srv?.last ?? null,
+          runs: srv?.runs ?? [],
         },
         live: state?.data.live ?? null,
         stopped: !!state?.data.stopped,
@@ -868,6 +901,15 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
     return { sent, failed };
   }
 
+  function hhmmBerlin(ms: number): string {
+    return new Intl.DateTimeFormat('de-DE', { timeZone: 'Europe/Berlin', hour: '2-digit', minute: '2-digit' }).format(ms);
+  }
+
+  /** Calendar day in Europe/Berlin, YYYY-MM-DD. */
+  function berlinDate(ms: number): string {
+    return new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Berlin', year: 'numeric', month: '2-digit', day: '2-digit' }).format(ms);
+  }
+
   /** Night rest 0:30–10:30 Berlin (D-102), as in the console. */
   function inRestWindow(ms: number): boolean {
     const h = berlinHour(ms);
@@ -894,30 +936,44 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
     const live = !!state?.data.live && !state.data.stopped;
     // with the server console on, a silent browser is no outage; calls nobody answers are (D-105)
     const server = await serverOn();
-    const waiting = server
-      ? (await db.openRpc(100)).filter((r) => now - r.createdAt > ALARM_AFTER_MS && !(obj(r.payload).deferred === true && inRestWindow(now)))
-      : [];
-    const gone = live && (server ? waiting.length > 0 : now - (state?.updatedAt ?? 0) > ALARM_AFTER_MS);
+    const old = (await db.openRpc(100)).filter((r) => now - r.createdAt > ALARM_AFTER_MS && !(obj(r.payload).deferred === true && inRestWindow(now)));
+    // the daily self-test counts in both cases (D-106)
+    const selftest = old.filter((r) => obj(r.payload).selftest === true);
+    const waiting = server ? old : selftest;
+    const gone = live && (waiting.length > 0 || (!server && now - (state?.updatedAt ?? 0) > ALARM_AFTER_MS));
     const hour = berlinHour(now);
     if (gone && !ops.alerted && hour >= ALARM_HOURS.from && hour < ALARM_HOURS.to) {
-      const since = server ? Math.min(...waiting.map((r) => r.createdAt)) : (state?.updatedAt ?? now);
+      const since = waiting.length ? Math.min(...waiting.map((r) => r.createdAt)) : (state?.updatedAt ?? now);
       const min = Math.round((now - since) / 60_000);
-      const r = await alarm(
-        server
-          ? { title: 'Liefo: Anfragen bleiben liegen', body: `Seit ${min} min unbeantwortet, auch der Server-Notbetrieb antwortet nicht. Konsole öffnen.`, tag: 'liefo-alarm' }
-          : { title: 'Liefo-Konsole offline', body: `Seit ${min} min kein Lebenszeichen. Die Bestell-API antwortet 503, bis eine Konsole übernimmt.`, tag: 'liefo-alarm' },
-      );
+      const reason = waiting.length && waiting.length === selftest.length ? 'selftest' : server ? 'calls' : 'offline';
+      const text =
+        reason === 'selftest'
+          ? { title: 'Liefo: Selbsttest ohne Antwort', body: `Der Selbsttest von ${hhmmBerlin(since)} ist seit ${min} min unbeantwortet: Weder Konsole noch Server rechnen. Konsole öffnen.`, tag: 'liefo-alarm' }
+          : server
+            ? { title: 'Liefo: Anfragen bleiben liegen', body: `Seit ${min} min unbeantwortet, auch der Server-Notbetrieb antwortet nicht. Konsole öffnen.`, tag: 'liefo-alarm' }
+            : { title: 'Liefo-Konsole offline', body: `Seit ${min} min kein Lebenszeichen. Die Bestell-API antwortet 503, bis eine Konsole übernimmt.`, tag: 'liefo-alarm' };
+      const r = await alarm(text);
       // only a push that arrived counts; otherwise the next minute tries again (D-100)
       if (r.sent === 0) return json(200, { alerted: false, ...r });
-      await db.putOpsState({ alerted: true, at: now });
-      return json(200, { alerted: true, ...r });
+      await db.putOpsState({ ...ops, alerted: true, at: now });
+      return json(200, { alerted: true, reason, ...r });
     }
     if (!gone && ops.alerted) {
       const r = await alarm({ title: 'Liefo-Konsole wieder da', body: 'Die Disposition rechnet wieder.', tag: 'liefo-alarm' });
-      await db.putOpsState({ alerted: false, at: now });
+      await db.putOpsState({ ...ops, alerted: false, at: now });
       return json(200, { recovered: true, ...r });
     }
     return json(200, { alerted: ops.alerted });
+  }
+
+  /** Monday morning: last week against the week before, from the day reports, to the alarm phones (D-108). */
+  async function cronWeekly(req: Request): Promise<Response> {
+    const secret = await db.getSecret('liefo_cron');
+    if (!secret || !safeEqual(req.headers.get('x-cron-token') ?? '', secret)) return problem(401, 'unauthorized', 'Cron-Token fehlt');
+    const summary = weekSummary(await db.reports(31), berlinDate(deps.now()));
+    const text = weekText(summary);
+    const r = await alarm({ ...text, tag: 'liefo-weekly' });
+    return json(200, { ...r, summary });
   }
 
   /** A phone signs up for the offline alarm with a code from a console (D-97). */
@@ -1276,6 +1332,7 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
       if (path === '/pair/claim') return await pairClaim(req);
       if (path === '/alarm/subscribe') return await alarmSubscribe(req);
       if (path === '/cron/watch' && req.method === 'POST') return await cronWatch(req);
+      if (path === '/cron/weekly' && req.method === 'POST') return await cronWeekly(req);
       if (path.startsWith('/driver/')) return await driverRoute(req, path);
       if (path === '/track') return await track(url.searchParams.get('token') ?? '');
       if (path === '/track/photo') return await trackPhoto(url.searchParams.get('token') ?? '');

@@ -4,7 +4,10 @@ import type { Page } from '@playwright/test';
 export async function mockFunction(page: Page, extra: (path: string, body: Record<string, unknown>) => unknown = () => undefined) {
   const calls: { path: string; at: number; body: Record<string, unknown> }[] = [];
   // server console (D-105): on, last run at 13:05 Berlin with one call
-  const server = { enabled: true, running: false, busy: false, last: { at: Date.UTC(2026, 11, 8, 12, 5), endedAt: Date.UTC(2026, 11, 8, 12, 6), result: 'idle', calls: 1, steps: 60, lagSec: 0 } };
+  const last = { at: Date.UTC(2026, 11, 8, 12, 5), endedAt: Date.UTC(2026, 11, 8, 12, 5, 4), result: 'idle', calls: 1, steps: 60, pushes: 2, cpuMs: 16, lagSec: 0 };
+  const server = { enabled: true, running: false, busy: false, last, runs: [last, { ...last, at: last.at - 3600_000, endedAt: last.at - 3600_000 + 55_000, result: 'deadline', calls: 4, newDay: true }] };
+  // daily self-test (D-106): 10:55 Berlin, answered after 3.2 s
+  const selftest = { at: Date.UTC(2026, 11, 8, 9, 55), answered_at: Date.UTC(2026, 11, 8, 9, 55, 3, 200), ok: true };
   await page.route('**/functions/v1/liefo/**', async (route) => {
     const req = route.request();
     const path = new URL(req.url()).pathname.replace(/.*\/liefo/, '');
@@ -17,7 +20,7 @@ export async function mockFunction(page: Page, extra: (path: string, body: Recor
     if (path === '/health') return json({ ok: true, console_online: true, push_configured: false });
     if (path === '/console/server') server.enabled = body.enabled === true;
     if (path === '/console/status' || path === '/console/server') {
-      return json({ owner_is_me: true, other_console_active: false, live: null, stopped: false, rest_until: null, state_age_ms: null, push_configured: false, subscriptions: 0, integration_keys: [], server, server_active: false });
+      return json({ owner_is_me: true, other_console_active: false, live: null, stopped: false, rest_until: null, state_age_ms: null, push_configured: false, subscriptions: 0, integration_keys: [], server, server_active: false, selftest });
     }
     if (path === '/console/snapshot') return json({ tables: {}, sim: null, live: null });
     if (path === '/console/pull') return json({ rpc: [], phones: [], inbox: [], subscriptions: 0, server_time: Date.now() });

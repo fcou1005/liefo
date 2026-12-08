@@ -95,3 +95,69 @@ test('the QR code of a fixed key signs the tablet in and drops the key from the 
   expect(new URL(page.url()).hash).toBe('#/tablet');
   expect(await page.evaluate(() => localStorage.getItem('liefo-tablet-key'))).toBe('lk_burgerwerk_fix_test');
 });
+
+test('kitchen receipt with the bag code: on accept if switched on, and by hand (D-107)', async ({ page }) => {
+  const order = {
+    id: 'ord_2b',
+    external_id: 'POS-4711',
+    status: 'created',
+    assignment_status: 'unassigned',
+    possible_duplicate_of: null,
+    duplicate_confirmed: false,
+    est_prep_min: 15,
+    ordered_at: new Date(Date.now() - 60_000).toISOString(),
+    ready_at: null,
+    accept_by: new Date(Date.now() + 9 * 60_000).toISOString(),
+    driver: null,
+    dropoff: 'leave_at_door',
+    items: [
+      { name: 'Classic Burger', qty: 2 },
+      { name: 'Süßkartoffel-Pommes', qty: 1 },
+    ],
+    customer_first_name: 'Mira',
+    total_cents: 2670,
+    paid: false,
+  };
+  await page.addInitScript(() => {
+    (window as unknown as { prints: number }).prints = 0;
+    window.print = () => {
+      (window as unknown as { prints: number }).prints++;
+    };
+  });
+  await page.route('**/functions/v1/liefo/**', async (route) => {
+    const req = route.request();
+    const path = new URL(req.url()).pathname.replace(/.*\/liefo/, '');
+    if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': '*' } });
+    const json = (body: unknown) => route.fulfill({ status: 200, contentType: 'application/json', headers: { 'access-control-allow-origin': '*' }, body: JSON.stringify(body) });
+    if (path === '/api/v1/restaurant') return json({ id: 'rst_burgerwerk', name: 'Burgerwerk Rotebühl', paused_until: null, extra_prep_min: 0 });
+    if (path === '/api/v1/orders/ord_2b/accept') {
+      order.status = 'accepted';
+      return json(order);
+    }
+    return json({ orders: [order] });
+  });
+  const prints = () => page.evaluate(() => (window as unknown as { prints: number }).prints);
+  await page.goto('./#/tablet?key=lk_burgerwerk_fix_test');
+  const card = page.getByTestId('tablet-order-POS-4711');
+  await expect(card).toContainText('2× Classic Burger');
+  await expect(card.getByTestId('tablet-print')).toHaveCount(0);
+
+  await page.getByTestId('tablet-autoprint').check();
+  await card.getByTestId('tablet-accept').click();
+  await expect.poll(prints).toBe(1);
+  const receipt = page.getByTestId('tablet-receipt');
+  await expect(receipt).toContainText('Tüte 711');
+  await expect(receipt).toContainText('Zubereitung 15 min');
+  await expect(receipt).toContainText('Mira · kontaktlos');
+  await expect(receipt).toContainText('26,70 € · bar beim Fahrer');
+  await page.emulateMedia({ media: 'print' });
+  await expect(receipt).toBeVisible();
+  await expect(page.getByTestId('tablet')).toBeHidden();
+  await receipt.screenshot({ path: 'test-results/receipt.png' });
+  await page.emulateMedia({ media: 'screen' });
+  await expect(receipt).toBeHidden();
+
+  await card.getByTestId('tablet-print').click();
+  await expect.poll(prints).toBe(2);
+  expect(await page.evaluate(() => localStorage.getItem('liefo-tablet-autoprint'))).toBe('1');
+});

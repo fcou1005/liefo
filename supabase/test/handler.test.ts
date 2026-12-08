@@ -718,7 +718,7 @@ describe('offline alarm (D-97)', () => {
     expect(await (await cron()).json()).toEqual({ alerted: false, sent: 0, failed: 1 });
     push.status = 201;
     h.now.t += 60_000;
-    expect(await (await cron()).json()).toEqual({ alerted: true, sent: 1, failed: 0 });
+    expect(await (await cron()).json()).toEqual({ alerted: true, reason: 'offline', sent: 1, failed: 0 });
     expect(fetched).toHaveLength(2);
   });
 
@@ -738,7 +738,7 @@ describe('offline alarm (D-97)', () => {
     h.now.t += 60_000;
     expect(await (await cron()).json()).toEqual({ alerted: false });
     h.now.t += 2 * 60_000;
-    expect(await (await cron()).json()).toEqual({ alerted: true, sent: 1, failed: 0 });
+    expect(await (await cron()).json()).toEqual({ alerted: true, reason: 'offline', sent: 1, failed: 0 });
     h.now.t += 60_000;
     expect(await (await cron()).json()).toEqual({ alerted: true });
     expect(fetched).toEqual([sub.endpoint]);

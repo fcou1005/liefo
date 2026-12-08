@@ -53,7 +53,22 @@ export interface ServerInfo {
   busy: boolean;
   /** The server holds the live session (no browser console). */
   active: boolean;
-  last: { at: number; endedAt: number; result: string; calls: number; steps: number; lagSec: number; newDay?: boolean; error?: string } | null;
+  last: ServerRun | null;
+  /** The last 20 runs, newest first (D-109). */
+  runs: ServerRun[];
+}
+
+export interface ServerRun {
+  at: number;
+  endedAt: number;
+  result: string;
+  calls: number;
+  steps: number;
+  pushes: number;
+  cpuMs: number;
+  lagSec: number;
+  newDay?: boolean;
+  error?: string;
 }
 
 export interface InboxItem {
@@ -138,6 +153,8 @@ class LiveBridge {
   /** Restaurants with a fixed key for a real integration (D-71). */
   integrationKeys: { restaurantId: Id; createdAt: string }[] = [];
   server: ServerInfo | null = null;
+  /** The daily self-test at 10:55 (D-106). */
+  selftest: { at: number; answeredAt: number | null; ok: boolean } | null = null;
   private rolling = false;
   private lastRolloverCheck = 0;
   private lastRestCheck = 0;
@@ -247,13 +264,17 @@ class LiveBridge {
 
   /** Fixed keys and the server console from /console/status. */
   async loadIntegrationKeys(): Promise<void> {
-    const r = await this.post<{ integration_keys?: { restaurant_id: Id; created_at: string }[]; server?: Omit<ServerInfo, 'active'>; server_active?: boolean }>(
-      '/console/status',
-      {},
-    );
+    const r = await this.post<{
+      integration_keys?: { restaurant_id: Id; created_at: string }[];
+      server?: Omit<ServerInfo, 'active'>;
+      server_active?: boolean;
+      selftest?: { at: number; answered_at: number | null; ok: boolean } | null;
+    }>('/console/status', {});
     if (r.status !== 200) return;
     this.integrationKeys = (r.body.integration_keys ?? []).map((k) => ({ restaurantId: k.restaurant_id, createdAt: k.created_at }));
-    if (r.body.server) this.server = { ...r.body.server, active: r.body.server_active === true };
+    if (r.body.server) this.server = { ...r.body.server, runs: r.body.server.runs ?? [], active: r.body.server_active === true };
+    const t = r.body.selftest;
+    this.selftest = t ? { at: t.at, answeredAt: t.answered_at, ok: t.ok } : null;
     this.bump();
   }
 

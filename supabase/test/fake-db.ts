@@ -21,7 +21,7 @@ export class FakeDb implements Db {
   tables = new Map<string, Map<string, Row>>();
   console: { data: ConsoleState; updatedAt: number } | null = null;
   sim: unknown = null;
-  rpc: (RpcItem & { response: unknown | null })[] = [];
+  rpc: (RpcItem & { response: unknown | null; respondedAt?: number })[] = [];
   apiKeys = new Map<string, string>();
   integration = new Map<string, { keyHash: string; createdAt: string }>();
   dayReports = new Map<string, unknown>();
@@ -141,11 +141,18 @@ export class FakeDb implements Db {
   async answerRpc(answers: { id: number; response: unknown }[]) {
     for (const a of answers) {
       const r = this.rpc.find((x) => x.id === a.id);
-      if (r && r.response === null) r.response = structuredClone(a.response);
+      if (r && r.response === null) {
+        r.response = structuredClone(a.response);
+        r.respondedAt = this.clock();
+      }
     }
   }
   async pruneRpc(beforeMs: number) {
-    this.rpc = this.rpc.filter((r) => r.response === null || r.createdAt >= beforeMs);
+    this.rpc = this.rpc.filter((r) => r.response === null || r.createdAt >= beforeMs || (r.payload as { selftest?: boolean }).selftest === true);
+  }
+  async lastSelftest() {
+    const r = [...this.rpc].reverse().find((x) => (x.payload as { selftest?: boolean }).selftest === true);
+    return r ? { createdAt: r.createdAt, respondedAt: r.respondedAt ?? null, response: r.response } : null;
   }
 
   async upsert(table: DbTable, rows: Row[]) {

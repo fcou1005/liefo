@@ -2,7 +2,7 @@ import { RESTAURANTS, toIso } from '@liefo/engine';
 import { useEffect, useState } from 'react';
 import { useRole } from '../hooks/useRole';
 import { sha256Hex } from '../live/b64';
-import { useBridge, type BridgeStatus } from '../live/bridge';
+import { useBridge, type BridgeStatus, type ServerRun } from '../live/bridge';
 import { appUrl, FUNCTION_URL } from '../live/config';
 import { callFn } from '../live/http';
 import { useMeta } from '../state/mirror';
@@ -12,6 +12,7 @@ import { setWakeLock, useWakeLockState, wakeLockSupported } from '../ui/wakeLock
 import { LiveTools } from './LiveTools';
 import { QrToggle } from './Qr';
 import { DEMO_PINS } from '../ui/demo';
+import { berlinDay } from '../ui/day';
 
 const STATUS: Record<BridgeStatus, { label: string; cls: string }> = {
   off: { label: 'aus', cls: '' },
@@ -340,7 +341,63 @@ function ServerFallback() {
           {line}
         </p>
       )}
+      {b.selftest && (
+        <p className={`small ${b.selftest.ok ? 'muted' : 'err'}`} data-testid="live-selftest">
+          {selftestLine(b.selftest)}
+        </p>
+      )}
+      {s && s.runs.length > 0 && <ServerRuns runs={s.runs} />}
       {err && <p className="err small">{err}</p>}
     </div>
+  );
+}
+
+/** Daily self-test at 10:55 (D-106): a reading call through the queue, answered by a console or the server. */
+function selftestLine(t: { at: number; answeredAt: number | null; ok: boolean }): string {
+  const when = new Date(t.at).toLocaleString('de-DE', { weekday: 'short', hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Berlin' });
+  if (t.answeredAt === null) return `Selbsttest ${when}: noch keine Antwort. Ab 2 min ohne Antwort kommt der Alarm.`;
+  const sec = Math.max(0, Math.round((t.answeredAt - t.at) / 100) / 10);
+  return `Selbsttest ${when}: ${t.ok ? 'beantwortet' : 'mit Fehler beantwortet'} nach ${String(sec).replace('.', ',')} s.`;
+}
+
+/** The last runs of the server console (D-109): what it did and what it cost. */
+function ServerRuns({ runs }: { runs: ServerRun[] }) {
+  const today = berlinDay(Date.now());
+  const n = runs.filter((r) => berlinDay(r.at) === today).length;
+  const time = (ms: number) => new Date(ms).toLocaleString('de-DE', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Berlin' });
+  return (
+    <details className="server-runs" data-testid="live-server-runs">
+      <summary>
+        Läufe: {n} heute (je Lauf ein Function-Aufruf), die letzten {runs.length}
+      </summary>
+      <table className="keys small">
+        <thead>
+          <tr>
+            <th>Start</th>
+            <th className="num">Dauer</th>
+            <th>Ergebnis</th>
+            <th className="num">Anfragen</th>
+            <th className="num">Pushes</th>
+            <th className="num">Engine-CPU</th>
+          </tr>
+        </thead>
+        <tbody>
+          {runs.map((r) => (
+            <tr key={r.at} className={r.result === 'error' ? 'bad' : ''}>
+              <td>{time(r.at)}</td>
+              <td className="num">{Math.round((r.endedAt - r.at) / 1000)} s</td>
+              <td>
+                {RUN_RESULT[r.result] ?? r.result}
+                {r.newDay ? ', neuer Tag' : ''}
+                {r.error ? ` (${r.error})` : ''}
+              </td>
+              <td className="num">{r.calls}</td>
+              <td className="num">{r.pushes}</td>
+              <td className="num">{r.cpuMs} ms</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </details>
   );
 }

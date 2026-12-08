@@ -1743,3 +1743,63 @@ figcaption .muted {
   max-width: 12rem;
   text-align: center;
 }
+
+/* server console runs (D-109) */
+.server-runs summary {
+  cursor: pointer;
+  font-size: 0.85rem;
+}
+.server-runs tr.bad td {
+  color: #c0392b;
+}
+.server-runs td.num,
+.server-runs th.num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+/* kitchen receipt on the tablet (D-107): an 80 mm thermal printer through the print dialog */
+.receipt {
+  display: none;
+}
+.tcard-print {
+  margin-top: 6px;
+}
+@media print {
+  @page {
+    size: 80mm auto;
+    margin: 3mm;
+  }
+  body:has(> .receipt) > :not(.receipt) {
+    display: none !important;
+  }
+  body:has(> .receipt) {
+    background: #fff;
+  }
+  .receipt {
+    display: block;
+    width: 72mm;
+    color: #000;
+    font: 12pt/1.35 ui-monospace, Menlo, Consolas, monospace;
+  }
+  .receipt .r-name {
+    font-weight: 700;
+  }
+  .receipt .r-bag {
+    font-size: 22pt;
+    margin: 2mm 0;
+    border: 1px solid #000;
+    text-align: center;
+  }
+  .receipt ul {
+    list-style: none;
+    padding: 0;
+    margin: 2mm 0;
+    border-top: 1px dashed #000;
+    border-bottom: 1px dashed #000;
+  }
+  .receipt .r-small {
+    font-size: 9pt;
+    margin-top: 2mm;
+  }
+}
