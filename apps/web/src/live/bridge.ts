@@ -1,7 +1,7 @@
-import { demoApiKey, RESTAURANTS, Store, type Delta, type Id, type SimSnapshot } from '@liefo/engine';
+import { RESTAURANTS, Store, type Delta, type Id, type SimSnapshot } from '@liefo/engine';
 import { useSyncExternalStore } from 'react';
 import { simClient } from '../sim/client';
-import type { CallResult, DriverAction, FromWorker, LiveInfo, RestaurantSettings, WebhookResult, WebhookSend } from '../sim/protocol';
+import type { FromWorker, LiveInfo, RestaurantSettings, WebhookResult, WebhookSend } from '../sim/protocol';
 import { berlinHour, openOrders } from '../ui/day';
 import type { DayReport } from '../ui/dayReport';
 import { mirror } from '../state/mirror';
@@ -9,6 +9,7 @@ import { randomToken, sha256Hex } from './b64';
 import { CONSOLE_TOPIC, FUNCTION_URL } from './config';
 import { browserLabel, callFn, errorText, type FnResult } from './http';
 import { listen } from './realtime';
+import { rpcAnswer, rpcCall, settingsOf, silentDrivers, StatusWatch, type CustomerEvent, type RpcKind } from './rpc';
 import { berlinMidnight, DeltaBuffer, flushDue, inRestWindow, isRead, maxIdSeq, phoneTargets, restEnd, resumable, storeFromRows, type PhoneOffer } from './sync';
 
 const TOKEN_KEY = 'liefo-dispatch-token';
@@ -23,8 +24,6 @@ const REST_CHECK_MS = 30_000;
 /** Standby polls this often and takes over after this long without a sign of the active console (D-98). */
 const STANDBY_POLL_MS = 30_000;
 const STANDBY_TAKEOVER_MS = 45_000;
-/** A phone that has not called for this long gives its driver back to the simulation (D-65). */
-export const PHONE_SILENT_MS = 10 * 60_000;
 /**
  * Pull cadence (D-98): the pull is the console's heartbeat (CONSOLE_STALE_MS 30 s in the function); with Realtime
  * a call wakes the console at once, the pull is only the safety net. After a failed pull the next comes soon.
@@ -42,16 +41,19 @@ const RESUME_MAX_GAP_SEC = 30 * 60;
 const ROLLOVER_HOUR = 4;
 const ROLLOVER_CHECK_MS = 60_000;
 const SEQ_MARGIN = 100_000;
-const DRIVER_CALLS = new Set(['login', 'logout', 'start_shift', 'end_shift', 'accept', 'reject', 'arrive', 'pickup', 'dropoff', 'report_not_ready', 'dropoff_photo', 'position', 'abandon_pickup', 'start_break', 'end_break', 'message', 'resume']);
 
 export type BridgeStatus = 'off' | 'connecting' | 'on' | 'conflict' | 'error' | 'standby' | 'rest';
 
-/** Order moments a customer can be notified about (D-50). */
-export interface CustomerEvent {
-  orderId: Id;
-  kind: 'picked_up' | 'arrived' | 'delivered' | 'message';
-  /** Driver message key (D-61). */
-  key?: string;
+/** Server console (D-105) as /console/status reports it. */
+export interface ServerInfo {
+  enabled: boolean;
+  /** A run is going right now. */
+  running: boolean;
+  /** The last run ended with something still open. */
+  busy: boolean;
+  /** The server holds the live session (no browser console). */
+  active: boolean;
+  last: { at: number; endedAt: number; result: string; calls: number; steps: number; lagSec: number; newDay?: boolean; error?: string } | null;
 }
 
 export interface InboxItem {
@@ -88,15 +90,6 @@ const storage = {
 
 type SimState = Omit<SimSnapshot, 'store'> & { storeSeq: number };
 
-/** Restaurant settings carried into the next live day (D-71). */
-function settingsOf(store: Store): Record<Id, RestaurantSettings> {
-  const out: Record<Id, RestaurantSettings> = {};
-  for (const r of store.values('restaurants')) {
-    out[r.id] = { webhookUrl: r.webhookUrl, webhookSecret: r.webhookSecret, extraPrepMin: r.extraPrepMin, deliveryRadiusM: r.deliveryRadiusM };
-  }
-  return out;
-}
-
 /** Short name of this browser for the token list, e.g. „Edge · Mac“. */
 /**
  * Live bridge of the dispatcher console (M7, DECISIONS D-35). Runs in the leader tab next to the worker:
@@ -123,8 +116,7 @@ class LiveBridge {
   private customerEvents: CustomerEvent[] = [];
   /** Drivers handed back to the simulation because their phone fell silent (D-65). */
   handedBack: { driverId: Id; name: string; at: number }[] = [];
-  private orderStatus = new Map<Id, string>();
-  private asgStatus = new Map<Id, string>();
+  private watch = new StatusWatch();
   private standbyTimer: number | null = null;
   private sim: SimState | null = null;
   private simDirty = false;
@@ -145,6 +137,7 @@ class LiveBridge {
   private answering = false;
   /** Restaurants with a fixed key for a real integration (D-71). */
   integrationKeys: { restaurantId: Id; createdAt: string }[] = [];
+  server: ServerInfo | null = null;
   private rolling = false;
   private lastRolloverCheck = 0;
   private lastRestCheck = 0;
@@ -252,11 +245,33 @@ class LiveBridge {
     return r.status === 200 ? r.body : { error: errorText(r) };
   }
 
+  /** Fixed keys and the server console from /console/status. */
   async loadIntegrationKeys(): Promise<void> {
-    const r = await this.post<{ integration_keys?: { restaurant_id: Id; created_at: string }[] }>('/console/status', {});
+    const r = await this.post<{ integration_keys?: { restaurant_id: Id; created_at: string }[]; server?: Omit<ServerInfo, 'active'>; server_active?: boolean }>(
+      '/console/status',
+      {},
+    );
     if (r.status !== 200) return;
     this.integrationKeys = (r.body.integration_keys ?? []).map((k) => ({ restaurantId: k.restaurant_id, createdAt: k.created_at }));
+    if (r.body.server) this.server = { ...r.body.server, active: r.body.server_active === true };
     this.bump();
+  }
+
+  /** Server console on or off for every console (D-105). */
+  async setServerFallback(on: boolean): Promise<string | null> {
+    const before = this.server;
+    if (before) {
+      this.server = { ...before, enabled: on };
+      this.bump();
+    }
+    const r = await this.post('/console/server', { enabled: on });
+    if (r.status !== 200) {
+      this.server = before;
+      this.bump();
+      return errorText(r);
+    }
+    await this.loadIntegrationKeys();
+    return null;
   }
 
   /** New fixed key for one restaurant; shown once, only its hash is stored (D-71). */
@@ -517,14 +532,21 @@ class LiveBridge {
     this.set('standby', 'Bereitschaft: übernimmt automatisch, sobald die aktive Konsole 45 s nichts meldet.');
     const check = async () => {
       if (this.status !== 'standby' || simClient.role !== 'leader') return;
-      const r = await this.post<{ other_console_active: boolean; live: LiveInfo | null; stopped?: boolean; state_age_ms: number | null; rest_until?: number | null }>(
-        '/console/status',
-        {},
-      );
+      const r = await this.post<{
+        other_console_active: boolean;
+        live: LiveInfo | null;
+        stopped?: boolean;
+        state_age_ms: number | null;
+        rest_until?: number | null;
+        server_active?: boolean;
+      }>('/console/status', {});
       if (r.status !== 200 || r.body.other_console_active || !r.body.live || r.body.stopped) return;
-      if ((r.body.state_age_ms ?? Infinity) < STANDBY_TAKEOVER_MS) return;
-      // the active console rests at night (D-102); it gets its own time to wake up before a takeover
-      if (r.body.rest_until && Date.now() < r.body.rest_until + STANDBY_TAKEOVER_MS) return;
+      // a browser is the better console: the standby takes over from the server console at once (D-105)
+      if (r.body.server_active !== true) {
+        if ((r.body.state_age_ms ?? Infinity) < STANDBY_TAKEOVER_MS) return;
+        // the active console rests at night (D-102); it gets its own time to wake up before a takeover
+        if (r.body.rest_until && Date.now() < r.body.rest_until + STANDBY_TAKEOVER_MS) return;
+      }
       this.stopStandby();
       this.status = 'off';
       await this.start({ resume: true, takeover: true });
@@ -551,9 +573,7 @@ class LiveBridge {
 
   private tapWorker() {
     this.untap?.();
-    // known states, so a resumed session does not notify customers about old status changes
-    this.orderStatus = new Map(mirror.store.all('orders').map((o) => [o.id, o.status]));
-    this.asgStatus = new Map(mirror.store.all('assignments').map((a) => [a.orderId, a.status]));
+    this.watch.seed(mirror.store);
     this.untap = simClient.tap((msg) => this.onWorker(msg));
   }
 
@@ -587,22 +607,9 @@ class LiveBridge {
   }
 
   private collectCustomerEvents(delta: Delta) {
-    for (const o of delta.upserts.orders ?? []) {
-      const prev = this.orderStatus.get(o.id);
-      this.orderStatus.set(o.id, o.status);
-      if (prev !== o.status) this.wakeRestaurants.add(o.restaurantId);
-      if (prev !== undefined && prev !== o.status && (o.status === 'picked_up' || o.status === 'delivered')) {
-        this.customerEvents.push({ orderId: o.id, kind: o.status });
-      }
-    }
-    for (const e of delta.upserts.orderEvents ?? []) {
-      if (e.event.startsWith('msg_')) this.customerEvents.push({ orderId: e.orderId, kind: 'message', key: e.event.slice(4) });
-    }
-    for (const a of delta.upserts.assignments ?? []) {
-      const prev = this.asgStatus.get(a.orderId);
-      this.asgStatus.set(a.orderId, a.status);
-      if (prev !== undefined && prev !== a.status && a.status === 'driver_at_customer') this.customerEvents.push({ orderId: a.orderId, kind: 'arrived' });
-    }
+    const w = this.watch.observe(delta);
+    this.customerEvents.push(...w.customer);
+    for (const r of w.restaurants) this.wakeRestaurants.add(r);
   }
 
   private tick() {
@@ -787,9 +794,7 @@ class LiveBridge {
    * does not leave a driver standing at a door for hours (D-65). The phone takes over again when it returns.
    */
   private handBackSilentPhones(phones: { driverId: Id; lastSeen: number }[], serverNow: number) {
-    const seen = new Map(phones.map((p) => [p.driverId, p.lastSeen]));
-    for (const d of mirror.store.all('drivers')) {
-      if (!d.manual || serverNow - (seen.get(d.id) ?? 0) < PHONE_SILENT_MS) continue;
+    for (const d of silentDrivers(mirror.store, phones, serverNow)) {
       void simClient.driver({ action: 'logout', driverId: d.id });
       this.handedBack = [{ driverId: d.id, name: d.firstName, at: Date.now() }, ...this.handedBack].slice(0, 10);
     }
@@ -820,33 +825,10 @@ class LiveBridge {
   }
 
   /** Runs one queued call in the engine. API calls carry the restaurant the Edge Function authenticated. */
-  private async execute(kind: 'api' | 'driver' | 'customer', payload: unknown): Promise<unknown> {
-    const p = (payload ?? {}) as Record<string, unknown>;
-    if (kind === 'api') {
-      const restaurantId = String(p.restaurantId ?? '');
-      const req = (p.request ?? {}) as { method?: string; path?: string; headers?: Record<string, string>; body?: unknown };
-      const method = req.method === 'GET' || req.method === 'POST' || req.method === 'PATCH' ? req.method : null;
-      if (!/^rst_[a-z0-9_-]+$/.test(restaurantId) || !method || typeof req.path !== 'string') {
-        return { status: 400, headers: {}, body: { error: { code: 'validation_failed', message: 'invalid request' } } };
-      }
-      const r = await simClient.call({
-        kind: 'api',
-        request: { method, path: req.path, headers: { ...(req.headers ?? {}), 'X-Api-Key': demoApiKey(restaurantId.slice(4)) }, body: req.body },
-      });
-      return r.response ?? { status: 500, headers: {}, body: { error: { code: 'console_error', message: r.ok ? 'no response' : r.error } } };
-    }
-    if (kind === 'customer') {
-      if (typeof p.token !== 'string') return { ok: false, error: 'invalid_customer_call' };
-      if (typeof p.note === 'string') return simClient.call({ kind: 'customer_note', token: p.token, note: p.note.slice(0, 400) });
-      if (typeof p.tipCents === 'number') return simClient.call({ kind: 'customer_tip', token: p.token, cents: p.tipCents });
-      if (p.cancel === true) return simClient.call({ kind: 'customer_cancel', token: p.token });
-      const rating = String(p.rating ?? '');
-      if (!['ok', 'missing', 'cold', 'not_arrived'].includes(rating)) return { ok: false, error: 'invalid_feedback' };
-      return simClient.call({ kind: 'customer_feedback', token: p.token, rating: rating as 'ok' });
-    }
-    const action = String(p.action ?? '');
-    if (!DRIVER_CALLS.has(action) || typeof p.driverId !== 'string') return { ok: false, error: 'invalid_action' } satisfies CallResult;
-    return simClient.call({ kind: 'driver', ...(p as unknown as DriverAction) });
+  private async execute(kind: RpcKind, payload: unknown): Promise<unknown> {
+    const c = rpcCall(kind, payload);
+    if ('answer' in c) return c.answer;
+    return rpcAnswer(kind, await simClient.call(c.call));
   }
 }
 

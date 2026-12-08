@@ -1,5 +1,5 @@
 import { createClient } from 'npm:@supabase/supabase-js@2.119.2';
-import type { ConsoleState, Db, InboxEntry, OpsState, Row, RpcItem } from './handler.ts';
+import type { ConsoleState, Db, InboxEntry, OpsState, Row, RpcItem, ServerState } from './handler.ts';
 import { ENGINE_TABLES, TABLE_MAP, type DbTable } from './util.ts';
 import type { PushSubscriptionJson } from './webpush.ts';
 
@@ -53,13 +53,27 @@ export function supabaseDb(url: string, serviceKey: string): Db {
       const sim = check(await sb.from('engine_state').select('data').eq('id', 'sim').maybeSingle());
       return { tables, sim: sim?.data ?? null };
     },
-    async reset() {
+    async reset(opts) {
       for (const t of Object.values(TABLE_MAP)) check(await sb.from(t).delete().neq('id', ''));
       check(await sb.from('rpc_queue').delete().gte('id', 0));
       check(await sb.from('webhook_inbox').delete().gte('id', 0));
       check(await sb.from('push_sent').delete().neq('offer_id', ''));
-      check(await sb.from('api_keys').delete().eq('kind', 'session'));
+      if (!opts?.keepSessionKeys) check(await sb.from('api_keys').delete().eq('kind', 'session'));
       check(await sb.from('engine_state').delete().eq('id', 'sim'));
+    },
+
+    async serverState() {
+      const r = check(await sb.from('engine_state').select('data').eq('id', 'server').maybeSingle());
+      return r ? (r.data as ServerState) : null;
+    },
+    async serverLease(run, untilMs) {
+      return check(await sb.rpc('liefo_server_lease', { p_run: run, p_until: Math.round(untilMs) })) === true;
+    },
+    async serverRelease(run, patch) {
+      check(await sb.rpc('liefo_server_release', { p_run: run, p_patch: patch }));
+    },
+    async patchServerState(patch) {
+      check(await sb.rpc('liefo_server_patch', { p_patch: patch }));
     },
 
     async countOpenRpc() {

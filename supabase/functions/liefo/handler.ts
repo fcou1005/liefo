@@ -62,6 +62,23 @@ export interface OpsState {
   at: number;
 }
 
+/** Row `server` of engine_state: the server console (D-105). */
+export interface ServerState {
+  /** On unless switched off in the console. */
+  enabled?: boolean;
+  /** Run holding the lease and until when (unix ms); taken in one SQL statement. */
+  run?: string;
+  until?: number;
+  /** The last run ended with something still open: cron starts the next. */
+  busy?: boolean;
+  /** False while a run is going; still false afterwards means the worker was stopped (next run: safe mode). */
+  clean?: boolean;
+  last?: { at: number; endedAt: number; result: string; steps: number; calls: number; pushes: number; cpuMs: number; lagSec: number; newDay?: boolean; error?: string };
+}
+
+/** consoleId of the server console (D-105); browser consoles have random ids `console_…`. */
+export const SERVER_CONSOLE = 'liefo-server';
+
 const LOAD_LEVELS = new Set<string>(['normal', 'busy', 'overload']);
 
 export interface InboxEntry {
@@ -79,7 +96,15 @@ export interface Db {
   touchConsoleState(): Promise<void>;
   putSimState(data: unknown): Promise<void>;
   readAll(): Promise<{ tables: Record<string, Row[]>; sim: unknown | null }>;
-  reset(): Promise<void>;
+  /** Empties the live tables; the server console keeps the session keys of the day before (D-105). */
+  reset(opts?: { keepSessionKeys?: boolean }): Promise<void>;
+
+  serverState(): Promise<ServerState | null>;
+  /** Takes the lease for a run (or extends its own); false while another run holds it. Sets clean = false. */
+  serverLease(run: string, untilMs: number): Promise<boolean>;
+  /** Ends a run: merges `patch` and frees the lease, if the lease is still this run's. */
+  serverRelease(run: string, patch: Partial<ServerState>): Promise<void>;
+  patchServerState(patch: Partial<ServerState>): Promise<void>;
 
   countOpenRpc(): Promise<number>;
   /** Open calls of one restaurant (D-52). */
@@ -177,11 +202,15 @@ export interface Deps {
   sleep(ms: number): Promise<void>;
   /** Difference hash of a JPEG for look-alike photos (D-47); null if it cannot be decoded. */
   photoHash?(bytes: Uint8Array): Promise<string | null>;
+  /** Starts a run of the server console (D-105); absent in the server console itself. */
+  kick?(): Promise<void>;
 }
 
 export const CONSOLE_TOPIC = 'liefo-console';
 export const CONSOLE_STALE_MS = 30_000;
 export const RPC_WAIT_MS = 8_000;
+/** With the server console the wait covers its start (graph, state) or the gap between two runs (D-105); apps wait 15 s. */
+export const RPC_WAIT_SERVER_MS = 12_000;
 const RPC_POLL_MS = 200;
 const RPC_MAX_AGE_MS = 60_000;
 const MAX_OPEN_RPC = 80;
@@ -286,16 +315,40 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
     return s && deps.now() - s.updatedAt < CONSOLE_STALE_MS ? s : null;
   }
 
+  /** Server console on (D-105): on unless switched off, and only in the function that can start it. */
+  async function serverOn(): Promise<boolean> {
+    if (!deps.kick) return false;
+    const s = await db.serverState().catch(() => null);
+    return s?.enabled !== false;
+  }
+
+  /**
+   * Who answers a call now: a running console (browser or server), the server console once started, or nobody.
+   * Without a running console the live day must exist and not be ended on purpose (D-97).
+   */
+  async function answerer(): Promise<'console' | 'server' | 'start' | null> {
+    const s = await db.consoleState();
+    if (s && deps.now() - s.updatedAt < CONSOLE_STALE_MS) return s.data.consoleId === SERVER_CONSOLE ? 'server' : 'console';
+    if (s?.data.live && !s.data.stopped && (await serverOn())) return 'start';
+    return null;
+  }
+
+  function startServer() {
+    return (deps.kick?.() ?? Promise.resolve()).catch((e) => console.error('[liefo] kick', e));
+  }
+
   /** Queues a call for the console and waits for its answer (DECISIONS D-35). */
   async function rpc(kind: RpcItem['kind'], payload: unknown, restaurantId?: string): Promise<{ response: unknown } | Response> {
-    if (!(await aliveConsole())) {
+    const who = await answerer();
+    if (!who) {
       return problem(503, 'console_offline', 'Die Dispatcher-Konsole ist nicht geöffnet (Live-Modus: #/dispatch, Reiter „Live“).');
     }
     const full = await queueFull(restaurantId);
     if (full) return full;
     const id = await db.enqueueRpc(kind, payload);
-    await deps.broadcast([CONSOLE_TOPIC], 'rpc').catch(() => undefined);
-    const until = deps.now() + RPC_WAIT_MS;
+    if (who === 'start') await startServer();
+    else await deps.broadcast([CONSOLE_TOPIC], 'rpc').catch(() => undefined);
+    const until = deps.now() + (who === 'console' ? RPC_WAIT_MS : RPC_WAIT_SERVER_MS);
     while (deps.now() < until) {
       await deps.sleep(RPC_POLL_MS);
       const r = await db.rpcResponse(id);
@@ -334,6 +387,8 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
       const full = await queueFull(restaurantId);
       if (full) return full;
       const queueId = await db.enqueueRpc('api', { restaurantId, request, deferred: true });
+      // by day the server console creates it within seconds; at night it waits for the morning (D-102, D-105)
+      if (!inRestWindow(deps.now()) && (await answerer()) === 'start') await startServer();
       return json(202, {
         status: 'queued',
         queue_id: queueId,
@@ -357,7 +412,9 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
     const epochMs = state?.data.live?.epochMs;
     const [restaurant] = await db.rows('restaurants', 'id', [restaurantId]);
     if (epochMs === undefined || !restaurant) return problem(503, 'console_offline', 'Es läuft kein Live-Tag (Konsole: #/dispatch, Reiter „Live“).');
-    const headers = { 'X-Liefo-Console': deps.now() - (state?.updatedAt ?? 0) < CONSOLE_STALE_MS ? 'online' : 'offline' };
+    // with the server console a write is answered even while no browser runs (D-105)
+    const online = deps.now() - (state?.updatedAt ?? 0) < CONSOLE_STALE_MS || (!state?.data.stopped && (await serverOn()));
+    const headers = { 'X-Liefo-Console': online ? 'online' : 'offline' };
     const now = (deps.now() - epochMs) / 1000;
     const iso = (t: unknown) => (typeof t === 'number' ? new Date(epochMs + Math.round(t * 1000)).toISOString() : null);
     if (path === '/api/v1/restaurant') {
@@ -447,10 +504,20 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
     const state = await db.consoleState();
     const ownerAlive = !!state && deps.now() - state.updatedAt < CONSOLE_STALE_MS;
 
+    const serverHolds = state?.data.consoleId === SERVER_CONSOLE;
     if (path === '/console/status') {
+      const srv = await db.serverState().catch(() => null);
       return json(200, {
         owner_is_me: state?.data.consoleId === consoleId,
-        other_console_active: ownerAlive && state?.data.consoleId !== consoleId,
+        // the server console gives way to any browser, so it does not count as another console here (D-105)
+        other_console_active: ownerAlive && state?.data.consoleId !== consoleId && !serverHolds,
+        server_active: ownerAlive && serverHolds && consoleId !== SERVER_CONSOLE,
+        server: {
+          enabled: srv?.enabled !== false,
+          running: (srv?.until ?? 0) > deps.now(),
+          busy: !!srv?.busy,
+          last: srv?.last ?? null,
+        },
         live: state?.data.live ?? null,
         stopped: !!state?.data.stopped,
         rest_until: state?.data.restUntil ?? null,
@@ -470,12 +537,30 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
       return url ? json(200, { url }) : problem(404, 'not_found', 'Foto nicht gefunden');
     }
     if (path === '/console/claim') {
-      if (ownerAlive && state?.data.consoleId !== consoleId && body.takeover !== true) {
+      if (ownerAlive && state?.data.consoleId !== consoleId && !serverHolds && body.takeover !== true) {
         return problem(409, 'console_conflict', 'Eine andere Konsole ist gerade aktiv.');
       }
       const { stopped: _stopped, restUntil: _restUntil, ...rest } = state?.data ?? ({} as Partial<ConsoleState>);
       await db.putConsoleState({ ...rest, consoleId });
+      // the alarm phones learn once that the browser is gone and the server carries on (D-105)
+      const fromBrowser = !!state?.data.live && state.data.consoleId !== SERVER_CONSOLE && !state.data.stopped;
+      if (consoleId === SERVER_CONSOLE && fromBrowser) {
+        const hour = berlinHour(deps.now());
+        if (hour >= ALARM_HOURS.from && hour < ALARM_HOURS.to) {
+          await alarm({
+            title: 'Liefo: Server übernimmt',
+            body: 'Die Browser-Konsole meldet sich nicht mehr. Echte Bestellungen und Fahrer laufen über den Server weiter, simulierte pausieren. Konsole neu laden holt den Betrieb zurück.',
+            tag: 'liefo-alarm',
+          }).catch(() => undefined);
+        }
+      }
       return json(200, { ok: true });
+    }
+    if (path === '/console/server') {
+      // on or off for the server console, from any registered browser (D-105)
+      if (typeof body.enabled !== 'boolean') return problem(400, 'validation_failed', 'enabled (true/false) nötig');
+      await db.patchServerState({ enabled: body.enabled });
+      return json(200, { ok: true, enabled: body.enabled });
     }
     if (path === '/console/pair') {
       // any registered console may admit another browser, also while a different one is active
@@ -539,7 +624,7 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
         return json(200, { tables: all.tables, sim: all.sim, live: state.data.live ?? null });
       }
       case '/console/reset': {
-        await db.reset();
+        await db.reset({ keepSessionKeys: body.keepSessionKeys === true && consoleId === SERVER_CONSOLE });
         await db.putConsoleState({ consoleId });
         return json(200, { ok: true });
       }
@@ -783,6 +868,12 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
     return { sent, failed };
   }
 
+  /** Night rest 0:30–10:30 Berlin (D-102), as in the console. */
+  function inRestWindow(ms: number): boolean {
+    const h = berlinHour(ms);
+    return h >= 0.5 && h < 10.5;
+  }
+
   /** Hour of the day in Europe/Berlin with minutes as a fraction. */
   function berlinHour(ms: number): number {
     const parts = new Intl.DateTimeFormat('en-GB', { timeZone: 'Europe/Berlin', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(ms);
@@ -800,15 +891,22 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
     const state = await db.consoleState();
     const ops = (await db.opsState()) ?? { alerted: false, at: 0 };
     const now = deps.now();
-    const gone = !!state?.data.live && !state.data.stopped && now - state.updatedAt > ALARM_AFTER_MS;
+    const live = !!state?.data.live && !state.data.stopped;
+    // with the server console on, a silent browser is no outage; calls nobody answers are (D-105)
+    const server = await serverOn();
+    const waiting = server
+      ? (await db.openRpc(100)).filter((r) => now - r.createdAt > ALARM_AFTER_MS && !(obj(r.payload).deferred === true && inRestWindow(now)))
+      : [];
+    const gone = live && (server ? waiting.length > 0 : now - (state?.updatedAt ?? 0) > ALARM_AFTER_MS);
     const hour = berlinHour(now);
     if (gone && !ops.alerted && hour >= ALARM_HOURS.from && hour < ALARM_HOURS.to) {
-      const min = Math.round((now - (state?.updatedAt ?? now)) / 60_000);
-      const r = await alarm({
-        title: 'Liefo-Konsole offline',
-        body: `Seit ${min} min kein Lebenszeichen. Die Bestell-API antwortet 503, bis eine Konsole übernimmt.`,
-        tag: 'liefo-alarm',
-      });
+      const since = server ? Math.min(...waiting.map((r) => r.createdAt)) : (state?.updatedAt ?? now);
+      const min = Math.round((now - since) / 60_000);
+      const r = await alarm(
+        server
+          ? { title: 'Liefo: Anfragen bleiben liegen', body: `Seit ${min} min unbeantwortet, auch der Server-Notbetrieb antwortet nicht. Konsole öffnen.`, tag: 'liefo-alarm' }
+          : { title: 'Liefo-Konsole offline', body: `Seit ${min} min kein Lebenszeichen. Die Bestell-API antwortet 503, bis eine Konsole übernimmt.`, tag: 'liefo-alarm' },
+      );
       // only a push that arrived counts; otherwise the next minute tries again (D-100)
       if (r.sent === 0) return json(200, { alerted: false, ...r });
       await db.putOpsState({ alerted: true, at: now });
@@ -1064,7 +1162,8 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
     return {
       now: live ? (deps.now() - live.epochMs) / 1000 : null,
       epoch_ms: live?.epochMs ?? null,
-      console_online: online,
+      // the server console answers too, so phones need no "console offline" notice while it is on (D-105)
+      console_online: online || (!!live && !s?.data.stopped && (await serverOn())),
       // load as the console last saw it, for the customer notice (D-56); unknown while no console runs
       capacity: cap ? { level: cap.level, extra_min: cap.extraMin } : null,
     };

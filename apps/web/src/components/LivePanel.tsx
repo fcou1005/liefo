@@ -57,8 +57,9 @@ export function LivePanel() {
   }, [b.status]);
 
   useEffect(() => {
-    if (b.status === 'on') void b.loadIntegrationKeys();
-  }, [b, b.status]);
+    // also while off: whether the server console runs is shown here (D-105)
+    if (b.token && role === 'leader' && b.status !== 'connecting') void b.loadIntegrationKeys();
+  }, [b, b.status, b.token, role]);
 
   const st = STATUS[b.status];
   const keys = b.keys;
@@ -86,7 +87,7 @@ export function LivePanel() {
       {b.message && <p className={b.status === 'error' || b.status === 'conflict' ? 'err' : 'muted small'}>{b.message}</p>}
       <p className="muted small">
         Echte Bestell-API, Fahrer-Handys mit Web Push und signierte Webhooks über Supabase. Der Dispatch-Takt läuft in diesem Tab; ist er zu,
-        antwortet die API mit 503.
+        übernimmt der Server-Notbetrieb (wenn an), sonst antwortet die API mit 503.
         {health === 'error' && ' Backend nicht erreichbar.'}
         {health && health !== 'error' && !health.push_configured && ' Web Push ist im Backend gerade nicht verfügbar.'}
       </p>
@@ -138,6 +139,7 @@ export function LivePanel() {
             <input type="checkbox" checked={b.nightRest} onChange={(e) => b.setNightRest(e.target.checked)} data-testid="live-night-rest" /> Nachtruhe 0:30–10:30:
             ohne offene Bestellungen pausiert die Konsole; Bestellungen der Nacht werden um 10:30 angelegt
           </label>
+          {b.token && <ServerFallback />}
           {b.status === 'rest' && (
             <div className="row-btns">
               <button className="btn btn-primary" onClick={() => void b.wakeUp(true)} data-testid="live-wake">
@@ -293,4 +295,52 @@ function budgetText(perHour: number | null): string {
   const month = perHour * 24 * 30;
   const n = (x: number) => Math.round(x).toLocaleString('de-DE');
   return `≈ ${n(perHour)} pro Stunde · durchgehend so ≈ ${n(month)} im Monat${month > 300_000 ? ' (viel: Free-Plan hat 500 000 für alles)' : ''}`;
+}
+
+const RUN_RESULT: Record<string, string> = {
+  idle: 'nichts mehr offen',
+  deadline: 'läuft weiter',
+  budget: 'Rechenzeit voll, läuft weiter',
+  browser: 'eine Konsole war aktiv',
+  lost: 'Konsole hat übernommen',
+  no_live: 'kein Live-Tag',
+  error: 'Fehler',
+};
+
+/** Server console (D-105): the live day goes on in Supabase while no browser console runs. */
+function ServerFallback() {
+  const b = useBridge();
+  const s = b.server;
+  const [err, setErr] = useState<string | null>(null);
+  const hhmm = (ms: number) => new Date(ms).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Berlin' });
+  let line = '';
+  if (s && !s.enabled) line = 'Aus: ohne Konsole antwortet die API mit 503, neue Bestellungen warten (D-52).';
+  else if (s) {
+    const now = s.active || s.running ? 'Der Server rechnet gerade; „Live starten“ oder Neuladen der Konsole holt den Betrieb zurück. ' : '';
+    const last = s.last
+      ? `Letzter Lauf ${hhmm(s.last.at)}: ${RUN_RESULT[s.last.result] ?? s.last.result}, ${s.last.calls} Anfrage${s.last.calls === 1 ? '' : 'n'}${s.last.newDay ? ', neuen Tag begonnen' : ''}${s.last.error ? ` (${s.last.error})` : ''}.`
+      : 'Bisher kein Lauf.';
+    line = now + last;
+  }
+  return (
+    <div className="server-fallback" data-testid="live-server">
+      <label className="toggle" title="D-105: läuft als Edge Function in Supabase, gestartet von pg_cron oder einem Aufruf">
+        <input
+          type="checkbox"
+          checked={s?.enabled ?? true}
+          disabled={!s}
+          onChange={(e) => void b.setServerFallback(e.target.checked).then(setErr)}
+          data-testid="live-server-toggle"
+        />{' '}
+        Server-Notbetrieb: ohne laufende Konsole rechnet der Server weiter, für echte Bestellungen, Tablets und Fahrer-Handys; die simulierte
+        Nachfrage pausiert
+      </label>
+      {line && (
+        <p className="muted small" data-testid="live-server-line">
+          {line}
+        </p>
+      )}
+      {err && <p className="err small">{err}</p>}
+    </div>
+  );
 }

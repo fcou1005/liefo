@@ -1,4 +1,4 @@
-import type { ConsoleState, Db, InboxEntry, OpsState, Row, RpcItem } from '../functions/liefo/handler.ts';
+import type { ConsoleState, Db, InboxEntry, OpsState, Row, RpcItem, ServerState } from '../functions/liefo/handler.ts';
 import type { DbTable } from '../functions/liefo/util.ts';
 import type { PushSubscriptionJson } from '../functions/liefo/webpush.ts';
 
@@ -62,13 +62,31 @@ export class FakeDb implements Db {
     for (const [t, m] of this.tables) tables[t] = [...m.values()];
     return { tables, sim: this.sim };
   }
-  async reset() {
+  async reset(opts?: { keepSessionKeys?: boolean }) {
     this.tables.clear();
     this.rpc = [];
     this.inbox = [];
     this.pushSent.clear();
-    this.apiKeys.clear();
+    if (!opts?.keepSessionKeys) this.apiKeys.clear();
     this.sim = null;
+  }
+
+  server: ServerState | null = null;
+  async serverState() {
+    return this.server ? structuredClone(this.server) : null;
+  }
+  async serverLease(run: string, untilMs: number) {
+    const s = this.server ?? {};
+    if ((s.until ?? 0) >= this.clock() && s.run !== run) return false;
+    this.server = { ...s, run, until: untilMs, clean: false };
+    return true;
+  }
+  async serverRelease(run: string, patch: Partial<ServerState>) {
+    if (this.server?.run !== run) return;
+    this.server = { ...this.server, ...structuredClone(patch), until: 0 };
+  }
+  async patchServerState(patch: Partial<ServerState>) {
+    this.server = { ...(this.server ?? {}), ...structuredClone(patch) };
   }
 
   async countOpenRpc() {

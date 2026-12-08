@@ -91,7 +91,7 @@ pnpm benchmark --seed 42 --minutes 180 --strategy naive,greedy,optimized
 
 ## Live-Modus (M7)
 
-Im Live-Modus rechnet die Dispatcher-Konsole weiter im Browser, mit derselben, unveränderten Engine. Eine Supabase Edge Function nimmt die Bestell-API und die Aktionen der Fahrer-Handys an, legt sie in eine Warteschlange und wartet auf die Antwort der Konsole. Die Konsole schreibt ihren Zustand in Postgres, die Function verschickt daraus Webhooks und Web Push (Ablauf in [PLAN.md §12](PLAN.md#12-live-modus-m7), Entscheidungen D-34 bis D-104).
+Im Live-Modus rechnet die Dispatcher-Konsole weiter im Browser, mit derselben, unveränderten Engine. Eine Supabase Edge Function nimmt die Bestell-API und die Aktionen der Fahrer-Handys an, legt sie in eine Warteschlange und wartet auf die Antwort der Konsole. Die Konsole schreibt ihren Zustand in Postgres, die Function verschickt daraus Webhooks und Web Push (Ablauf in [PLAN.md §12](PLAN.md#12-live-modus-m7), Entscheidungen D-34 bis D-105). Ist keine Konsole offen, rechnet die Edge Function `liefo-tick` für echte Bestellungen weiter (D-105).
 
 | | |
 |---|---|
@@ -104,7 +104,7 @@ Einrichtung, einmalig für den ersten Browser: auf `#/admin/keys` einen Token er
 
 Im Reiter „Live“ liegen Testwerkzeuge: ein Lastgenerator, der echte Bestellungen über die API schickt (Presets leicht bis Dauerlast), „+10 Fahrer“ (bis 100 Fahrer insgesamt) und je Handy-Fahrer „Fahrt beenden“, „Essen fertig“ und „Zustellung bestätigen“. Am Stopp meldet die App nach 10 s selbst „angekommen“ (D-42). Ruft ein Handy 10 min nicht an, fährt die Simulation seinen Fahrer weiter, bis das Handy zurück ist (D-65); im Funkloch puffert die App Abholen und Zustellen und sendet nach (D-66).
 
-Grenzen: Ist die Konsole zu, antwortet die API mit 503. Die Fahrerbewegung bleibt simuliert. Nächster Schritt ist der Dispatch-Takt als Edge Function mit `pg_cron` (DECISIONS.md, „Nächster Schritt“).
+Grenzen: Ohne Browser-Konsole rechnet die Server-Konsole nur für echte Bestellungen, simulierte pausieren (D-105). Die Fahrerbewegung bleibt simuliert, außer bei Fahrern mit Handy-GPS.
 
 ## Wie der Dispatch funktioniert
 
@@ -155,6 +155,7 @@ Jede Entscheidung landet mit Kandidaten, Kostenaufschlüsselung und Grund im Log
 | Nach M7: Restaurant-Tablet, Offline-Alarm aufs Handy, Springer bei Überlast, Fahrer im Tagesbericht | ✅ |
 | Nach M7: Function-Aufrufe auf ein Drittel gesenkt (Free-Plan), Realtime baut sich selbst wieder auf, Tablet liest aus der Datenbank | ✅ |
 | Nach M7: Nachtruhe, Tablet per Realtime geweckt, QR-Codes für Handys und Tablets, Fahrer über 7 Tage, robuster Alarm | ✅ |
+| Nach M7: Server-Konsole in Supabase, wenn kein Browser rechnet | ✅ |
 
 Architektur, Datenmodell und Meilensteine: [PLAN.md](PLAN.md). Annahmen und verworfene Alternativen: [DECISIONS.md](DECISIONS.md).
 

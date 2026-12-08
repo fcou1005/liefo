@@ -1,5 +1,5 @@
 import { haversine, hmacSha256Hex, unixSeconds, type Id, type SimClock, type SimTime, type Simulation } from '@liefo/engine';
-import type { LiveInfo, WebhookResult, WebhookSend } from '../sim/protocol';
+import type { LiveInfo, RestaurantSettings, WebhookResult, WebhookSend } from '../sim/protocol';
 
 /** Status the live webhook transport reports while the Edge Function is still delivering (DECISIONS D-37). */
 export const IN_FLIGHT = 102;
@@ -29,6 +29,17 @@ export function attachLive(s: Simulation, info: LiveInfo, send: (items: WebhookS
     return IN_FLIGHT;
   };
   return { ...info };
+}
+
+/** Webhook target, secret and kitchen settings of a new live day: kept from the day before, else new (D-71). */
+export function applyRestaurantSettings(s: Simulation, webhookBase: string, secrets: Record<Id, string>, settings?: Record<Id, RestaurantSettings>): void {
+  for (const r of s.store.values('restaurants')) {
+    const kept = settings?.[r.id];
+    r.webhookUrl = kept?.webhookUrl ?? `${webhookBase}/sink/${r.id}`;
+    r.webhookSecret = kept?.webhookSecret ?? secrets[r.id] ?? r.webhookSecret;
+    if (kept?.extraPrepMin !== undefined) r.extraPrepMin = kept.extraPrepMin;
+    if (kept?.deliveryRadiusM !== undefined) r.deliveryRadiusM = kept.deliveryRadiusM;
+  }
 }
 
 /** Real status codes from the Edge Function; failures keep the retry the engine scheduled for the attempt. */

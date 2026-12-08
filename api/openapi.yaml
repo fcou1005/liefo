@@ -58,7 +58,7 @@ paths:
           description: Neueste zuerst, höchstens 60, mit Positionen und Vornamen des Kunden
           headers:
             X-Liefo-Console:
-              description: Nur im Live-Modus. `offline`, wenn gerade keine Dispositions-Konsole läuft; Schreibaufrufe antworten dann 503.
+              description: Nur im Live-Modus. `online`, wenn eine Dispositions-Konsole läuft oder die Server-Konsole einspringt (D-105); `offline`, wenn beides nicht geht, Schreibaufrufe antworten dann 503.
               schema: { type: string, enum: [online, offline] }
           content:
             application/json:

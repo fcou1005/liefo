@@ -49,5 +49,16 @@ Deno.serve(
       const img = jpeg.decode(bytes, { useTArray: true, maxResolutionInMP: 12, maxMemoryUsageInMB: 128 });
       return dhashFromRgba(img.width, img.height, img.data);
     },
+    // a call with no console running starts the server console (D-105); it answers 202 at once
+    kick: async () => {
+      const token = await db.getSecret('liefo_cron');
+      if (!token) return;
+      const res = await fetch(`${url}/functions/v1/liefo-tick/kick`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Cron-Token': token },
+        body: '{}',
+      });
+      await res.body?.cancel();
+    },
   }),
 );
