@@ -223,6 +223,7 @@ test('fleet load banner, today for the restaurant and a test receipt (D-110, D-1
 
   // all drivers busy and the rule refuses orders: the restaurant learns before the POS gets 503s
   load = 'overload;extra=20;stop';
-  await page.clock.fastForward(21_000);
+  // 20 s between polls, 60 s when Realtime is connected (in CI it can reach the real project)
+  await page.clock.fastForward(61_000);
   await expect(page.getByTestId('tablet-load')).toContainText('neue Bestellungen über die Kasse werden gerade abgelehnt');
 });
