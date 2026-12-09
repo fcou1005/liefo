@@ -95,6 +95,38 @@ export interface ShiftWish {
   swapTo?: string | null;
   /** Not started 15 min after the confirmed start; the alarm went out (D-131). */
   noshowAt?: number | null;
+  /** The driver tapped "Gesehen" on the confirmed shift (D-147). */
+  seenAt?: number | null;
+}
+
+/** A shift the dispatcher offers to all drivers (D-146). */
+export interface OpenShift {
+  id: number;
+  day: string;
+  fromMin: number;
+  toMin: number;
+  needsApproval: boolean;
+  takenBy: string | null;
+  takenAt: number | null;
+  approvedAt: number | null;
+  closedAt: number | null;
+}
+
+/** A driver confirmed or disputed his month (D-149), with what the reports said then. */
+export interface TimesheetAck {
+  driverId: string;
+  month: string;
+  status: 'ok' | 'disputed';
+  reason: string | null;
+  payCents: number;
+  drivenMin: number;
+  at: number;
+}
+
+/** The dispatcher's own limits for shifts (D-150). */
+export interface PlanSettings {
+  maxShiftMin: number | null;
+  minRestMin: number | null;
 }
 
 /** A table of a migration that is not applied yet (D-136). */
@@ -106,8 +138,27 @@ export class SchemaMissing extends Error {
 }
 
 /** Tables of the shift plan migration (D-120 to D-139); the console checks them once when the live tab opens. */
-export const PLAN_TABLES = ['shift_wishes', 'cash_handovers', 'driver_limits', 'wish_patterns', 'driver_absences', 'driver_prefs'];
 export const PLAN_MIGRATION = 'supabase/migrations/20261209000001_shift_plan_cash.sql';
+const OPEN_MIGRATION = 'supabase/migrations/20261209000002_open_shifts_seen.sql';
+/** Tables (and one column) of the shift plan, and the migration that brings each (D-136). */
+export const PLAN_SCHEMA: Record<string, string> = {
+  shift_wishes: PLAN_MIGRATION,
+  cash_handovers: PLAN_MIGRATION,
+  driver_limits: PLAN_MIGRATION,
+  wish_patterns: PLAN_MIGRATION,
+  driver_absences: PLAN_MIGRATION,
+  driver_prefs: PLAN_MIGRATION,
+  open_shifts: OPEN_MIGRATION,
+  timesheet_acks: OPEN_MIGRATION,
+  plan_settings: OPEN_MIGRATION,
+  'shift_wishes.seen_at': OPEN_MIGRATION,
+};
+export const PLAN_TABLES = Object.keys(PLAN_SCHEMA);
+/** The migration files to run for what is missing, in order; the first one when nothing is. */
+export function migrationsFor(missing: string[]): string {
+  const files = [...new Set(missing.map((m) => PLAN_SCHEMA[m] ?? PLAN_MIGRATION))].sort();
+  return files.length ? files.join(' und danach ') : PLAN_MIGRATION;
+}
 
 /** A standing weekly wish (D-139); weekday 1 = Monday (ISO). */
 /** Days a driver is away (D-142), both inclusive. */
@@ -198,7 +249,12 @@ function wishView(w: ShiftWish) {
     swap_offered: w.swapOfferedAt != null,
     swap_to: w.swapTo ?? null,
     no_show: w.noshowAt != null,
+    seen_at: w.seenAt ?? null,
   };
+}
+
+function ackView(a: TimesheetAck) {
+  return { driver_id: a.driverId, month: a.month, status: a.status, reason: a.reason, pay_cents: a.payCents, driven_min: a.drivenMin, at: a.at };
 }
 
 function patternView(p: WishPattern) {
@@ -365,6 +421,17 @@ export interface Db {
   /** The most a driver wants to work per week, in minutes (D-144). */
   prefs(): Promise<{ driverId: string; maxWeekMin: number | null }[]>;
   setMaxWeek(driverId: string, maxWeekMin: number | null): Promise<void>;
+  markSeen(driverId: string, day: string): Promise<void>;
+  /** Open shifts not closed, from a day on (D-146). */
+  openShifts(fromDay: string): Promise<OpenShift[]>;
+  addOpenShift(o: { day: string; fromMin: number; toMin: number; needsApproval: boolean }): Promise<number>;
+  /** Takes the shift for a driver unless someone was faster; true if this driver got it. */
+  takeOpenShift(id: number, driverId: string): Promise<boolean>;
+  updateOpenShift(id: number, patch: { takenBy?: string | null; takenAt?: number | null; approvedAt?: number | null; closedAt?: number | null }): Promise<void>;
+  timesheetAcks(months: string[], driverId?: string): Promise<TimesheetAck[]>;
+  putTimesheetAck(a: Omit<TimesheetAck, 'at'>): Promise<void>;
+  planSettings(): Promise<PlanSettings>;
+  setPlanSettings(s: PlanSettings): Promise<void>;
   /** Monthly earnings limits per driver (D-133). */
   limits(): Promise<{ driverId: string; capCents: number }[]>;
   setLimit(driverId: string, capCents: number | null): Promise<void>;
@@ -759,7 +826,10 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
     if (path === '/console/reports') {
       // up to two months for the month settlement (D-118)
       const days = Math.max(1, Math.min(62, Math.round(Number(body.days) || 31)));
-      return json(200, { reports: (await db.reports(days)).map((r) => ({ day: r.day, data: r.data, created_at: r.createdAt })) });
+      const reports = await db.reports(days);
+      // the drivers' own confirmation of their month (D-149), for the timesheet
+      const acks = await db.timesheetAcks([...new Set(reports.map((r) => r.day.slice(0, 7)))]).catch(() => [] as TimesheetAck[]);
+      return json(200, { reports: reports.map((r) => ({ day: r.day, data: r.data, created_at: r.createdAt })), acks: acks.map(ackView) });
     }
     if (path === '/console/photo') {
       const photoId = str(body.photoId) ?? '';
@@ -857,15 +927,19 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
       );
       return json(200, { ...(await consoleWishes()), push: r });
     }
-    if (path === '/console/schema') return json(200, { missing: await db.missingTables(PLAN_TABLES), migration: PLAN_MIGRATION });
+    if (path === '/console/schema') {
+      const missing = await db.missingTables(PLAN_TABLES);
+      return json(200, { missing, migration: migrationsFor(missing) });
+    }
     if (path === '/console/setup') {
       // what live operation still lacks, in one call for the checklist (D-141)
       const counts = new Map<string, number>();
       for (const x of await db.allSubscriptions()) counts.set(x.driverId, (counts.get(x.driverId) ?? 0) + 1);
       const [last] = await db.reports(1);
+      const missing = await db.missingTables(PLAN_TABLES);
       return json(200, {
-        missing: await db.missingTables(PLAN_TABLES),
-        migration: PLAN_MIGRATION,
+        missing,
+        migration: migrationsFor(missing),
         push_configured: !!(await vapid()),
         alarm_phones: (await db.opsSubscriptions()).length,
         driver_devices: Object.fromEntries(counts),
@@ -887,6 +961,75 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
       if (subs.length === 0) return problem(404, 'no_device', 'Dieser Fahrer hat auf keinem Handy Benachrichtigungen eingeschaltet (Fahrer-App → Benachrichtigungen an).');
       const r = await pushDrivers(subs, { title: 'Liefo-Test', body: 'Benachrichtigungen kommen an: so sehen Schicht, Erinnerung und Quittung aus.', tag: 'liefo-test', url: `${deps.env.appUrl}#/driver?live=1` }, 600);
       return json(200, { devices: subs.length, ...r });
+    }
+    if (path === '/console/open-shift') {
+      // a shift for everyone without one that day (D-146): first come, or with approval; the drivers hear of it
+      const now = deps.now();
+      const today = berlinDate(now);
+      const last = berlinDate(now + WISH_DAYS * 86_400_000);
+      const day = String(body.day ?? '');
+      const from = Number(body.from_min);
+      const to = Number(body.to_min);
+      const ok = (m: number) => Number.isInteger(m) && m % 30 === 0 && m >= 600 && m <= 1440;
+      if (!isDay(day) || day < today || day > last) return problem(400, 'validation_failed', `Tag zwischen ${today} und ${last}`);
+      if (!ok(from) || !ok(to) || to - from < 60) return problem(400, 'validation_failed', 'Von/bis in halben Stunden zwischen 10:00 und 24:00, mindestens 1 h');
+      if (day === today && from <= berlinHour(now) * 60) return problem(400, 'validation_failed', 'Beginn liegt schon in der Vergangenheit');
+      if ((await db.openShifts(today)).filter((x) => x.day === day).length >= 10) return problem(409, 'too_many', 'Höchstens 10 offene Schichten je Tag');
+      const needsApproval = body.needs_approval === true;
+      const id = await db.addOpenShift({ day, fromMin: from, toMin: to, needsApproval });
+      const busy = new Set((await db.wishes(day)).filter((w) => w.day === day && activeShift(w)).map((w) => w.driverId));
+      const gone = await db.absences().catch(() => [] as DriverAbsence[]);
+      const targets = (await db.allSubscriptions()).filter((x) => !busy.has(x.driverId) && !away(gone, x.driverId, day));
+      const r = await pushDrivers(
+        targets,
+        {
+          title: 'Liefo: Schicht zu vergeben',
+          body: `${dayLabel(day)} ${hhmm(from)}–${hhmm(to)}. ${needsApproval ? 'Wer zusagt, wird nach Freigabe eingeteilt.' : 'Wer zuerst zusagt, bekommt sie.'} In der App unter „Schichten zu vergeben“.`,
+          tag: `liefo-open-${id}`,
+          url: `${deps.env.appUrl}#/driver?live=1&wish=1`,
+        },
+        6 * 3600,
+      );
+      return json(200, { ...(await consoleWishes()), push: r, asked: new Set(targets.map((t) => t.driverId)).size });
+    }
+    if (path === '/console/open-shift-close' || path === '/console/open-shift-approve') {
+      const id = Number(body.id);
+      const o = (await db.openShifts(berlinDate(deps.now()))).find((x) => x.id === id);
+      if (!o) return problem(404, 'not_found', 'Keine offene Schicht mit dieser Nummer');
+      const when = `${dayLabel(o.day)} ${hhmm(o.fromMin)}–${hhmm(o.toMin)}`;
+      const url = `${deps.env.appUrl}#/driver?live=1&wish=1`;
+      if (path === '/console/open-shift-close') {
+        // withdrawn; a driver waiting for approval hears of it
+        await db.updateOpenShift(id, { closedAt: deps.now() });
+        const r = o.takenBy
+          ? await pushDrivers(await db.subscriptionsFor([o.takenBy]), { title: 'Liefo: Schicht nicht mehr zu vergeben', body: `${when} wird nicht mehr gebraucht.`, tag: `liefo-open-${id}`, url }, 6 * 3600)
+          : { sent: 0, failed: 0 };
+        return json(200, { ...(await consoleWishes()), push: r });
+      }
+      if (!o.takenBy || o.approvedAt != null) return problem(409, 'not_taken', 'Diese Schicht wartet auf keine Freigabe');
+      const taker = o.takenBy;
+      if (body.approve === true) {
+        if (activeShift((await db.wishes(o.day, taker)).find((w) => w.day === o.day))) return problem(409, 'taker_busy', 'Der Fahrer hat an dem Tag schon eine Schicht');
+        await db.putWish({ driverId: taker, day: o.day, fromMin: o.fromMin, toMin: o.toMin });
+        await db.confirmWish(taker, o.day, { fromMin: o.fromMin, toMin: o.toMin });
+        await db.updateOpenShift(id, { approvedAt: deps.now(), closedAt: deps.now() });
+        const r = await pushDrivers(await db.subscriptionsFor([taker]), { title: 'Liefo: Schicht bestätigt', body: `${when} ist jetzt deine Schicht. Danke!`, tag: `liefo-shift-${o.day}`, url }, 6 * 3600);
+        return json(200, { ...(await consoleWishes()), push: r });
+      }
+      // not approved: open again for the others
+      await db.updateOpenShift(id, { takenBy: null, takenAt: null });
+      const r = await pushDrivers(await db.subscriptionsFor([taker]), { title: 'Liefo: Schicht nicht freigegeben', body: `${when} wird anders besetzt.`, tag: `liefo-open-${id}`, url }, 6 * 3600);
+      return json(200, { ...(await consoleWishes()), push: r });
+    }
+    if (path === '/console/plan-settings') {
+      // the dispatcher's own limits (D-150): longest shift and shortest rest between two, null for none
+      const v = (x: unknown) => (x === null || x === undefined ? null : Number(x));
+      const maxShiftMin = v(body.max_shift_min);
+      const minRestMin = v(body.min_rest_min);
+      const ok = (m: number | null) => m === null || (Number.isInteger(m) && m % 30 === 0 && m >= 60 && m <= 1440);
+      if (!ok(maxShiftMin) || !ok(minRestMin)) return problem(400, 'validation_failed', 'In halben Stunden, 1 bis 24 h, oder null');
+      await db.setPlanSettings({ maxShiftMin, minRestMin });
+      return json(200, { settings: { max_shift_min: maxShiftMin, min_rest_min: minRestMin } });
     }
     if (path === '/console/limit') {
       // monthly earnings limit for a driver (D-133), e.g. a mini job; null removes it
@@ -1322,7 +1465,22 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
         pastWeek[x.driverId] = (pastWeek[x.driverId] ?? 0) + (x.to - x.from);
       }
     }
-    return { today, wishes, need, week, limits, patterns, absences, prefs, week_start: weekStart, past_week_minutes: pastWeek, ...earnings(reports) };
+    // open shifts (D-146) and the dispatcher's limits (D-150); both from the second migration
+    const opens = await db.openShifts(today).catch(() => [] as OpenShift[]);
+    const takers = new Map((await db.rows('drivers', 'id', [...new Set(opens.flatMap((o) => (o.takenBy ? [o.takenBy] : [])))])).map((d) => [String(d.id), String(d.firstName ?? '')]));
+    const open_shifts = opens.map((o) => ({
+      id: o.id,
+      day: o.day,
+      from_min: o.fromMin,
+      to_min: o.toMin,
+      needs_approval: o.needsApproval,
+      taken_by: o.takenBy,
+      taken_name: o.takenBy ? (takers.get(o.takenBy) ?? o.takenBy) : null,
+      taken_at: o.takenAt,
+    }));
+    const st = await db.planSettings().catch(() => ({ maxShiftMin: null, minRestMin: null }) as PlanSettings);
+    const settings = { max_shift_min: st.maxShiftMin, min_rest_min: st.minRestMin };
+    return { today, wishes, need, week, limits, patterns, absences, prefs, week_start: weekStart, past_week_minutes: pastWeek, open_shifts, settings, ...earnings(reports) };
   }
 
   /**
@@ -1393,9 +1551,15 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
     const busy = new Set(mine.filter((w) => activeShift(w)).map((w) => w.day));
     const open = all.filter((w) => w.driverId !== driverId && activeShift(w) && w.swapOfferedAt != null && (!w.swapTo || w.swapTo === driverId) && !busy.has(w.day) && !started(w));
     const names = new Map((await db.rows('drivers', 'id', [...new Set(open.map((w) => w.driverId))])).map((d) => [String(d.id), String(d.firstName ?? '')]));
+    // shifts the dispatcher offers (D-146): not on a day the driver works, not started, not someone else's
+    const now = deps.now();
+    const opens = (await db.openShifts(today).catch(() => [] as OpenShift[])).filter(
+      (o) => (!o.takenBy || o.takenBy === driverId) && !busy.has(o.day) && !(o.day === today && o.fromMin <= berlinHour(now) * 60),
+    );
     return {
       wishes: mine.map(wishView),
       offers: open.map((w) => ({ day: w.day, driver_id: w.driverId, first_name: names.get(w.driverId) ?? '', from_min: w.confirmedFrom, to_min: w.confirmedTo, mine: w.swapTo === driverId })),
+      open_shifts: opens.map((o) => ({ id: o.id, day: o.day, from_min: o.fromMin, to_min: o.toMin, needs_approval: o.needsApproval, mine: o.takenBy === driverId })),
     };
   }
 
@@ -1602,7 +1766,7 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
         title: 'Liefo: Schichtplan für morgen offen',
         body: fit
           ? `Noch ohne genug bestätigte Fahrer: ${holes}. ${fit} ${fit === 1 ? 'offener Wunsch passt' : 'offene Wünsche passen'}: Reiter „Live“ → Schichtplan → „Vorschlag für morgen“.`
-          : `Noch ohne genug bestätigte Fahrer: ${holes}. Kein offener Wunsch passt${gaps ? '; Fahrer ohne Eintrag werden gefragt' : ''}.`,
+          : `Noch ohne genug bestätigte Fahrer: ${holes}. Kein offener Wunsch passt${gaps ? '; Fahrer ohne Eintrag werden gefragt' : ''}. Im Schichtplan lässt sich die Lücke ausschreiben.`,
         tag: `liefo-plan-${tomorrow}`,
       });
     }
@@ -1914,6 +2078,66 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
         await db.setMaxWeek(session.driverId, v);
         return json(200, await driverAway(session.driverId));
       }
+      case '/driver/open-take': {
+        // a shift the dispatcher offered (D-146): the first driver gets it, or waits for approval
+        const now = deps.now();
+        const today = berlinDate(now);
+        const id = Number(body.id);
+        const o = (await db.openShifts(today)).find((x) => x.id === id);
+        if (!o) return problem(404, 'not_found', 'Diese Schicht ist nicht mehr zu vergeben.');
+        if (o.takenBy) return problem(409, 'taken', o.takenBy === session.driverId ? 'Du hast schon zugesagt; die Disposition gibt noch frei.' : 'Schon vergeben – jemand war schneller.');
+        if (o.day === today && o.fromMin <= berlinHour(now) * 60) return problem(409, 'started', 'Die Schicht hat schon begonnen.');
+        if (activeShift((await db.wishes(today, session.driverId)).find((w) => w.day === o.day))) return problem(409, 'busy', 'Du hast an dem Tag schon eine Schicht.');
+        if (!(await db.takeOpenShift(id, session.driverId))) return problem(409, 'taken', 'Schon vergeben – jemand war schneller.');
+        const [me] = await db.rows('drivers', 'id', [session.driverId]);
+        const who = String(me?.firstName ?? session.driverId);
+        const when = `${dayLabel(o.day)} ${hhmm(o.fromMin)}–${hhmm(o.toMin)}`;
+        if (o.needsApproval) await alarm({ title: 'Liefo: Freigabe für eine offene Schicht', body: `${who} will ${when} übernehmen. Freigeben im Schichtplan.`, tag: `liefo-open-${id}` });
+        else {
+          await db.putWish({ driverId: session.driverId, day: o.day, fromMin: o.fromMin, toMin: o.toMin });
+          await db.confirmWish(session.driverId, o.day, { fromMin: o.fromMin, toMin: o.toMin });
+          await db.updateOpenShift(id, { approvedAt: now, closedAt: now });
+          await alarm({ title: 'Liefo: Offene Schicht vergeben', body: `${who} übernimmt ${when}.`, tag: `liefo-open-${id}` });
+        }
+        return json(200, await driverWishes(session.driverId));
+      }
+      case '/driver/shift-seen': {
+        // "Gesehen" on a confirmed shift (D-147): the dispatcher knows it arrived
+        const day = String(body.day ?? '');
+        const w = (await db.wishes(berlinDate(deps.now()), session.driverId)).find((x) => x.day === day);
+        if (!activeShift(w)) return problem(404, 'not_found', 'Keine bestätigte Schicht an diesem Tag');
+        if (w.seenAt == null) await db.markSeen(session.driverId, day);
+        return json(200, await driverWishes(session.driverId));
+      }
+      case '/driver/timesheet-ack': {
+        // the driver confirms or disputes his month (D-149), with the pay and minutes the reports show now
+        const cur = berlinDate(deps.now()).slice(0, 7);
+        const prev = addDays(`${cur}-01`, -1).slice(0, 7);
+        const month = String(body.month ?? '');
+        if (month !== cur && month !== prev) return problem(400, 'validation_failed', `Monat ${prev} oder ${cur}`);
+        const status = body.status === 'ok' ? 'ok' : body.status === 'disputed' ? 'disputed' : null;
+        if (!status) return problem(400, 'validation_failed', 'status ok oder disputed');
+        const reason = status === 'disputed' ? String(body.reason ?? '').replace(/\s+/g, ' ').trim() : null;
+        if (reason !== null && (reason.length < 3 || reason.length > 300)) return problem(400, 'validation_failed', 'Grund mit 3 bis 300 Zeichen');
+        const rows = (await db.reports(62))
+          .filter((r) => r.day.startsWith(month))
+          .flatMap((r) => ((obj(r.data).driverRows as { driverId?: string; hours?: number; payCents?: number }[] | undefined) ?? []).filter((x) => x.driverId === session.driverId));
+        if (rows.length === 0) return problem(404, 'not_found', 'Keine Tagesberichte mit dir in diesem Monat');
+        const ack = {
+          driverId: session.driverId,
+          month,
+          status,
+          reason,
+          payCents: rows.reduce((a, x) => a + (x.payCents ?? 0), 0),
+          drivenMin: Math.round(rows.reduce((a, x) => a + (x.hours ?? 0), 0) * 60),
+        } as const;
+        await db.putTimesheetAck(ack);
+        if (status === 'disputed') {
+          const [me] = await db.rows('drivers', 'id', [session.driverId]);
+          await alarm({ title: 'Liefo: Einwand zum Stundenzettel', body: `${String(me?.firstName ?? session.driverId)} (${month}): ${reason}`, tag: `liefo-ack-${session.driverId}-${month}` });
+        }
+        return json(200, { ack: ackView({ ...ack, at: deps.now() }) });
+      }
       case '/driver/month': {
         // own month from the day reports (D-143): the rows the timesheet uses (D-138), only this driver's
         const cur = berlinDate(deps.now()).slice(0, 7);
@@ -1925,7 +2149,8 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
           .map((r) => ({ day: r.day, row: pick(obj(r.data).driverRows), plan: pick(obj(r.data).shiftPlan) }))
           .filter((x) => x.row || x.plan)
           .sort((a, b) => a.day.localeCompare(b.day));
-        return json(200, { month, months: [prev, cur], days });
+        const [ack] = await db.timesheetAcks([month], session.driverId).catch(() => [] as TimesheetAck[]);
+        return json(200, { month, months: [prev, cur], days, ack: ack ? ackView(ack) : null });
       }
       case '/driver/shift-cancel': {
         // the driver calls a confirmed shift off with a reason (D-126); the alarm phones hear of it
@@ -2275,7 +2500,7 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
       return problem(404, 'not_found', `keine Route für ${req.method} ${path}`);
     } catch (e) {
       if (e instanceof SchemaMissing)
-        return problem(503, 'schema_missing', `Datenbank-Update fehlt (Tabelle ${e.table}). ${PLAN_MIGRATION} einmal im SQL-Editor von Supabase ausführen.`);
+        return problem(503, 'schema_missing', `Datenbank-Update fehlt (${e.table}). ${migrationsFor([e.table])} einmal im SQL-Editor von Supabase ausführen.`);
       console.error('[liefo]', e);
       return problem(500, 'internal_error', e instanceof Error ? e.message : String(e));
     }

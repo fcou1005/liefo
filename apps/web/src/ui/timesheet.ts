@@ -12,8 +12,21 @@ export interface TimesheetDay {
   handedCents: number | null;
 }
 
+/** The driver's own confirmation of his month (D-149), as the console gets it. */
+export interface TimesheetAckView {
+  driver_id: string;
+  month: string;
+  status: 'ok' | 'disputed';
+  reason: string | null;
+  pay_cents: number;
+  driven_min: number;
+  at: number;
+}
+
 export interface TimesheetRow {
   name: string;
+  /** From the reports since 09.12.2026; null before. */
+  driverId: string | null;
   /** Days with a shift driven. */
   days: number;
   plannedHours: number;
@@ -27,6 +40,9 @@ export interface TimesheetRow {
   cashCents: number;
   handedCents: number;
   perDay: TimesheetDay[];
+  /** The driver's confirmation (D-149), and whether the numbers changed since. */
+  ack: TimesheetAckView | null;
+  ackChanged: boolean;
 }
 
 const round1 = (v: number) => Math.round(v * 10) / 10;
@@ -35,14 +51,17 @@ const round1 = (v: number) => Math.round(v * 10) / 10;
  * Month timesheet per driver from the day reports (D-138): planned against driven hours, starts, deliveries, pay,
  * tips and cash. Drivers by first name (reports before 09.12.2026 carry no id). A basis for the payroll, not one.
  */
-export function timesheet(reports: { day: string; data: DayReport }[], month: string): TimesheetRow[] {
+export function timesheet(reports: { day: string; data: DayReport }[], month: string, acks: TimesheetAckView[] = []): TimesheetRow[] {
   const by = new Map<string, TimesheetDay[]>();
+  const ids = new Map<string, string>();
   for (const { day, data } of [...reports].filter((r) => r.day.startsWith(month)).sort((a, b) => a.day.localeCompare(b.day))) {
     const checks = planCheck(data);
     const names = new Set([...(data.driverRows ?? []).map((d) => d.name), ...checks.map((c) => c.name)]);
     for (const name of names) {
       const row = data.driverRows?.find((d) => d.name === name);
       const c = checks.find((x) => x.name === name);
+      const id = row?.driverId ?? data.shiftPlan?.find((p) => p.name === name)?.driverId;
+      if (id) ids.set(name, id);
       const entry: TimesheetDay = {
         day,
         plan: c ? { from: c.from, to: c.to, status: c.status, startMin: c.startMin } : null,
@@ -57,20 +76,29 @@ export function timesheet(reports: { day: string; data: DayReport }[], month: st
     }
   }
   return [...by.entries()]
-    .map(([name, perDay]) => ({
-      name,
-      days: perDay.filter((d) => d.hours > 0).length,
-      plannedHours: round1(perDay.reduce((a, d) => a + (d.plan && d.plan.status !== 'cancelled' ? (d.plan.to - d.plan.from) / 60 : 0), 0)),
-      drivenHours: round1(perDay.reduce((a, d) => a + d.hours, 0)),
-      lateStarts: perDay.filter((d) => d.plan?.status === 'late').length,
-      missed: perDay.filter((d) => d.plan?.status === 'missing').length,
-      delivered: perDay.reduce((a, d) => a + d.delivered, 0),
-      payCents: perDay.reduce((a, d) => a + d.payCents, 0),
-      tipsCents: perDay.reduce((a, d) => a + d.tipsCents, 0),
-      cashCents: perDay.reduce((a, d) => a + (d.cashCents ?? 0), 0),
-      handedCents: perDay.reduce((a, d) => a + (d.handedCents ?? 0), 0),
-      perDay,
-    }))
+    .map(([name, perDay]) => {
+      const driverId = ids.get(name) ?? null;
+      const ack = (driverId && acks.find((a) => a.driver_id === driverId && a.month === month)) || null;
+      const payCents = perDay.reduce((a, d) => a + d.payCents, 0);
+      const drivenMin = Math.round(perDay.reduce((a, d) => a + d.hours, 0) * 60);
+      return {
+        name,
+        driverId,
+        days: perDay.filter((d) => d.hours > 0).length,
+        plannedHours: round1(perDay.reduce((a, d) => a + (d.plan && d.plan.status !== 'cancelled' ? (d.plan.to - d.plan.from) / 60 : 0), 0)),
+        drivenHours: round1(perDay.reduce((a, d) => a + d.hours, 0)),
+        lateStarts: perDay.filter((d) => d.plan?.status === 'late').length,
+        missed: perDay.filter((d) => d.plan?.status === 'missing').length,
+        delivered: perDay.reduce((a, d) => a + d.delivered, 0),
+        payCents,
+        tipsCents: perDay.reduce((a, d) => a + d.tipsCents, 0),
+        cashCents: perDay.reduce((a, d) => a + (d.cashCents ?? 0), 0),
+        handedCents: perDay.reduce((a, d) => a + (d.handedCents ?? 0), 0),
+        perDay,
+        ack,
+        ackChanged: !!ack && (ack.pay_cents !== payCents || ack.driven_min !== drivenMin),
+      };
+    })
     .sort((a, b) => a.name.localeCompare(b.name, 'de'));
 }
 
@@ -79,9 +107,32 @@ const eur = (cents: number) => (cents / 100).toFixed(2).replace('.', ',');
 
 /** CSV with semicolons and decimal commas, as the other exports (D-118). */
 export function timesheetCsv(rows: TimesheetRow[]): string {
-  const head = 'Fahrer;Tage gefahren;Std. geplant;Std. gefahren;später gestartet;nicht erschienen;zugestellt;Verdienst EUR (inkl. Trinkgeld);davon Trinkgeld EUR;bar kassiert EUR;bar abgegeben EUR';
+  const head =
+    'Fahrer;Tage gefahren;Std. geplant;Std. gefahren;später gestartet;nicht erschienen;zugestellt;Verdienst EUR (inkl. Trinkgeld);davon Trinkgeld EUR;bar kassiert EUR;bar abgegeben EUR;vom Fahrer';
   const lines = rows.map((r) =>
-    [`"${r.name.replace(/"/g, '""')}"`, r.days, num(r.plannedHours), num(r.drivenHours), r.lateStarts, r.missed, r.delivered, eur(r.payCents), eur(r.tipsCents), eur(r.cashCents), eur(r.handedCents)].join(';'),
+    [
+      `"${r.name.replace(/"/g, '""')}"`,
+      r.days,
+      num(r.plannedHours),
+      num(r.drivenHours),
+      r.lateStarts,
+      r.missed,
+      r.delivered,
+      eur(r.payCents),
+      eur(r.tipsCents),
+      eur(r.cashCents),
+      eur(r.handedCents),
+      `"${ackText(r).replace(/"/g, '""')}"`,
+    ].join(';'),
   );
   return [head, ...lines].join('\r\n') + '\r\n';
+}
+
+const dmy = (ms: number) => new Intl.DateTimeFormat('de-DE', { timeZone: 'Europe/Berlin', day: '2-digit', month: '2-digit', year: 'numeric' }).format(ms);
+
+/** The driver's confirmation in words (D-149): "bestätigt 02.01.2027", "Einwand …", "offen". */
+export function ackText(r: Pick<TimesheetRow, 'ack' | 'ackChanged'>): string {
+  if (!r.ack) return 'offen';
+  const changed = r.ackChanged ? ` (damals ${eur(r.ack.pay_cents)} EUR, ${num(Math.round(r.ack.driven_min / 6) / 10)} h; seitdem geändert)` : '';
+  return r.ack.status === 'ok' ? `bestätigt ${dmy(r.ack.at)}${changed}` : `Einwand ${dmy(r.ack.at)}: ${r.ack.reason ?? ''}${changed}`;
 }

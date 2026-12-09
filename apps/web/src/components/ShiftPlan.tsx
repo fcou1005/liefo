@@ -1,10 +1,10 @@
 import { expected, FORECAST } from '@liefo/engine';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useBridge, type NeedView, type ShiftPlan as Plan, type ShiftWishRow } from '../live/bridge';
 import { useMirror } from '../state/mirror';
 import { berlinDay } from '../ui/day';
 import { euro, parseEuro } from '../ui/format';
-import { cellStatus, hourCounts, PLAN_HOURS as HOURS, projectedPay, proposePlan, standing, weekMinutes, type CellStatus, type WeekBasis } from '../ui/shiftplan';
+import { cellStatus, hourCounts, PLAN_HOURS as HOURS, projectedPay, proposePlan, ruleProblems, standing, weekMinutes, type CellStatus, type PlanRules, type RuleProblem, type WeekBasis } from '../ui/shiftplan';
 import { CallDrivers } from './LiveAccess';
 
 const hhmm = (min: number) => `${String(Math.floor(min / 60)).padStart(2, '0')}:${String(min % 60).padStart(2, '0')}`;
@@ -191,6 +191,17 @@ function weekWarning(plan: Plan, w: ShiftWishRow, window: { fromMin: number; toM
   return total > max ? `${w.first_name} will höchstens ${hrs(max)} pro Woche; mit dieser Schicht wären es ${hrs(total)} (Mo.–So.).` : null;
 }
 
+const rulesOf = (plan: Plan): PlanRules | undefined => (plan.settings ? { maxShiftMin: plan.settings.max_shift_min, minRestMin: plan.settings.min_rest_min } : undefined);
+const timeBerlin = (ms: number) => new Intl.DateTimeFormat('de-DE', { timeZone: 'Europe/Berlin', weekday: 'short', hour: '2-digit', minute: '2-digit' }).format(ms);
+
+/** The dispatcher's own limits (D-150) in words. */
+function ruleText(p: RuleProblem): string {
+  if (p.kind === 'length') return `Schicht ${hrs(p.minutes)}, eingestellt höchstens ${hrs(p.limit)}`;
+  return p.kind === 'rest_before'
+    ? `nur ${hrs(p.minutes)} Ruhe nach der Schicht am ${dayLabel(p.day)} bis ${hhmm(p.at)} (eingestellt mindestens ${hrs(p.limit)})`
+    : `nur ${hrs(p.minutes)} Ruhe bis zur Schicht am ${dayLabel(p.day)} ab ${hhmm(p.at)} (eingestellt mindestens ${hrs(p.limit)})`;
+}
+
 function WishRow({ w, plan, onDone }: { w: ShiftWishRow; plan: Plan; onDone: (r: Plan & { push?: { sent: number; failed: number } }, note: string) => void }) {
   const b = useBridge();
   const [from, setFrom] = useState(w.from_min);
@@ -238,6 +249,9 @@ function WishRow({ w, plan, onDone }: { w: ShiftWishRow; plan: Plan; onDone: (r:
             <b>
               ✓ {hhmm(w.confirmed_from as number)}–{hhmm(w.confirmed_to as number)}
             </b>{' '}
+            <span className="muted" data-testid="shift-seen-state">
+              {w.seen_at ? `· gesehen ${timeBerlin(w.seen_at)} ` : '· noch nicht gesehen '}
+            </span>
             {w.no_show && (
               <span className="err" data-testid="shift-noshow">
                 · ⚠ nicht erschienen{' '}
@@ -298,6 +312,15 @@ function WishRow({ w, plan, onDone }: { w: ShiftWishRow; plan: Plan; onDone: (r:
                 </div>
               ) : null;
             })()}
+            {(() => {
+              const others = plan.wishes.filter((x) => !(x.driver_id === w.driver_id && x.day === w.day));
+              const problems = ruleProblems(others, rulesOf(plan), w.driver_id, w.day, { fromMin: from, toMin: Math.max(to, from + 60) });
+              return problems.length ? (
+                <div className="warn small" data-testid="rule-warning">
+                  ⚠ {w.first_name}: {problems.map(ruleText).join('; ')}.
+                </div>
+              ) : null;
+            })()}
           </>
         )}
         {err && <span className="err"> {err}</span>}
@@ -312,6 +335,8 @@ export function ShiftPlan() {
   const [plan, setPlan] = useState<Plan | null>(null);
   const [msg, setMsg] = useState('');
   const [note, setNote] = useState('');
+  // a gap from the proposal, handed to the form for open shifts (D-146)
+  const [draft, setDraft] = useState<{ day: string; fromMin: number; toMin: number; at: number } | null>(null);
   const load = async () => {
     const r = await b.wishes();
     if ('error' in r) setMsg(`Nicht geladen: ${r.error}`);
@@ -344,6 +369,17 @@ export function ShiftPlan() {
         <ProposalBox
           plan={plan}
           day={tomorrow}
+          onDone={(r, text) => {
+            setPlan(r);
+            setNote(text);
+          }}
+          onGap={(d) => setDraft({ ...d, at: Date.now() })}
+        />
+      )}
+      {plan && (
+        <OpenShifts
+          plan={plan}
+          draft={draft}
           onDone={(r, text) => {
             setPlan(r);
             setNote(text);
@@ -383,6 +419,7 @@ export function ShiftPlan() {
         </p>
       )}
       {plan && <Patterns plan={plan} />}
+      {plan && <Rules plan={plan} onChange={(settings) => setPlan({ ...plan, settings })} />}
       {plan && <Limits plan={plan} onChange={(limits) => setPlan({ ...plan, limits })} />}
       <DriverPhones />
       {msg && <p className="err small">{msg}</p>}
@@ -471,7 +508,7 @@ const hoursText = (hours: number[]) => {
  * Proposal for tomorrow (D-137): fills the hours that lack confirmed drivers from the open wishes, the wish
  * covering most missing hours first. Nothing is confirmed until the dispatcher picks and confirms.
  */
-function ProposalBox({ plan, day, onDone }: { plan: Plan; day: string; onDone: (r: Plan, note: string) => void }) {
+function ProposalBox({ plan, day, onDone, onGap }: { plan: Plan; day: string; onDone: (r: Plan, note: string) => void; onGap: (d: { day: string; fromMin: number; toMin: number }) => void }) {
   const b = useBridge();
   const profile = useProfileNeed();
   const [shown, setShown] = useState<ReturnType<typeof proposePlan> | null>(null);
@@ -481,7 +518,7 @@ function ProposalBox({ plan, day, onDone }: { plan: Plan; day: string; onDone: (
   const make = () => {
     const need = new Map(HOURS.map((h) => [h, plan.need ? (plan.need.hours.find((x) => x.hour === h)?.drivers ?? 0) : (profile.get(h) ?? 0)]));
     const r = proposePlan(
-      { today: plan.today ?? day, wishes: plan.wishes, earnings: plan.earnings, fleet_rate_cents_per_h: plan.fleet_rate_cents_per_h, limits: plan.limits, week: weekOf(plan) },
+      { today: plan.today ?? day, wishes: plan.wishes, earnings: plan.earnings, fleet_rate_cents_per_h: plan.fleet_rate_cents_per_h, limits: plan.limits, week: weekOf(plan), rules: rulesOf(plan) },
       plan.wishes,
       day,
       need,
@@ -557,11 +594,29 @@ function ProposalBox({ plan, day, onDone }: { plan: Plan; day: string; onDone: (
               </tbody>
             </table>
           )}
-          {(shown.gaps.length > 0 || shown.overLimit.length > 0 || shown.overWeek.length > 0) && (
+          {(shown.gaps.length > 0 || shown.overLimit.length > 0 || shown.overWeek.length > 0 || shown.overRules.length > 0) && (
             <p className="small" data-testid="proposal-gaps">
               {shown.gaps.length > 0 && <span className="err">Danach fehlen noch Fahrer: {hoursText(shown.gaps)}. </span>}
               {shown.overLimit.length > 0 && <span className="warn">Über der Verdienstgrenze, nicht vorgeschlagen: {shown.overLimit.join(', ')}. </span>}
-              {shown.overWeek.length > 0 && <span className="warn">Über den gewünschten Wochenstunden, nicht vorgeschlagen: {shown.overWeek.join(', ')}.</span>}
+              {shown.overWeek.length > 0 && <span className="warn">Über den gewünschten Wochenstunden, nicht vorgeschlagen: {shown.overWeek.join(', ')}. </span>}
+              {shown.overRules.length > 0 && <span className="warn">Gegen Schichtlänge oder Ruhezeit, nicht vorgeschlagen: {shown.overRules.join(', ')}.</span>}
+              {shown.gaps.length > 0 && (
+                <>
+                  {' '}
+                  <button
+                    className="btn small"
+                    onClick={() => {
+                      // the first run of missing hours
+                      let end = shown.gaps[0] as number;
+                      while (shown.gaps.includes(end + 1)) end++;
+                      onGap({ day, fromMin: (shown.gaps[0] as number) * 60, toMin: (end + 1) * 60 });
+                    }}
+                    data-testid="proposal-open"
+                  >
+                    Lücke ausschreiben
+                  </button>
+                </>
+              )}
             </p>
           )}
           {shown.proposals.length > 0 && (
@@ -665,6 +720,153 @@ function DriverPhones() {
           {msg}
         </p>
       )}
+    </details>
+  );
+}
+
+/**
+ * Open shifts (D-146): a shift for every driver without one that day, by push. Without approval the first who
+ * takes it has it; with approval the dispatcher confirms here.
+ */
+function OpenShifts({ plan, draft, onDone }: { plan: Plan; draft: { day: string; fromMin: number; toMin: number; at: number } | null; onDone: (r: Plan, note: string) => void }) {
+  const b = useBridge();
+  const days = (plan.week ?? []).map((w) => w.day);
+  const [day, setDay] = useState(days[1] ?? days[0] ?? '');
+  const [from, setFrom] = useState(720);
+  const [to, setTo] = useState(840);
+  const [approval, setApproval] = useState(false);
+  const [err, setErr] = useState('');
+  const [open, setOpen] = useState(false);
+  useEffect(() => {
+    if (!draft) return;
+    setDay(draft.day);
+    setFrom(draft.fromMin);
+    setTo(draft.toMin);
+    setOpen(true);
+  }, [draft]);
+  const list = plan.open_shifts ?? [];
+  const slots = Array.from({ length: 29 }, (_, i) => 600 + i * 30);
+  const pushed = (r: { push: { sent: number } }) => (r.push.sent ? `${r.push.sent} ${r.push.sent === 1 ? 'Push' : 'Pushes'} zugestellt` : 'kein Push zugestellt');
+  const create = async () => {
+    const r = await b.openShift(day, from, Math.max(to, from + 60), approval);
+    if ('error' in r) setErr(r.error);
+    else {
+      setErr('');
+      onDone(r, `Schicht ${dayLabel(day)} ${hhmm(from)}–${hhmm(Math.max(to, from + 60))} ausgeschrieben: ${r.asked} ${r.asked === 1 ? 'Fahrer' : 'Fahrer'} gefragt, ${pushed(r)}.`);
+    }
+  };
+  const decide = async (id: number, action: 'close' | 'approve' | 'reject', text: string) => {
+    const r = await b.openShiftDecide(id, action);
+    if ('error' in r) setErr(r.error);
+    else {
+      setErr('');
+      onDone(r, text);
+    }
+  };
+  return (
+    <details className="open-shifts" open={open || list.length > 0} onToggle={(e) => setOpen((e.currentTarget as HTMLDetailsElement).open)} data-testid="open-shifts">
+      <summary>Schicht ausschreiben{list.length ? ` (${list.length} offen)` : ''}</summary>
+      <p className="row-btns small">
+        <select value={day} onChange={(e) => setDay(e.target.value)} aria-label="Tag" data-testid="open-day">
+          {days.map((d) => (
+            <option key={d} value={d}>
+              {dayLabel(d)}
+            </option>
+          ))}
+        </select>
+        <select value={from} onChange={(e) => setFrom(Number(e.target.value))} aria-label="von" data-testid="open-from">
+          {slots.filter((m) => m <= 1380).map((m) => (
+            <option key={m} value={m}>
+              {hhmm(m)}
+            </option>
+          ))}
+        </select>
+        –
+        <select value={Math.max(to, from + 60)} onChange={(e) => setTo(Number(e.target.value))} aria-label="bis" data-testid="open-to">
+          {slots.filter((m) => m >= from + 60).map((m) => (
+            <option key={m} value={m}>
+              {hhmm(m)}
+            </option>
+          ))}
+        </select>
+        <label className="toggle">
+          <input type="checkbox" checked={approval} onChange={(e) => setApproval(e.target.checked)} data-testid="open-approval" /> erst nach Freigabe
+        </label>
+        <button className="btn small btn-primary" onClick={() => void create()} data-testid="open-create">
+          Ausschreiben
+        </button>
+      </p>
+      <p className="muted small">Push an alle Fahrer ohne Schicht an dem Tag (außer abwesend). Ohne Freigabe bekommt sie, wer zuerst „Übernehmen“ tippt; die Alarm-Handys hören davon.</p>
+      {list.length > 0 && (
+        <table className="keys small">
+          <tbody>
+            {list.map((o) => (
+              <tr key={o.id} data-testid="open-row">
+                <td>{dayLabel(o.day)}</td>
+                <td>
+                  {hhmm(o.from_min)}–{hhmm(o.to_min)}
+                </td>
+                <td>
+                  {o.taken_by ? (
+                    <>
+                      <b>{o.taken_name}</b> will übernehmen{' '}
+                      <button className="btn small btn-primary" onClick={() => void decide(o.id, 'approve', `${o.taken_name}: Schicht ${dayLabel(o.day)} bestätigt.`)} data-testid="open-approve">
+                        Freigeben
+                      </button>{' '}
+                      <button className="btn small" onClick={() => void decide(o.id, 'reject', `${o.taken_name}: nicht freigegeben, Schicht wieder offen.`)}>
+                        Ablehnen
+                      </button>
+                    </>
+                  ) : (
+                    <span className="muted">{o.needs_approval ? 'offen, mit Freigabe' : 'offen'}</span>
+                  )}{' '}
+                  <button className="btn small" onClick={() => void decide(o.id, 'close', `Schicht ${dayLabel(o.day)} ${hhmm(o.from_min)}–${hhmm(o.to_min)} zurückgezogen.`)} data-testid="open-close">
+                    Zurückziehen
+                  </button>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+      {err && <p className="err small">{err}</p>}
+    </details>
+  );
+}
+
+/** The dispatcher's own limits for shift length and rest between two shifts (D-150); Liefo knows no legal values. */
+function Rules({ plan, onChange }: { plan: Plan; onChange: (s: NonNullable<Plan['settings']>) => void }) {
+  const b = useBridge();
+  const [err, setErr] = useState('');
+  const cur = plan.settings ?? { max_shift_min: null, min_rest_min: null };
+  const save = async (next: NonNullable<Plan['settings']>) => {
+    const r = await b.planSettings(next.max_shift_min, next.min_rest_min);
+    if ('error' in r) setErr(r.error);
+    else {
+      setErr('');
+      onChange(r.settings);
+    }
+  };
+  const pick = (value: number | null, hours: number[], label: string, testId: string, set: (v: number | null) => void) => (
+    <select value={value === null ? '' : String(value)} onChange={(e) => set(e.target.value ? Number(e.target.value) : null)} aria-label={label} data-testid={testId}>
+      <option value="">keine Vorgabe</option>
+      {hours.map((h) => (
+        <option key={h} value={h * 60}>
+          {h} h
+        </option>
+      ))}
+    </select>
+  );
+  const set = [cur.max_shift_min, cur.min_rest_min].filter((v) => v !== null).length;
+  return (
+    <details className="limits" data-testid="plan-rules">
+      <summary>Schichtlänge und Ruhezeit{set ? ` (${set} eingestellt)` : ''}</summary>
+      <p className="row-btns small">
+        Schicht höchstens {pick(cur.max_shift_min, [4, 5, 6, 7, 8, 9, 10, 11, 12], 'Schicht höchstens', 'rule-max', (v) => void save({ ...cur, max_shift_min: v }))} · Ruhe zwischen zwei Schichten mindestens{' '}
+        {pick(cur.min_rest_min, [8, 9, 10, 11, 12, 13, 14], 'Ruhe mindestens', 'rule-rest', (v) => void save({ ...cur, min_rest_min: v }))}
+      </p>
+      <p className="muted small">Eigene Vorgaben der Disposition: Liefo warnt beim Bestätigen und lässt solche Schichten im Vorschlag aus, kennt aber keine gesetzlichen Werte. Ruhe zählt zur Schicht am Vortag und am Folgetag.</p>
+      {err && <p className="err small">{err}</p>}
     </details>
   );
 }

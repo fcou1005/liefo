@@ -639,13 +639,14 @@ describe('drivers step in, shift wishes, yesterday (D-117, D-119, D-120)', () =>
     expect((await call('/driver/wish', { day: '2026-12-09', from_min: 665, to_min: 900 })).status).toBe(400);
     expect((await call('/driver/wish', { day: '2026-12-20', from_min: 660, to_min: 900 })).status).toBe(400);
     expect((await call('/driver/wish', { day: '2026-12-07', from_min: 660, to_min: 900 })).status).toBe(400);
-    const free = { confirmed_from: null, confirmed_to: null, cancelled: false, cancel_reason: null, swap_offered: false, swap_to: null, no_show: false };
+    const free = { confirmed_from: null, confirmed_to: null, cancelled: false, cancel_reason: null, swap_offered: false, swap_to: null, no_show: false, seen_at: null };
     expect(await (await call('/driver/wishes', {})).json()).toEqual({
       wishes: [
         { day: '2026-12-09', from_min: 660, to_min: 900, ...free },
         { day: '2026-12-11', from_min: 1080, to_min: 1320, ...free },
       ],
       offers: [],
+      open_shifts: [],
     });
     const list = await (await t.post('/console/wishes', {})).json();
     expect(list.wishes[0]).toEqual({ day: '2026-12-09', driver_id: driver.id, first_name: driver.firstName, from_min: 660, to_min: 900, ...free, swap_to_name: null });
@@ -1213,5 +1214,125 @@ describe('setup checklist, absences, weekly hours, own month, plan message at 18
     t.pushes.length = 0;
     expect(await cron('/cron/wish-reminder')).toMatchObject({ holes: '', ops: { sent: 0, failed: 0 } });
     expect(t.pushes).toEqual([]);
+  });
+});
+
+describe('open shifts, seen, timesheet confirmation, plan limits (D-146, D-147, D-149, D-150)', () => {
+  async function crew() {
+    const t = await setup();
+    await t.browserDay({ demandScale: 0 });
+    const drivers = [...(t.db.tables.get('drivers')?.values() ?? [])] as unknown as { id: string; firstName: string }[];
+    const tokens = new Map<string, string>();
+    for (const d of drivers.slice(0, 2)) {
+      const token = `driver-token-${d.id}-0123456789`;
+      await t.db.createSession({ tokenHash: await sha256Hex(token), driverId: d.id, topic: `drv-${d.id}` });
+      tokens.set(d.id, token);
+      const sub = await opsSubscription();
+      sub.endpoint = `https://push.example.test/${d.id}`;
+      await t.db.saveSubscription(sub.endpoint, d.id, sub);
+    }
+    const phone = await opsSubscription();
+    await t.db.saveOpsSubscription(phone.endpoint, phone, 'Handy');
+    const as = (driverId: string) => async (path: string, body: unknown) =>
+      t.handle(new Request(`${LIEFO}${path}`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Driver-Token': tokens.get(driverId) ?? '' }, body: JSON.stringify(body) }));
+    return { t, lea: drivers[0]!, can: drivers[1]!, as, phone };
+  }
+
+  it('offers a shift to everyone without one that day; the first to take it gets it (D-146)', async () => {
+    const { t, lea, can, as, phone } = await crew();
+    await as(lea.id)('/driver/wish', { day: '2026-12-09', from_min: 660, to_min: 900 });
+    await t.post('/console/shift-confirm', { driver_id: lea.id, day: '2026-12-09', from_min: 660, to_min: 900 });
+    expect((await t.post('/console/open-shift', { day: '2026-12-07', from_min: 720, to_min: 840 })).status).toBe(400);
+    expect((await t.post('/console/open-shift', { day: '2026-12-09', from_min: 720, to_min: 750 })).status).toBe(400);
+    t.pushes.length = 0;
+    const r = await (await t.post('/console/open-shift', { day: '2026-12-09', from_min: 720, to_min: 840 })).json();
+    // Lea works that day: only Can hears of it
+    expect(r).toMatchObject({ asked: 1, push: { sent: 1, failed: 0 } });
+    expect(t.pushes).toEqual([`https://push.example.test/${can.id}`]);
+    expect(r.open_shifts).toEqual([{ id: 1, day: '2026-12-09', from_min: 720, to_min: 840, needs_approval: false, taken_by: null, taken_name: null, taken_at: null }]);
+    expect((await (await as(lea.id)('/driver/wishes', {})).json()).open_shifts).toEqual([]);
+    expect((await (await as(can.id)('/driver/wishes', {})).json()).open_shifts).toEqual([{ id: 1, day: '2026-12-09', from_min: 720, to_min: 840, needs_approval: false, mine: false }]);
+    t.pushes.length = 0;
+    const taken = await (await as(can.id)('/driver/open-take', { id: 1 })).json();
+    expect(taken.wishes).toEqual([expect.objectContaining({ day: '2026-12-09', confirmed_from: 720, confirmed_to: 840 })]);
+    expect(taken.open_shifts).toEqual([]);
+    expect(t.pushes).toEqual([phone.endpoint]);
+    expect((await (await t.post('/console/wishes', {})).json()).open_shifts).toEqual([]);
+    expect((await as(lea.id)('/driver/open-take', { id: 1 })).status).toBe(404);
+  });
+
+  it('waits for approval if asked to, and opens the shift again when not approved (D-146)', async () => {
+    const { t, lea, can, as } = await crew();
+    await t.post('/console/open-shift', { day: '2026-12-10', from_min: 1080, to_min: 1260, needs_approval: true });
+    expect((await (await as(can.id)('/driver/open-take', { id: 1 })).json()).open_shifts).toEqual([{ id: 1, day: '2026-12-10', from_min: 1080, to_min: 1260, needs_approval: true, mine: true }]);
+    // taken, waiting: gone for Lea, named in the console
+    expect((await (await as(lea.id)('/driver/wishes', {})).json()).open_shifts).toEqual([]);
+    expect((await as(lea.id)('/driver/open-take', { id: 1 })).status).toBe(409);
+    expect((await (await t.post('/console/wishes', {})).json()).open_shifts[0]).toMatchObject({ taken_by: can.id, taken_name: can.firstName });
+    // not approved: open again, Lea sees it
+    await t.post('/console/open-shift-approve', { id: 1, approve: false });
+    expect((await (await as(lea.id)('/driver/wishes', {})).json()).open_shifts).toHaveLength(1);
+    await as(lea.id)('/driver/open-take', { id: 1 });
+    const ok = await (await t.post('/console/open-shift-approve', { id: 1, approve: true })).json();
+    expect(ok.push).toEqual({ sent: 1, failed: 0 });
+    expect(ok.open_shifts).toEqual([]);
+    expect(ok.wishes).toEqual([expect.objectContaining({ driver_id: lea.id, day: '2026-12-10', confirmed_from: 1080, confirmed_to: 1260 })]);
+    expect((await t.post('/console/open-shift-approve', { id: 1, approve: true })).status).toBe(404);
+    // withdrawn
+    await t.post('/console/open-shift', { day: '2026-12-11', from_min: 660, to_min: 900 });
+    expect((await (await t.post('/console/open-shift-close', { id: 2 })).json()).open_shifts).toEqual([]);
+  });
+
+  it('notes when the driver saw a confirmed shift, until it is confirmed anew (D-147)', async () => {
+    const { t, lea, as } = await crew();
+    await as(lea.id)('/driver/wish', { day: '2026-12-09', from_min: 660, to_min: 900 });
+    expect((await as(lea.id)('/driver/shift-seen', { day: '2026-12-09' })).status).toBe(404);
+    await t.post('/console/shift-confirm', { driver_id: lea.id, day: '2026-12-09', from_min: 660, to_min: 900 });
+    const r = await (await as(lea.id)('/driver/shift-seen', { day: '2026-12-09' })).json();
+    expect(r.wishes[0].seen_at).toBe(Date.UTC(2026, 11, 8, 12, 0, 0));
+    expect((await (await t.post('/console/wishes', {})).json()).wishes[0].seen_at).toBe(Date.UTC(2026, 11, 8, 12, 0, 0));
+    await t.post('/console/shift-confirm', { driver_id: lea.id, day: '2026-12-09', from_min: 720, to_min: 900 });
+    expect((await (await t.post('/console/wishes', {})).json()).wishes[0].seen_at).toBeNull();
+    // without the second migration: 503 naming it
+    t.db.missing.add('shift_wishes.seen_at');
+    const e = await as(lea.id)('/driver/shift-seen', { day: '2026-12-09' });
+    expect(e.status).toBe(503);
+    expect((await e.json()).error.message).toContain('20261209000002_open_shifts_seen.sql');
+    expect(await (await t.post('/console/setup', {})).json()).toMatchObject({ missing: ['shift_wishes.seen_at'], migration: 'supabase/migrations/20261209000002_open_shifts_seen.sql' });
+  });
+
+  it('keeps the driver\'s confirmation of his month with the numbers then, and tells of a dispute (D-149)', async () => {
+    const { t, lea, can, as, phone } = await crew();
+    expect((await as(lea.id)('/driver/timesheet-ack', { month: '2026-12', status: 'ok' })).status).toBe(404);
+    const row = (id: string, hours: number, payCents: number) => ({ driverId: id, name: 'x', hours, delivered: 8, payCents, tipsCents: 0 });
+    await t.db.putReport('2026-12-07', { day: '2026-12-07', driverRows: [row(lea.id, 4, 5000), row(can.id, 6, 9000)] });
+    await t.db.putReport('2026-12-05', { day: '2026-12-05', driverRows: [row(lea.id, 2.5, 3000)] });
+    expect((await as(lea.id)('/driver/timesheet-ack', { month: '2026-10', status: 'ok' })).status).toBe(400);
+    expect((await as(lea.id)('/driver/timesheet-ack', { month: '2026-12', status: 'maybe' })).status).toBe(400);
+    expect((await as(lea.id)('/driver/timesheet-ack', { month: '2026-12', status: 'disputed', reason: 'x' })).status).toBe(400);
+    t.pushes.length = 0;
+    const ok = await (await as(lea.id)('/driver/timesheet-ack', { month: '2026-12', status: 'ok' })).json();
+    expect(ok.ack).toMatchObject({ driver_id: lea.id, month: '2026-12', status: 'ok', reason: null, pay_cents: 8000, driven_min: 390 });
+    expect(t.pushes).toEqual([]);
+    expect((await (await as(lea.id)('/driver/month', {})).json()).ack).toMatchObject({ status: 'ok', pay_cents: 8000 });
+    await as(can.id)('/driver/timesheet-ack', { month: '2026-12', status: 'disputed', reason: '  Am 07.12. fehlt   eine Stunde ' });
+    expect(t.pushes).toEqual([phone.endpoint]);
+    const acks = (await (await t.post('/console/reports', {})).json()).acks;
+    expect(acks).toHaveLength(2);
+    expect(acks.find((a: { driver_id: string }) => a.driver_id === can.id)).toMatchObject({ status: 'disputed', reason: 'Am 07.12. fehlt eine Stunde', pay_cents: 9000, driven_min: 360 });
+  });
+
+  it('stores the dispatcher\'s limits for shift length and rest (D-150)', async () => {
+    const { t } = await crew();
+    expect((await (await t.post('/console/wishes', {})).json()).settings).toEqual({ max_shift_min: null, min_rest_min: null });
+    expect((await t.post('/console/plan-settings', { max_shift_min: 45, min_rest_min: null })).status).toBe(400);
+    expect((await t.post('/console/plan-settings', { max_shift_min: 600, min_rest_min: 1500 })).status).toBe(400);
+    expect(await (await t.post('/console/plan-settings', { max_shift_min: 600, min_rest_min: 660 })).json()).toEqual({ settings: { max_shift_min: 600, min_rest_min: 660 } });
+    expect((await (await t.post('/console/wishes', {})).json()).settings).toEqual({ max_shift_min: 600, min_rest_min: 660 });
+    // before the second migration the plan still loads
+    t.db.missing.add('plan_settings');
+    t.db.missing.add('open_shifts');
+    const plan = await (await t.post('/console/wishes', {})).json();
+    expect(plan).toMatchObject({ settings: { max_shift_min: null, min_rest_min: null }, open_shifts: [] });
   });
 });

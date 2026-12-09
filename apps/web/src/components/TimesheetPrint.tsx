@@ -1,6 +1,6 @@
 import type { DayReport } from '../ui/dayReport';
 import { euro } from '../ui/format';
-import { timesheet, type TimesheetDay } from '../ui/timesheet';
+import { ackText, timesheet, type TimesheetAckView, type TimesheetDay } from '../ui/timesheet';
 
 const monthName = (month: string) => new Intl.DateTimeFormat('de-DE', { month: 'long', year: 'numeric', timeZone: 'UTC' }).format(Date.parse(`${month}-15T12:00:00Z`));
 const dm = (day: string) => `${day.slice(8, 10)}.${day.slice(5, 7)}.`;
@@ -12,8 +12,8 @@ const STATUS: Record<NonNullable<TimesheetDay['plan']>['status'], string> = { on
  * Timesheet per driver for print or PDF (D-138): one A4 page each, the month's sums and the days behind them,
  * planned against driven. Uses the month statement's print styles; a basis for the payroll, not one.
  */
-export function TimesheetPrint({ reports, month, generatedAt }: { reports: { day: string; data: DayReport }[]; month: string; generatedAt: number }) {
-  const rows = timesheet(reports, month);
+export function TimesheetPrint({ reports, month, generatedAt, acks = [] }: { reports: { day: string; data: DayReport }[]; month: string; generatedAt: number; acks?: TimesheetAckView[] }) {
+  const rows = timesheet(reports, month, acks);
   const covered = reports.filter((r) => r.day.startsWith(month)).map((r) => r.day).sort();
   return (
     <div className="statement" data-testid="timesheet-print">
@@ -92,6 +92,7 @@ export function TimesheetPrint({ reports, month, generatedAt }: { reports: { day
               ))}
             </tbody>
           </table>
+          <p data-testid="timesheet-ack">Vom Fahrer: {ackText(r)}</p>
           <footer>
             Erstellt {new Date(generatedAt).toLocaleString('de-DE', { timeZone: 'Europe/Berlin', dateStyle: 'short', timeStyle: 'short' })} aus den Tagesberichten der Disposition. Grundlage für die Lohnabrechnung, keine Lohnabrechnung.
           </footer>

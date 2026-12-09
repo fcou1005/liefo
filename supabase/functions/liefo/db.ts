@@ -1,5 +1,5 @@
 import { createClient } from 'npm:@supabase/supabase-js@2.119.2';
-import { SchemaMissing, type CashHandover, type ConsoleState, type Db, type InboxEntry, type OpsState, type Row, type RpcItem, type ServerState, type ShiftWish, type Uptime, type WishPattern } from './handler.ts';
+import { SchemaMissing, type CashHandover, type ConsoleState, type Db, type InboxEntry, type OpenShift, type OpsState, type Row, type RpcItem, type ServerState, type ShiftWish, type TimesheetAck, type Uptime, type WishPattern } from './handler.ts';
 import { ENGINE_TABLES, TABLE_MAP, type DbTable } from './util.ts';
 import type { PushSubscriptionJson } from './webpush.ts';
 
@@ -29,6 +29,21 @@ function chunks<T>(xs: T[], n: number): T[][] {
 export function supabaseDb(url: string, serviceKey: string): Db {
   const sb = createClient(url, serviceKey, { auth: { persistSession: false, autoRefreshToken: false } });
   const nowIso = () => new Date().toISOString();
+  // shift_wishes.seen_at comes with the second migration (D-147); until then wishes are read and written without it
+  let hasSeen: boolean | null = null;
+  const noColumn = (e: { code?: string; message: string } | null) => !!e && (e.code === '42703' || e.code === 'PGRST204' || /column .*seen_at.* does not exist|'seen_at' column/.test(e.message));
+  const seenNull = () => (hasSeen === false ? {} : { seen_at: null });
+  const openFrom = (x: Record<string, unknown>): OpenShift => ({
+    id: Number(x.id),
+    day: String(x.day),
+    fromMin: Number(x.from_min),
+    toMin: Number(x.to_min),
+    needsApproval: x.needs_approval === true,
+    takenBy: (x.taken_by as string | null) ?? null,
+    takenAt: x.taken_at ? Date.parse(String(x.taken_at)) : null,
+    approvedAt: x.approved_at ? Date.parse(String(x.approved_at)) : null,
+    closedAt: x.closed_at ? Date.parse(String(x.closed_at)) : null,
+  });
 
   return {
     async consoleState() {
@@ -266,14 +281,23 @@ export function supabaseDb(url: string, serviceKey: string): Db {
       return r.map((x) => ({ endpoint: x.endpoint, driverId: x.driver_id, subscription: x.subscription }));
     },
     async wishes(from, driverId) {
-      let q = sb
-        .from('shift_wishes')
-        .select('driver_id, day, from_min, to_min, confirmed_from, confirmed_to, reminded_at, cancelled_at, cancel_reason, swap_offered_at, swap_to, noshow_at')
-        .gte('day', from)
-        .order('day')
-        .order('from_min');
-      if (driverId) q = q.eq('driver_id', driverId);
-      const r = check(await q) as {
+      const cols = 'driver_id, day, from_min, to_min, confirmed_from, confirmed_to, reminded_at, cancelled_at, cancel_reason, swap_offered_at, swap_to, noshow_at';
+      const query = (withSeen: boolean) => {
+        let q = sb
+          .from('shift_wishes')
+          .select(withSeen ? `${cols}, seen_at` : cols)
+          .gte('day', from)
+          .order('day')
+          .order('from_min');
+        if (driverId) q = q.eq('driver_id', driverId);
+        return q;
+      };
+      let res = await query(hasSeen !== false);
+      if (hasSeen !== false && noColumn(res.error)) {
+        hasSeen = false;
+        res = await query(false);
+      } else if (!res.error && hasSeen === null) hasSeen = true;
+      const r = check(res as { data: unknown; error: { message: string; code?: string } | null }) as {
         driver_id: string;
         day: string;
         from_min: number;
@@ -286,6 +310,7 @@ export function supabaseDb(url: string, serviceKey: string): Db {
         swap_offered_at: string | null;
         swap_to: string | null;
         noshow_at: string | null;
+        seen_at?: string | null;
       }[];
       return r.map(
         (x): ShiftWish => ({
@@ -301,12 +326,65 @@ export function supabaseDb(url: string, serviceKey: string): Db {
           swapOfferedAt: x.swap_offered_at ? Date.parse(x.swap_offered_at) : null,
           swapTo: x.swap_to,
           noshowAt: x.noshow_at ? Date.parse(x.noshow_at) : null,
+          seenAt: x.seen_at ? Date.parse(x.seen_at) : null,
         }),
       );
     },
-    async confirmWish(driverId, day, window) {
+    async markSeen(driverId, day) {
+      if (hasSeen === false) throw new SchemaMissing('shift_wishes.seen_at');
+      const r = await sb.from('shift_wishes').update({ seen_at: nowIso() }).eq('driver_id', driverId).eq('day', day);
+      if (noColumn(r.error)) {
+        hasSeen = false;
+        throw new SchemaMissing('shift_wishes.seen_at');
+      }
+      check(r);
+    },
+    async openShifts(fromDay) {
+      const r = check(await sb.from('open_shifts').select('id, day, from_min, to_min, needs_approval, taken_by, taken_at, approved_at, closed_at').gte('day', fromDay).is('closed_at', null).order('day').order('from_min')) as Record<string, unknown>[];
+      return r.map(openFrom);
+    },
+    async addOpenShift(o) {
+      const r = check(await sb.from('open_shifts').insert({ day: o.day, from_min: o.fromMin, to_min: o.toMin, needs_approval: o.needsApproval }).select('id').single()) as { id: number };
+      return Number(r.id);
+    },
+    async takeOpenShift(id, driverId) {
+      // only one driver wins: the row changes only while nobody has it
+      const r = check(await sb.from('open_shifts').update({ taken_by: driverId, taken_at: nowIso() }).eq('id', id).is('taken_by', null).is('closed_at', null).select('id')) as { id: number }[];
+      return r.length === 1;
+    },
+    async updateOpenShift(id, patch) {
+      const iso = (v: number | null | undefined) => (v == null ? null : new Date(v).toISOString());
+      const row: Record<string, unknown> = {};
+      if ('takenBy' in patch) row.taken_by = patch.takenBy ?? null;
+      if ('takenAt' in patch) row.taken_at = iso(patch.takenAt);
+      if ('approvedAt' in patch) row.approved_at = iso(patch.approvedAt);
+      if ('closedAt' in patch) row.closed_at = iso(patch.closedAt);
+      check(await sb.from('open_shifts').update(row).eq('id', id));
+    },
+    async timesheetAcks(months, driverId) {
+      if (months.length === 0) return [];
+      let q = sb.from('timesheet_acks').select('driver_id, month, status, reason, pay_cents, driven_min, created_at').in('month', months);
+      if (driverId) q = q.eq('driver_id', driverId);
+      const r = check(await q) as { driver_id: string; month: string; status: 'ok' | 'disputed'; reason: string | null; pay_cents: number; driven_min: number; created_at: string }[];
+      return r.map((x): TimesheetAck => ({ driverId: x.driver_id, month: x.month, status: x.status, reason: x.reason, payCents: x.pay_cents, drivenMin: x.driven_min, at: Date.parse(x.created_at) }));
+    },
+    async putTimesheetAck(a) {
       check(
         await sb
+          .from('timesheet_acks')
+          .upsert({ driver_id: a.driverId, month: a.month, status: a.status, reason: a.reason, pay_cents: a.payCents, driven_min: a.drivenMin, created_at: nowIso() }),
+      );
+    },
+    async planSettings() {
+      const r = check(await sb.from('plan_settings').select('max_shift_min, min_rest_min').eq('id', 1).maybeSingle()) as { max_shift_min: number | null; min_rest_min: number | null } | null;
+      return { maxShiftMin: r?.max_shift_min ?? null, minRestMin: r?.min_rest_min ?? null };
+    },
+    async setPlanSettings(x) {
+      check(await sb.from('plan_settings').upsert({ id: 1, max_shift_min: x.maxShiftMin, min_rest_min: x.minRestMin, updated_at: nowIso() }));
+    },
+    async confirmWish(driverId, day, window) {
+      const write = () =>
+        sb
           .from('shift_wishes')
           .update({
             confirmed_from: window?.fromMin ?? null,
@@ -315,11 +393,17 @@ export function supabaseDb(url: string, serviceKey: string): Db {
             reminded_at: null,
             swap_offered_at: null,
             swap_to: null,
+            ...seenNull(),
             updated_at: nowIso(),
           })
           .eq('driver_id', driverId)
-          .eq('day', day),
-      );
+          .eq('day', day);
+      let r = await write();
+      if (hasSeen !== false && noColumn(r.error)) {
+        hasSeen = false;
+        r = await write();
+      }
+      check(r);
     },
     async updateWish(driverId, day, patch) {
       const iso = (v: number | null | undefined) => (v == null ? null : new Date(v).toISOString());
@@ -334,7 +418,13 @@ export function supabaseDb(url: string, serviceKey: string): Db {
     async missingTables(names) {
       const out: string[] = [];
       for (const n of names) {
-        const r = await sb.from(n).select('*', { head: true, count: 'exact' }).limit(1);
+        // "table.column" checks a column of an existing table (D-147)
+        const [table, column] = n.split('.') as [string, string | undefined];
+        const r = await sb.from(table).select(column ?? '*', { head: true, count: 'exact' }).limit(1);
+        if (column && noColumn(r.error)) {
+          out.push(n);
+          continue;
+        }
         if (r.error) {
           try {
             check(r);
@@ -403,8 +493,8 @@ export function supabaseDb(url: string, serviceKey: string): Db {
     },
     async putWish(w) {
       // a new wish starts over: only allowed while the day has no standing shift (the handler checks)
-      check(
-        await sb.from('shift_wishes').upsert({
+      const write = () =>
+        sb.from('shift_wishes').upsert({
           driver_id: w.driverId,
           day: w.day,
           from_min: w.fromMin,
@@ -418,9 +508,15 @@ export function supabaseDb(url: string, serviceKey: string): Db {
           swap_offered_at: null,
           swap_to: null,
           noshow_at: null,
+          ...seenNull(),
           updated_at: new Date().toISOString(),
-        }),
-      );
+        });
+      let r = await write();
+      if (hasSeen !== false && noColumn(r.error)) {
+        hasSeen = false;
+        r = await write();
+      }
+      check(r);
     },
     async deleteWish(driverId, day) {
       check(await sb.from('shift_wishes').delete().eq('driver_id', driverId).eq('day', day));

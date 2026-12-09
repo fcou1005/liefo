@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { DayDriver, DayReport } from './dayReport';
-import { timesheet, timesheetCsv } from './timesheet';
+import { ackText, timesheet, timesheetCsv } from './timesheet';
 
 const row = (name: string, hours: number, more: Partial<DayDriver> = {}): DayDriver => ({
   driverId: `drv_${name.toLowerCase()}`,
@@ -45,7 +45,21 @@ describe('timesheet per driver and month (D-138)', () => {
 
   it('writes a CSV line per driver', () => {
     const csv = timesheetCsv(timesheet(reports, '2026-12')).trim().split('\r\n');
-    expect(csv[0]).toBe('Fahrer;Tage gefahren;Std. geplant;Std. gefahren;später gestartet;nicht erschienen;zugestellt;Verdienst EUR (inkl. Trinkgeld);davon Trinkgeld EUR;bar kassiert EUR;bar abgegeben EUR');
-    expect(csv[3]).toBe('"Lea";2;7;6,5;1;0;13;91,00;4,00;42,50;40,00');
+    expect(csv[0]).toBe('Fahrer;Tage gefahren;Std. geplant;Std. gefahren;später gestartet;nicht erschienen;zugestellt;Verdienst EUR (inkl. Trinkgeld);davon Trinkgeld EUR;bar kassiert EUR;bar abgegeben EUR;vom Fahrer');
+    expect(csv[3]).toBe('"Lea";2;7;6,5;1;0;13;91,00;4,00;42,50;40,00;"offen"');
+  });
+
+  it("adds the driver's confirmation and notes numbers that changed since (D-149)", () => {
+    const at = Date.UTC(2026, 11, 9, 18);
+    const acks = [
+      { driver_id: 'drv_lea', month: '2026-12', status: 'ok' as const, reason: null, pay_cents: 9100, driven_min: 390, at },
+      { driver_id: 'drv_can', month: '2026-12', status: 'disputed' as const, reason: 'Am 08.12. fehlt eine Stunde', pay_cents: 3000, driven_min: 120, at },
+    ];
+    const t = timesheet(reports, '2026-12', acks);
+    expect(t.find((r) => r.name === 'Lea')).toMatchObject({ driverId: 'drv_lea', ackChanged: false });
+    expect(ackText(t.find((r) => r.name === 'Lea')!)).toBe('bestätigt 09.12.2026');
+    expect(ackText(t.find((r) => r.name === 'Can')!)).toBe('Einwand 09.12.2026: Am 08.12. fehlt eine Stunde (damals 30,00 EUR, 2 h; seitdem geändert)');
+    expect(ackText(t.find((r) => r.name === 'Ida')!)).toBe('offen');
+    expect(timesheetCsv(t).split('\r\n')[3]).toBe('"Lea";2;7;6,5;1;0;13;91,00;4,00;42,50;40,00;"bestätigt 09.12.2026"');
   });
 });

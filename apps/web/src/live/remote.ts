@@ -408,6 +408,21 @@ class Remote {
     return this.planCall<DriverAway>('/driver/prefs', { max_week_min: maxWeekMin });
   }
 
+  /** Takes a shift the dispatcher offered (D-146). */
+  async openTake(id: number): Promise<DriverPlan | { error: string }> {
+    return this.planCall('/driver/open-take', { id });
+  }
+
+  /** "Gesehen" on a confirmed shift (D-147). */
+  async shiftSeen(day: string): Promise<DriverPlan | { error: string }> {
+    return this.planCall('/driver/shift-seen', { day });
+  }
+
+  /** Confirms or disputes the month (D-149). */
+  async timesheetAck(month: string, status: 'ok' | 'disputed', reason?: string): Promise<{ ack: NonNullable<DriverMonth['ack']> } | { error: string }> {
+    return this.planCall('/driver/timesheet-ack', { month, status, ...(reason ? { reason } : {}) });
+  }
+
   /** Own days of this or the previous month from the day reports (D-143). */
   async month(month?: string): Promise<DriverMonth | { error: string }> {
     return this.planCall<DriverMonth>('/driver/month', month ? { month } : {});
@@ -480,6 +495,8 @@ export interface ShiftWish {
   /** Offered for a swap; swap_to: a colleague wants it, waiting for the dispatcher (D-130). */
   swap_offered?: boolean;
   swap_to?: string | null;
+  /** When the driver tapped "Gesehen" (D-147), ms. */
+  seen_at?: number | null;
 }
 
 /** A shift a colleague offered for a swap; `mine`: I asked to take it. */
@@ -503,11 +520,15 @@ export interface DriverMonth {
   month: string;
   months: string[];
   days: { day: string; row: DayDriver | null; plan: DayShiftPlan | null }[];
+  /** The driver's own confirmation of the month (D-149). */
+  ack?: { status: 'ok' | 'disputed'; reason: string | null; pay_cents: number; driven_min: number; at: number } | null;
 }
 
 export interface DriverPlan {
   wishes: ShiftWish[];
   offers?: SwapOffer[];
+  /** Shifts the dispatcher offers to all (D-146); `mine` waits for approval. */
+  open_shifts?: { id: number; day: string; from_min: number; to_min: number; needs_approval: boolean; mine: boolean }[];
   /** Weekly wishes, only from /driver/patterns and /driver/pattern (D-139), with the weekly cap (D-144). */
   patterns?: { weekday: number; from_min: number; to_min: number }[];
   max_week_min?: number | null;

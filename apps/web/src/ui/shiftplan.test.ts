@@ -1,6 +1,6 @@
 import { Store, type Shift } from '@liefo/engine';
 import { describe, expect, it } from 'vitest';
-import { cellStatus, confirmedExtra, hourCounts, projectedPay, proposePlan, weekMinutes, weekStartOf, type PlanWish } from './shiftplan';
+import { cellStatus, confirmedExtra, hourCounts, projectedPay, proposePlan, ruleProblems, weekMinutes, weekStartOf, type PlanWish } from './shiftplan';
 
 const wish = (driver_id: string, from_min: number, to_min: number, more: Partial<PlanWish> = {}): PlanWish => ({
   day: '2026-12-10',
@@ -140,6 +140,29 @@ describe('proposal for a day (D-137)', () => {
     expect(r.proposals.map((p) => [p.first_name, p.fromMin, p.toMin])).toEqual([['Lea', 720, 780]]);
     expect(weekStartOf('2026-12-13')).toBe('2026-12-07');
     expect(weekStartOf('2026-12-14')).toBe('2026-12-14');
+  });
+
+  it("checks the dispatcher's limits for shift length and rest, and leaves a driver out of the proposal (D-150)", () => {
+    const rules = { maxShiftMin: 480, minRestMin: 660 };
+    // Lea works until 24:00 the day before and from 11:00 the day after
+    const lea = [
+      w('lea', 'Lea', 660, 1260),
+      { ...wish('lea', 1080, 1440, { confirmed_from: 1080, confirmed_to: 1440 }), first_name: 'Lea', day: '2026-12-09' },
+      { ...wish('lea', 660, 900, { confirmed_from: 660, confirmed_to: 900 }), first_name: 'Lea', day: '2026-12-11' },
+    ];
+    // 11:00–21:00: 10 h long; 11 h rest before and 14 h after are fine
+    expect(ruleProblems(lea, rules, 'lea', day, { fromMin: 660, toMin: 1260 })).toEqual([{ kind: 'length', minutes: 600, limit: 480 }]);
+    expect(ruleProblems(lea, rules, 'lea', day, { fromMin: 600, toMin: 1080 })).toEqual([{ kind: 'rest_before', minutes: 600, limit: 660, day: '2026-12-09', at: 1440 }]);
+    expect(ruleProblems(lea, rules, 'lea', day, { fromMin: 960, toMin: 1440 })).toEqual([]);
+    // 16:00–24:00 with 12 h rest: only the 11 h to the next morning are too short
+    expect(ruleProblems(lea, { maxShiftMin: null, minRestMin: 720 }, 'lea', day, { fromMin: 960, toMin: 1440 })).toEqual([{ kind: 'rest_after', minutes: 660, limit: 720, day: '2026-12-11', at: 660 }]);
+    expect(ruleProblems(lea, undefined, 'lea', day, { fromMin: 660, toMin: 1260 })).toEqual([]);
+    // 11:00–12:00 for Lea: 11 h rest is enough for 11 h, not for 12 h
+    expect(proposePlan({ today: '2026-12-09', wishes: lea, rules }, lea, day, new Map([[11, 1]])).proposals.map((p) => p.first_name)).toEqual(['Lea']);
+    const r = proposePlan({ today: '2026-12-09', wishes: lea, rules: { maxShiftMin: null, minRestMin: 720 } }, lea, day, new Map([[11, 1]]));
+    expect(r.overRules).toEqual(['Lea']);
+    expect(r.proposals).toEqual([]);
+    expect(r.gaps).toEqual([11]);
   });
 
   it('makes a window at least one hour long inside the wish', () => {

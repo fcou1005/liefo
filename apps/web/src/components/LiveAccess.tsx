@@ -13,7 +13,7 @@ import { Copy } from './Copy';
 import { DayTrend } from './DayTrend';
 import { MonthStatement } from './MonthStatement';
 import { TimesheetPrint } from './TimesheetPrint';
-import { timesheet, timesheetCsv } from '../ui/timesheet';
+import { timesheet, timesheetCsv, type TimesheetAckView } from '../ui/timesheet';
 import { QrCode, QrToggle } from './Qr';
 
 /** This browser has no working token yet: redeem a code from a registered console (D-70). */
@@ -298,11 +298,15 @@ export function DayReports() {
     if (print) window.print();
   }, [print]);
   const toggle = (day: string, view: 'hours' | 'drivers') => setOpen(open?.day === day && open.view === view ? null : { day, view });
+  // the drivers' confirmations of their months (D-149)
+  const [acks, setAcks] = useState<TimesheetAckView[]>([]);
   const load = async () => {
-    const r = await b.reports(62);
-    if ('error' in r) setMsg(`Nicht geladen: ${r.error}`);
+    const res = await b.reportsAndAcks(62);
+    if ('error' in res) setMsg(`Nicht geladen: ${res.error}`);
     else {
+      const r = res.reports;
       setList(r);
+      setAcks(res.acks);
       setMonth(reportMonths(r)[0] ?? '');
       setMsg('');
     }
@@ -344,7 +348,7 @@ export function DayReports() {
       {list && months.length > 0 && timesheet(list, month).length > 0 && (
         <p className="row-btns small" data-testid="timesheet">
           Stundenzettel je Fahrer, {month}:{' '}
-          <button className="btn small" onClick={() => downloadCsv(`liefo-stundenzettel-${month}.csv`, timesheetCsv(timesheet(list, month)))} data-testid="timesheet-csv">
+          <button className="btn small" onClick={() => downloadCsv(`liefo-stundenzettel-${month}.csv`, timesheetCsv(timesheet(list, month, acks)))} data-testid="timesheet-csv">
             CSV
           </button>{' '}
           <button className="btn small" onClick={() => setPrint({ month, at: Date.now(), what: 'timesheet' })} data-testid="timesheet-print-btn">
@@ -353,11 +357,19 @@ export function DayReports() {
           <span className="muted">Stunden geplant und gefahren, Verdienst nach Tarif, bar; Grundlage für die Lohnabrechnung.</span>
         </p>
       )}
+      {list && months.length > 0 && timesheet(list, month).length > 0 && (
+        <p className="small" data-testid="timesheet-acks">
+          Vom Fahrer bestätigt:{' '}
+          {timesheet(list, month, acks)
+            .map((r) => `${r.name} ${r.ack ? (r.ack.status === 'ok' && !r.ackChanged ? '✓' : r.ack.status === 'ok' ? '✓ (seitdem geändert)' : `✕ ${r.ack.reason ?? ''}`) : '–'}`)
+            .join(' · ')}
+        </p>
+      )}
       {list &&
         print &&
         createPortal(
           print.what === 'timesheet' ? (
-            <TimesheetPrint key={print.at} reports={list} month={print.month} generatedAt={print.at} />
+            <TimesheetPrint key={print.at} reports={list} month={print.month} generatedAt={print.at} acks={acks} />
           ) : (
             <MonthStatement key={print.at} reports={list} month={print.month} generatedAt={print.at} />
           ),

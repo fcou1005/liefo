@@ -4,6 +4,7 @@ import { simClient } from '../sim/client';
 import type { FromWorker, LiveInfo, RestaurantSettings, WebhookResult, WebhookSend } from '../sim/protocol';
 import { berlinHour, openOrders } from '../ui/day';
 import type { DayReport } from '../ui/dayReport';
+import type { TimesheetAckView } from '../ui/timesheet';
 import { mirror } from '../state/mirror';
 import { randomToken, sha256Hex } from './b64';
 import { CONSOLE_TOPIC, FUNCTION_URL } from './config';
@@ -331,6 +332,33 @@ class LiveBridge {
   async reports(days?: number): Promise<{ day: string; data: DayReport }[] | { error: string }> {
     const r = await this.post<{ reports: { day: string; data: DayReport }[] }>('/console/reports', days ? { days } : {});
     return r.status === 200 ? r.body.reports : { error: errorText(r) };
+  }
+
+  /** Day reports with the drivers' confirmations of their months (D-149), for the timesheet. */
+  async reportsAndAcks(days?: number): Promise<{ reports: { day: string; data: DayReport }[]; acks: TimesheetAckView[] } | { error: string }> {
+    const r = await this.post<{ reports: { day: string; data: DayReport }[]; acks?: TimesheetAckView[] }>('/console/reports', days ? { days } : {});
+    return r.status === 200 ? { reports: r.body.reports, acks: r.body.acks ?? [] } : { error: errorText(r) };
+  }
+
+  /** Offers a shift to every driver without one that day (D-146). */
+  async openShift(day: string, fromMin: number, toMin: number, needsApproval: boolean): Promise<(ShiftPlan & { push: { sent: number; failed: number }; asked: number }) | { error: string }> {
+    const r = await this.post<ShiftPlan & { push: { sent: number; failed: number }; asked: number }>('/console/open-shift', { day, from_min: fromMin, to_min: toMin, needs_approval: needsApproval });
+    return r.status === 200 ? r.body : { error: errorText(r) };
+  }
+
+  /** Withdraws an open shift, or approves / rejects the driver who took it (D-146). */
+  async openShiftDecide(id: number, action: 'close' | 'approve' | 'reject'): Promise<(ShiftPlan & { push: { sent: number; failed: number } }) | { error: string }> {
+    const r = await this.post<ShiftPlan & { push: { sent: number; failed: number } }>(
+      action === 'close' ? '/console/open-shift-close' : '/console/open-shift-approve',
+      action === 'close' ? { id } : { id, approve: action === 'approve' },
+    );
+    return r.status === 200 ? r.body : { error: errorText(r) };
+  }
+
+  /** The dispatcher's own limits for shift length and rest (D-150), minutes or null. */
+  async planSettings(maxShiftMin: number | null, minRestMin: number | null): Promise<{ settings: PlanSettingsView } | { error: string }> {
+    const r = await this.post<{ settings: PlanSettingsView }>('/console/plan-settings', { max_shift_min: maxShiftMin, min_rest_min: minRestMin });
+    return r.status === 200 ? r.body : { error: errorText(r) };
   }
 
   /** Push to every driver off duty with notifications on: "Kannst du einspringen?" (D-117). At most every 10 min. */
@@ -974,6 +1002,25 @@ export interface ShiftWishRow {
   swap_to_name?: string | null;
   /** Not started 15 min after the confirmed start (D-131). */
   no_show?: boolean;
+  /** When the driver tapped "Gesehen" (D-147), ms. */
+  seen_at?: number | null;
+}
+
+/** A shift offered to all drivers (D-146). */
+export interface OpenShiftRow {
+  id: number;
+  day: string;
+  from_min: number;
+  to_min: number;
+  needs_approval: boolean;
+  taken_by: string | null;
+  taken_name: string | null;
+  taken_at: number | null;
+}
+
+export interface PlanSettingsView {
+  max_shift_min: number | null;
+  min_rest_min: number | null;
 }
 
 /** What tomorrow probably needs per hour, from the day reports (median), or null with fewer than three. */
@@ -1004,6 +1051,9 @@ export interface ShiftPlan {
   /** Monday of this week and confirmed minutes before today from the day reports (D-144). */
   week_start?: string;
   past_week_minutes?: Record<string, number>;
+  /** Shifts offered to all (D-146) and the dispatcher's limits (D-150). */
+  open_shifts?: OpenShiftRow[];
+  settings?: PlanSettingsView;
 }
 
 /** Checklist for live operation (D-141). */

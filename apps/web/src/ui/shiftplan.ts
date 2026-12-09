@@ -114,6 +114,37 @@ export function weekMinutes(wishes: PlanWish[], week: WeekBasis | undefined, dri
   return planned + (week && week.start === start ? (week.past[driverId] ?? 0) : 0);
 }
 
+/** The dispatcher's own limits (D-150), minutes; null for none. */
+export interface PlanRules {
+  maxShiftMin: number | null;
+  minRestMin: number | null;
+}
+
+/** A limit a shift would break (D-150): too long, or too little rest after the day before or before the next. */
+export type RuleProblem = { kind: 'length'; minutes: number; limit: number } | { kind: 'rest_before' | 'rest_after'; minutes: number; limit: number; day: string; at: number };
+
+/** Checks a window for a driver and day against the limits and his standing shifts on the days around it. */
+export function ruleProblems(wishes: PlanWish[], rules: PlanRules | undefined, driverId: string, day: string, window: { fromMin: number; toMin: number }): RuleProblem[] {
+  const out: RuleProblem[] = [];
+  if (!rules) return out;
+  const len = window.toMin - window.fromMin;
+  if (rules.maxShiftMin && len > rules.maxShiftMin) out.push({ kind: 'length', minutes: len, limit: rules.maxShiftMin });
+  if (rules.minRestMin) {
+    const shift = (d: string) => wishes.find((w) => w.driver_id === driverId && w.day === d && standing(w)) as (PlanWish & { confirmed_from: number; confirmed_to: number }) | undefined;
+    const before = shift(dayPlus(day, -1));
+    if (before) {
+      const rest = 1440 - before.confirmed_to + window.fromMin;
+      if (rest < rules.minRestMin) out.push({ kind: 'rest_before', minutes: rest, limit: rules.minRestMin, day: before.day, at: before.confirmed_to });
+    }
+    const after = shift(dayPlus(day, 1));
+    if (after) {
+      const rest = 1440 - window.toMin + after.confirmed_from;
+      if (rest < rules.minRestMin) out.push({ kind: 'rest_after', minutes: rest, limit: rules.minRestMin, day: after.day, at: after.confirmed_from });
+    }
+  }
+  return out;
+}
+
 export interface Proposal {
   driver_id: string;
   first_name: string;
@@ -128,25 +159,26 @@ export interface Proposal {
  * Proposal for a day (D-137): fills the hours with fewer confirmed drivers than needed from the wishes, greedily,
  * the wish that fills most missing hours first, then the driver with fewer confirmed hours this week (D-144), then
  * the shorter window, then the name. Each window is the wish cut to the span of the missing hours it covers, at
- * least 1 h. A wish that would pass the driver's earnings limit (D-133) or the hours per week he wants (D-144) is
- * left out and named. Called-off and confirmed wishes are not candidates.
+ * least 1 h. A wish that would pass the driver's earnings limit (D-133), the hours per week he wants (D-144) or
+ * the dispatcher's limits for shift length and rest (D-150) is left out and named. Called-off and confirmed wishes are not candidates.
  */
 export function proposePlan(
-  basis: PayBasis & { limits?: Record<string, number>; week?: WeekBasis },
+  basis: PayBasis & { limits?: Record<string, number>; week?: WeekBasis; rules?: PlanRules },
   wishes: (PlanWish & { first_name: string })[],
   day: string,
   need: Map<number, number>,
-): { proposals: Proposal[]; overLimit: string[]; overWeek: string[]; gaps: number[] } {
+): { proposals: Proposal[]; overLimit: string[]; overWeek: string[]; overRules: string[]; gaps: number[] } {
   const missing = new Map(PLAN_HOURS.map((h) => [h, Math.max(0, (need.get(h) ?? 0) - hourCounts(wishes, day, h).confirmed)]));
   const open = wishes.filter((w) => w.day === day && !w.cancelled && w.confirmed_from === null);
   const proposals: Proposal[] = [];
   const overLimit: string[] = [];
   const overWeek: string[] = [];
+  const overRules: string[] = [];
   const confirmedSoFar: PlanWish[] = [...basis.wishes];
   for (;;) {
     let best: (Proposal & { len: number; weekMin: number }) | null = null;
     for (const w of open) {
-      if (proposals.some((p) => p.driver_id === w.driver_id) || overLimit.includes(w.first_name) || overWeek.includes(w.first_name)) continue;
+      if (proposals.some((p) => p.driver_id === w.driver_id) || [overLimit, overWeek, overRules].some((l) => l.includes(w.first_name))) continue;
       const hours = PLAN_HOURS.filter((h) => (missing.get(h) ?? 0) > 0 && covers(w.from_min, w.to_min, h));
       if (hours.length === 0) continue;
       let fromMin = Math.max(w.from_min, (hours[0] as number) * 60);
@@ -165,6 +197,10 @@ export function proposePlan(
       overWeek.push(best.first_name);
       continue;
     }
+    if (ruleProblems(confirmedSoFar, basis.rules, best.driver_id, day, best).length) {
+      overRules.push(best.first_name);
+      continue;
+    }
     const cap = basis.limits?.[best.driver_id];
     if (cap) {
       const p = projectedPay({ ...basis, wishes: confirmedSoFar }, best.driver_id, { day, fromMin: best.fromMin, toMin: best.toMin });
@@ -178,5 +214,5 @@ export function proposePlan(
     confirmedSoFar.push({ day, driver_id: best.driver_id, from_min: best.fromMin, to_min: best.toMin, confirmed_from: best.fromMin, confirmed_to: best.toMin });
     for (const h of PLAN_HOURS) if (covers(best.fromMin, best.toMin, h) && (missing.get(h) ?? 0) > 0) missing.set(h, (missing.get(h) ?? 0) - 1);
   }
-  return { proposals, overLimit, overWeek, gaps: PLAN_HOURS.filter((h) => (missing.get(h) ?? 0) > 0) };
+  return { proposals, overLimit, overWeek, overRules, gaps: PLAN_HOURS.filter((h) => (missing.get(h) ?? 0) > 0) };
 }

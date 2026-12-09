@@ -20,6 +20,7 @@ import { MiniMap } from '../components/MiniMap';
 import { remote, useRemote, type DriverCash, type DriverMonth, type DriverPlan, type ShiftWish } from '../live/remote';
 import type { DayReport } from '../ui/dayReport';
 import { timesheet } from '../ui/timesheet';
+import { shiftsIcs } from '../ui/ics';
 import { photoDHash, preparePhoto, putLocalPhoto, sha256OfBlob } from '../photos';
 import { simClient } from '../sim/client';
 import type { CallResult, DriverAction } from '../sim/protocol';
@@ -705,7 +706,13 @@ function ConfirmedShift({ w, label, apply }: { w: ShiftWish & { confirmed_from: 
       {label}: <b>Schicht {hhmm(w.confirmed_from)}–{hhmm(w.confirmed_to)} bestätigt</b>
       {w.confirmed_from !== w.from_min || w.confirmed_to !== w.to_min ? ` (Wunsch ${hhmm(w.from_min)}–${hhmm(w.to_min)})` : ''}
       {w.swap_offered && <span className="muted"> · {w.swap_to ? 'ein Kollege will tauschen, wartet auf Freigabe' : 'zum Tausch angeboten'}</span>}
+      {w.seen_at ? <span className="muted" data-testid="shift-seen-done"> · ✓ gesehen</span> : null}
       <span className="row-btns drv-shift-btns">
+        {!w.seen_at && (
+          <button className="btn small btn-primary" onClick={() => void remote.shiftSeen(w.day).then(apply)} data-testid="shift-seen">
+            Gesehen
+          </button>
+        )}
         {w.swap_offered ? (
           <button className="btn small" onClick={() => void remote.offerSwap(w.day, true).then(apply)} data-testid="swap-withdraw">
             Angebot zurückziehen
@@ -805,6 +812,43 @@ function ShiftWishes() {
           )}
         </ul>
       )}
+      {list && list.some((w) => w.confirmed_from != null && w.confirmed_to != null && !w.cancelled) && (
+        <p className="row-btns small">
+          <button
+            className="btn small"
+            onClick={() => {
+              const shifts = list.filter((w) => w.confirmed_from != null && w.confirmed_to != null && !w.cancelled).map((w) => ({ day: w.day, from_min: w.confirmed_from as number, to_min: w.confirmed_to as number }));
+              downloadCsvLike('liefo-schichten.ics', shiftsIcs(shifts, remote.session?.driverId ?? 'fahrer', Date.now(), `${location.origin}${location.pathname}#/driver?live=1`), 'text/calendar;charset=utf-8');
+            }}
+            data-testid="ics"
+          >
+            In den Kalender
+          </button>{' '}
+          <span className="muted">Bestätigte Schichten als Termine mit Erinnerung; nach einer Änderung erneut tippen.</span>
+        </p>
+      )}
+      {plan?.open_shifts && plan.open_shifts.length > 0 && (
+        <>
+          <p className="small">
+            <b>Von der Disposition ausgeschrieben</b>
+          </p>
+          <ul className="small" data-testid="open-shifts">
+            {plan.open_shifts.map((o) => (
+              <li key={o.id}>
+                {label(o.day)} {hhmm(o.from_min)}–{hhmm(o.to_min)}
+                {o.needs_approval ? ' (mit Freigabe)' : ''}{' '}
+                {o.mine ? (
+                  <span className="muted">· zugesagt, wartet auf Freigabe der Disposition</span>
+                ) : (
+                  <button className="btn small btn-primary" onClick={() => void remote.openTake(o.id).then(apply)} data-testid="open-take">
+                    Übernehmen
+                  </button>
+                )}
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
       {plan?.offers && plan.offers.length > 0 && (
         <>
           <p className="small">
@@ -840,6 +884,18 @@ function ShiftWishes() {
       </p>
     </details>
   );
+}
+
+/** A text file to save, like the CSV exports (here the calendar file of D-148). */
+function downloadCsvLike(filename: string, body: string, type: string) {
+  const url = URL.createObjectURL(new Blob([body], { type }));
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 const dmShort = (day: string) => new Intl.DateTimeFormat('de-DE', { weekday: 'short', day: '2-digit', month: '2-digit', timeZone: 'UTC' }).format(Date.parse(`${day}T12:00:00Z`));
@@ -981,10 +1037,61 @@ function MyMonth() {
             ))}
           </ul>
           <p className="muted small">Nach dem App-Tarif aus den Tagesberichten der Disposition, keine Lohnabrechnung. Tage ohne Bericht fehlen.</p>
+          {data && <MonthAck data={data} onAck={(ack) => setData({ ...data, ack })} />}
         </>
       )}
       {err && <p className="err small">{err}</p>}
     </details>
+  );
+}
+
+/** "Stimmt so" or "Stimmt nicht" for the month (D-149); the dispatcher sees it with the timesheet. */
+function MonthAck({ data, onAck }: { data: DriverMonth; onAck: (ack: NonNullable<DriverMonth['ack']>) => void }) {
+  const [edit, setEdit] = useState(false);
+  const [dispute, setDispute] = useState(false);
+  const [reason, setReason] = useState('');
+  const [err, setErr] = useState('');
+  const send = (status: 'ok' | 'disputed') =>
+    void remote.timesheetAck(data.month, status, status === 'disputed' ? reason : undefined).then((r) => {
+      if ('error' in r) setErr(r.error);
+      else {
+        setErr('');
+        setEdit(false);
+        setDispute(false);
+        onAck(r.ack);
+      }
+    });
+  const when = (ms: number) => new Intl.DateTimeFormat('de-DE', { timeZone: 'Europe/Berlin', day: '2-digit', month: '2-digit' }).format(ms);
+  if (data.ack && !edit)
+    return (
+      <p className="small" data-testid="month-ack">
+        {data.ack.status === 'ok' ? `✓ Von dir bestätigt am ${when(data.ack.at)}.` : `Einwand am ${when(data.ack.at)}: ${data.ack.reason ?? ''}`}{' '}
+        <button className="btn small" onClick={() => setEdit(true)}>
+          Ändern
+        </button>
+      </p>
+    );
+  return (
+    <div className="small" data-testid="month-ack-form">
+      <p className="row-btns">
+        Stimmen die Zahlen?{' '}
+        <button className="btn small btn-primary" onClick={() => send('ok')} data-testid="ack-ok">
+          Stimmt so
+        </button>
+        <button className="btn small" onClick={() => setDispute(true)} data-testid="ack-dispute">
+          Stimmt nicht
+        </button>
+      </p>
+      {dispute && (
+        <p className="row-btns">
+          <input value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Was fehlt oder stimmt nicht?" maxLength={300} aria-label="Einwand" data-testid="ack-reason" />
+          <button className="btn small" disabled={reason.trim().length < 3} onClick={() => send('disputed')} data-testid="ack-send">
+            Senden
+          </button>
+        </p>
+      )}
+      {err && <p className="err">{err}</p>}
+    </div>
   );
 }
 

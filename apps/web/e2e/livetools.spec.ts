@@ -416,3 +416,96 @@ test('live tab: setup checklist, absences, weekly hours in the proposal (D-141, 
   await expect(page.getByTestId('week-warning')).toHaveText('⚠ Can will höchstens 4 h pro Woche; mit dieser Schicht wären es 8 h (Mo.–So.).');
   await page.screenshot({ path: 'test-results/weekly-hours.png', fullPage: true });
 });
+
+test('live tab: open shift from a gap, approval, seen, limits for length and rest, confirmed timesheets (D-146, D-147, D-149, D-150)', async ({ page }) => {
+  const hours = [11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22].map((hour) => ({ hour, orders: 0, drivers: hour === 12 ? 2 : hour === 22 ? 1 : 0 }));
+  const week = Array.from({ length: 7 }, (_, i) => ({ day: `2026-12-${String(8 + i).padStart(2, '0')}`, need: null }));
+  let settings: { max_shift_min: number | null; min_rest_min: number | null } = { max_shift_min: null, min_rest_min: null };
+  let opens: unknown[] = [];
+  const plan = () => ({
+    today: '2026-12-08',
+    wishes: [
+      { day: '2026-12-09', driver_id: 'drv_lea', first_name: 'Lea', from_min: 660, to_min: 900, confirmed_from: 660, confirmed_to: 900, seen_at: Date.UTC(2026, 11, 8, 17, 5) },
+      { day: '2026-12-09', driver_id: 'drv_ida', first_name: 'Ida', from_min: 660, to_min: 1260, confirmed_from: null, confirmed_to: null },
+      { day: '2026-12-10', driver_id: 'drv_can', first_name: 'Can', from_min: 720, to_min: 960, confirmed_from: 720, confirmed_to: 960, seen_at: null },
+    ],
+    need: { day: '2026-12-09', basis: 'all', days: ['2026-12-07', '2026-12-01', '2026-11-30'], hours },
+    week,
+    limits: {},
+    earnings: {},
+    fleet_rate_cents_per_h: null,
+    patterns: [],
+    absences: [],
+    prefs: {},
+    week_start: '2026-12-07',
+    past_week_minutes: {},
+    open_shifts: opens,
+    settings,
+  });
+  const lea = { driverId: 'drv_lea', name: 'Lea', hours: 3.8, delivered: 9, perHour: 2.4, km: 31, emptyKmShare: 0.3, avgDeliveryMin: 31, onTimeShare: 0.9, complaints: 0, tipsCents: 300, payCents: 5200, firstStartMin: 672 };
+  const ida = { ...lea, driverId: 'drv_ida', name: 'Ida', hours: 2, payCents: 2800 };
+  const calls = await mockFunction(page, (path, body) => {
+    if (path === '/console/wishes') return plan();
+    if (path === '/console/plan-settings') {
+      settings = { max_shift_min: (body as { max_shift_min: number | null }).max_shift_min, min_rest_min: (body as { min_rest_min: number | null }).min_rest_min };
+      return { settings };
+    }
+    if (path === '/console/open-shift') {
+      // Can took it at once, waiting for approval
+      opens = [{ id: 1, day: '2026-12-09', from_min: 1320, to_min: 1380, needs_approval: true, taken_by: 'drv_can', taken_name: 'Can', taken_at: Date.UTC(2026, 11, 8, 15, 1) }];
+      return { ...plan(), push: { sent: 2, failed: 0 }, asked: 2 };
+    }
+    if (path === '/console/open-shift-approve') {
+      opens = [];
+      return { ...plan(), push: { sent: 1, failed: 0 } };
+    }
+    if (path === '/console/reports')
+      return {
+        reports: [{ day: '2026-12-07', data: { day: '2026-12-07', orders: 10, delivered: 10, driverRows: [lea, ida] } }],
+        acks: [{ driver_id: 'drv_lea', month: '2026-12', status: 'ok', reason: null, pay_cents: 5200, driven_min: 228, at: Date.UTC(2026, 11, 8, 14) }],
+      };
+    return undefined;
+  });
+  await page.clock.install({ time: new Date('2026-12-08T15:00:00Z') });
+  await startLive(page);
+  await expect(page.getByTestId('live-status')).toHaveText('live');
+  await page.getByTestId('wishes-load').click();
+
+  // seen or not (D-147)
+  const rows = page.getByTestId('wishes').locator('tbody tr');
+  await expect(rows.filter({ hasText: 'Lea' }).getByTestId('shift-seen-state')).toContainText(/gesehen Di\.?,? 18:05/);
+  await expect(rows.filter({ hasText: 'Can' }).getByTestId('shift-seen-state')).toContainText('noch nicht gesehen');
+
+  // own limits (D-150): 8 h at most, so Ida's 11:00–21:00 warns
+  await page.getByTestId('plan-rules').locator('summary').click();
+  await page.getByTestId('rule-max').selectOption({ label: '8 h' });
+  await expect(page.getByTestId('plan-rules').locator('summary')).toHaveText('Schichtlänge und Ruhezeit (1 eingestellt)');
+  expect(calls.find((c) => c.path === '/console/plan-settings')?.body).toMatchObject({ max_shift_min: 480, min_rest_min: null });
+  await expect(page.getByTestId('rule-warning')).toHaveText('⚠ Ida: Schicht 10 h, eingestellt höchstens 8 h.');
+
+  // the proposal leaves 22 Uhr open: write it out as an open shift with approval (D-146)
+  await page.getByTestId('proposal-make').click();
+  await expect(page.getByTestId('proposal-gaps')).toContainText('Danach fehlen noch Fahrer: 22–23 Uhr.');
+  await page.getByTestId('proposal-open').click();
+  await expect(page.getByTestId('open-from')).toHaveValue('1320');
+  await expect(page.getByTestId('open-to')).toHaveValue('1380');
+  await page.getByTestId('open-approval').check();
+  await page.getByTestId('open-create').click();
+  await expect(page.getByTestId('shift-note')).toHaveText('Schicht Mi., 09.12. 22:00–23:00 ausgeschrieben: 2 Fahrer gefragt, 2 Pushes zugestellt.');
+  expect(calls.find((c) => c.path === '/console/open-shift')?.body).toMatchObject({ day: '2026-12-09', from_min: 1320, to_min: 1380, needs_approval: true });
+  await expect(page.getByTestId('open-row')).toContainText('Can will übernehmen');
+  await page.screenshot({ path: 'test-results/open-shift.png', fullPage: true });
+  await page.getByTestId('open-approve').click();
+  await expect(page.getByTestId('shift-note')).toHaveText('Can: Schicht Mi., 09.12. bestätigt.');
+  expect(calls.find((c) => c.path === '/console/open-shift-approve')?.body).toMatchObject({ id: 1, approve: true });
+  await expect(page.getByTestId('open-row')).toHaveCount(0);
+
+  // the drivers' confirmations next to the timesheet (D-149)
+  await page.getByTestId('reports-load').click();
+  await expect(page.getByTestId('timesheet-acks')).toHaveText('Vom Fahrer bestätigt: Ida – · Lea ✓');
+  const dl = page.waitForEvent('download');
+  await page.getByTestId('timesheet-csv').click();
+  const csv = await (await (await dl).createReadStream()).toArray().then((b) => Buffer.concat(b).toString('utf8'));
+  expect(csv).toContain(';"bestätigt 08.12.2026"');
+  expect(csv).toContain('"Ida";1;0;2;0;0;9;28,00;3,00;0,00;0,00;"offen"');
+});

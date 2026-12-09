@@ -1,4 +1,4 @@
-import { SchemaMissing, type CashHandover, type ConsoleState, type Db, type DriverAbsence, type InboxEntry, type OpsState, type Row, type RpcItem, type ServerState, type ShiftWish, type Uptime, type WishPattern } from '../functions/liefo/handler.ts';
+import { SchemaMissing, type CashHandover, type ConsoleState, type Db, type DriverAbsence, type InboxEntry, type OpenShift, type OpsState, type PlanSettings, type TimesheetAck, type Row, type RpcItem, type ServerState, type ShiftWish, type Uptime, type WishPattern } from '../functions/liefo/handler.ts';
 import type { DbTable } from '../functions/liefo/util.ts';
 import type { PushSubscriptionJson } from '../functions/liefo/webpush.ts';
 
@@ -278,7 +278,7 @@ export class FakeDb implements Db {
   }
   async putWish(w: ShiftWish) {
     // a new wish starts over, as the upsert in db.ts
-    this.wishRows.set(`${w.driverId}|${w.day}`, { confirmedFrom: null, confirmedTo: null, remindedAt: null, cancelledAt: null, cancelReason: null, swapOfferedAt: null, swapTo: null, noshowAt: null, ...w });
+    this.wishRows.set(`${w.driverId}|${w.day}`, { confirmedFrom: null, confirmedTo: null, remindedAt: null, cancelledAt: null, cancelReason: null, swapOfferedAt: null, swapTo: null, noshowAt: null, seenAt: null, ...w });
   }
   async deleteWish(driverId: string, day: string) {
     this.wishRows.delete(`${driverId}|${day}`);
@@ -287,7 +287,7 @@ export class FakeDb implements Db {
     const w = this.wishRows.get(`${driverId}|${day}`);
     if (!w) return;
     if (window && (window.fromMin < w.fromMin || window.toMin > w.toMin || window.toMin - window.fromMin < 60)) throw new Error('check constraint');
-    this.wishRows.set(`${driverId}|${day}`, { ...w, confirmedFrom: window?.fromMin ?? null, confirmedTo: window?.toMin ?? null, remindedAt: null, swapOfferedAt: null, swapTo: null });
+    this.wishRows.set(`${driverId}|${day}`, { ...w, confirmedFrom: window?.fromMin ?? null, confirmedTo: window?.toMin ?? null, remindedAt: null, swapOfferedAt: null, swapTo: null, seenAt: null });
   }
   async updateWish(driverId: string, day: string, patch: { cancelledAt?: number | null; cancelReason?: string | null; swapOfferedAt?: number | null; swapTo?: string | null; noshowAt?: number | null }) {
     const w = this.wishRows.get(`${driverId}|${day}`);
@@ -298,6 +298,48 @@ export class FakeDb implements Db {
     if (next.swapOfferedAt != null && (next.confirmedFrom == null || next.cancelledAt != null)) throw new Error('check constraint: swap');
     if (next.swapTo != null && (next.swapOfferedAt == null || next.swapTo === driverId)) throw new Error('check constraint: swap_to');
     this.wishRows.set(`${driverId}|${day}`, next);
+  }
+  async markSeen(driverId: string, day: string) {
+    if (this.missing.has('shift_wishes.seen_at')) throw new SchemaMissing('shift_wishes.seen_at');
+    const w = this.wishRows.get(`${driverId}|${day}`);
+    if (w) w.seenAt = this.clock();
+  }
+  openRows: OpenShift[] = [];
+  async openShifts(fromDay: string) {
+    if (this.missing.has('open_shifts')) throw new SchemaMissing('open_shifts');
+    return this.openRows.filter((o) => o.day >= fromDay && o.closedAt == null).map((o) => ({ ...o }));
+  }
+  async addOpenShift(o: { day: string; fromMin: number; toMin: number; needsApproval: boolean }) {
+    const id = this.openRows.length + 1;
+    this.openRows.push({ id, ...o, takenBy: null, takenAt: null, approvedAt: null, closedAt: null });
+    return id;
+  }
+  async takeOpenShift(id: number, driverId: string) {
+    const o = this.openRows.find((x) => x.id === id);
+    if (!o || o.takenBy || o.closedAt != null) return false;
+    o.takenBy = driverId;
+    o.takenAt = this.clock();
+    return true;
+  }
+  async updateOpenShift(id: number, patch: { takenBy?: string | null; takenAt?: number | null; approvedAt?: number | null; closedAt?: number | null }) {
+    const o = this.openRows.find((x) => x.id === id);
+    if (o) Object.assign(o, patch);
+  }
+  ackRows = new Map<string, TimesheetAck>();
+  async timesheetAcks(months: string[], driverId?: string) {
+    if (this.missing.has('timesheet_acks')) throw new SchemaMissing('timesheet_acks');
+    return [...this.ackRows.values()].filter((a) => months.includes(a.month) && (!driverId || a.driverId === driverId));
+  }
+  async putTimesheetAck(a: Omit<TimesheetAck, 'at'>) {
+    this.ackRows.set(`${a.driverId}|${a.month}`, { ...a, at: this.clock() });
+  }
+  settings: PlanSettings = { maxShiftMin: null, minRestMin: null };
+  async planSettings() {
+    if (this.missing.has('plan_settings')) throw new SchemaMissing('plan_settings');
+    return { ...this.settings };
+  }
+  async setPlanSettings(x: PlanSettings) {
+    this.settings = { ...x };
   }
   async markReminded(driverId: string, day: string) {
     const w = this.wishRows.get(`${driverId}|${day}`);

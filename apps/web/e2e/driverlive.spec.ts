@@ -277,3 +277,65 @@ test('driver app live: days away, hours per week, own month (D-142 to D-144)', a
   await expect(month).toContainText('Noch kein Tagesbericht mit dir in diesem Monat.');
   expect(sent.filter((x) => x.path === '/driver/month').map((x) => x.body)).toEqual([{}, { month: '2026-11' }]);
 });
+
+test('driver app live: seen, take an open shift, shifts into the calendar, dispute the month (D-146 to D-149)', async ({ page }) => {
+  const sent: { path: string; body: Record<string, unknown> }[] = [];
+  let wishes: Record<string, unknown>[] = [{ day: '2026-12-09', from_min: 660, to_min: 900, confirmed_from: 660, confirmed_to: 900, seen_at: null }];
+  let opens = [{ id: 3, day: '2026-12-10', from_min: 1080, to_min: 1260, needs_approval: false, mine: false }];
+  const lea = { driverId: 'drv_lea', name: 'Lea', hours: 3.8, delivered: 9, perHour: 2.4, km: 31, emptyKmShare: 0.3, avgDeliveryMin: 31, onTimeShare: 0.9, complaints: 0, tipsCents: 300, payCents: 5200, firstStartMin: 672 };
+  await page.route('**/functions/v1/liefo/**', async (route) => {
+    const req = route.request();
+    const path = new URL(req.url()).pathname.replace(/.*\/liefo/, '');
+    if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': '*' } });
+    const body = (req.postData() ? JSON.parse(req.postData() as string) : {}) as Record<string, unknown>;
+    const json = (b: unknown) => route.fulfill({ status: 200, contentType: 'application/json', headers: { 'access-control-allow-origin': '*' }, body: JSON.stringify(b) });
+    if (path === '/driver/login') return json({ token: 'drv-token-e2e', driver_id: 'drv_lea', topic: 'drv-e2e' });
+    if (path === '/driver/state')
+      return json({ now: 50_000, epoch_ms: Date.UTC(2026, 11, 8, 11), console_online: true, tables: { drivers: [driver], vehicles: [{ id: 'veh_lea', type: 'bike', speedFactor: 1, capacity: 2 }] } });
+    if (path === '/driver/cash') return json({ day: '2026-12-08', collected_cents: 0, shift_cents: 0, handed_cents: 0 });
+    sent.push({ path, body });
+    if (path === '/driver/shift-seen') wishes = wishes.map((w) => (w.day === body.day ? { ...w, seen_at: Date.UTC(2026, 11, 8, 15) } : w));
+    if (path === '/driver/open-take') {
+      wishes = [...wishes, { day: '2026-12-10', from_min: 1080, to_min: 1260, confirmed_from: 1080, confirmed_to: 1260, seen_at: null }];
+      opens = [];
+    }
+    if (path === '/driver/month') return json({ month: '2026-12', months: ['2026-11', '2026-12'], days: [{ day: '2026-12-07', row: lea, plan: null }], ack: null });
+    if (path === '/driver/timesheet-ack') return json({ ack: { status: body.status, reason: body.reason ?? null, pay_cents: 5200, driven_min: 228, at: Date.UTC(2026, 11, 8, 15) } });
+    return json({ wishes, offers: [], open_shifts: opens });
+  });
+  await page.clock.install({ time: new Date('2026-12-08T15:00:00Z') });
+  await page.goto('./#/driver?live=1&wish=1');
+  for (const k of '1001') await page.getByRole('button', { name: k, exact: true }).click();
+
+  // "Gesehen" on the confirmed shift (D-147)
+  await page.getByTestId('shift-seen').click();
+  await expect(page.getByTestId('shift-seen-done')).toHaveText('· ✓ gesehen');
+  expect(sent.find((x) => x.path === '/driver/shift-seen')?.body).toEqual({ day: '2026-12-09' });
+
+  // an open shift from the dispatcher (D-146)
+  await expect(page.getByTestId('open-shifts')).toContainText('18:00–21:00');
+  await page.getByTestId('open-take').click();
+  await expect(page.getByTestId('open-shifts')).toHaveCount(0);
+  await expect(page.getByTestId('confirmed-shift')).toHaveCount(2);
+  expect(sent.find((x) => x.path === '/driver/open-take')?.body).toEqual({ id: 3 });
+
+  // both shifts into the calendar (D-148)
+  const dl = page.waitForEvent('download');
+  await page.getByTestId('ics').click();
+  const file = await dl;
+  expect(file.suggestedFilename()).toBe('liefo-schichten.ics');
+  const ics = await (await file.createReadStream()).toArray().then((b) => Buffer.concat(b).toString('utf8'));
+  expect(ics).toContain('DTSTART:20261209T100000Z');
+  expect(ics).toContain('DTSTART:20261210T170000Z');
+  expect(ics).toContain('UID:liefo-drv_lea-2026-12-10@liefo');
+  await page.screenshot({ path: 'test-results/driver-open-shift.png', fullPage: true });
+
+  // dispute the month (D-149)
+  const month = page.getByTestId('driver-month');
+  await month.locator('summary').click();
+  await month.getByTestId('ack-dispute').click();
+  await month.getByTestId('ack-reason').fill('Am 07.12. fehlt eine Stunde');
+  await month.getByTestId('ack-send').click();
+  await expect(month.getByTestId('month-ack')).toContainText('Einwand am 08.12.: Am 07.12. fehlt eine Stunde');
+  expect(sent.find((x) => x.path === '/driver/timesheet-ack')?.body).toEqual({ month: '2026-12', status: 'disputed', reason: 'Am 07.12. fehlt eine Stunde' });
+});
