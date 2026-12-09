@@ -358,6 +358,26 @@ export function supabaseDb(url: string, serviceKey: string): Db {
     async deletePattern(driverId, weekday) {
       check(await sb.from('wish_patterns').delete().eq('driver_id', driverId).eq('weekday', weekday));
     },
+    async absences(driverId) {
+      let q = sb.from('driver_absences').select('driver_id, from_day, to_day').order('from_day');
+      if (driverId) q = q.eq('driver_id', driverId);
+      const r = check(await q) as { driver_id: string; from_day: string; to_day: string }[];
+      return r.map((x) => ({ driverId: x.driver_id, fromDay: x.from_day, toDay: x.to_day }));
+    },
+    async putAbsence(a) {
+      check(await sb.from('driver_absences').upsert({ driver_id: a.driverId, from_day: a.fromDay, to_day: a.toDay }));
+    },
+    async deleteAbsence(driverId, fromDay) {
+      check(await sb.from('driver_absences').delete().eq('driver_id', driverId).eq('from_day', fromDay));
+    },
+    async prefs() {
+      const r = check(await sb.from('driver_prefs').select('driver_id, max_week_min')) as { driver_id: string; max_week_min: number | null }[];
+      return r.map((x) => ({ driverId: x.driver_id, maxWeekMin: x.max_week_min }));
+    },
+    async setMaxWeek(driverId, maxWeekMin) {
+      if (maxWeekMin === null) check(await sb.from('driver_prefs').delete().eq('driver_id', driverId));
+      else check(await sb.from('driver_prefs').upsert({ driver_id: driverId, max_week_min: maxWeekMin, updated_at: nowIso() }));
+    },
     async limits() {
       const r = check(await sb.from('driver_limits').select('driver_id, monthly_cap_cents')) as { driver_id: string; monthly_cap_cents: number }[];
       return r.map((x) => ({ driverId: x.driver_id, capCents: x.monthly_cap_cents }));

@@ -1,6 +1,6 @@
 import { Store, type Shift } from '@liefo/engine';
 import { describe, expect, it } from 'vitest';
-import { cellStatus, confirmedExtra, hourCounts, projectedPay, proposePlan, type PlanWish } from './shiftplan';
+import { cellStatus, confirmedExtra, hourCounts, projectedPay, proposePlan, weekMinutes, weekStartOf, type PlanWish } from './shiftplan';
 
 const wish = (driver_id: string, from_min: number, to_min: number, more: Partial<PlanWish> = {}): PlanWish => ({
   day: '2026-12-10',
@@ -122,6 +122,24 @@ describe('proposal for a day (D-137)', () => {
     // Can 12–14 twice is not possible: one driver once; 12 and 13 still miss one, 18 and 19 one
     expect(r.proposals.map((p) => [p.first_name, p.fromMin, p.toMin])).toEqual([['Can', 720, 840]]);
     expect(r.gaps).toEqual([12, 13, 18, 19]);
+  });
+
+  it('prefers the driver with fewer hours this week and leaves out one past his weekly hours (D-144)', () => {
+    // Thursday 10.12., week from Monday 07.12.: Lea drove 8 h on Monday (reports), Can has 4 h confirmed on Wednesday
+    const wishes = [w('lea', 'Lea', 660, 900), w('can', 'Can', 660, 900), { ...wish('can', 660, 900, { confirmed_from: 660, confirmed_to: 900 }), first_name: 'Can', day: '2026-12-09' }];
+    const week = { start: '2026-12-07', past: { lea: 480 }, max: {} as Record<string, number> };
+    expect(weekMinutes(wishes, week, 'lea', day)).toBe(480);
+    expect(weekMinutes(wishes, week, 'can', day)).toBe(240);
+    // next week knows nothing of this one
+    expect(weekMinutes(wishes, week, 'lea', '2026-12-14')).toBe(0);
+    const one = new Map([[12, 1]]);
+    expect(proposePlan({ today: '2026-12-09', wishes, week }, wishes, day, one).proposals.map((p) => p.first_name)).toEqual(['Can']);
+    // Can wants 4 h a week at most: 4 h + 1 h is too much, Lea gets it
+    const r = proposePlan({ today: '2026-12-09', wishes, week: { ...week, max: { can: 240 } } }, wishes, day, one);
+    expect(r.overWeek).toEqual(['Can']);
+    expect(r.proposals.map((p) => [p.first_name, p.fromMin, p.toMin])).toEqual([['Lea', 720, 780]]);
+    expect(weekStartOf('2026-12-13')).toBe('2026-12-07');
+    expect(weekStartOf('2026-12-14')).toBe('2026-12-14');
   });
 
   it('makes a window at least one hour long inside the wish', () => {

@@ -383,9 +383,9 @@ class LiveBridge {
     return r.status === 200 ? r.body : { error: errorText(r) };
   }
 
-  /** Tables of the latest migration that are not in the database yet (D-136). */
-  async schema(): Promise<{ missing: string[]; migration: string } | { error: string }> {
-    const r = await this.post<{ missing: string[]; migration: string }>('/console/schema', {});
+  /** What live operation still lacks (D-141). */
+  async setup(): Promise<SetupState | { error: string }> {
+    const r = await this.post<SetupState>('/console/setup', {});
     return r.status === 200 ? r.body : { error: errorText(r) };
   }
 
@@ -997,6 +997,25 @@ export interface ShiftPlan {
   fleet_rate_cents_per_h?: number | null;
   /** Weekly wishes ("every Wednesday 11–15", D-139). */
   patterns?: { driver_id: string; first_name: string; weekday: number; from_min: number; to_min: number }[];
+  /** Days drivers are away, from today on (D-142). */
+  absences?: { driver_id: string; first_name: string; from_day: string; to_day: string }[];
+  /** The most minutes per week a driver wants (D-144). */
+  prefs?: Record<string, number>;
+  /** Monday of this week and confirmed minutes before today from the day reports (D-144). */
+  week_start?: string;
+  past_week_minutes?: Record<string, number>;
+}
+
+/** Checklist for live operation (D-141). */
+export interface SetupState {
+  missing: string[];
+  migration: string;
+  push_configured: boolean;
+  alarm_phones: number;
+  driver_devices: Record<string, number>;
+  integration_keys: number;
+  selftest: { at: number; answered_at: number | null; ok: boolean } | null;
+  last_report: string | null;
 }
 
 export interface CashDay {

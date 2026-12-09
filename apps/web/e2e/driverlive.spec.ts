@@ -205,3 +205,75 @@ test('driver app live: a weekly wish, entered for the next such day at once (D-1
   await expect(weekly.getByTestId('pattern-list')).toHaveCount(0);
   expect(sent[1]).toEqual({ weekday: 3, clear: true });
 });
+
+test('driver app live: days away, hours per week, own month (D-142 to D-144)', async ({ page }) => {
+  const sent: { path: string; body: Record<string, unknown> }[] = [];
+  let absences: { from_day: string; to_day: string }[] = [];
+  let maxWeek: number | null = null;
+  const lea = { driverId: 'drv_lea', name: 'Lea', hours: 3.8, delivered: 9, perHour: 2.4, km: 31, emptyKmShare: 0.3, avgDeliveryMin: 31, onTimeShare: 0.9, complaints: 0, tipsCents: 300, payCents: 5200, firstStartMin: 672 };
+  await page.route('**/functions/v1/liefo/**', async (route) => {
+    const req = route.request();
+    const path = new URL(req.url()).pathname.replace(/.*\/liefo/, '');
+    if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': '*' } });
+    const body = (req.postData() ? JSON.parse(req.postData() as string) : {}) as Record<string, unknown>;
+    const json = (b: unknown) => route.fulfill({ status: 200, contentType: 'application/json', headers: { 'access-control-allow-origin': '*' }, body: JSON.stringify(b) });
+    if (path === '/driver/login') return json({ token: 'drv-token-e2e', driver_id: 'drv_lea', topic: 'drv-e2e' });
+    if (path === '/driver/state')
+      return json({ now: 50_000, epoch_ms: Date.UTC(2026, 11, 8, 11), console_online: true, tables: { drivers: [driver], vehicles: [{ id: 'veh_lea', type: 'bike', speedFactor: 1, capacity: 2 }] } });
+    if (path === '/driver/cash') return json({ day: '2026-12-08', collected_cents: 0, shift_cents: 0, handed_cents: 0 });
+    sent.push({ path, body });
+    if (path === '/driver/absence') {
+      absences = body.clear ? absences.filter((a) => a.from_day !== body.from_day) : [...absences, { from_day: body.from_day as string, to_day: body.to_day as string }];
+      return json({ absences, max_week_min: maxWeek, conflicts: body.clear ? [] : [{ day: '2026-12-23', from_min: 660, to_min: 900 }], wishes: [], offers: [] });
+    }
+    if (path === '/driver/absences') return json({ absences, max_week_min: maxWeek });
+    if (path === '/driver/prefs') {
+      maxWeek = body.max_week_min as number | null;
+      return json({ absences, max_week_min: maxWeek });
+    }
+    if (path === '/driver/patterns') return json({ patterns: [], absences, max_week_min: maxWeek, wishes: [], offers: [] });
+    if (path === '/driver/month')
+      return json(
+        body.month === '2026-11'
+          ? { month: '2026-11', months: ['2026-11', '2026-12'], days: [] }
+          : { month: '2026-12', months: ['2026-11', '2026-12'], days: [{ day: '2026-12-07', row: lea, plan: { driverId: 'drv_lea', name: 'Lea', from: 660, to: 900, cancelled: false, noShow: false } }] },
+      );
+    return json({ wishes: [], offers: [] });
+  });
+  await page.clock.install({ time: new Date('2026-12-08T15:00:00Z') });
+  await page.goto('./#/driver?live=1&wish=1');
+  for (const k of '1001') await page.getByRole('button', { name: k, exact: true }).click();
+
+  // days away (D-142): a confirmed shift in them is named
+  const away = page.getByTestId('driver-absences');
+  await away.locator('summary').click();
+  await away.getByTestId('absence-from').fill('2026-12-20');
+  await away.getByTestId('absence-to').fill('2026-12-27');
+  await away.getByTestId('absence-save').click();
+  await expect(away.getByTestId('absence-list')).toContainText(/So\.?,? 20\.12\.? bis So\.?,? 27\.12\.?/);
+  await expect(away.getByTestId('absence-conflicts')).toContainText(/Mi\.?,? 23\.12\.? 11:00–15:00/);
+  expect(sent.find((x) => x.path === '/driver/absence')?.body).toEqual({ from_day: '2026-12-20', to_day: '2026-12-27' });
+  await expect(away.locator('summary')).toHaveText('Nicht da (z. B. Urlaub) (1)');
+  await page.screenshot({ path: 'test-results/driver-absence.png', fullPage: true });
+  await away.getByTestId('absence-list').getByRole('button', { name: 'Löschen' }).click();
+  await expect(away.getByTestId('absence-list')).toHaveCount(0);
+
+  // hours per week (D-144)
+  const weekly = page.getByTestId('driver-weekly');
+  await weekly.locator('summary').click();
+  await weekly.getByTestId('max-week').selectOption('20');
+  await expect.poll(() => sent.find((x) => x.path === '/driver/prefs')?.body).toEqual({ max_week_min: 1200 });
+  await expect(weekly.getByTestId('max-week')).toHaveValue('20');
+
+  // own month (D-143)
+  const month = page.getByTestId('driver-month');
+  await month.locator('summary').click();
+  await expect(month.locator('summary')).toHaveText('Mein Monat: Dezember');
+  await expect(month.getByTestId('month-sum')).toContainText('3,8 h an 1 Tag (geplant 4 h)');
+  await expect(month.getByTestId('month-sum')).toContainText(/52,00\s€ \(Trinkgeld 3,00\s€\)/);
+  await expect(month.getByTestId('month-days')).toContainText(/Mo\.?,? 07\.12\.?: 3,8 h · 9 zugestellt · 52,00\s€ · Schicht 11:00–15:00 später/);
+  await page.screenshot({ path: 'test-results/driver-month.png', fullPage: true });
+  await month.getByRole('button', { name: 'November' }).click();
+  await expect(month).toContainText('Noch kein Tagesbericht mit dir in diesem Monat.');
+  expect(sent.filter((x) => x.path === '/driver/month').map((x) => x.body)).toEqual([{}, { month: '2026-11' }]);
+});

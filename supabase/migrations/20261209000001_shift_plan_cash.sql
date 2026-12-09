@@ -1,4 +1,4 @@
--- Shift plan and cash (DECISIONS D-120 to D-139). Replaces the shift_wishes migration of 08.12., which was
+-- Shift plan and cash (DECISIONS D-120 to D-144). Replaces the shift_wishes migration of 08.12., which was
 -- never applied.
 --
 -- shift_wishes: when a driver can work in the next seven days, entered in the driver app (D-120), and the
@@ -9,6 +9,8 @@
 -- driver_limits: a monthly earnings limit per driver, e.g. for a mini job (D-133).
 -- wish_patterns: a standing weekly wish ("every Wednesday 11–15"); the daily job turns it into a wish for the
 -- day that enters the seven-day window, so a single day the driver deleted stays deleted (D-139).
+-- driver_absences: days a driver is away ("20. to 27."): no weekly wish, no evening reminder (D-142).
+-- driver_prefs: the most a driver wants to work per week, set in the driver app (D-144).
 -- cash_handovers: cash a driver handed to the dispatcher (D-123), per business day (Berlin, changes at 4 am
 -- like the live day, D-72).
 -- Only the Edge Function reads and writes (RLS without policies, as everywhere).
@@ -57,6 +59,23 @@ create table public.wish_patterns (
 );
 alter table public.wish_patterns enable row level security;
 
+create table public.driver_absences (
+  driver_id text not null,
+  from_day date not null,
+  to_day date not null,
+  created_at timestamptz not null default now(),
+  primary key (driver_id, from_day),
+  check (to_day >= from_day and to_day <= from_day + 60)
+);
+alter table public.driver_absences enable row level security;
+
+create table public.driver_prefs (
+  driver_id text primary key,
+  max_week_min smallint check (max_week_min between 60 and 4200 and max_week_min % 60 = 0),
+  updated_at timestamptz not null default now()
+);
+alter table public.driver_prefs enable row level security;
+
 create table public.driver_limits (
   driver_id text primary key,
   monthly_cap_cents integer not null check (monthly_cap_cents between 100 and 10000000),
@@ -65,8 +84,9 @@ create table public.driver_limits (
 alter table public.driver_limits enable row level security;
 
 -- the daily retention job also forgets wishes before yesterday (yesterday's confirmed shifts go into the day
--- report, which may be written later in the morning, D-132) and cash handovers older than 90 days, and turns
--- weekly patterns into a wish for the day seven days ahead (D-139)
+-- report, which may be written later in the morning, D-132), cash handovers older than 90 days and absences
+-- that ended, and turns weekly patterns into a wish for the day seven days ahead unless the driver is away
+-- then (D-139, D-142)
 create or replace function public.liefo_retention()
 returns void
 language plpgsql
@@ -83,10 +103,15 @@ begin
   delete from public.driver_sessions where created_at < now() - interval '7 days';
   delete from public.shift_wishes where day < (now() at time zone 'Europe/Berlin')::date - 1;
   delete from public.cash_handovers where created_at < now() - interval '90 days';
+  delete from public.driver_absences where to_day < (now() at time zone 'Europe/Berlin')::date - 1;
   insert into public.shift_wishes (driver_id, day, from_min, to_min)
   select p.driver_id, (now() at time zone 'Europe/Berlin')::date + 7, p.from_min, p.to_min
     from public.wish_patterns p
    where p.weekday = extract(isodow from (now() at time zone 'Europe/Berlin')::date + 7)
+     and not exists (
+       select 1 from public.driver_absences a
+        where a.driver_id = p.driver_id
+          and (now() at time zone 'Europe/Berlin')::date + 7 between a.from_day and a.to_day)
   on conflict (driver_id, day) do nothing;
   update public.customers
      set data = data || jsonb_build_object(
@@ -100,7 +125,7 @@ end;
 $$;
 
 -- liefo-watch (D-97 ff.) gains five cheap SQL checks; a function call only when one fires: the wish
--- reminder at 18:00 (D-125), the shift reminders 30 min before a confirmed start (D-122), at 23:45 the cash
+-- reminder at 18:00 (D-125, D-145), the shift reminders 30 min before a confirmed start (D-122), at 23:45 the cash
 -- still out with drivers (D-127), a driver who has not started 15 min after a confirmed start (D-131), and on
 -- Monday at 9:00 each driver's confirmed shifts of the week (D-135).
 create or replace function public.liefo_watch()
@@ -194,9 +219,10 @@ begin
     and since is not null and since < now_ms - 15 * 60000
     and h >= 11 and h < 23.5 and phones
     and coalesce((ops ->> 'overload')::bigint, 0) <> since, false);
-  -- 18:00: drivers without a wish for tomorrow hear of the gaps (D-125), once a day
+  -- 18:00: drivers without a wish for tomorrow hear of the gaps (D-125), the alarm phones of the hours still
+  -- without confirmed drivers (D-145), once a day
   wishrem := live and h >= 18 and h < 18.25 and coalesce(ops ->> 'wishReminder', '') <> day
-    and exists (select 1 from public.push_subscriptions);
+    and (phones or exists (select 1 from public.push_subscriptions));
   -- 30 minutes before a confirmed shift: a reminder to the driver (D-122)
   shiftrem := live and exists (
     select 1 from public.shift_wishes w

@@ -1,4 +1,4 @@
-import { SchemaMissing, type CashHandover, type ConsoleState, type Db, type InboxEntry, type OpsState, type Row, type RpcItem, type ServerState, type ShiftWish, type Uptime, type WishPattern } from '../functions/liefo/handler.ts';
+import { SchemaMissing, type CashHandover, type ConsoleState, type Db, type DriverAbsence, type InboxEntry, type OpsState, type Row, type RpcItem, type ServerState, type ShiftWish, type Uptime, type WishPattern } from '../functions/liefo/handler.ts';
 import type { DbTable } from '../functions/liefo/util.ts';
 import type { PushSubscriptionJson } from '../functions/liefo/webpush.ts';
 
@@ -317,6 +317,24 @@ export class FakeDb implements Db {
   }
   async deletePattern(driverId: string, weekday: number) {
     this.patternRows.delete(`${driverId}|${weekday}`);
+  }
+  absenceRows = new Map<string, DriverAbsence>();
+  async absences(driverId?: string) {
+    return [...this.absenceRows.values()].filter((a) => !driverId || a.driverId === driverId).sort((a, b) => a.fromDay.localeCompare(b.fromDay));
+  }
+  async putAbsence(a: DriverAbsence) {
+    this.absenceRows.set(`${a.driverId}|${a.fromDay}`, { ...a });
+  }
+  async deleteAbsence(driverId: string, fromDay: string) {
+    this.absenceRows.delete(`${driverId}|${fromDay}`);
+  }
+  prefRows = new Map<string, number>();
+  async prefs() {
+    return [...this.prefRows.entries()].map(([driverId, maxWeekMin]) => ({ driverId, maxWeekMin }));
+  }
+  async setMaxWeek(driverId: string, maxWeekMin: number | null) {
+    if (maxWeekMin === null) this.prefRows.delete(driverId);
+    else this.prefRows.set(driverId, maxWeekMin);
   }
   limitRows = new Map<string, number>();
   async limits() {

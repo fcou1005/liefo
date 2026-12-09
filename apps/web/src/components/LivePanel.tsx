@@ -2,10 +2,10 @@ import { RESTAURANTS, toIso } from '@liefo/engine';
 import { useEffect, useState } from 'react';
 import { useRole } from '../hooks/useRole';
 import { sha256Hex } from '../live/b64';
-import { useBridge, type BridgeStatus, type ServerRun } from '../live/bridge';
+import { useBridge, type BridgeStatus, type ServerRun, type SetupState } from '../live/bridge';
 import { appUrl, FUNCTION_URL } from '../live/config';
 import { callFn } from '../live/http';
-import { useMeta } from '../state/mirror';
+import { useMeta, useMirror } from '../state/mirror';
 import { Copy } from './Copy';
 import { AvailabilityStrip, availabilityText, DayReports, FixedKeys, OfflineAlarm, PairAnother, PairWithCode } from './LiveAccess';
 import { CashPanel } from './CashPanel';
@@ -88,7 +88,7 @@ export function LivePanel() {
         {b.status === 'on' && <span className="muted small">{b.realtime ? 'Echtzeit verbunden' : 'Abfrage alle 5 s'}</span>}
       </div>
       {b.message && <p className={b.status === 'error' || b.status === 'conflict' ? 'err' : 'muted small'}>{b.message}</p>}
-      {role === 'leader' && b.status === 'on' && <SchemaBanner />}
+      {role === 'leader' && b.status === 'on' && <SetupChecklist />}
       <p className="muted small">
         Echte Bestell-API, Fahrer-Handys mit Web Push und signierte Webhooks über Supabase. Der Dispatch-Takt läuft in diesem Tab; ist er zu,
         übernimmt der Server-Notbetrieb (wenn an), sonst antwortet die API mit 503.
@@ -283,28 +283,88 @@ export function LivePanel() {
   );
 }
 
+const dmy = (day: string) => `${day.slice(8, 10)}.${day.slice(5, 7)}.`;
+const whenBerlin = (ms: number) => new Intl.DateTimeFormat('de-DE', { timeZone: 'Europe/Berlin', weekday: 'short', hour: '2-digit', minute: '2-digit' }).format(ms);
+
+/** The checklist's items (D-141): what is done, and the next step for what is not. */
+export function setupItems(s: SetupState, drivers: string[], today: string): { key: string; label: string; ok: boolean; text: string }[] {
+  const reach = drivers.filter((id) => (s.driver_devices[id] ?? 0) > 0).length;
+  const reportAge = s.last_report ? Math.round((Date.parse(`${today}T12:00:00Z`) - Date.parse(`${s.last_report}T12:00:00Z`)) / 86_400_000) : null;
+  return [
+    { key: 'db', label: 'Datenbank aktuell', ok: s.missing.length === 0, text: s.missing.length ? `Es fehlen ${s.missing.join(', ')}: ${s.migration} im SQL-Editor ausführen.` : 'alle Tabellen da' },
+    { key: 'push', label: 'Web Push eingerichtet', ok: s.push_configured, text: s.push_configured ? 'Schlüssel hinterlegt' : 'VAPID-Schlüssel fehlen als Supabase-Secrets (README, Live-Modus).' },
+    {
+      key: 'alarm',
+      label: 'Alarm-Handy gekoppelt',
+      ok: s.alarm_phones > 0,
+      text: s.alarm_phones ? `${s.alarm_phones} ${s.alarm_phones === 1 ? 'Handy' : 'Handys'}` : '„Offline-Alarm aufs Handy“ öffnen, QR-Code mit dem Handy scannen, dann „Test-Alarm senden“.',
+    },
+    {
+      key: 'drivers',
+      label: 'Fahrer bekommen Push',
+      ok: reach > 0,
+      text: reach ? `${reach} von ${drivers.length} Fahrern` : 'Fahrer tippen in der Fahrer-App „Benachrichtigungen aktivieren“; prüfen im Schichtplan unter „Push an Fahrer“.',
+    },
+    {
+      key: 'keys',
+      label: 'Feste Keys für Kasse oder Tablet',
+      ok: s.integration_keys > 0,
+      text: s.integration_keys ? `${s.integration_keys} ${s.integration_keys === 1 ? 'Restaurant' : 'Restaurants'}` : '„Feste Keys für echte Kassen“ → „Erzeugen“, das Tablet per QR-Code anmelden.',
+    },
+    {
+      key: 'selftest',
+      label: 'Selbsttest',
+      ok: !!s.selftest?.ok,
+      text: !s.selftest ? 'Noch keiner; läuft täglich um 10:55, solange Live an ist.' : s.selftest.ok ? `zuletzt ${whenBerlin(s.selftest.at)} beantwortet` : `zuletzt ${whenBerlin(s.selftest.at)} ohne gültige Antwort`,
+    },
+    {
+      key: 'report',
+      label: 'Tagesbericht',
+      ok: reportAge !== null && reportAge <= 2,
+      text: !s.last_report ? 'Noch keiner; entsteht beim ersten Tageswechsel nach 4 Uhr.' : reportAge !== null && reportAge <= 2 ? `zuletzt ${dmy(s.last_report)}` : `zuletzt ${dmy(s.last_report)}; der nächste entsteht beim ersten Lauf nach 4 Uhr (Browser oder Server).`,
+    },
+  ];
+}
+
 /**
- * Banner when the database lacks tables of the latest migration (D-136): asked once per live start, so a
- * feature that needs them does not fail without a word.
+ * Checklist for live operation (D-141), with the banner for a missing migration (D-136): asked once per live
+ * start, so a feature that needs a table, a phone or a key does not fail without a word.
  */
-function SchemaBanner() {
+function SetupChecklist() {
   const b = useBridge();
-  const [missing, setMissing] = useState<{ missing: string[]; migration: string } | null>(null);
+  const drivers = useMirror((m) => m.store.all('drivers').map((d) => d.id), []);
+  const [state, setState] = useState<SetupState | null>(null);
   useEffect(() => {
     let off = false;
-    void b.schema().then((r) => {
-      if (!off && !('error' in r) && Array.isArray(r.missing) && r.missing.length) setMissing(r);
+    void b.setup().then((r) => {
+      if (!off && !('error' in r) && Array.isArray(r.missing)) setState(r);
     });
     return () => {
       off = true;
     };
   }, [b]);
-  if (!missing) return null;
+  if (!state) return null;
+  const items = setupItems(state, drivers, berlinDay(Date.now()));
+  const done = items.filter((i) => i.ok).length;
   return (
-    <div className="hint-box warn" role="alert" data-testid="schema-banner">
-      <b>Datenbank-Update fehlt.</b> Es fehlen die Tabellen {missing.missing.join(', ')}. Schichtplan, Kasse, Verdienstgrenzen und regelmäßige Wünsche gehen erst danach. Einmal im SQL-Editor von Supabase ausführen:{' '}
-      <code>{missing.migration}</code> <Copy text={missing.migration} label="Pfad kopieren" />
-    </div>
+    <>
+      {state.missing.length > 0 && (
+        <div className="hint-box warn" role="alert" data-testid="schema-banner">
+          <b>Datenbank-Update fehlt.</b> Es fehlen die Tabellen {state.missing.join(', ')}. Schichtplan, Kasse, Verdienstgrenzen, regelmäßige Wünsche und Abwesenheiten gehen erst danach. Einmal im SQL-Editor
+          von Supabase ausführen: <code>{state.migration}</code> <Copy text={state.migration} label="Pfad kopieren" />
+        </div>
+      )}
+      <details className="setup" data-testid="setup">
+        <summary>{done === items.length ? 'Einrichtung komplett ✓' : `Einrichtung: ${done} von ${items.length} erledigt`}</summary>
+        <ul className="setup-list">
+          {items.map((i) => (
+            <li key={i.key} className={i.ok ? 'ok' : 'todo'} data-testid={`setup-${i.key}`}>
+              <span aria-hidden="true">{i.ok ? '✓' : '✕'}</span> <b>{i.label}</b>: {i.text}
+            </li>
+          ))}
+        </ul>
+      </details>
+    </>
   );
 }
 

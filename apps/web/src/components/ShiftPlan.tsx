@@ -4,10 +4,11 @@ import { useBridge, type NeedView, type ShiftPlan as Plan, type ShiftWishRow } f
 import { useMirror } from '../state/mirror';
 import { berlinDay } from '../ui/day';
 import { euro, parseEuro } from '../ui/format';
-import { cellStatus, hourCounts, PLAN_HOURS as HOURS, projectedPay, proposePlan, standing, type CellStatus } from '../ui/shiftplan';
+import { cellStatus, hourCounts, PLAN_HOURS as HOURS, projectedPay, proposePlan, standing, weekMinutes, type CellStatus, type WeekBasis } from '../ui/shiftplan';
 import { CallDrivers } from './LiveAccess';
 
 const hhmm = (min: number) => `${String(Math.floor(min / 60)).padStart(2, '0')}:${String(min % 60).padStart(2, '0')}`;
+const dm = (day: string) => `${day.slice(8, 10)}.${day.slice(5, 7)}.`;
 const dayLabel = (day: string) =>
   new Intl.DateTimeFormat('de-DE', {
     weekday: 'short',
@@ -177,6 +178,19 @@ function limitWarning(plan: Plan, w: ShiftWishRow, window: { fromMin: number; to
   return `${w.first_name} käme im ${monthName(p.month)} auf ≈ ${euro(p.totalCents)} (Grenze ${euro(cap)}): ${euro(p.earnedCents)} laut Tagesberichten, ${euro(p.plannedCents + p.candidateCents)} geplant mit dieser Schicht, ${euro(p.rateCentsPerH)}/h.`;
 }
 
+const weekOf = (plan: Plan): WeekBasis | undefined => (plan.week_start ? { start: plan.week_start, past: plan.past_week_minutes ?? {}, max: plan.prefs ?? {} } : undefined);
+const hrs = (min: number) => `${String(Math.round(min / 6) / 10).replace('.', ',')} h`;
+
+/** The driver's own weekly cap (D-144): warns when this shift would pass it. */
+function weekWarning(plan: Plan, w: ShiftWishRow, window: { fromMin: number; toMin: number }): string | null {
+  const week = weekOf(plan);
+  const max = week?.max[w.driver_id];
+  if (!max) return null;
+  const others = plan.wishes.filter((x) => !(x.driver_id === w.driver_id && x.day === w.day));
+  const total = weekMinutes(others, week, w.driver_id, w.day) + window.toMin - window.fromMin;
+  return total > max ? `${w.first_name} will höchstens ${hrs(max)} pro Woche; mit dieser Schicht wären es ${hrs(total)} (Mo.–So.).` : null;
+}
+
 function WishRow({ w, plan, onDone }: { w: ShiftWishRow; plan: Plan; onDone: (r: Plan & { push?: { sent: number; failed: number } }, note: string) => void }) {
   const b = useBridge();
   const [from, setFrom] = useState(w.from_min);
@@ -276,6 +290,14 @@ function WishRow({ w, plan, onDone }: { w: ShiftWishRow; plan: Plan; onDone: (r:
                 </div>
               ) : null;
             })()}
+            {(() => {
+              const warn = weekWarning(plan, w, { fromMin: from, toMin: Math.max(to, from + 60) });
+              return warn ? (
+                <div className="warn small" data-testid="week-warning">
+                  ⚠ {warn}
+                </div>
+              ) : null;
+            })()}
           </>
         )}
         {err && <span className="err"> {err}</span>}
@@ -313,6 +335,11 @@ export function ShiftPlan() {
       </p>
       <CallDrivers />
       {plan && <NeedTable need={plan.need} wishes={plan.wishes} day={tomorrow} />}
+      {plan && (plan.absences?.length ?? 0) > 0 && (
+        <p className="small" data-testid="absences">
+          Abwesend: {plan.absences?.map((a) => `${a.first_name} ${dm(a.from_day)}–${dm(a.to_day)}`).join(', ')}
+        </p>
+      )}
       {plan && (
         <ProposalBox
           plan={plan}
@@ -434,7 +461,7 @@ const hoursText = (hours: number[]) => {
   for (let i = 0; i < hours.length; i++) {
     let j = i;
     while (j + 1 < hours.length && hours[j + 1] === (hours[j] as number) + 1) j++;
-    runs.push(i === j ? `${hours[i]}` : `${hours[i]}–${(hours[j] as number) + 1}`);
+    runs.push(`${hours[i]}–${(hours[j] as number) + 1}`);
     i = j;
   }
   return `${runs.join(', ')} Uhr`;
@@ -453,7 +480,12 @@ function ProposalBox({ plan, day, onDone }: { plan: Plan; day: string; onDone: (
   const [err, setErr] = useState('');
   const make = () => {
     const need = new Map(HOURS.map((h) => [h, plan.need ? (plan.need.hours.find((x) => x.hour === h)?.drivers ?? 0) : (profile.get(h) ?? 0)]));
-    const r = proposePlan({ today: plan.today ?? day, wishes: plan.wishes, earnings: plan.earnings, fleet_rate_cents_per_h: plan.fleet_rate_cents_per_h, limits: plan.limits }, plan.wishes, day, need);
+    const r = proposePlan(
+      { today: plan.today ?? day, wishes: plan.wishes, earnings: plan.earnings, fleet_rate_cents_per_h: plan.fleet_rate_cents_per_h, limits: plan.limits, week: weekOf(plan) },
+      plan.wishes,
+      day,
+      need,
+    );
     setShown(r);
     setPicked(new Set(r.proposals.map((p) => p.driver_id)));
     setErr('');
@@ -517,16 +549,19 @@ function ProposalBox({ plan, day, onDone }: { plan: Plan; day: string; onDone: (
                     <td>
                       {hhmm(p.fromMin)}–{hhmm(p.toMin)}
                     </td>
-                    <td className="muted">füllt {hoursText(p.hours)}</td>
+                    <td className="muted">
+                      füllt {hoursText(p.hours)} · Woche bisher {hrs(weekMinutes(plan.wishes, weekOf(plan), p.driver_id, p.day))}
+                    </td>
                   </tr>
                 ))}
               </tbody>
             </table>
           )}
-          {(shown.gaps.length > 0 || shown.overLimit.length > 0) && (
+          {(shown.gaps.length > 0 || shown.overLimit.length > 0 || shown.overWeek.length > 0) && (
             <p className="small" data-testid="proposal-gaps">
               {shown.gaps.length > 0 && <span className="err">Danach fehlen noch Fahrer: {hoursText(shown.gaps)}. </span>}
-              {shown.overLimit.length > 0 && <span className="warn">Über der Verdienstgrenze, nicht vorgeschlagen: {shown.overLimit.join(', ')}.</span>}
+              {shown.overLimit.length > 0 && <span className="warn">Über der Verdienstgrenze, nicht vorgeschlagen: {shown.overLimit.join(', ')}. </span>}
+              {shown.overWeek.length > 0 && <span className="warn">Über den gewünschten Wochenstunden, nicht vorgeschlagen: {shown.overWeek.join(', ')}.</span>}
             </p>
           )}
           {shown.proposals.length > 0 && (

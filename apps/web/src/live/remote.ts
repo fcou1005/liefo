@@ -7,6 +7,7 @@ import { FUNCTION_URL } from './config';
 import { callFn, errorText, type FnResult } from './http';
 import { listen } from './realtime';
 import { storeFromRows } from './sync';
+import type { DayDriver, DayShiftPlan } from '../ui/dayReport';
 
 /**
  * Phones in live mode (`#/driver?live=1`, `#/t/<token>?live=1`) run no simulation. They read their slice of the
@@ -392,10 +393,30 @@ class Remote {
     return this.planCall('/driver/pattern', p);
   }
 
-  private async planCall(path: string, body: unknown): Promise<DriverPlan | { error: string }> {
+  /** Own absences and weekly hours (D-142, D-144). */
+  async absences(): Promise<DriverAway | { error: string }> {
+    return this.planCall<DriverAway>('/driver/absences', {});
+  }
+
+  /** Days away; open wishes in them go, confirmed shifts in them come back as conflicts (D-142). */
+  async setAbsence(p: { from_day: string; to_day?: string; clear?: boolean }): Promise<(DriverAway & DriverPlan & { conflicts: { day: string; from_min: number; to_min: number }[] }) | { error: string }> {
+    return this.planCall('/driver/absence', p);
+  }
+
+  /** The most hours per week, in minutes; null removes it (D-144). */
+  async setPrefs(maxWeekMin: number | null): Promise<DriverAway | { error: string }> {
+    return this.planCall<DriverAway>('/driver/prefs', { max_week_min: maxWeekMin });
+  }
+
+  /** Own days of this or the previous month from the day reports (D-143). */
+  async month(month?: string): Promise<DriverMonth | { error: string }> {
+    return this.planCall<DriverMonth>('/driver/month', month ? { month } : {});
+  }
+
+  private async planCall<T = DriverPlan>(path: string, body: unknown): Promise<T | { error: string }> {
     const s = this.session;
     if (!s) return { error: 'nicht angemeldet' };
-    const r = await callFn<DriverPlan>(path, { body, headers: { 'X-Driver-Token': s.token } });
+    const r = await callFn<T>(path, { body, headers: { 'X-Driver-Token': s.token } });
     if (r.status === 200) return r.body;
     // a refusal the driver can act on (confirmed day, taken offer, started shift): the plain sentence
     const message = (r.body as unknown as { error?: { message?: string } } | null)?.error?.message;
@@ -471,11 +492,25 @@ export interface SwapOffer {
   mine: boolean;
 }
 
+/** Absences from today on and the weekly cap (D-142, D-144). */
+export interface DriverAway {
+  absences: { from_day: string; to_day: string }[];
+  max_week_min: number | null;
+}
+
+/** The driver's own rows of the day reports (D-143), shaped like the reports so the timesheet reads them. */
+export interface DriverMonth {
+  month: string;
+  months: string[];
+  days: { day: string; row: DayDriver | null; plan: DayShiftPlan | null }[];
+}
+
 export interface DriverPlan {
   wishes: ShiftWish[];
   offers?: SwapOffer[];
-  /** Weekly wishes, only from /driver/patterns and /driver/pattern (D-139). */
+  /** Weekly wishes, only from /driver/patterns and /driver/pattern (D-139), with the weekly cap (D-144). */
   patterns?: { weekday: number; from_min: number; to_min: number }[];
+  max_week_min?: number | null;
 }
 
 /** Cash taken for orders paid on delivery and what the dispatcher received (D-123). */

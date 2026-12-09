@@ -106,10 +106,17 @@ export class SchemaMissing extends Error {
 }
 
 /** Tables of the shift plan migration (D-120 to D-139); the console checks them once when the live tab opens. */
-export const PLAN_TABLES = ['shift_wishes', 'cash_handovers', 'driver_limits', 'wish_patterns'];
+export const PLAN_TABLES = ['shift_wishes', 'cash_handovers', 'driver_limits', 'wish_patterns', 'driver_absences', 'driver_prefs'];
 export const PLAN_MIGRATION = 'supabase/migrations/20261209000001_shift_plan_cash.sql';
 
 /** A standing weekly wish (D-139); weekday 1 = Monday (ISO). */
+/** Days a driver is away (D-142), both inclusive. */
+export interface DriverAbsence {
+  driverId: string;
+  fromDay: string;
+  toDay: string;
+}
+
 export interface WishPattern {
   driverId: string;
   weekday: number;
@@ -212,6 +219,23 @@ const eur = (cents: number) => `${cents < 0 ? '−' : ''}${(Math.abs(cents) / 10
 /** "Mi., 10.12." for a Berlin day YYYY-MM-DD. */
 export function dayLabel(day: string): string {
   return new Intl.DateTimeFormat('de-DE', { weekday: 'short', day: '2-digit', month: '2-digit', timeZone: 'UTC' }).format(Date.parse(`${day}T12:00:00Z`));
+}
+
+/** A calendar day `n` days after `day` (YYYY-MM-DD, no time zone). */
+export function addDays(day: string, n: number): string {
+  return new Date(Date.parse(`${day}T12:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10);
+}
+
+/** 1 (Monday) to 7 (Sunday). */
+export function isoWeekday(day: string): number {
+  return ((new Date(`${day}T12:00:00Z`).getUTCDay() + 6) % 7) + 1;
+}
+
+const isDay = (v: string) => /^\d{4}-\d{2}-\d{2}$/.test(v) && Number.isFinite(Date.parse(`${v}T12:00:00Z`)) && addDays(v, 0) === v;
+
+/** Is the driver away on that day (D-142)? */
+export function away(absences: DriverAbsence[], driverId: string, day: string): boolean {
+  return absences.some((a) => a.driverId === driverId && a.fromDay <= day && a.toDay >= day);
 }
 
 /** Push text for the overload alarm (D-114). */
@@ -335,6 +359,12 @@ export interface Db {
   patterns(driverId?: string): Promise<WishPattern[]>;
   putPattern(p: WishPattern): Promise<void>;
   deletePattern(driverId: string, weekday: number): Promise<void>;
+  absences(driverId?: string): Promise<DriverAbsence[]>;
+  putAbsence(a: DriverAbsence): Promise<void>;
+  deleteAbsence(driverId: string, fromDay: string): Promise<void>;
+  /** The most a driver wants to work per week, in minutes (D-144). */
+  prefs(): Promise<{ driverId: string; maxWeekMin: number | null }[]>;
+  setMaxWeek(driverId: string, maxWeekMin: number | null): Promise<void>;
   /** Monthly earnings limits per driver (D-133). */
   limits(): Promise<{ driverId: string; capCents: number }[]>;
   setLimit(driverId: string, capCents: number | null): Promise<void>;
@@ -828,6 +858,22 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
       return json(200, { ...(await consoleWishes()), push: r });
     }
     if (path === '/console/schema') return json(200, { missing: await db.missingTables(PLAN_TABLES), migration: PLAN_MIGRATION });
+    if (path === '/console/setup') {
+      // what live operation still lacks, in one call for the checklist (D-141)
+      const counts = new Map<string, number>();
+      for (const x of await db.allSubscriptions()) counts.set(x.driverId, (counts.get(x.driverId) ?? 0) + 1);
+      const [last] = await db.reports(1);
+      return json(200, {
+        missing: await db.missingTables(PLAN_TABLES),
+        migration: PLAN_MIGRATION,
+        push_configured: !!(await vapid()),
+        alarm_phones: (await db.opsSubscriptions()).length,
+        driver_devices: Object.fromEntries(counts),
+        integration_keys: (await db.integrationKeys()).length,
+        selftest: selftestView(await db.lastSelftest().catch(() => null)),
+        last_report: last?.day ?? null,
+      });
+    }
     if (path === '/console/driver-devices') {
       // which drivers can get pushes at all (D-140): phones with notifications on, per driver
       const subs = await db.allSubscriptions();
@@ -1261,9 +1307,22 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
     const need = week[1]?.need ?? null;
     const limits = Object.fromEntries((await db.limits().catch(() => [])).map((l) => [l.driverId, l.capCents]));
     const pats = await db.patterns().catch(() => [] as WishPattern[]);
-    const patNames = new Map((await db.rows('drivers', 'id', [...new Set(pats.map((x) => x.driverId))])).map((d) => [String(d.id), String(d.firstName ?? '')]));
+    const gone = (await db.absences().catch(() => [] as DriverAbsence[])).filter((a) => a.toDay >= today);
+    const patNames = new Map((await db.rows('drivers', 'id', [...new Set([...pats, ...gone].map((x) => x.driverId))])).map((d) => [String(d.id), String(d.firstName ?? '')]));
     const patterns = pats.map((x) => ({ driver_id: x.driverId, first_name: patNames.get(x.driverId) ?? x.driverId, weekday: x.weekday, from_min: x.fromMin, to_min: x.toMin }));
-    return { today, wishes, need, week, limits, patterns, ...earnings(reports) };
+    const absences = gone.map((a) => ({ driver_id: a.driverId, first_name: patNames.get(a.driverId) ?? a.driverId, from_day: a.fromDay, to_day: a.toDay }));
+    const prefs = Object.fromEntries((await db.prefs().catch(() => [])).filter((x) => x.maxWeekMin != null).map((x) => [x.driverId, x.maxWeekMin]));
+    // shifts of this week before today are only in the day reports (wishes go after yesterday, D-132); for the
+    // weekly hours in the proposal (D-144)
+    const weekStart = addDays(today, 1 - isoWeekday(today));
+    const pastWeek: Record<string, number> = {};
+    for (const r of reports.filter((x) => x.day >= weekStart && x.day < today)) {
+      for (const x of (obj(r.data).shiftPlan as { driverId?: string; from?: number; to?: number; cancelled?: boolean; noShow?: boolean }[] | undefined) ?? []) {
+        if (!x.driverId || x.cancelled || x.noShow || typeof x.from !== 'number' || typeof x.to !== 'number') continue;
+        pastWeek[x.driverId] = (pastWeek[x.driverId] ?? 0) + (x.to - x.from);
+      }
+    }
+    return { today, wishes, need, week, limits, patterns, absences, prefs, week_start: weekStart, past_week_minutes: pastWeek, ...earnings(reports) };
   }
 
   /**
@@ -1340,6 +1399,16 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
     };
   }
 
+  /** The driver's absences from today on and the hours per week he wants at most (D-142, D-144). */
+  async function driverAway(driverId: string) {
+    const today = berlinDate(deps.now());
+    const pref = (await db.prefs()).find((x) => x.driverId === driverId);
+    return {
+      absences: (await db.absences(driverId)).filter((a) => a.toDay >= today).map((a) => ({ from_day: a.fromDay, to_day: a.toDay })),
+      max_week_min: pref?.maxWeekMin ?? null,
+    };
+  }
+
   /** Is the driver on a shift with the phone right now? Then no "step in" and no reminder. */
   function working(d: Row | undefined): boolean {
     return !!d && d.manual === true && d.status !== 'offline';
@@ -1380,7 +1449,9 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
     const keys = await vapid();
     const subs = await db.allSubscriptions();
     const drivers = new Map((await db.rows('drivers', 'id', [...new Set(subs.map((s) => s.driverId))])).map((d) => [String(d.id), d]));
-    const targets = subs.filter((s) => !working(drivers.get(s.driverId)));
+    const gone = await db.absences().catch(() => [] as DriverAbsence[]);
+    const today = berlinDate(deps.now());
+    const targets = subs.filter((s) => !working(drivers.get(s.driverId)) && !away(gone, s.driverId, today));
     await db.putOpsState({ ...ops, calledAt: deps.now() });
     if (!keys || targets.length === 0) return { asked: 0, sent: 0, failed: 0 };
     const r = await pushDrivers(
@@ -1516,12 +1587,30 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
     const need = needForDay(await db.reports(60), tomorrow);
     if (!need) return json(200, { asked: 0, sent: 0, failed: 0, skipped: 'no_history' });
     const wishes = (await db.wishes(tomorrow)).filter((w) => w.day === tomorrow);
+    const hours = need.hours.map((h) => h.hour);
     // a called-off shift offers nothing, but its driver is not asked again (D-126)
     const windows = wishes.filter((w) => w.cancelledAt == null).map((w) => (activeShift(w) ? { fromMin: w.confirmedFrom, toMin: w.confirmedTo } : w));
-    const gaps = gapText(need, offeredPerHour(windows, need.hours.map((h) => h.hour)));
-    if (!gaps) return json(200, { asked: 0, sent: 0, failed: 0, skipped: 'no_gap' });
+    const gaps = gapText(need, offeredPerHour(windows, hours));
+    // the alarm phones hear which hours still lack confirmed drivers and how many open wishes would fit (D-145)
+    const confirmed = offeredPerHour(wishes.filter((w) => activeShift(w)).map((w) => ({ fromMin: w.confirmedFrom as number, toMin: w.confirmedTo as number })), hours);
+    const holes = gapText(need, confirmed);
+    let ops = { sent: 0, failed: 0 };
+    if (holes) {
+      const short = need.hours.filter((h) => h.drivers > (confirmed.get(h.hour) ?? 0)).map((h) => h.hour);
+      const fit = wishes.filter((w) => w.cancelledAt == null && w.confirmedFrom == null && short.some((h) => w.fromMin <= h * 60 + 30 && w.toMin > h * 60 + 30)).length;
+      ops = await alarm({
+        title: 'Liefo: Schichtplan für morgen offen',
+        body: fit
+          ? `Noch ohne genug bestätigte Fahrer: ${holes}. ${fit} ${fit === 1 ? 'offener Wunsch passt' : 'offene Wünsche passen'}: Reiter „Live“ → Schichtplan → „Vorschlag für morgen“.`
+          : `Noch ohne genug bestätigte Fahrer: ${holes}. Kein offener Wunsch passt${gaps ? '; Fahrer ohne Eintrag werden gefragt' : ''}.`,
+        tag: `liefo-plan-${tomorrow}`,
+      });
+    }
+    if (!gaps) return json(200, { asked: 0, sent: 0, failed: 0, skipped: 'no_gap', holes, ops });
     const offered = new Set(wishes.map((w) => w.driverId));
-    const targets = (await db.allSubscriptions()).filter((s) => !offered.has(s.driverId));
+    // a driver away tomorrow is not asked (D-142)
+    const gone = await db.absences().catch(() => [] as DriverAbsence[]);
+    const targets = (await db.allSubscriptions()).filter((s) => !offered.has(s.driverId) && !away(gone, s.driverId, tomorrow));
     const r = await pushDrivers(
       targets,
       {
@@ -1532,7 +1621,7 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
       },
       6 * 3600,
     );
-    return json(200, { gaps, asked: new Set(targets.map((t) => t.driverId)).size, ...r });
+    return json(200, { gaps, holes, asked: new Set(targets.map((t) => t.driverId)).size, ...r, ops });
   }
 
   /** 30 minutes before a confirmed shift (D-122): a reminder, unless the driver is already on shift. */
@@ -1772,7 +1861,7 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
       case '/driver/cash':
         return json(200, await driverCash(session.driverId));
       case '/driver/patterns':
-        return json(200, { patterns: (await db.patterns(session.driverId)).map(patternView), ...(await driverWishes(session.driverId)) });
+        return json(200, { patterns: (await db.patterns(session.driverId)).map(patternView), ...(await driverAway(session.driverId)), ...(await driverWishes(session.driverId)) });
       case '/driver/pattern': {
         // a standing weekly wish (D-139): saved, and turned into wishes for the next seven days at once
         const weekday = Number(body.weekday);
@@ -1786,16 +1875,58 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
           await db.putPattern({ driverId: session.driverId, weekday, fromMin: from, toMin: to });
           const now = deps.now();
           const mine = await db.wishes(berlinDate(now), session.driverId);
+          const gone = await db.absences(session.driverId);
           for (let i = 1; i <= WISH_DAYS; i++) {
             const day = berlinDate(now + i * 86_400_000);
-            const iso = ((new Date(`${day}T12:00:00Z`).getUTCDay() + 6) % 7) + 1;
-            if (iso === weekday && !mine.some((w) => w.day === day)) await db.putWish({ driverId: session.driverId, day, fromMin: from, toMin: to });
+            if (isoWeekday(day) === weekday && !mine.some((w) => w.day === day) && !away(gone, session.driverId, day))
+              await db.putWish({ driverId: session.driverId, day, fromMin: from, toMin: to });
           }
         }
-        return json(200, { patterns: (await db.patterns(session.driverId)).map(patternView), ...(await driverWishes(session.driverId)) });
+        return json(200, { patterns: (await db.patterns(session.driverId)).map(patternView), ...(await driverAway(session.driverId)), ...(await driverWishes(session.driverId)) });
       }
       case '/driver/wishes':
         return json(200, await driverWishes(session.driverId));
+      case '/driver/absences':
+        return json(200, await driverAway(session.driverId));
+      case '/driver/absence': {
+        // days away (D-142): no weekly wish and no evening reminder then; open wishes in them go, confirmed
+        // shifts stay and are named, to be called off or offered for a swap
+        const today = berlinDate(deps.now());
+        const from = String(body.from_day ?? '');
+        if (!isDay(from)) return problem(400, 'validation_failed', 'from_day als JJJJ-MM-TT');
+        let conflicts: { day: string; from_min: number; to_min: number }[] = [];
+        if (body.clear === true) await db.deleteAbsence(session.driverId, from);
+        else {
+          const to = String(body.to_day ?? '');
+          if (!isDay(to) || from < today || to < from || to > addDays(from, 60) || from > addDays(today, 180))
+            return problem(400, 'validation_failed', `Von ab heute (${today}) bis höchstens 180 Tage voraus, bis höchstens 60 Tage nach von`);
+          await db.putAbsence({ driverId: session.driverId, fromDay: from, toDay: to });
+          const inside = (await db.wishes(today, session.driverId)).filter((w) => w.day >= from && w.day <= to);
+          for (const w of inside) if (w.confirmedFrom == null) await db.deleteWish(session.driverId, w.day);
+          conflicts = inside.filter((w) => activeShift(w)).map((w) => ({ day: w.day, from_min: w.confirmedFrom as number, to_min: w.confirmedTo as number }));
+        }
+        return json(200, { ...(await driverAway(session.driverId)), conflicts, ...(await driverWishes(session.driverId)) });
+      }
+      case '/driver/prefs': {
+        // the most hours per week the driver wants (D-144); null removes it
+        const v = body.max_week_min === null ? null : Number(body.max_week_min);
+        if (v !== null && (!Number.isInteger(v) || v % 60 !== 0 || v < 60 || v > 4200)) return problem(400, 'validation_failed', 'Ganze Stunden, 1 bis 70 pro Woche');
+        await db.setMaxWeek(session.driverId, v);
+        return json(200, await driverAway(session.driverId));
+      }
+      case '/driver/month': {
+        // own month from the day reports (D-143): the rows the timesheet uses (D-138), only this driver's
+        const cur = berlinDate(deps.now()).slice(0, 7);
+        const prev = addDays(`${cur}-01`, -1).slice(0, 7);
+        const month = body.month === prev ? prev : cur;
+        const pick = (list: unknown) => (Array.isArray(list) ? (list.find((x) => obj(x).driverId === session.driverId) ?? null) : null);
+        const days = (await db.reports(62))
+          .filter((r) => r.day.startsWith(month))
+          .map((r) => ({ day: r.day, row: pick(obj(r.data).driverRows), plan: pick(obj(r.data).shiftPlan) }))
+          .filter((x) => x.row || x.plan)
+          .sort((a, b) => a.day.localeCompare(b.day));
+        return json(200, { month, months: [prev, cur], days });
+      }
       case '/driver/shift-cancel': {
         // the driver calls a confirmed shift off with a reason (D-126); the alarm phones hear of it
         const day = String(body.day ?? '');

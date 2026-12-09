@@ -2147,3 +2147,23 @@ details.driver-phones {
 .proposal td:first-child {
   width: 1.5em;
 }
+
+/* D-141 setup checklist */
+details.setup {
+  margin: 6px 0 8px;
+}
+.setup-list {
+  list-style: none;
+  padding: 0;
+  margin: 6px 0 0;
+  font-size: 13px;
+}
+.setup-list li {
+  margin: 3px 0;
+}
+.setup-list li.ok span {
+  color: #1a7f37;
+}
+.setup-list li.todo span {
+  color: #c62828;
+}

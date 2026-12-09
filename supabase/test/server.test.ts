@@ -745,7 +745,7 @@ describe('shift plan, reminders and cash (D-121 to D-125)', () => {
     // Lea offers 11–15: one of two drivers at 12 and 13
     await as(lea!.id)('/driver/wish', { day: '2026-12-09', from_min: 660, to_min: 900 });
     t.pushes.length = 0;
-    expect(await cron('/cron/wish-reminder')).toEqual({ gaps: '12–14 Uhr', asked: 1, sent: 1, failed: 0 });
+    expect(await cron('/cron/wish-reminder')).toMatchObject({ gaps: '12–14 Uhr', asked: 1, sent: 1, failed: 0 });
     expect(t.pushes).toEqual([`https://push.example.test/${can!.id}`]);
     // Can offers too: no gap left
     await as(can!.id)('/driver/wish', { day: '2026-12-09', from_min: 690, to_min: 870 });
@@ -1087,5 +1087,131 @@ describe('missing migration, weekly wishes, driver phones (D-136, D-139, D-140)'
     expect(await (await t.post('/console/driver-test-push', { driver_id: lea.id })).json()).toEqual({ devices: 2, sent: 2, failed: 0 });
     expect(t.pushes).toHaveLength(2);
     expect((await t.post('/console/driver-test-push', { driver_id: drivers[1]!.id })).status).toBe(404);
+  });
+});
+
+describe('setup checklist, absences, weekly hours, own month, plan message at 18:00 (D-141 to D-145)', () => {
+  async function twoDrivers() {
+    const t = await setup();
+    await t.browserDay({ demandScale: 0 });
+    const drivers = [...(t.db.tables.get('drivers')?.values() ?? [])] as unknown as { id: string; firstName: string }[];
+    const tokens = new Map<string, string>();
+    for (const d of drivers.slice(0, 2)) {
+      const token = `driver-token-${d.id}-0123456789`;
+      await t.db.createSession({ tokenHash: await sha256Hex(token), driverId: d.id, topic: `drv-${d.id}` });
+      tokens.set(d.id, token);
+      const sub = await opsSubscription();
+      sub.endpoint = `https://push.example.test/${d.id}`;
+      await t.db.saveSubscription(sub.endpoint, d.id, sub);
+    }
+    const as = (driverId: string) => async (path: string, body: unknown) =>
+      t.handle(new Request(`${LIEFO}${path}`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Driver-Token': tokens.get(driverId) ?? '' }, body: JSON.stringify(body) }));
+    const cron = async (path: string) => (await t.handle(new Request(`${LIEFO}${path}`, { method: 'POST', headers: { 'X-Cron-Token': CRON }, body: '{}' }))).json();
+    const hours = [11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22].map((hour) => ({ hour, orders: hour === 12 || hour === 13 ? 5 : 0, delivered: 0, cancelled: 0, avgDeliveryMin: null, driversOnShift: 0 }));
+    const history = async () => {
+      for (const day of ['2026-12-07', '2026-12-06', '2026-12-05']) await t.db.putReport(day, { day, hours });
+    };
+    return { t, lea: drivers[0]!, can: drivers[1]!, as, cron, history };
+  }
+
+  it('lists what live operation still lacks in one call (D-141)', async () => {
+    const { t, lea } = await twoDrivers();
+    expect(await (await t.post('/console/setup', {})).json()).toMatchObject({
+      missing: [],
+      push_configured: true,
+      alarm_phones: 0,
+      driver_devices: { [lea.id]: 1 },
+      integration_keys: 0,
+      selftest: null,
+      last_report: null,
+    });
+    const phone = await opsSubscription();
+    await t.db.saveOpsSubscription(phone.endpoint, phone, 'Handy');
+    await t.db.putReport('2026-12-07', { day: '2026-12-07' });
+    t.db.missing.add('driver_prefs');
+    expect(await (await t.post('/console/setup', {})).json()).toMatchObject({ missing: ['driver_prefs'], alarm_phones: 1, last_report: '2026-12-07' });
+  });
+
+  it('keeps an absent driver out of weekly wishes and the evening question, and names confirmed shifts in it (D-142)', async () => {
+    const { t, lea, can, as, cron, history } = await twoDrivers();
+    await as(lea.id)('/driver/wish', { day: '2026-12-09', from_min: 660, to_min: 900 });
+    await as(lea.id)('/driver/wish', { day: '2026-12-10', from_min: 660, to_min: 900 });
+    await t.post('/console/shift-confirm', { driver_id: lea.id, day: '2026-12-10', from_min: 660, to_min: 900 });
+    expect((await as(lea.id)('/driver/absence', { from_day: '2026-12-07', to_day: '2026-12-09' })).status).toBe(400);
+    expect((await as(lea.id)('/driver/absence', { from_day: '2026-12-09', to_day: '2026-12-08' })).status).toBe(400);
+    expect((await as(lea.id)('/driver/absence', { from_day: '2026-12-09', to_day: '2027-02-15' })).status).toBe(400);
+    expect((await as(lea.id)('/driver/absence', { from_day: '2026-12-32', to_day: '2026-12-33' })).status).toBe(400);
+    const r = await (await as(lea.id)('/driver/absence', { from_day: '2026-12-09', to_day: '2026-12-11' })).json();
+    expect(r.absences).toEqual([{ from_day: '2026-12-09', to_day: '2026-12-11' }]);
+    // the open wish of the 09.12. goes, the confirmed shift of the 10.12. stays and is named
+    expect(r.conflicts).toEqual([{ day: '2026-12-10', from_min: 660, to_min: 900 }]);
+    expect(r.wishes.map((w: { day: string }) => w.day)).toEqual(['2026-12-10']);
+    // a weekly wish for Wednesday skips the 09.12.
+    const p = await (await as(lea.id)('/driver/pattern', { weekday: 3, from_min: 660, to_min: 900 })).json();
+    expect(p.wishes.map((w: { day: string }) => w.day)).toEqual(['2026-12-10']);
+    expect((await (await t.post('/console/wishes', {})).json()).absences).toEqual([{ driver_id: lea.id, first_name: lea.firstName, from_day: '2026-12-09', to_day: '2026-12-11' }]);
+    // 18:00: gaps tomorrow, Lea is away, only Can is asked
+    await history();
+    t.pushes.length = 0;
+    expect(await cron('/cron/wish-reminder')).toMatchObject({ gaps: '12–14 Uhr', asked: 1, sent: 1 });
+    expect(t.pushes).toEqual([`https://push.example.test/${can.id}`]);
+    expect(await (await as(lea.id)('/driver/absence', { from_day: '2026-12-09', clear: true })).json()).toMatchObject({ absences: [], conflicts: [] });
+    expect(await (await as(lea.id)('/driver/absences', {})).json()).toEqual({ absences: [], max_week_min: null });
+  });
+
+  it('keeps the hours per week a driver wants and the shifts of this week before today (D-144)', async () => {
+    const { t, lea, can, as } = await twoDrivers();
+    expect((await as(lea.id)('/driver/prefs', { max_week_min: 90 })).status).toBe(400);
+    expect((await as(lea.id)('/driver/prefs', { max_week_min: 4260 })).status).toBe(400);
+    expect(await (await as(lea.id)('/driver/prefs', { max_week_min: 1200 })).json()).toEqual({ absences: [], max_week_min: 1200 });
+    // Monday 07.12. counts for this week (Tuesday 08.12.), Sunday 06.12. does not; called off and no-show neither
+    await t.db.putReport('2026-12-07', {
+      day: '2026-12-07',
+      shiftPlan: [
+        { driverId: lea.id, name: lea.firstName, from: 660, to: 900, cancelled: false, noShow: false },
+        { driverId: can.id, name: can.firstName, from: 660, to: 900, cancelled: true, noShow: false },
+      ],
+    });
+    await t.db.putReport('2026-12-06', { day: '2026-12-06', shiftPlan: [{ driverId: lea.id, name: lea.firstName, from: 660, to: 1260, cancelled: false, noShow: false }] });
+    const plan = await (await t.post('/console/wishes', {})).json();
+    expect(plan).toMatchObject({ prefs: { [lea.id]: 1200 }, week_start: '2026-12-07', past_week_minutes: { [lea.id]: 240 } });
+    expect(await (await as(lea.id)('/driver/prefs', { max_week_min: null })).json()).toEqual({ absences: [], max_week_min: null });
+    expect((await (await t.post('/console/wishes', {})).json()).prefs).toEqual({});
+  });
+
+  it("gives a driver his own month from the day reports, nobody else's (D-143)", async () => {
+    const { t, lea, can, as } = await twoDrivers();
+    const row = (id: string, name: string, hours: number) => ({ driverId: id, name, hours, delivered: 8, payCents: 5000, tipsCents: 200 });
+    await t.db.putReport('2026-12-07', {
+      day: '2026-12-07',
+      driverRows: [row(lea.id, lea.firstName, 4), row(can.id, can.firstName, 6)],
+      shiftPlan: [{ driverId: lea.id, name: lea.firstName, from: 660, to: 900, cancelled: false, noShow: false }],
+    });
+    await t.db.putReport('2026-12-05', { day: '2026-12-05', driverRows: [row(can.id, can.firstName, 3)] });
+    await t.db.putReport('2026-11-30', { day: '2026-11-30', driverRows: [row(lea.id, lea.firstName, 2)] });
+    const r = await (await as(lea.id)('/driver/month', {})).json();
+    expect(r).toMatchObject({ month: '2026-12', months: ['2026-11', '2026-12'] });
+    expect(r.days).toEqual([{ day: '2026-12-07', row: row(lea.id, lea.firstName, 4), plan: { driverId: lea.id, name: lea.firstName, from: 660, to: 900, cancelled: false, noShow: false } }]);
+    expect((await (await as(lea.id)('/driver/month', { month: '2026-11' })).json()).days.map((d: { day: string }) => d.day)).toEqual(['2026-11-30']);
+    // anything else falls back to this month
+    expect((await (await as(lea.id)('/driver/month', { month: '2026-10' })).json()).month).toBe('2026-12');
+  });
+
+  it('tells the alarm phones at 18:00 which hours tomorrow lack confirmed drivers and how many open wishes fit (D-145)', async () => {
+    const { t, lea, can, as, cron, history } = await twoDrivers();
+    await history();
+    const phone = await opsSubscription();
+    await t.db.saveOpsSubscription(phone.endpoint, phone, 'Handy');
+    await as(lea.id)('/driver/wish', { day: '2026-12-09', from_min: 660, to_min: 900 });
+    await t.post('/console/shift-confirm', { driver_id: lea.id, day: '2026-12-09', from_min: 660, to_min: 900 });
+    await as(can.id)('/driver/wish', { day: '2026-12-09', from_min: 720, to_min: 1320 });
+    t.pushes.length = 0;
+    // all wishes together cover 12–14, so no driver is asked; only one driver is confirmed there
+    expect(await cron('/cron/wish-reminder')).toMatchObject({ skipped: 'no_gap', holes: '12–14 Uhr', ops: { sent: 1, failed: 0 } });
+    expect(t.pushes).toEqual([phone.endpoint]);
+    await t.post('/console/shift-confirm', { driver_id: can.id, day: '2026-12-09', from_min: 720, to_min: 840 });
+    t.pushes.length = 0;
+    expect(await cron('/cron/wish-reminder')).toMatchObject({ holes: '', ops: { sent: 0, failed: 0 } });
+    expect(t.pushes).toEqual([]);
   });
 });

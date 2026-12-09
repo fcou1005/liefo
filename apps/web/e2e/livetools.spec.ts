@@ -275,7 +275,17 @@ test('live tab: missing migration, proposal for tomorrow, weekly wishes, driver 
     patterns: [{ driver_id: 'drv_lea', first_name: 'Lea', weekday: 3, from_min: 690, to_min: 900 }],
   });
   const calls = await mockFunction(page, (path, body) => {
-    if (path === '/console/schema') return { missing: ['wish_patterns'], migration: 'supabase/migrations/20261209000001_shift_plan_cash.sql' };
+    if (path === '/console/setup')
+      return {
+        missing: ['wish_patterns'],
+        migration: 'supabase/migrations/20261209000001_shift_plan_cash.sql',
+        push_configured: true,
+        alarm_phones: 0,
+        driver_devices: { drv_01: 2 },
+        integration_keys: 0,
+        selftest: null,
+        last_report: '2026-12-07',
+      };
     if (path === '/console/reports') return { reports: [{ day: '2026-12-07', data: { day: '2026-12-07', orders: 10, delivered: 10, driverRows: [lea7], shiftPlan: plan7 } }] };
     if (path === '/console/wishes') return plan();
     if (path === '/console/shift-confirm') {
@@ -293,6 +303,7 @@ test('live tab: missing migration, proposal for tomorrow, weekly wishes, driver 
   // the database lacks a table of the latest migration: say so, with the file to run (D-136)
   await expect(page.getByTestId('schema-banner')).toContainText('Es fehlen die Tabellen wish_patterns');
   await expect(page.getByTestId('schema-banner')).toContainText('20261209000001_shift_plan_cash.sql');
+  await expect(page.getByTestId('setup').locator('summary')).toHaveText('Einrichtung: 3 von 7 erledigt');
 
   // proposal for tomorrow (D-137): Can fills 12–14, Lea would pass her limit, one driver still missing
   await page.getByTestId('wishes-load').click();
@@ -340,4 +351,68 @@ test('live tab: missing migration, proposal for tomorrow, weekly wishes, driver 
   await expect(ts).toBeVisible();
   await page.screenshot({ path: 'test-results/timesheet.png', fullPage: true });
   await page.emulateMedia({ media: 'screen' });
+});
+
+test('live tab: setup checklist, absences, weekly hours in the proposal (D-141, D-142, D-144)', async ({ page }) => {
+  const hours = [11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22].map((hour) => ({ hour, orders: 0, drivers: hour === 12 ? 1 : 0 }));
+  const plan = {
+    today: '2026-12-08',
+    wishes: [
+      { day: '2026-12-09', driver_id: 'drv_lea', first_name: 'Lea', from_min: 660, to_min: 900, confirmed_from: null, confirmed_to: null },
+      { day: '2026-12-09', driver_id: 'drv_can', first_name: 'Can', from_min: 660, to_min: 900, confirmed_from: null, confirmed_to: null },
+      { day: '2026-12-10', driver_id: 'drv_can', first_name: 'Can', from_min: 720, to_min: 960, confirmed_from: 720, confirmed_to: 960 },
+    ],
+    need: { day: '2026-12-09', basis: 'all', days: ['2026-12-07', '2026-12-01', '2026-11-30'], hours },
+    limits: {},
+    earnings: {},
+    fleet_rate_cents_per_h: null,
+    patterns: [],
+    absences: [{ driver_id: 'drv_ida', first_name: 'Ida', from_day: '2026-12-20', to_day: '2026-12-27' }],
+    // Can wants 4 h a week at most and has them on Thursday; Lea drove 8 h on Monday
+    prefs: { drv_can: 240 },
+    week_start: '2026-12-07',
+    past_week_minutes: { drv_lea: 480 },
+  };
+  await mockFunction(page, (path) => {
+    if (path === '/console/setup')
+      return {
+        missing: [],
+        migration: 'supabase/migrations/20261209000001_shift_plan_cash.sql',
+        push_configured: true,
+        alarm_phones: 0,
+        driver_devices: { drv_01: 1, drv_02: 1 },
+        integration_keys: 2,
+        selftest: { at: Date.UTC(2026, 11, 8, 9, 55), answered_at: Date.UTC(2026, 11, 8, 9, 55, 3), ok: true },
+        last_report: '2026-12-07',
+      };
+    if (path === '/console/wishes') return plan;
+    return undefined;
+  });
+  await page.clock.install({ time: new Date('2026-12-08T15:00:00Z') });
+  await startLive(page);
+  await expect(page.getByTestId('live-status')).toHaveText('live');
+
+  // what live operation still lacks (D-141): only the alarm phone
+  await expect(page.getByTestId('schema-banner')).toHaveCount(0);
+  const setup = page.getByTestId('setup');
+  await expect(setup.locator('summary')).toHaveText('Einrichtung: 6 von 7 erledigt');
+  await setup.locator('summary').click();
+  await expect(page.getByTestId('setup-alarm')).toContainText('✕ Alarm-Handy gekoppelt: „Offline-Alarm aufs Handy“ öffnen');
+  await expect(page.getByTestId('setup-drivers')).toContainText(/✓ Fahrer bekommen Push: 2 von \d+ Fahrern/);
+  await expect(page.getByTestId('setup-keys')).toContainText('2 Restaurants');
+  await expect(page.getByTestId('setup-selftest')).toContainText(/zuletzt Di\.?,? 10:55 beantwortet/);
+  await expect(page.getByTestId('setup-report')).toContainText('zuletzt 07.12.');
+  await page.screenshot({ path: 'test-results/setup-checklist.png', fullPage: true });
+
+  // absences in the plan (D-142), weekly hours in the proposal and the confirm row (D-144)
+  await page.getByTestId('wishes-load').click();
+  await expect(page.getByTestId('absences')).toHaveText('Abwesend: Ida 20.12.–27.12.');
+  await page.getByTestId('proposal-make').click();
+  await expect(page.getByTestId('proposal-row')).toHaveCount(1);
+  await expect(page.getByTestId('proposal-row')).toContainText('Lea');
+  await expect(page.getByTestId('proposal-row')).toContainText('füllt 12–13 Uhr · Woche bisher 8 h');
+  await expect(page.getByTestId('proposal-gaps')).toContainText('Über den gewünschten Wochenstunden, nicht vorgeschlagen: Can.');
+  await expect(page.getByTestId('week-warning')).toHaveCount(1);
+  await expect(page.getByTestId('week-warning')).toHaveText('⚠ Can will höchstens 4 h pro Woche; mit dieser Schicht wären es 8 h (Mo.–So.).');
+  await page.screenshot({ path: 'test-results/weekly-hours.png', fullPage: true });
 });

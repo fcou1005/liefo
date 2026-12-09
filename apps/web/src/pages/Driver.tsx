@@ -17,7 +17,9 @@ import {
 } from '@liefo/engine';
 import { useEffect, useRef, useState } from 'react';
 import { MiniMap } from '../components/MiniMap';
-import { remote, useRemote, type DriverCash, type DriverPlan, type ShiftWish } from '../live/remote';
+import { remote, useRemote, type DriverCash, type DriverMonth, type DriverPlan, type ShiftWish } from '../live/remote';
+import type { DayReport } from '../ui/dayReport';
+import { timesheet } from '../ui/timesheet';
 import { photoDHash, preparePhoto, putLocalPhoto, sha256OfBlob } from '../photos';
 import { simClient } from '../sim/client';
 import type { CallResult, DriverAction } from '../sim/protocol';
@@ -639,6 +641,7 @@ export function DriverPage() {
       <ShiftPay driver={d} />
       {isLive() && <CashLine driver={d} />}
       {isLive() && <ShiftWishes />}
+      {isLive() && <MyMonth />}
     </div>
   );
 }
@@ -829,6 +832,7 @@ function ShiftWishes() {
         </>
       )}
       <WeeklyWishes apply={apply} />
+      <Absences apply={apply} />
       {err && <p className="err small">{err}</p>}
       <p className="muted small">
         Ein Eintrag pro Tag; ein neuer ersetzt den alten. Unverbindlich, bis die Disposition eine Schicht daraus bestätigt: Dann kommt ein Push, und 30 min vor Beginn erinnert die App. Eine bestätigte Schicht kannst du
@@ -838,18 +842,173 @@ function ShiftWishes() {
   );
 }
 
+const dmShort = (day: string) => new Intl.DateTimeFormat('de-DE', { weekday: 'short', day: '2-digit', month: '2-digit', timeZone: 'UTC' }).format(Date.parse(`${day}T12:00:00Z`));
+const dayPlus = (day: string, n: number) => new Date(Date.parse(`${day}T12:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10);
+
+/** Days away ("20. bis 27.", D-142): no weekly wish and no evening question then; open wishes in them go. */
+function Absences({ apply }: { apply: (r: DriverPlan | { error: string }) => void }) {
+  const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Berlin' }).format(Date.now());
+  const [list, setList] = useState<{ from_day: string; to_day: string }[] | null>(null);
+  const [from, setFrom] = useState(dayPlus(today, 1));
+  const [to, setTo] = useState(dayPlus(today, 1));
+  const [note, setNote] = useState('');
+  const take = (r: Awaited<ReturnType<typeof remote.setAbsence>>) => {
+    if (!('error' in r)) {
+      setList(r.absences);
+      setNote(r.conflicts.length ? `Bestätigt in der Zeit: ${r.conflicts.map((c) => `${dmShort(c.day)} ${hhmm(c.from_min)}–${hhmm(c.to_min)}`).join(', ')}. Bitte oben absagen oder zum Tausch anbieten.` : '');
+    }
+    apply(r);
+  };
+  return (
+    <details
+      className="drv-weekly"
+      onToggle={(e) =>
+        e.currentTarget.open && !list
+          ? void remote.absences().then((r) => {
+              if ('error' in r) apply(r);
+              else setList(r.absences);
+            })
+          : undefined
+      }
+      data-testid="driver-absences"
+    >
+      <summary>Nicht da (z. B. Urlaub){list?.length ? ` (${list.length})` : ''}</summary>
+      <p className="row-btns">
+        <input type="date" value={from} min={today} onChange={(e) => setFrom(e.target.value)} aria-label="ab" data-testid="absence-from" />
+        bis
+        <input type="date" value={to < from ? from : to} min={from} onChange={(e) => setTo(e.target.value)} aria-label="bis einschließlich" data-testid="absence-to" />
+        <button className="btn small" onClick={() => void remote.setAbsence({ from_day: from, to_day: to < from ? from : to }).then(take)} data-testid="absence-save">
+          Speichern
+        </button>
+      </p>
+      {list && list.length > 0 && (
+        <ul className="small" data-testid="absence-list">
+          {list.map((a) => (
+            <li key={a.from_day}>
+              {a.from_day === a.to_day ? dmShort(a.from_day) : `${dmShort(a.from_day)} bis ${dmShort(a.to_day)}`}{' '}
+              <button className="btn small" onClick={() => void remote.setAbsence({ from_day: a.from_day, clear: true }).then(take)}>
+                Löschen
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      {note && (
+        <p className="warn small" data-testid="absence-conflicts">
+          {note}
+        </p>
+      )}
+      <p className="muted small">In der Zeit trägt Liefo keine wöchentlichen Wünsche ein und fragt dich abends nicht; offene Wünsche darin werden gelöscht. Höchstens 60 Tage am Stück.</p>
+    </details>
+  );
+}
+
+/**
+ * Own month from the day reports (D-143): hours planned and driven, deliveries, pay by the app's tariff and cash,
+ * the same numbers as the dispatcher's timesheet (D-138).
+ */
+function MyMonth() {
+  const [data, setData] = useState<DriverMonth | null>(null);
+  const [err, setErr] = useState('');
+  const load = (month?: string) =>
+    void remote.month(month).then((r) => {
+      if ('error' in r) setErr(r.error);
+      else {
+        setData(r);
+        setErr('');
+      }
+    });
+  const monthName = (m: string) => new Intl.DateTimeFormat('de-DE', { month: 'long', timeZone: 'UTC' }).format(Date.parse(`${m}-15T12:00:00Z`));
+  const h = (v: number) => `${String(v).replace('.', ',')} h`;
+  const reports = (data?.days ?? []).map((d) => ({ day: d.day, data: { day: d.day, driverRows: d.row ? [d.row] : [], shiftPlan: d.plan ? [d.plan] : [] } as unknown as DayReport }));
+  const sum = data ? timesheet(reports, data.month)[0] : undefined;
+  const STATUS = { on_time: 'pünktlich', late: 'später', missing: 'nicht erschienen', cancelled: 'abgesagt' } as const;
+  return (
+    <details className="drv-wishes" onToggle={(e) => (e.currentTarget.open && !data ? load() : undefined)} data-testid="driver-month">
+      <summary>Mein Monat{data ? `: ${monthName(data.month)}` : ''}</summary>
+      {data && (
+        <p className="row-btns small">
+          {data.months.map((m) => (
+            <button key={m} className="btn small" disabled={m === data.month} aria-pressed={m === data.month} onClick={() => load(m)}>
+              {monthName(m)}
+            </button>
+          ))}
+        </p>
+      )}
+      {data && !sum && <p className="muted small">Noch kein Tagesbericht mit dir in diesem Monat. Ein Tag erscheint hier, sobald nach 4 Uhr sein Bericht geschrieben ist.</p>}
+      {sum && (
+        <>
+          <table className="keys small" data-testid="month-sum">
+            <tbody>
+              <tr>
+                <td>Stunden gefahren</td>
+                <td>
+                  <b>{h(sum.drivenHours)}</b> an {sum.days} {sum.days === 1 ? 'Tag' : 'Tagen'} (geplant {h(sum.plannedHours)})
+                </td>
+              </tr>
+              <tr>
+                <td>zugestellt</td>
+                <td>{sum.delivered}</td>
+              </tr>
+              <tr>
+                <td>Verdienst inkl. Trinkgeld</td>
+                <td>
+                  <b>{euro(sum.payCents)}</b> (Trinkgeld {euro(sum.tipsCents)})
+                </td>
+              </tr>
+              <tr>
+                <td>bar kassiert / abgegeben</td>
+                <td>
+                  {euro(sum.cashCents)} / {euro(sum.handedCents)}
+                </td>
+              </tr>
+              {(sum.lateStarts > 0 || sum.missed > 0) && (
+                <tr>
+                  <td>später gestartet / nicht erschienen</td>
+                  <td>
+                    {sum.lateStarts} / {sum.missed}
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+          <ul className="small" data-testid="month-days">
+            {sum.perDay.map((d) => (
+              <li key={d.day}>
+                {dmShort(d.day)}: {d.hours ? h(d.hours) : '–'} · {d.delivered} zugestellt · {euro(d.payCents)}
+                {d.plan ? ` · Schicht ${hhmm(d.plan.from)}–${hhmm(d.plan.to)} ${STATUS[d.plan.status]}` : ''}
+              </li>
+            ))}
+          </ul>
+          <p className="muted small">Nach dem App-Tarif aus den Tagesberichten der Disposition, keine Lohnabrechnung. Tage ohne Bericht fehlen.</p>
+        </>
+      )}
+      {err && <p className="err small">{err}</p>}
+    </details>
+  );
+}
+
 const WEEKDAY_NAMES = ['Montag', 'Dienstag', 'Mittwoch', 'Donnerstag', 'Freitag', 'Samstag', 'Sonntag'];
 
 /** "Jeden Mittwoch 11–15" (D-139): saved once, entered as a wish for each such day up to a week ahead. */
 function WeeklyWishes({ apply }: { apply: (r: DriverPlan | { error: string }) => void }) {
   const [patterns, setPatterns] = useState<NonNullable<DriverPlan['patterns']> | null>(null);
+  const [maxWeek, setMaxWeek] = useState<number | null>(null);
   const [weekday, setWeekday] = useState(1);
   const [from, setFrom] = useState(660);
   const [to, setTo] = useState(900);
   const take = (r: DriverPlan | { error: string }) => {
-    if (!('error' in r)) setPatterns(r.patterns ?? []);
+    if (!('error' in r)) {
+      setPatterns(r.patterns ?? []);
+      setMaxWeek(r.max_week_min ?? null);
+    }
     apply(r);
   };
+  const saveMax = (hours: number | null) =>
+    void remote.setPrefs(hours === null ? null : hours * 60).then((r) => {
+      if ('error' in r) apply(r);
+      else setMaxWeek(r.max_week_min);
+    });
   return (
     <details className="drv-weekly" onToggle={(e) => (e.currentTarget.open && !patterns ? void remote.patterns().then(take) : undefined)} data-testid="driver-weekly">
       <summary>Jede Woche gleich{patterns?.length ? ` (${patterns.length})` : ''}</summary>
@@ -895,6 +1054,20 @@ function WeeklyWishes({ apply }: { apply: (r: DriverPlan | { error: string }) =>
       <p className="muted small">
         Liefo trägt das für jeden solchen Tag bis 7 Tage im Voraus ein, außer du hast für den Tag schon etwas eingetragen. Löschen beendet die Regel; schon eingetragene Tage bleiben und lassen sich oben einzeln löschen.
       </p>
+      {patterns && (
+        <p className="small">
+          Höchstens{' '}
+          <select value={maxWeek === null ? '' : String(maxWeek / 60)} onChange={(e) => saveMax(e.target.value ? Number(e.target.value) : null)} aria-label="Stunden pro Woche" data-testid="max-week">
+            <option value="">beliebig viele</option>
+            {[4, 6, 8, 10, 12, 15, 20, 25, 30, 35, 40, 45, 50].map((h) => (
+              <option key={h} value={h}>
+                {h}
+              </option>
+            ))}
+          </select>{' '}
+          Stunden pro Woche. Die Disposition sieht das beim Einteilen.
+        </p>
+      )}
     </details>
   );
 }
