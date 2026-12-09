@@ -68,7 +68,13 @@ test('live tab: month CSV and statement, shift plan with week, cancel and swap, 
     lateReady: 0,
     ratings: { ok: 1, missing: 0, cold: 0, not_arrived: 0 },
   });
-  const day = (d: string, r: unknown[]) => ({ day: d, data: { day: d, orders: 10, delivered: 10, avgDeliveryMin: 30, revenueCents: 20_000, restaurants: r } });
+  const day = (d: string, r: unknown[], more: Record<string, unknown> = {}) => ({ day: d, data: { day: d, orders: 10, delivered: 10, avgDeliveryMin: 30, revenueCents: 20_000, restaurants: r, ...more } });
+  // 07.12.: Lea confirmed 11–15 started at 11:12, Ida confirmed and did not come (D-132)
+  const lea7 = { driverId: 'drv_lea', name: 'Lea', hours: 3.8, delivered: 9, perHour: 2.4, km: 31, emptyKmShare: 0.3, avgDeliveryMin: 31, onTimeShare: 0.9, complaints: 0, tipsCents: 300, payCents: 5200, firstStartMin: 672 };
+  const plan7 = [
+    { driverId: 'drv_lea', name: 'Lea', from: 660, to: 900, cancelled: false, noShow: false },
+    { driverId: 'drv_ida', name: 'Ida', from: 660, to: 900, cancelled: false, noShow: true },
+  ];
   let asked = 0;
   let swapped = false;
   let removed = false;
@@ -80,7 +86,11 @@ test('live tab: month CSV and statement, shift plan with week, cancel and swap, 
     swapped
       ? { day: '2026-12-12', driver_id: 'drv_can', first_name: 'Can', from_min: 660, to_min: 900, confirmed_from: 660, confirmed_to: 900 }
       : { day: '2026-12-12', driver_id: 'drv_ben', first_name: 'Ben', from_min: 660, to_min: 900, confirmed_from: 660, confirmed_to: 900, swap_offered: true, swap_to: 'drv_can', swap_to_name: 'Can' },
+    { day: '2026-12-08', driver_id: 'drv_mia', first_name: 'Mia', from_min: 600, to_min: 1440, confirmed_from: 600, confirmed_to: 1440, no_show: true },
   ];
+  // Lea's limit 603 €: 590 € paid this month, 14 €/h (D-133)
+  let limits: Record<string, number> = { drv_lea: 60300 };
+  const pay = { earnings: { drv_lea: { months: { '2026-12': 59000 }, rate_cents_per_h: 1400 } }, fleet_rate_cents_per_h: 1200 };
   // today: Mia is confirmed 10–24 and has not started; the forecast counts her (D-129). The simulation runs in
   // a worker on the real clock (page.clock does not reach it), so her day is the real Berlin date.
   const realDay = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Berlin' }).format(Date.now());
@@ -93,18 +103,22 @@ test('live tab: month CSV and statement, shift plan with week, cancel and swap, 
     hours: [11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22].map((hour) => ({ hour, orders: 0, drivers: hour === 12 ? 2 : hour === 13 ? 3 : hour === 19 ? 2 : 0 })),
   };
   const calls = await mockFunction(page, (path, body) => {
-    if (path === '/console/reports') return { reports: [day('2026-12-07', [row(10, 20_000)]), day('2026-12-01', [row(5, 10_000)]), day('2026-11-30', [row(8, 16_000)])] };
-    if (path === '/console/wishes') return body.need === false ? { today: realDay(), wishes: today() } : { today: '2026-12-08', wishes: wishes(false), need, week: week(need) };
+    if (path === '/console/reports') return { reports: [day('2026-12-07', [row(10, 20_000)], { driverRows: [lea7], shiftPlan: plan7 }), day('2026-12-01', [row(5, 10_000)]), day('2026-11-30', [row(8, 16_000)])] };
+    if (path === '/console/wishes') return body.need === false ? { today: realDay(), wishes: today() } : { today: '2026-12-08', wishes: wishes(false), need, week: week(need), limits, ...pay };
     if (path === '/console/shift-confirm') {
       if (body.driver_id === 'drv_ida') removed = true;
-      return { today: '2026-12-08', wishes: wishes(true), need, week: week(need), push: { sent: body.driver_id === 'drv_ida' ? 0 : 1, failed: 0 } };
+      return { today: '2026-12-08', wishes: wishes(true), need, week: week(need), limits, ...pay, push: { sent: body.driver_id === 'drv_ida' ? 0 : 1, failed: 0 } };
     }
     if (path === '/console/swap') {
       swapped = true;
-      return { today: '2026-12-08', wishes: wishes(true), need, week: week(need), push: { sent: 2, failed: 0 } };
+      return { today: '2026-12-08', wishes: wishes(true), need, week: week(need), limits, ...pay, push: { sent: 2, failed: 0 } };
+    }
+    if (path === '/console/limit') {
+      limits = body.cap_cents === null ? {} : { ...limits, [String(body.driver_id)]: Number(body.cap_cents) };
+      return { limits };
     }
     if (path === '/console/cash') return { day: '2026-12-08', handovers: [{ driver_id: 'drv_x', cents: 4000, at: 0 }] };
-    if (path === '/console/cash-handover') return { day: '2026-12-08', handovers: [{ driver_id: 'drv_x', cents: 4000, at: 0 }, { driver_id: 'drv_x', cents: -4000, at: 1 }] };
+    if (path === '/console/cash-handover') return { day: '2026-12-08', handovers: [{ driver_id: 'drv_x', cents: 4000, at: 0 }, { driver_id: 'drv_x', cents: -4000, at: 1 }], receipt: { sent: 1, failed: 0 } };
     if (path === '/console/call-drivers') return asked++ === 0 ? { asked: 3, sent: 2, failed: 1 } : undefined;
     return undefined;
   });
@@ -148,7 +162,7 @@ test('live tab: month CSV and statement, shift plan with week, cancel and swap, 
 
   // shift plan: need per hour from the reports next to wishes, then confirm a window
   await page.getByTestId('wishes-load').click();
-  await expect(page.getByTestId('wishes').locator('tbody tr')).toHaveCount(5);
+  await expect(page.getByTestId('wishes').locator('tbody tr')).toHaveCount(6);
   await expect(page.getByTestId('wishes')).toContainText('11:30–15:00');
   const table = page.getByTestId('need-table');
   await expect(table.locator('tbody tr').nth(0)).toContainText('Bedarf');
@@ -156,6 +170,9 @@ test('live tab: month CSV and statement, shift plan with week, cancel and swap, 
   await expect(page.getByText('in 2 Stunden zu wenig Fahrer')).toBeVisible();
   await expect(page.getByTestId('need-basis')).toContainText('Median je Stunde aus 3 Tagesberichten');
   const lea = page.getByTestId('wish-row').first();
+  // 590 € paid + 3,5 h × 14 € = 639 € against the limit of 603 € (D-133)
+  await expect(lea.getByTestId('limit-warning')).toContainText('Lea käme im Dezember auf ≈ 639,00 € (Grenze 603,00 €)');
+  await expect(page.getByTestId('wish-row').filter({ hasText: 'Mia' }).getByTestId('shift-noshow')).toContainText('nicht erschienen');
   await lea.getByLabel('von').selectOption({ label: '12:00' });
   await lea.getByTestId('shift-to').selectOption({ label: '14:00' });
   await lea.getByTestId('shift-confirm').click();
@@ -196,6 +213,23 @@ test('live tab: month CSV and statement, shift plan with week, cancel and swap, 
   await cash.locator('input').fill('-40');
   await cash.getByTestId('cash-handover').click();
   await expect(cash.locator('td').nth(2)).toContainText('0,00');
+  await expect(page.getByTestId('cash-msg')).toHaveText('Quittung an den Fahrer geschickt.');
+
+  // earnings limits: set one for Can, remove Lea's (D-133)
+  await page.getByTestId('limits').locator('summary').click();
+  await expect(page.getByTestId('limits').locator('summary')).toContainText('1 eingetragen');
+  const limitRow = page.getByTestId('limit-row').filter({ has: page.getByLabel(/^Grenze /) }).first();
+  await limitRow.locator('input').fill('450');
+  await limitRow.getByTestId('limit-save').click();
+  await expect(page.getByTestId('limits').locator('summary')).toContainText('2 eingetragen');
+  expect(calls.find((c) => c.path === '/console/limit')?.body).toMatchObject({ cap_cents: 45000 });
+
+  // the day report: confirmed shifts against what was driven (D-132)
+  await page.getByTestId('report-drivers-2026-12-07').click();
+  const pvd = page.getByTestId('plan-vs-driven');
+  await expect(pvd.locator('tbody tr')).toHaveCount(2);
+  await expect(pvd.locator('tbody tr').nth(0)).toContainText('12 min später');
+  await expect(pvd.locator('tbody tr').nth(1)).toContainText('nicht erschienen');
   expect(calls.find((c) => c.path === '/console/cash-handover')?.body).toMatchObject({ driver_id: 'drv_x', cents: -4000 });
 
   // asking drivers off duty: once, then the cool-down

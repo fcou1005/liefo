@@ -3,7 +3,8 @@ import { useState } from 'react';
 import { useBridge, type NeedView, type ShiftPlan as Plan, type ShiftWishRow } from '../live/bridge';
 import { useMirror } from '../state/mirror';
 import { berlinDay } from '../ui/day';
-import { cellStatus, hourCounts, PLAN_HOURS as HOURS, standing, type CellStatus } from '../ui/shiftplan';
+import { euro, parseEuro } from '../ui/format';
+import { cellStatus, hourCounts, PLAN_HOURS as HOURS, projectedPay, standing, type CellStatus } from '../ui/shiftplan';
 import { CallDrivers } from './LiveAccess';
 
 const hhmm = (min: number) => `${String(Math.floor(min / 60)).padStart(2, '0')}:${String(min % 60).padStart(2, '0')}`;
@@ -165,7 +166,18 @@ function NeedTable({ need, wishes, day }: { need: NeedView | null; wishes: Shift
 }
 
 /** One wish: confirm a window inside it (D-122), or take a confirmation back. */
-function WishRow({ w, onDone }: { w: ShiftWishRow; onDone: (r: Plan & { push?: { sent: number; failed: number } }, note: string) => void }) {
+const monthName = (month: string) => new Intl.DateTimeFormat('de-DE', { month: 'long', timeZone: 'UTC' }).format(Date.parse(`${month}-15T12:00:00Z`));
+
+/** "Lea käme im Dezember auf ≈ 612 € (Grenze 603 €)" when confirming would pass the driver's limit (D-133). */
+function limitWarning(plan: Plan, w: ShiftWishRow, window: { fromMin: number; toMin: number }): string | null {
+  const cap = plan.limits?.[w.driver_id];
+  if (!cap || !plan.today) return null;
+  const p = projectedPay({ today: plan.today, wishes: plan.wishes, earnings: plan.earnings, fleet_rate_cents_per_h: plan.fleet_rate_cents_per_h }, w.driver_id, { day: w.day, ...window });
+  if (!p || p.totalCents <= cap) return null;
+  return `${w.first_name} käme im ${monthName(p.month)} auf ≈ ${euro(p.totalCents)} (Grenze ${euro(cap)}): ${euro(p.earnedCents)} laut Tagesberichten, ${euro(p.plannedCents + p.candidateCents)} geplant mit dieser Schicht, ${euro(p.rateCentsPerH)}/h.`;
+}
+
+function WishRow({ w, plan, onDone }: { w: ShiftWishRow; plan: Plan; onDone: (r: Plan & { push?: { sent: number; failed: number } }, note: string) => void }) {
   const b = useBridge();
   const [from, setFrom] = useState(w.from_min);
   const [to, setTo] = useState(w.to_min);
@@ -212,6 +224,11 @@ function WishRow({ w, onDone }: { w: ShiftWishRow; onDone: (r: Plan & { push?: {
             <b>
               ✓ {hhmm(w.confirmed_from as number)}–{hhmm(w.confirmed_to as number)}
             </b>{' '}
+            {w.no_show && (
+              <span className="err" data-testid="shift-noshow">
+                · ⚠ nicht erschienen{' '}
+              </span>
+            )}
             {w.swap_offered && !w.swap_to && <span className="muted">· zum Tausch angeboten </span>}
             {w.swap_to ? (
               <span data-testid="swap-request">
@@ -251,6 +268,14 @@ function WishRow({ w, onDone }: { w: ShiftWishRow; onDone: (r: Plan & { push?: {
             <button className="btn small" onClick={() => void send({ fromMin: from, toMin: Math.max(to, from + 60) })} data-testid="shift-confirm">
               Bestätigen
             </button>
+            {(() => {
+              const warn = limitWarning(plan, w, { fromMin: from, toMin: Math.max(to, from + 60) });
+              return warn ? (
+                <div className="warn small" data-testid="limit-warning">
+                  ⚠ {warn}
+                </div>
+              ) : null;
+            })()}
           </>
         )}
         {err && <span className="err"> {err}</span>}
@@ -305,6 +330,7 @@ export function ShiftPlan() {
               <WishRow
                 key={`${w.day}-${w.driver_id}-${w.confirmed_from ?? ''}`}
                 w={w}
+                plan={plan}
                 onDone={(r, text) => {
                   setPlan(r);
                   setNote(text);
@@ -319,7 +345,74 @@ export function ShiftPlan() {
           {note}
         </p>
       )}
+      {plan && <Limits plan={plan} onChange={(limits) => setPlan({ ...plan, limits })} />}
       {msg && <p className="err small">{msg}</p>}
     </>
+  );
+}
+
+/**
+ * Monthly earnings limit per driver (D-133), e.g. for a mini job: entered here, checked when confirming a
+ * shift. The figure is the dispatcher's; Liefo knows no legal limits.
+ */
+function Limits({ plan, onChange }: { plan: Plan; onChange: (limits: Record<string, number>) => void }) {
+  const b = useBridge();
+  const drivers = useMirror((m) => m.store.all('drivers').map((d) => ({ id: d.id, name: d.firstName })), []);
+  const [typed, setTyped] = useState<Record<string, string>>({});
+  const [err, setErr] = useState('');
+  const save = async (id: string, cents: number | null) => {
+    const r = await b.setLimit(id, cents);
+    if ('error' in r) setErr(r.error);
+    else {
+      setErr('');
+      setTyped(({ [id]: _typed, ...rest }) => rest);
+      onChange(r.limits);
+    }
+  };
+  const sorted = [...drivers].sort((a, c) => a.name.localeCompare(c.name, 'de'));
+  const month = (plan.today ?? '').slice(0, 7);
+  return (
+    <details className="limits" data-testid="limits">
+      <summary>Verdienstgrenzen je Fahrer ({Object.keys(plan.limits ?? {}).length} eingetragen)</summary>
+      <p className="muted small">
+        Monatsgrenze in Euro, z. B. für einen Minijob; die gültige Grenze trägst du selbst ein. Beim Bestätigen warnt der Plan, wenn der Fahrer mit der Schicht voraussichtlich darüber käme: Verdienst laut Tagesberichten plus bestätigte
+        Schichten ab heute, mal seinem Stundenverdienst (ohne eigene Daten: dem der Flotte).
+      </p>
+      <table className="keys small">
+        <thead>
+          <tr>
+            <th>Fahrer</th>
+            <th>Grenze €/Monat</th>
+            <th>{month ? monthName(month) : 'Monat'} bisher + geplant</th>
+          </tr>
+        </thead>
+        <tbody>
+          {sorted.map((d) => {
+            const cap = plan.limits?.[d.id];
+            const value = typed[d.id] ?? (cap ? String(cap / 100).replace('.', ',') : '');
+            const cents = parseEuro(value);
+            const p = plan.today ? projectedPay({ today: plan.today, wishes: plan.wishes, earnings: plan.earnings, fleet_rate_cents_per_h: plan.fleet_rate_cents_per_h }, d.id, null) : null;
+            return (
+              <tr key={d.id} data-testid="limit-row">
+                <td>{d.name}</td>
+                <td>
+                  <input className="cash-input" value={value} onChange={(e) => setTyped((t) => ({ ...t, [d.id]: e.target.value }))} aria-label={`Grenze ${d.name}`} inputMode="decimal" />{' '}
+                  <button className="btn small" disabled={cents === null || cents < 100 || cents === cap} onClick={() => void save(d.id, cents)} data-testid="limit-save">
+                    Speichern
+                  </button>
+                  {cap ? (
+                    <button className="btn small" onClick={() => void save(d.id, null)}>
+                      Entfernen
+                    </button>
+                  ) : null}
+                </td>
+                <td className={cap && p && p.totalCents > cap ? 'err' : ''}>{p && p.totalCents > 0 ? `${euro(p.earnedCents)} + ${euro(p.plannedCents)}` : '–'}</td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+      {err && <p className="err small">{err}</p>}
+    </details>
   );
 }

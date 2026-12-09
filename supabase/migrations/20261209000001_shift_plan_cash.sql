@@ -1,10 +1,12 @@
--- Shift plan and cash (DECISIONS D-120 to D-130). Replaces the shift_wishes migration of 08.12., which was
+-- Shift plan and cash (DECISIONS D-120 to D-135). Replaces the shift_wishes migration of 08.12., which was
 -- never applied.
 --
 -- shift_wishes: when a driver can work in the next seven days, entered in the driver app (D-120), and the
 -- window the dispatcher confirmed (D-122). Minutes after midnight Berlin, half-hour steps. reminded_at: the
 -- reminder 30 minutes before the confirmed start went out. cancelled_at/cancel_reason: the driver called a
 -- confirmed shift off (D-126). swap_offered_at/swap_to: the driver offered it for a swap and who wants it (D-130).
+-- noshow_at: 15 minutes after the confirmed start the driver had not started, the alarm went out (D-131).
+-- driver_limits: a monthly earnings limit per driver, e.g. for a mini job (D-133).
 -- cash_handovers: cash a driver handed to the dispatcher (D-123), per business day (Berlin, changes at 4 am
 -- like the live day, D-72).
 -- Only the Edge Function reads and writes (RLS without policies, as everywhere).
@@ -21,6 +23,7 @@ create table public.shift_wishes (
   cancel_reason text check (char_length(cancel_reason) between 3 and 120),
   swap_offered_at timestamptz,
   swap_to text,
+  noshow_at timestamptz,
   updated_at timestamptz not null default now(),
   primary key (driver_id, day),
   check ((confirmed_from is null) = (confirmed_to is null)),
@@ -42,7 +45,15 @@ create table public.cash_handovers (
 alter table public.cash_handovers enable row level security;
 create index cash_handovers_day_idx on public.cash_handovers (day);
 
--- the daily retention job also forgets past wishes and cash handovers older than 90 days
+create table public.driver_limits (
+  driver_id text primary key,
+  monthly_cap_cents integer not null check (monthly_cap_cents between 100 and 10000000),
+  updated_at timestamptz not null default now()
+);
+alter table public.driver_limits enable row level security;
+
+-- the daily retention job also forgets wishes before yesterday (yesterday's confirmed shifts go into the day
+-- report, which may be written later in the morning, D-132) and cash handovers older than 90 days
 create or replace function public.liefo_retention()
 returns void
 language plpgsql
@@ -57,7 +68,7 @@ begin
   delete from public.push_sent where sent_at < now() - interval '2 days';
   delete from public.customer_push where created_at < now() - interval '2 days';
   delete from public.driver_sessions where created_at < now() - interval '7 days';
-  delete from public.shift_wishes where day < (now() at time zone 'Europe/Berlin')::date;
+  delete from public.shift_wishes where day < (now() at time zone 'Europe/Berlin')::date - 1;
   delete from public.cash_handovers where created_at < now() - interval '90 days';
   update public.customers
      set data = data || jsonb_build_object(
@@ -70,9 +81,10 @@ begin
 end;
 $$;
 
--- liefo-watch (D-97 ff.) gains three cheap SQL checks; a function call only when one fires: the wish
--- reminder at 18:00 (D-125), the shift reminders 30 min before a confirmed start (D-122), and at 23:45 the
--- cash still out with drivers to the alarm phones (D-127).
+-- liefo-watch (D-97 ff.) gains five cheap SQL checks; a function call only when one fires: the wish
+-- reminder at 18:00 (D-125), the shift reminders 30 min before a confirmed start (D-122), at 23:45 the cash
+-- still out with drivers (D-127), a driver who has not started 15 min after a confirmed start (D-131), and on
+-- Monday at 9:00 each driver's confirmed shifts of the week (D-135).
 create or replace function public.liefo_watch()
 returns void
 language plpgsql
@@ -101,6 +113,8 @@ declare
   wishrem boolean;
   shiftrem boolean;
   cashcheck boolean;
+  noshow boolean;
+  weekplan boolean;
   tok text;
 begin
   select data, updated_at into st from public.engine_state where id = 'main';
@@ -173,7 +187,15 @@ begin
   -- 23:45: cash for orders paid on delivery that nobody handed over yet (D-127), once a day
   cashcheck := live and h >= 23.75 and phones and coalesce(ops ->> 'cashCheck', '') <> day
     and exists (select 1 from public.orders o where o.status = 'delivered' and o.data ->> 'paid' = 'false');
-  if not (alarm or weekly or overload or wishrem or shiftrem or cashcheck) then
+  -- 15 to 60 minutes after a confirmed start, the driver is still off duty (D-131)
+  noshow := live and exists (
+    select 1 from public.shift_wishes w join public.drivers d on d.id = w.driver_id
+     where w.day = berlin::date and w.confirmed_from is not null and w.cancelled_at is null and w.noshow_at is null
+       and w.confirmed_from between now_min - 60 and now_min - 15 and d.status = 'offline');
+  -- Monday 9:00: the week's confirmed shifts to each driver (D-135), once a week
+  weekplan := live and extract(isodow from berlin) = 1 and h >= 9 and h < 9.25 and coalesce(ops ->> 'weekPlan', '') <> wk
+    and exists (select 1 from public.shift_wishes w where w.confirmed_from is not null and w.cancelled_at is null and w.day between berlin::date and berlin::date + 6);
+  if not (alarm or weekly or overload or wishrem or shiftrem or cashcheck or noshow or weekplan) then
     return;
   end if;
   select decrypted_secret into tok from vault.decrypted_secrets where name = 'liefo_cron';
@@ -223,6 +245,24 @@ begin
     on conflict (id) do update set data = public.engine_state.data || jsonb_build_object('cashCheck', day), updated_at = now();
     perform net.http_post(
       url := 'https://ypzqwdewnzuebpzjokcz.supabase.co/functions/v1/liefo/cron/cash-check',
+      body := '{}'::jsonb,
+      headers := jsonb_build_object('Content-Type', 'application/json', 'X-Cron-Token', tok),
+      timeout_milliseconds := 15000
+    );
+  end if;
+  if noshow then
+    perform net.http_post(
+      url := 'https://ypzqwdewnzuebpzjokcz.supabase.co/functions/v1/liefo/cron/no-show',
+      body := '{}'::jsonb,
+      headers := jsonb_build_object('Content-Type', 'application/json', 'X-Cron-Token', tok),
+      timeout_milliseconds := 15000
+    );
+  end if;
+  if weekplan then
+    insert into public.engine_state (id, data) values ('ops', jsonb_build_object('weekPlan', wk))
+    on conflict (id) do update set data = public.engine_state.data || jsonb_build_object('weekPlan', wk), updated_at = now();
+    perform net.http_post(
+      url := 'https://ypzqwdewnzuebpzjokcz.supabase.co/functions/v1/liefo/cron/week-plan',
       body := '{}'::jsonb,
       headers := jsonb_build_object('Content-Type', 'application/json', 'X-Cron-Token', tok),
       timeout_milliseconds := 15000

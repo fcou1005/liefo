@@ -2,7 +2,7 @@ import { Simulation } from '@liefo/engine';
 import { describe, expect, it } from 'vitest';
 import { newRinging } from './alarm';
 import { berlinDay, berlinHour, openOrders } from './day';
-import { buildDayReport, dayReportCsv, driverTrend } from './dayReport';
+import { buildDayReport, dayReportCsv, driverTrend, planCheck, type DayDriver, type DayReport } from './dayReport';
 
 describe('day report (D-72)', () => {
   it('sums the settlement of the day and carries no personal data', () => {
@@ -28,6 +28,8 @@ describe('day report (D-72)', () => {
     const drivers = r.driverRows ?? [];
     expect(drivers.reduce((a, d) => a + d.delivered, 0)).toBe(r.delivered);
     expect(drivers.every((d) => d.payCents >= d.delivered * 350)).toBe(true);
+    // first shift start in minutes after midnight (D-132)
+    expect(drivers.every((d) => d.driverId && typeof d.firstStartMin === 'number' && d.firstStartMin >= 0 && d.firstStartMin < 24 * 60)).toBe(true);
     expect(csv.some((l) => l.startsWith('Fahrer;Stunden im Dienst;'))).toBe(true);
     // per hour (D-84): every order counted once, drivers on shift where orders came in
     const hours = r.hours ?? [];
@@ -98,5 +100,47 @@ describe('driver trend over the last days (D-104)', () => {
   it('keeps only the last seven reported days', () => {
     const reports = Array.from({ length: 9 }, (_, i) => report(`2026-11-${String(10 + i).padStart(2, '0')}`, [row('Lea', 1, 1)]));
     expect(driverTrend(reports)[0]?.days).toBe(7);
+  });
+});
+
+describe('confirmed shifts against what was driven (D-132)', () => {
+  const row = (driverId: string, name: string, firstStartMin: number | undefined, hours: number): DayDriver => ({
+    driverId,
+    name,
+    hours,
+    delivered: 3,
+    perHour: 1,
+    km: 10,
+    emptyKmShare: 0.3,
+    avgDeliveryMin: 30,
+    onTimeShare: 1,
+    complaints: 0,
+    tipsCents: 0,
+    payCents: 3000,
+    ...(firstStartMin === undefined ? {} : { firstStartMin }),
+  });
+  const plan = (driverId: string, name: string, from: number, to: number, more: { cancelled?: boolean; noShow?: boolean } = {}) => ({ driverId, name, from, to, cancelled: false, noShow: false, ...more });
+  const day = (d: string, data: Partial<DayReport>) => ({ day: d, data: { day: d, ...data } as DayReport });
+
+  it('marks starts on time, late, missing and called off', () => {
+    const checks = planCheck({
+      driverRows: [row('a', 'Lea', 662, 4), row('b', 'Can', 700, 3)],
+      shiftPlan: [plan('a', 'Lea', 660, 900), plan('b', 'Can', 660, 900), plan('c', 'Ida', 660, 900, { noShow: true }), plan('d', 'Ben', 1080, 1320, { cancelled: true })],
+    });
+    expect(checks.map((c) => [c.name, c.status, c.startMin, c.hours])).toEqual([
+      ['Lea', 'on_time', 662, 4],
+      ['Can', 'late', 700, 3],
+      ['Ida', 'missing', null, 0],
+      ['Ben', 'cancelled', null, 0],
+    ]);
+  });
+
+  it('sums planned hours, late starts and missed shifts over the days, also for drivers who never drove', () => {
+    const t = driverTrend([
+      day('2026-12-08', { driverRows: [row('a', 'Lea', 700, 4)], shiftPlan: [plan('a', 'Lea', 660, 900), plan('c', 'Ida', 660, 900)] }),
+      day('2026-12-09', { driverRows: [row('a', 'Lea', 660, 4)], shiftPlan: [plan('a', 'Lea', 660, 900), plan('c', 'Ida', 1080, 1260, { cancelled: true })] }),
+    ]);
+    expect(t.find((x) => x.name === 'Lea')).toMatchObject({ plannedHours: 8, lateStarts: 1, missed: 0, days: 2 });
+    expect(t.find((x) => x.name === 'Ida')).toMatchObject({ plannedHours: 4, lateStarts: 0, missed: 1, days: 0, hours: 0 });
   });
 });

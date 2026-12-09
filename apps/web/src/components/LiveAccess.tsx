@@ -6,7 +6,7 @@ import { appUrl, FUNCTION_URL } from '../live/config';
 import { integrationSnippets } from '../ui/integration';
 import { useMirror } from '../state/mirror';
 import { berlinDay } from '../ui/day';
-import { dayReportCsv, driverTrend, type DayDriver, type DayHour, type DayReport } from '../ui/dayReport';
+import { dayReportCsv, driverTrend, LATE_START_MIN, planCheck, type DayDriver, type DayHour, type DayReport } from '../ui/dayReport';
 import { downloadCsv, monthSettlement, reportMonths, settlementCsv } from '../ui/settlement';
 import { euro } from '../ui/format';
 import { Copy } from './Copy';
@@ -380,7 +380,7 @@ export function DayReports() {
                         Stunden
                       </button>
                     ) : null}{' '}
-                    {data.driverRows?.length ? (
+                    {data.driverRows?.length || data.shiftPlan?.length ? (
                       <button className="btn small" onClick={() => toggle(day, 'drivers')} data-testid={`report-drivers-${day}`}>
                         Fahrer
                       </button>
@@ -397,10 +397,11 @@ export function DayReports() {
                     </td>
                   </tr>
                 )}
-                {open?.day === day && open.view === 'drivers' && data.driverRows && (
+                {open?.day === day && open.view === 'drivers' && (data.driverRows || data.shiftPlan) && (
                   <tr>
                     <td colSpan={6}>
-                      <DayDrivers rows={data.driverRows} />
+                      {data.driverRows && <DayDrivers rows={data.driverRows} />}
+                      {data.shiftPlan?.length ? <PlanVsDriven report={data} /> : null}
                     </td>
                   </tr>
                 )}
@@ -563,11 +564,13 @@ function DriverTrendTable({ reports }: { reports: { day: string; data: DayReport
           <th>je Tag</th>
           <th>Beschw.</th>
           <th>Verdienst</th>
+          <th title="bestätigte Stunden (ohne Absagen)">geplant</th>
+          <th title="später gestartet / nicht erschienen">spät / fehlt</th>
         </tr>
       </thead>
       <tbody>
         {rows.map((d) => (
-          <tr key={d.name} className={d.complaints > 2 || (d.onTimeShare !== null && d.onTimeShare < 0.6) ? 'late' : ''}>
+          <tr key={d.name} className={d.complaints > 2 || d.missed > 0 || (d.onTimeShare !== null && d.onTimeShare < 0.6) ? 'late' : ''}>
             <td>{d.name}</td>
             <td>{d.days}</td>
             <td>{num(d.hours)}</td>
@@ -584,6 +587,46 @@ function DriverTrendTable({ reports }: { reports: { day: string; data: DayReport
             <td className="muted" style={{ whiteSpace: 'nowrap' }}>{d.onTimeByDay.map((x) => (x.share === null ? '–' : Math.round(x.share * 100))).join(' · ')}</td>
             <td>{d.complaints || '–'}</td>
             <td>{euro(d.payCents)}</td>
+            <td>{d.plannedHours ? `${num(d.plannedHours)} h` : '–'}</td>
+            <td>{d.lateStarts || d.missed ? `${d.lateStarts} / ${d.missed}` : '–'}</td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  );
+}
+
+const hm = (min: number) => `${String(Math.floor(min / 60)).padStart(2, '0')}:${String(min % 60).padStart(2, '0')}`;
+
+/** Confirmed shifts of the day against the first start and the hours driven (D-132). */
+function PlanVsDriven({ report }: { report: DayReport }) {
+  const rows = planCheck(report);
+  const status = (c: (typeof rows)[number]) =>
+    c.status === 'cancelled' ? 'abgesagt' : c.status === 'missing' ? 'nicht erschienen' : c.status === 'late' ? `${(c.startMin as number) - c.from} min später` : 'pünktlich';
+  return (
+    <table className="keys small day-hours" data-testid="plan-vs-driven">
+      <caption className="muted small">Bestätigte Schichten gegen gefahren; mehr als {LATE_START_MIN} min nach Beginn gilt der Start als spät.</caption>
+      <thead>
+        <tr>
+          <th>Fahrer</th>
+          <th>Plan</th>
+          <th>Std. geplant</th>
+          <th>Start</th>
+          <th>Std. gefahren</th>
+          <th />
+        </tr>
+      </thead>
+      <tbody>
+        {rows.map((c) => (
+          <tr key={c.driverId} className={c.status === 'missing' || c.status === 'late' ? 'late' : ''}>
+            <td>{c.name}</td>
+            <td>
+              {hm(c.from)}–{hm(c.to)}
+            </td>
+            <td>{String((c.to - c.from) / 60).replace('.', ',')}</td>
+            <td>{c.startMin === null ? '–' : hm(c.startMin)}</td>
+            <td>{String(c.hours).replace('.', ',')}</td>
+            <td>{status(c)}</td>
           </tr>
         ))}
       </tbody>

@@ -277,7 +277,7 @@ export class FakeDb implements Db {
   }
   async putWish(w: ShiftWish) {
     // a new wish starts over, as the upsert in db.ts
-    this.wishRows.set(`${w.driverId}|${w.day}`, { confirmedFrom: null, confirmedTo: null, remindedAt: null, cancelledAt: null, cancelReason: null, swapOfferedAt: null, swapTo: null, ...w });
+    this.wishRows.set(`${w.driverId}|${w.day}`, { confirmedFrom: null, confirmedTo: null, remindedAt: null, cancelledAt: null, cancelReason: null, swapOfferedAt: null, swapTo: null, noshowAt: null, ...w });
   }
   async deleteWish(driverId: string, day: string) {
     this.wishRows.delete(`${driverId}|${day}`);
@@ -288,7 +288,7 @@ export class FakeDb implements Db {
     if (window && (window.fromMin < w.fromMin || window.toMin > w.toMin || window.toMin - window.fromMin < 60)) throw new Error('check constraint');
     this.wishRows.set(`${driverId}|${day}`, { ...w, confirmedFrom: window?.fromMin ?? null, confirmedTo: window?.toMin ?? null, remindedAt: null, swapOfferedAt: null, swapTo: null });
   }
-  async updateWish(driverId: string, day: string, patch: { cancelledAt?: number | null; cancelReason?: string | null; swapOfferedAt?: number | null; swapTo?: string | null }) {
+  async updateWish(driverId: string, day: string, patch: { cancelledAt?: number | null; cancelReason?: string | null; swapOfferedAt?: number | null; swapTo?: string | null; noshowAt?: number | null }) {
     const w = this.wishRows.get(`${driverId}|${day}`);
     if (!w) return;
     const next = { ...w, ...patch };
@@ -301,6 +301,14 @@ export class FakeDb implements Db {
   async markReminded(driverId: string, day: string) {
     const w = this.wishRows.get(`${driverId}|${day}`);
     if (w) w.remindedAt = this.clock();
+  }
+  limitRows = new Map<string, number>();
+  async limits() {
+    return [...this.limitRows.entries()].map(([driverId, capCents]) => ({ driverId, capCents }));
+  }
+  async setLimit(driverId: string, capCents: number | null) {
+    if (capCents === null) this.limitRows.delete(driverId);
+    else this.limitRows.set(driverId, capCents);
   }
   cash: CashHandover[] = [];
   async cashHandovers(day: string) {

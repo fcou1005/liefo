@@ -2122,3 +2122,16 @@ figcaption .muted {
 .drv-wishes li.drv-cancelled {
   color: #9a2a2a;
 }
+
+/* earnings limit (D-133) */
+div.warn.small {
+  color: #7a4d00;
+  background: rgba(251, 179, 21, 0.18);
+  border-left: 3px solid #fbb315;
+  padding: 2px 6px;
+  margin-top: 3px;
+  border-radius: 3px;
+}
+details.limits {
+  margin-top: 8px;
+}

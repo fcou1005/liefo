@@ -263,7 +263,7 @@ export function supabaseDb(url: string, serviceKey: string): Db {
     async wishes(from, driverId) {
       let q = sb
         .from('shift_wishes')
-        .select('driver_id, day, from_min, to_min, confirmed_from, confirmed_to, reminded_at, cancelled_at, cancel_reason, swap_offered_at, swap_to')
+        .select('driver_id, day, from_min, to_min, confirmed_from, confirmed_to, reminded_at, cancelled_at, cancel_reason, swap_offered_at, swap_to, noshow_at')
         .gte('day', from)
         .order('day')
         .order('from_min');
@@ -280,6 +280,7 @@ export function supabaseDb(url: string, serviceKey: string): Db {
         cancel_reason: string | null;
         swap_offered_at: string | null;
         swap_to: string | null;
+        noshow_at: string | null;
       }[];
       return r.map(
         (x): ShiftWish => ({
@@ -294,6 +295,7 @@ export function supabaseDb(url: string, serviceKey: string): Db {
           cancelReason: x.cancel_reason,
           swapOfferedAt: x.swap_offered_at ? Date.parse(x.swap_offered_at) : null,
           swapTo: x.swap_to,
+          noshowAt: x.noshow_at ? Date.parse(x.noshow_at) : null,
         }),
       );
     },
@@ -321,7 +323,16 @@ export function supabaseDb(url: string, serviceKey: string): Db {
       if ('cancelReason' in patch) row.cancel_reason = patch.cancelReason ?? null;
       if ('swapOfferedAt' in patch) row.swap_offered_at = iso(patch.swapOfferedAt);
       if ('swapTo' in patch) row.swap_to = patch.swapTo ?? null;
+      if ('noshowAt' in patch) row.noshow_at = iso(patch.noshowAt);
       check(await sb.from('shift_wishes').update(row).eq('driver_id', driverId).eq('day', day));
+    },
+    async limits() {
+      const r = check(await sb.from('driver_limits').select('driver_id, monthly_cap_cents')) as { driver_id: string; monthly_cap_cents: number }[];
+      return r.map((x) => ({ driverId: x.driver_id, capCents: x.monthly_cap_cents }));
+    },
+    async setLimit(driverId, capCents) {
+      if (capCents === null) check(await sb.from('driver_limits').delete().eq('driver_id', driverId));
+      else check(await sb.from('driver_limits').upsert({ driver_id: driverId, monthly_cap_cents: capCents, updated_at: nowIso() }));
     },
     async markReminded(driverId, day) {
       check(await sb.from('shift_wishes').update({ reminded_at: nowIso() }).eq('driver_id', driverId).eq('day', day));
@@ -354,6 +365,7 @@ export function supabaseDb(url: string, serviceKey: string): Db {
           cancel_reason: null,
           swap_offered_at: null,
           swap_to: null,
+          noshow_at: null,
           updated_at: new Date().toISOString(),
         }),
       );

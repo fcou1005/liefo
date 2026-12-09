@@ -366,6 +366,12 @@ class LiveBridge {
     return r.status === 200 ? r.body : { error: errorText(r) };
   }
 
+  /** Sets (or with null removes) a driver's monthly earnings limit (D-133). */
+  async setLimit(driverId: string, capCents: number | null): Promise<{ limits: Record<string, number> } | { error: string }> {
+    const r = await this.post<{ limits: Record<string, number> }>('/console/limit', { driver_id: driverId, cap_cents: capCents });
+    return r.status === 200 ? r.body : { error: errorText(r) };
+  }
+
   /** Cash handed to the dispatcher today (D-123). */
   async cash(): Promise<CashDay | { error: string }> {
     const r = await this.post<CashDay>('/console/cash', {});
@@ -948,6 +954,8 @@ export interface ShiftWishRow {
   swap_offered?: boolean;
   swap_to?: string | null;
   swap_to_name?: string | null;
+  /** Not started 15 min after the confirmed start (D-131). */
+  no_show?: boolean;
 }
 
 /** What tomorrow probably needs per hour, from the day reports (median), or null with fewer than three. */
@@ -964,11 +972,18 @@ export interface ShiftPlan {
   need: NeedView | null;
   /** Today and the next six days (D-128); need null where fewer than three reports. */
   week?: { day: string; need: NeedView | null }[];
+  /** Monthly earnings limits by driver id, in cents (D-133). */
+  limits?: Record<string, number>;
+  /** Pay per month from the day reports and pay per hour, by driver id (D-133). */
+  earnings?: Record<string, { months: Record<string, number>; rate_cents_per_h: number | null }>;
+  fleet_rate_cents_per_h?: number | null;
 }
 
 export interface CashDay {
   day: string;
   handovers: { driver_id: string; cents: number; at: number }[];
+  /** The receipt push to the driver after a handover (D-134). */
+  receipt?: { sent: number; failed: number };
 }
 
 export const liveBridge = new LiveBridge();

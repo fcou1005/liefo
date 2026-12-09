@@ -61,3 +61,30 @@ export function confirmedExtra(store: Store, wishes: PlanWish[], liveDay: string
   for (const s of store.values('shifts')) if (s.endedAt === null && s.plannedStart <= midSec && s.plannedEnd > midSec) planned.add(s.driverId);
   return wishes.filter((w) => w.day === day && standing(w) && w.confirmed_from <= minute && w.confirmed_to > minute && !planned.has(w.driver_id)).length;
 }
+
+export interface PayBasis {
+  today: string;
+  wishes: PlanWish[];
+  earnings?: Record<string, { months: Record<string, number>; rate_cents_per_h: number | null }>;
+  fleet_rate_cents_per_h?: number | null;
+}
+
+/**
+ * Pay of a driver in the month of `candidate` (or of today) if the candidate shift were confirmed (D-133): paid
+ * so far by the day reports, plus confirmed shifts from today on, plus the candidate, at the driver's pay per
+ * hour (the fleet's without 2 h of own data). Null without any pay per hour.
+ */
+export function projectedPay(basis: PayBasis, driverId: string, candidate: { day: string; fromMin: number; toMin: number } | null) {
+  const rate = basis.earnings?.[driverId]?.rate_cents_per_h ?? basis.fleet_rate_cents_per_h ?? null;
+  if (rate === null) return null;
+  const month = (candidate?.day ?? basis.today).slice(0, 7);
+  const earnedCents = basis.earnings?.[driverId]?.months[month] ?? 0;
+  let plannedMin = 0;
+  for (const w of basis.wishes) {
+    if (w.driver_id !== driverId || !standing(w) || !w.day.startsWith(month) || w.day < basis.today || w.day === candidate?.day) continue;
+    plannedMin += w.confirmed_to - w.confirmed_from;
+  }
+  const plannedCents = Math.round((plannedMin / 60) * rate);
+  const candidateCents = candidate ? Math.round(((candidate.toMin - candidate.fromMin) / 60) * rate) : 0;
+  return { month, rateCentsPerH: rate, earnedCents, plannedCents, candidateCents, totalCents: earnedCents + plannedCents + candidateCents };
+}

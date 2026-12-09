@@ -1,6 +1,6 @@
 import { Store, type Shift } from '@liefo/engine';
 import { describe, expect, it } from 'vitest';
-import { cellStatus, confirmedExtra, hourCounts, type PlanWish } from './shiftplan';
+import { cellStatus, confirmedExtra, hourCounts, projectedPay, type PlanWish } from './shiftplan';
 
 const wish = (driver_id: string, from_min: number, to_min: number, more: Partial<PlanWish> = {}): PlanWish => ({
   day: '2026-12-10',
@@ -49,5 +49,40 @@ describe('shift plan counts (D-121, D-126, D-128, D-129)', () => {
     // past midnight: the next calendar day's shifts (none before 10:00 there)
     expect(confirmedExtra(s, list, '2026-12-09', 24.5 * 3600)).toBe(0);
     expect(confirmedExtra(s, [{ ...list[0]!, day: '2026-12-10' }], '2026-12-09', 36.5 * 3600)).toBe(1);
+  });
+});
+
+describe('pay against a monthly limit (D-133)', () => {
+  const basis = {
+    today: '2026-12-09',
+    wishes: [
+      wish('lea', 660, 900, { day: '2026-12-09', confirmed_from: 660, confirmed_to: 900 }),
+      wish('lea', 660, 1260, { day: '2026-12-12', confirmed_from: 660, confirmed_to: 840 }),
+      wish('lea', 660, 900, { day: '2026-12-13', confirmed_from: 660, confirmed_to: 900, cancelled: true }),
+      wish('lea', 660, 900, { day: '2026-12-08', confirmed_from: 660, confirmed_to: 900 }),
+      wish('can', 660, 900, { day: '2026-12-12', confirmed_from: 660, confirmed_to: 900 }),
+    ],
+    earnings: { lea: { months: { '2026-12': 30000 }, rate_cents_per_h: 1400 } },
+    fleet_rate_cents_per_h: 1200,
+  };
+
+  it('adds what the reports paid, the confirmed shifts from today on and the candidate', () => {
+    // 9.12. 4 h + 12.12. 3 h = 7 h × 14 € planned; the candidate 4 h on 14.12.
+    expect(projectedPay(basis, 'lea', { day: '2026-12-14', fromMin: 660, toMin: 900 })).toEqual({
+      month: '2026-12',
+      rateCentsPerH: 1400,
+      earnedCents: 30000,
+      plannedCents: 9800,
+      candidateCents: 5600,
+      totalCents: 45400,
+    });
+    // confirming 12.12. again does not count that day twice
+    expect(projectedPay(basis, 'lea', { day: '2026-12-12', fromMin: 660, toMin: 900 })?.plannedCents).toBe(5600);
+  });
+
+  it('uses the fleet rate without own data, a new month starts at zero, nothing without any rate', () => {
+    expect(projectedPay(basis, 'can', null)).toMatchObject({ rateCentsPerH: 1200, earnedCents: 0, plannedCents: 4800 });
+    expect(projectedPay(basis, 'lea', { day: '2027-01-02', fromMin: 660, toMin: 900 })).toMatchObject({ month: '2027-01', earnedCents: 0, plannedCents: 0, candidateCents: 5600 });
+    expect(projectedPay({ today: '2026-12-09', wishes: [] }, 'lea', null)).toBeNull();
   });
 });

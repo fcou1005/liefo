@@ -19,7 +19,8 @@ export function CashPanel() {
     if ('error' in r) setMsg(r.error);
     else {
       setCash(r);
-      setMsg('');
+      // after a handover the driver gets a receipt by push (D-134)
+      setMsg(r.receipt ? (r.receipt.sent ? 'Quittung an den Fahrer geschickt.' : 'Gespeichert; keine Quittung zugestellt (Benachrichtigungen aus?).') : '');
     }
   };
   const handed = new Map<string, number>();
@@ -75,7 +76,11 @@ export function CashPanel() {
           </tbody>
         </table>
       )}
-      {msg && <p className="err small">{msg}</p>}
+      {msg && (
+        <p className={/^(Quittung|Gespeichert)/.test(msg) ? 'muted small' : 'err small'} data-testid="cash-msg">
+          {msg}
+        </p>
+      )}
     </>
   );
 }

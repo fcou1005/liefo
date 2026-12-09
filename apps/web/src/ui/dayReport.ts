@@ -28,6 +28,41 @@ export interface DayReport {
   driverRows?: DayDriver[];
   /** Minutes by who could answer calls, added by the function when the report is stored (D-111). */
   availability?: { browser?: number; server?: number; ready?: number; down?: number };
+  /** Confirmed shifts of the day (minutes after midnight), added by the function when the report is stored (D-132). */
+  shiftPlan?: DayShiftPlan[];
+}
+
+export interface DayShiftPlan {
+  driverId: string;
+  name: string;
+  from: number;
+  to: number;
+  cancelled: boolean;
+  noShow: boolean;
+}
+
+/** A start this many minutes after the confirmed one counts as late (D-132). */
+export const LATE_START_MIN = 5;
+
+export interface PlanCheck {
+  driverId: string;
+  name: string;
+  from: number;
+  to: number;
+  /** First shift start of the day, minutes after midnight; null: not started. */
+  startMin: number | null;
+  hours: number;
+  status: 'on_time' | 'late' | 'missing' | 'cancelled';
+}
+
+/** Confirmed shifts against what was driven that day (D-132): start, hours, missing or called off. */
+export function planCheck(report: Pick<DayReport, 'shiftPlan' | 'driverRows'>): PlanCheck[] {
+  return (report.shiftPlan ?? []).map((p) => {
+    const row = report.driverRows?.find((d) => d.driverId === p.driverId);
+    const startMin = row?.firstStartMin ?? null;
+    const status: PlanCheck['status'] = p.cancelled ? 'cancelled' : startMin === null ? 'missing' : startMin > p.from + LATE_START_MIN ? 'late' : 'on_time';
+    return { driverId: p.driverId, name: p.name, from: p.from, to: p.to, startMin, hours: row?.hours ?? 0, status };
+  });
 }
 
 export interface DayDriver {
@@ -50,6 +85,8 @@ export interface DayDriver {
   cashCents?: number;
   /** Cash handed to the dispatcher that business day, added by the function when the report is stored (D-127). */
   handedCents?: number;
+  /** First shift start of the day in minutes after midnight (D-132); missing before 09.12.2026. */
+  firstStartMin?: number;
 }
 
 /** One hour of the day by order time: what came in, what became of it, and who was on shift. */
@@ -103,8 +140,10 @@ export function dayDrivers(store: Store, now: SimTime): DayDriver[] {
     const km = d.metersTotal / 1000;
     const tipsCents = mine.reduce((a, o) => a + (o.tipCents ?? 0), 0);
     const minutes = mine.reduce((a, o) => a + ((o.deliveredAt as number) - o.orderedAt) / 60, 0);
+    const starts = [...store.values('shifts')].filter((s) => s.driverId === d.id && s.startedAt !== null).map((s) => s.startedAt as number);
     rows.push({
       driverId: d.id,
+      ...(starts.length ? { firstStartMin: Math.round(Math.min(...starts) / 60) } : {}),
       name: d.firstName,
       hours: Math.round((shiftSec / 3600) * 10) / 10,
       delivered: mine.length,
@@ -189,16 +228,24 @@ export interface DriverTrend {
   onTimeByDay: { day: string; share: number | null }[];
   /** Last worked day against the days before it: up, down or level (±5 points). */
   direction: 'up' | 'down' | 'level' | null;
+  /** Confirmed hours (not called off), late starts and shifts not turned up to (D-132). */
+  plannedHours: number;
+  lateStarts: number;
+  missed: number;
 }
 
 export function driverTrend(reports: { day: string; data: DayReport }[], lastDays = 7): DriverTrend[] {
   const days = [...reports]
-    .filter((r) => r.data.driverRows?.length)
+    .filter((r) => r.data.driverRows?.length || r.data.shiftPlan?.length)
     .sort((a, b) => (a.day < b.day ? 1 : -1))
     .slice(0, lastDays)
     .reverse();
   const by = new Map<string, { day: string; row: DayDriver }[]>();
   for (const { day, data } of days) for (const row of data.driverRows ?? []) by.set(row.name, [...(by.get(row.name) ?? []), { day, row }]);
+  const plans = new Map<string, PlanCheck[]>();
+  for (const { data } of days) for (const c of planCheck(data)) plans.set(c.name, [...(plans.get(c.name) ?? []), c]);
+  // drivers who were planned but never drove in these days still get a row
+  for (const name of plans.keys()) if (!by.has(name)) by.set(name, []);
   const round = (x: number, d = 1) => Math.round(x * 10 ** d) / 10 ** d;
   const out: DriverTrend[] = [];
   for (const [name, list] of by) {
@@ -224,6 +271,9 @@ export function driverTrend(reports: { day: string; data: DayReport }[], lastDay
       payCents: list.reduce((s, x) => s + x.row.payCents, 0),
       onTimeByDay: byDay,
       direction,
+      plannedHours: round((plans.get(name) ?? []).filter((c) => c.status !== 'cancelled').reduce((a, c) => a + (c.to - c.from) / 60, 0)),
+      lateStarts: (plans.get(name) ?? []).filter((c) => c.status === 'late').length,
+      missed: (plans.get(name) ?? []).filter((c) => c.status === 'missing').length,
     });
   }
   return out.sort((a, b) => b.delivered - a.delivered || a.name.localeCompare(b.name));
