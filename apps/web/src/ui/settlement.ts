@@ -1,4 +1,4 @@
-import type { Id, SimTime, Store } from '@liefo/engine';
+import { assignmentId, type Id, type SimTime, type Store } from '@liefo/engine';
 
 /**
  * Daily settlement per restaurant (D-64): what the logistics company bills and how the cooperation went.
@@ -140,6 +140,28 @@ export function monthSettlement(
   return [...rows.values()]
     .map(({ dw, cw, ...row }) => ({ ...row, avgDeliveryMin: round(row.avgDeliveryMin, dw), avgCounterWaitMin: round(row.avgCounterWaitMin, cw) }))
     .sort((a, b) => a.name.localeCompare(b.name, 'de'));
+}
+
+/** One restaurant's day rows of a month (D-124), oldest first: the detail of the printed statement. */
+export function restaurantDays(reports: { day: string; data: { restaurants?: SettlementRow[] } }[], month: string, restaurantId: Id): (SettlementRow & { day: string })[] {
+  return reports
+    .filter((r) => r.day.startsWith(month))
+    .flatMap((r) => (r.data.restaurants ?? []).filter((x) => x.restaurantId === restaurantId && x.orders > 0).map((x) => ({ ...x, day: r.day })))
+    .sort((a, b) => a.day.localeCompare(b.day));
+}
+
+/**
+ * Cash each driver took today for delivered orders paid on delivery (D-123), from the live day's store.
+ * One assignment per order: whoever holds it delivered it (as the day report counts, D-94).
+ */
+export function cashByDriver(store: Store): Map<Id, number> {
+  const out = new Map<Id, number>();
+  for (const o of store.values('orders')) {
+    if (o.status !== 'delivered' || o.paid !== false) continue;
+    const d = store.get('assignments', assignmentId(o.id))?.driverId;
+    if (d) out.set(d, (out.get(d) ?? 0) + o.totalCents);
+  }
+  return out;
 }
 
 /** Months (YYYY-MM) that the reports cover, newest first. */

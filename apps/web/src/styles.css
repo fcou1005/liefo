@@ -1933,3 +1933,113 @@ figcaption .muted {
 .drv-wishes li {
   margin: 4px 0;
 }
+
+/* shift plan (D-121, D-122) and cash (D-123) in the live tab */
+.need-table th,
+.need-table td {
+  text-align: center;
+  padding: 2px 5px;
+  font-variant-numeric: tabular-nums;
+}
+.need-table tbody th {
+  text-align: left;
+}
+.need-table td.gap,
+.keys td.gap {
+  color: #c0392b;
+  font-weight: 700;
+}
+.cash-input {
+  width: 6em;
+  text-align: right;
+}
+
+/* month statement per restaurant (D-124): A4 through the print dialog, one page per restaurant */
+.statement {
+  display: none;
+}
+@page statement {
+  size: A4;
+  margin: 16mm 15mm;
+}
+@media print {
+  body:has(> .statement) > :not(.statement) {
+    display: none !important;
+  }
+  body:has(> .statement) {
+    background: #fff;
+  }
+  .statement {
+    display: block;
+    color: #000;
+    font: 10.5pt/1.4 system-ui, -apple-system, 'Segoe UI', sans-serif;
+  }
+  .st-page {
+    page: statement;
+    break-after: page;
+  }
+  .st-page:last-child {
+    break-after: auto;
+  }
+  .st-brand {
+    font-size: 9pt;
+    color: #555;
+  }
+  .st-page h1 {
+    font-size: 18pt;
+    margin: 1mm 0 2mm;
+  }
+  .st-page header p {
+    margin: 0 0 5mm;
+    color: #555;
+  }
+  .st-page table {
+    border-collapse: collapse;
+    width: 100%;
+    margin-bottom: 6mm;
+  }
+  .st-page th {
+    text-align: left;
+    font-weight: 400;
+    color: #444;
+  }
+  .st-page td {
+    font-variant-numeric: tabular-nums;
+    font-weight: 600;
+  }
+  .st-sum th,
+  .st-sum td,
+  .st-money th,
+  .st-money td {
+    padding: 1.2mm 2mm 1.2mm 0;
+    border-bottom: 0.3pt solid #ccc;
+  }
+  .st-money td {
+    text-align: right;
+  }
+  .st-days th,
+  .st-days td {
+    padding: 0.8mm 2mm 0.8mm 0;
+    border-bottom: 0.3pt solid #ddd;
+    text-align: right;
+  }
+  .st-days th:first-child,
+  .st-days td:first-child {
+    text-align: left;
+  }
+  .st-days td {
+    font-weight: 400;
+  }
+  .st-page footer {
+    font-size: 8.5pt;
+    color: #555;
+  }
+}
+.drv-wishes li.drv-confirmed b {
+  color: #1e7a4c;
+}
+.drv-cash-hint {
+  display: block;
+  color: #b35900;
+  font-weight: 600;
+}

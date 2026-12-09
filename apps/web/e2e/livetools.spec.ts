@@ -51,7 +51,7 @@ test('live tab: driver trend over the days, QR codes for phones, function budget
   await page.screenshot({ path: 'test-results/driver-trend.png', fullPage: true });
 });
 
-test('live tab: monthly invoice CSV, shift wishes, asking drivers to step in (D-117, D-118, D-120)', async ({ page }) => {
+test('live tab: month CSV and statement, shift plan, cash, asking drivers to step in (D-117, D-118, D-120 to D-124)', async ({ page }) => {
   const row = (orders: number, revenueCents: number) => ({
     restaurantId: 'rst_burgerwerk',
     name: 'Burgerwerk Rotebühl',
@@ -70,16 +70,23 @@ test('live tab: monthly invoice CSV, shift wishes, asking drivers to step in (D-
   });
   const day = (d: string, r: unknown[]) => ({ day: d, data: { day: d, orders: 10, delivered: 10, avgDeliveryMin: 30, revenueCents: 20_000, restaurants: r } });
   let asked = 0;
+  const wishes = (confirmed: boolean) => [
+    { day: '2026-12-09', driver_id: 'drv_lea', first_name: 'Lea', from_min: 690, to_min: 900, confirmed_from: confirmed ? 720 : null, confirmed_to: confirmed ? 840 : null },
+    { day: '2026-12-09', driver_id: 'drv_can', first_name: 'Can', from_min: 720, to_min: 1320, confirmed_from: null, confirmed_to: null },
+    { day: '2026-12-11', driver_id: 'drv_lea', first_name: 'Lea', from_min: 1080, to_min: 1380, confirmed_from: null, confirmed_to: null },
+  ];
+  const need = {
+    day: '2026-12-09',
+    basis: 'all',
+    days: ['2026-12-07', '2026-12-01', '2026-11-30'],
+    hours: [11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22].map((hour) => ({ hour, orders: 0, drivers: hour === 12 ? 2 : hour === 13 ? 3 : hour === 19 ? 2 : 0 })),
+  };
   const calls = await mockFunction(page, (path) => {
     if (path === '/console/reports') return { reports: [day('2026-12-07', [row(10, 20_000)]), day('2026-12-01', [row(5, 10_000)]), day('2026-11-30', [row(8, 16_000)])] };
-    if (path === '/console/wishes')
-      return {
-        wishes: [
-          { day: '2026-12-09', driver_id: 'drv_lea', first_name: 'Lea', from_min: 690, to_min: 900 },
-          { day: '2026-12-09', driver_id: 'drv_can', first_name: 'Can', from_min: 720, to_min: 1320 },
-          { day: '2026-12-11', driver_id: 'drv_lea', first_name: 'Lea', from_min: 1080, to_min: 1380 },
-        ],
-      };
+    if (path === '/console/wishes') return { wishes: wishes(false), need };
+    if (path === '/console/shift-confirm') return { wishes: wishes(true), need, push: { sent: 1, failed: 0 } };
+    if (path === '/console/cash') return { day: '2026-12-08', handovers: [{ driver_id: 'drv_x', cents: 4000, at: 0 }] };
+    if (path === '/console/cash-handover') return { day: '2026-12-08', handovers: [{ driver_id: 'drv_x', cents: 4000, at: 0 }, { driver_id: 'drv_x', cents: -4000, at: 1 }] };
     if (path === '/console/call-drivers') return asked++ === 0 ? { asked: 3, sent: 2, failed: 1 } : undefined;
     return undefined;
   });
@@ -109,12 +116,45 @@ test('live tab: monthly invoice CSV, shift wishes, asking drivers to step in (D-
   expect(csv).toContain('Tage mit Bestellungen');
   expect(csv).toContain('Burgerwerk Rotebühl;2;15;15;0;0;300,00;');
 
-  // shift wishes with tomorrow per hour
+  // the month statement for print or PDF: one page per restaurant with the days behind the sums
+  await page.getByTestId('month-print').click();
+  const st = page.getByTestId('month-statement');
+  await expect(st.locator('section')).toHaveCount(1);
+  await expect(st).toContainText('Abrechnung Dezember 2026');
+  await expect(st.locator('.st-days tbody tr')).toHaveCount(2);
+  await page.emulateMedia({ media: 'print' });
+  await expect(st).toBeVisible();
+  await expect(page.getByTestId('reports-load')).toBeHidden();
+  await page.screenshot({ path: 'test-results/month-statement.png', fullPage: true });
+  await page.emulateMedia({ media: 'screen' });
+
+  // shift plan: need per hour from the reports next to wishes, then confirm a window
   await page.getByTestId('wishes-load').click();
   await expect(page.getByTestId('wishes').locator('tbody tr')).toHaveCount(3);
   await expect(page.getByTestId('wishes')).toContainText('11:30–15:00');
-  await expect(page.getByTestId('wishes-tomorrow')).toContainText('11 Uhr 1 · 12 Uhr 2');
-  await expect(page.getByTestId('wishes-tomorrow')).toContainText('21 Uhr 1');
+  const table = page.getByTestId('need-table');
+  await expect(table.locator('tbody tr').nth(0)).toContainText('Bedarf');
+  await expect(table.locator('td.gap')).toHaveCount(2);
+  await expect(page.getByText('in 2 Stunden zu wenig Fahrer')).toBeVisible();
+  await expect(page.getByTestId('need-basis')).toContainText('Median je Stunde aus 3 Tagesberichten');
+  const lea = page.getByTestId('wish-row').first();
+  await lea.getByLabel('von').selectOption({ label: '12:00' });
+  await lea.getByTestId('shift-to').selectOption({ label: '14:00' });
+  await lea.getByTestId('shift-confirm').click();
+  await expect(page.getByTestId('shift-note')).toHaveText('Lea: bestätigt, per Push benachrichtigt.');
+  expect(calls.find((c) => c.path === '/console/shift-confirm')?.body).toMatchObject({ driver_id: 'drv_lea', day: '2026-12-09', from_min: 720, to_min: 840 });
+  await expect(page.getByTestId('wish-row').first()).toContainText('✓ 12:00–14:00');
+  await page.screenshot({ path: 'test-results/shift-plan.png', fullPage: true });
+
+  // cash: a handover of 40 € with nothing taken shows −40 € open; a correction goes in as a negative amount
+  await page.getByTestId('cash-load').click();
+  const cash = page.getByTestId('cash-row');
+  await expect(cash).toHaveCount(1);
+  await expect(cash).toContainText(/[−-]40,00/);
+  await cash.locator('input').fill('-40');
+  await cash.getByTestId('cash-handover').click();
+  await expect(cash.locator('td').nth(2)).toContainText('0,00');
+  expect(calls.find((c) => c.path === '/console/cash-handover')?.body).toMatchObject({ driver_id: 'drv_x', cents: -4000 });
 
   // asking drivers off duty: once, then the cool-down
   await page.getByTestId('call-drivers').first().click();

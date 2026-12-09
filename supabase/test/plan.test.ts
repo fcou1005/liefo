@@ -1,0 +1,57 @@
+import { FORECAST } from '@liefo/engine';
+import { describe, expect, it } from 'vitest';
+import { driversFor, gapText, NEED, needForDay, offeredPerHour } from '../functions/liefo/plan.ts';
+
+const report = (day: string, byHour: Record<number, number>) => ({
+  day,
+  data: { day, hours: Object.entries(byHour).map(([h, orders]) => ({ hour: Number(h), orders, delivered: orders, cancelled: 0, avgDeliveryMin: 30, driversOnShift: 2 })) },
+});
+
+describe('need per hour from the day reports (D-121)', () => {
+  it('uses the same numbers as the forecast in the engine', () => {
+    expect(NEED.ordersPerDriverHour).toBe(FORECAST.defaultOrdersPerDriverHour);
+    expect(NEED.utilization).toBe(FORECAST.utilization);
+    expect(driversFor(0)).toBe(0);
+    expect(driversFor(2.55)).toBe(1);
+    expect(driversFor(2.6)).toBe(2);
+  });
+
+  it('needs three reports with hours; a load test day does not dominate the median', () => {
+    const reports = [report('2026-12-08', { 12: 6, 18: 4 }), report('2026-12-07', { 12: 300, 18: 200 }), { day: '2026-11-29', data: { day: '2026-11-29' } }];
+    expect(needForDay(reports, '2026-12-09')).toBeNull();
+    reports.push(report('2026-12-01', { 12: 8 }));
+    const n = needForDay(reports, '2026-12-09');
+    expect(n?.basis).toBe('all');
+    expect(n?.days).toEqual(['2026-12-08', '2026-12-07', '2026-12-01']);
+    expect(n?.hours.find((h) => h.hour === 12)).toEqual({ hour: 12, orders: 8, drivers: 4 });
+    // 18 o'clock: 4, 200 and 0 (no orders that hour on 01.12.) → 4
+    expect(n?.hours.find((h) => h.hour === 18)).toEqual({ hour: 18, orders: 4, drivers: 2 });
+    expect(n?.hours.map((h) => h.hour)).toEqual([11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22]);
+  });
+
+  it('prefers three reports of the same weekday, ignores the day itself and later ones', () => {
+    // 09.12.2026 is a Wednesday
+    const reports = [
+      report('2026-12-09', { 12: 99 }),
+      report('2026-12-08', { 12: 1 }),
+      report('2026-12-02', { 12: 10 }),
+      report('2026-11-25', { 12: 12 }),
+      report('2026-10-21', { 12: 14 }),
+    ];
+    const n = needForDay(reports, '2026-12-09');
+    expect(n?.basis).toBe('weekday');
+    expect(n?.days).toEqual(['2026-12-02', '2026-11-25', '2026-10-21']);
+    expect(n?.hours.find((h) => h.hour === 12)?.orders).toBe(12);
+  });
+
+  it('names the hours with too few drivers as ranges', () => {
+    const n = needForDay([report('2026-12-08', { 12: 6, 13: 6, 18: 3 }), report('2026-12-07', { 12: 6, 13: 6, 18: 3 }), report('2026-12-06', { 12: 6, 13: 6, 18: 3 })], '2026-12-09');
+    if (!n) throw new Error('need');
+    const windows = [{ fromMin: 660, toMin: 900 }];
+    const offered = offeredPerHour(windows, n.hours.map((h) => h.hour));
+    expect(offered.get(12)).toBe(1);
+    expect(offered.get(15)).toBe(0);
+    expect(gapText(n, offered)).toBe('12–14 Uhr und 18–19 Uhr');
+    expect(gapText(n, offeredPerHour([...windows, ...windows, ...windows, { fromMin: 1080, toMin: 1200 }, { fromMin: 1080, toMin: 1200 }], n.hours.map((h) => h.hour)))).toBe('');
+  });
+});

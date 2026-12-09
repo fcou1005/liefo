@@ -7,7 +7,9 @@ import { appUrl, FUNCTION_URL } from '../live/config';
 import { callFn } from '../live/http';
 import { useMeta } from '../state/mirror';
 import { Copy } from './Copy';
-import { AvailabilityStrip, availabilityText, DayReports, FixedKeys, OfflineAlarm, PairAnother, PairWithCode, ShiftWishes } from './LiveAccess';
+import { AvailabilityStrip, availabilityText, DayReports, FixedKeys, OfflineAlarm, PairAnother, PairWithCode } from './LiveAccess';
+import { CashPanel } from './CashPanel';
+import { ShiftPlan } from './ShiftPlan';
 import { setWakeLock, useWakeLockState, wakeLockSupported } from '../ui/wakeLock';
 import { LiveTools } from './LiveTools';
 import { QrToggle } from './Qr';
@@ -260,7 +262,8 @@ export function LivePanel() {
 
           <FixedKeys />
           <DayReports />
-          <ShiftWishes />
+          <ShiftPlan />
+          <CashPanel />
 
           <h4>Empfangene Webhooks</h4>
           <p className="muted small">Standard-Ziel jedes Restaurants ist der eingebaute Empfänger der Function; er prüft X-Liefo-Signature.</p>

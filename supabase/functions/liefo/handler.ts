@@ -21,6 +21,7 @@ import {
   type DbTable,
 } from './util.ts';
 import { isPushSubscription, sendWebPush, type PushSubscriptionJson, type VapidKeys } from './webpush.ts';
+import { gapText, needForDay, offeredPerHour } from './plan.ts';
 import { todaySummary } from './today.ts';
 import { weekSummary, weekText } from './weekly.ts';
 
@@ -71,6 +72,8 @@ export interface OpsState {
   weekly?: string;
   /** Last request to off-duty drivers to step in (D-117). */
   calledAt?: number;
+  /** Berlin day of the last 18:00 wish reminder (D-125), set by pg_cron. */
+  wishReminder?: string;
 }
 
 /** A driver's offer to work on a day (D-120): minutes after midnight, Berlin. */
@@ -79,6 +82,19 @@ export interface ShiftWish {
   day: string;
   fromMin: number;
   toMin: number;
+  /** Window the dispatcher confirmed (D-122), inside the wish. */
+  confirmedFrom?: number | null;
+  confirmedTo?: number | null;
+  /** The reminder 30 min before the confirmed start went out. */
+  remindedAt?: number | null;
+}
+
+/** Cash a driver handed to the dispatcher (D-123). */
+export interface CashHandover {
+  driverId: string;
+  day: string;
+  cents: number;
+  at: number;
 }
 
 /** Row `server` of engine_state: the server console (D-105). */
@@ -131,7 +147,14 @@ function selftestView(t: { createdAt: number; respondedAt: number | null; respon
 }
 
 function wishView(w: ShiftWish) {
-  return { day: w.day, from_min: w.fromMin, to_min: w.toMin };
+  return { day: w.day, from_min: w.fromMin, to_min: w.toMin, confirmed_from: w.confirmedFrom ?? null, confirmed_to: w.confirmedTo ?? null };
+}
+
+const hhmm = (min: number) => `${String(Math.floor(min / 60)).padStart(2, '0')}:${String(min % 60).padStart(2, '0')}`;
+
+/** "Mi., 10.12." for a Berlin day YYYY-MM-DD. */
+export function dayLabel(day: string): string {
+  return new Intl.DateTimeFormat('de-DE', { weekday: 'short', day: '2-digit', month: '2-digit', timeZone: 'UTC' }).format(Date.parse(`${day}T12:00:00Z`));
 }
 
 /** Push text for the overload alarm (D-114). */
@@ -241,6 +264,12 @@ export interface Db {
   wishes(from: string, driverId?: string): Promise<ShiftWish[]>;
   putWish(w: ShiftWish): Promise<void>;
   deleteWish(driverId: string, day: string): Promise<void>;
+  /** Sets or (null) clears the confirmed window of a wish (D-122); clears the reminder mark. */
+  confirmWish(driverId: string, day: string, window: { fromMin: number; toMin: number } | null): Promise<void>;
+  markReminded(driverId: string, day: string): Promise<void>;
+  /** Cash handovers of one Berlin day (D-123). */
+  cashHandovers(day: string): Promise<CashHandover[]>;
+  addCashHandover(h: { driverId: string; day: string; cents: number }): Promise<void>;
   deleteSubscription(endpoint: string): Promise<void>;
   countSubscriptions(): Promise<number>;
   /** Inserts offer ids into push_sent and returns those that were not there yet. */
@@ -661,13 +690,47 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
       const r = await callDrivers();
       return 'wait_min' in r ? problem(429, 'too_soon', `Die letzte Anfrage ging vor weniger als 10 min raus, nächste in ${r.wait_min} min.`) : json(200, r);
     }
-    if (path === '/console/wishes') {
+    if (path === '/console/wishes') return json(200, await consoleWishes());
+    if (path === '/console/shift-confirm') {
+      // the dispatcher confirms a wish as a shift, or takes it back (D-122); the driver hears of it
+      const driverId = String(body.driver_id ?? '');
+      const day = String(body.day ?? '');
       const today = berlinDate(deps.now());
-      const list = await db.wishes(today);
-      const names = new Map((await db.rows('drivers', 'id', [...new Set(list.map((w) => w.driverId))])).map((d) => [String(d.id), String(d.firstName ?? '')]));
-      return json(200, {
-        wishes: list.map((w) => ({ day: w.day, driver_id: w.driverId, first_name: names.get(w.driverId) ?? '', from_min: w.fromMin, to_min: w.toMin })),
-      });
+      const wish = (await db.wishes(today, driverId)).find((w) => w.day === day);
+      if (!wish) return problem(404, 'not_found', 'Kein Wunsch für diesen Fahrer und Tag');
+      let window: { fromMin: number; toMin: number } | null = null;
+      if (body.clear !== true) {
+        const from = Number(body.from_min);
+        const to = Number(body.to_min);
+        const half = (m: number) => Number.isInteger(m) && m % 30 === 0;
+        if (!half(from) || !half(to) || from < wish.fromMin || to > wish.toMin || to - from < 60)
+          return problem(400, 'validation_failed', `Von/bis in halben Stunden innerhalb des Wunschs ${hhmm(wish.fromMin)}–${hhmm(wish.toMin)}, mindestens 1 h`);
+        window = { fromMin: from, toMin: to };
+      } else if (wish.confirmedFrom == null) return problem(409, 'not_confirmed', 'Diese Schicht ist nicht bestätigt');
+      await db.confirmWish(driverId, day, window);
+      const when = window ? `${dayLabel(day)} ${hhmm(window.fromMin)}–${hhmm(window.toMin)}` : `${dayLabel(day)} ${hhmm(wish.confirmedFrom ?? 0)}–${hhmm(wish.confirmedTo ?? 0)}`;
+      const r = await pushDrivers(
+        await db.subscriptionsFor([driverId]),
+        window
+          ? { title: 'Liefo: Schicht bestätigt', body: `${when}. Danke! Am Tag kommt 30 min vorher eine Erinnerung.`, tag: `liefo-shift-${day}`, url: `${deps.env.appUrl}#/driver?live=1&wish=1` }
+          : { title: 'Liefo: Schicht zurückgenommen', body: `Die Schicht ${when} ist nicht mehr eingeplant.`, tag: `liefo-shift-${day}`, url: `${deps.env.appUrl}#/driver?live=1&wish=1` },
+        6 * 3600,
+      );
+      return json(200, { ...(await consoleWishes()), push: r });
+    }
+    if (path === '/console/cash') {
+      const day = berlinDate(deps.now());
+      return json(200, { day, handovers: (await db.cashHandovers(day)).map((h) => ({ driver_id: h.driverId, cents: h.cents, at: h.at })) });
+    }
+    if (path === '/console/cash-handover') {
+      // the dispatcher took cash from a driver (D-123): the counted amount, negative to correct a slip
+      const driverId = String(body.driver_id ?? '');
+      const cents = Number(body.cents);
+      if (!/^[A-Za-z0-9_-]{1,64}$/.test(driverId)) return problem(400, 'validation_failed', 'driver_id fehlt');
+      if (!Number.isInteger(cents) || cents === 0 || cents < -100_000 || cents > 1_000_000) return problem(400, 'validation_failed', 'Betrag in Cent, nicht 0, höchstens 10 000 €');
+      const day = berlinDate(deps.now());
+      await db.addCashHandover({ driverId, day, cents });
+      return json(200, { day, handovers: (await db.cashHandovers(day)).map((h) => ({ driver_id: h.driverId, cents: h.cents, at: h.at })) });
     }
     if (path === '/console/server') {
       // on or off for the server console, from any registered browser (D-105)
@@ -1013,6 +1076,73 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
     return { sent, failed };
   }
 
+  /** Wishes from today on with names, and what tomorrow probably needs from the day reports (D-121). */
+  async function consoleWishes() {
+    const now = deps.now();
+    const today = berlinDate(now);
+    const tomorrow = berlinDate(now + 86_400_000);
+    const list = await db.wishes(today);
+    const names = new Map((await db.rows('drivers', 'id', [...new Set(list.map((w) => w.driverId))])).map((d) => [String(d.id), String(d.firstName ?? '')]));
+    const need = needForDay(await db.reports(60), tomorrow);
+    return {
+      wishes: list.map((w) => ({ ...wishView(w), driver_id: w.driverId, first_name: names.get(w.driverId) ?? '' })),
+      need: need && { day: need.day, basis: need.basis, days: need.days, hours: need.hours },
+    };
+  }
+
+  /** Web Push to driver phones; gone subscriptions are dropped. */
+  async function pushDrivers(
+    subs: { endpoint: string; driverId: string; subscription: PushSubscriptionJson }[],
+    text: { title: string; body: string; tag: string; url: string },
+    ttlSec: number,
+  ): Promise<{ sent: number; failed: number }> {
+    if (subs.length === 0) return { sent: 0, failed: 0 };
+    const keys = await vapid();
+    if (!keys) return { sent: 0, failed: subs.length };
+    let sent = 0;
+    let failed = 0;
+    for (const s of subs) {
+      try {
+        const status = await sendWebPush(s.subscription, text, keys, { fetch: deps.fetch, ttlSec, nowSec: Math.floor(deps.now() / 1000) });
+        if (status === 404 || status === 410) await db.deleteSubscription(s.endpoint);
+        if (status >= 200 && status < 300) sent++;
+        else failed++;
+      } catch {
+        failed++;
+      }
+    }
+    return { sent, failed };
+  }
+
+  /** Is the driver on a shift with the phone right now? Then no "step in" and no reminder. */
+  function working(d: Row | undefined): boolean {
+    return !!d && d.manual === true && d.status !== 'offline';
+  }
+
+  /**
+   * Cash the driver took for delivered orders paid on delivery (D-123): today and in the current shift, and
+   * what the dispatcher already took. Today's orders are what the tables hold (the day starts empty, D-72).
+   */
+  async function driverCash(driverId: string) {
+    const day = berlinDate(deps.now());
+    const [driver] = await db.rows('drivers', 'id', [driverId]);
+    const asg = await db.rows('assignments', 'driver_id', [driverId]);
+    const orders = asg.length ? await db.rows('orders', 'id', [...new Set(asg.map((a) => String(a.orderId)))]) : [];
+    const [shift] = driver?.currentShiftId ? await db.rows('shifts', 'id', [String(driver.currentShiftId)]) : [];
+    const startedAt = typeof shift?.startedAt === 'number' ? shift.startedAt : null;
+    let today = 0;
+    let inShift = 0;
+    for (const o of orders) {
+      // one assignment per order (D-94 counts the same way): who has it now delivered it
+      const mine = asg.some((a) => a.orderId === o.id && a.driverId === driverId);
+      if (!mine || o.status !== 'delivered' || o.paid !== false || typeof o.totalCents !== 'number') continue;
+      today += o.totalCents;
+      if (startedAt !== null && typeof o.deliveredAt === 'number' && o.deliveredAt >= startedAt) inShift += o.totalCents;
+    }
+    const handed = (await db.cashHandovers(day)).filter((h) => h.driverId === driverId).reduce((a, h) => a + h.cents, 0);
+    return { day, collected_cents: today, shift_cents: inShift, handed_cents: handed };
+  }
+
   /**
    * Push to the phones of drivers who are not working right now (D-117): logged out, or logged in but off
    * shift. The push opens the driver app with a hint; starting the shift is the driver's choice.
@@ -1024,36 +1154,20 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
     const keys = await vapid();
     const subs = await db.allSubscriptions();
     const drivers = new Map((await db.rows('drivers', 'id', [...new Set(subs.map((s) => s.driverId))])).map((d) => [String(d.id), d]));
-    const working = (id: string) => {
-      const d = drivers.get(id);
-      return !!d && d.manual === true && d.status !== 'offline';
-    };
-    const targets = subs.filter((s) => !working(s.driverId));
+    const targets = subs.filter((s) => !working(drivers.get(s.driverId)));
     await db.putOpsState({ ...ops, calledAt: deps.now() });
     if (!keys || targets.length === 0) return { asked: 0, sent: 0, failed: 0 };
-    let sent = 0;
-    let failed = 0;
-    for (const s of targets) {
-      try {
-        const status = await sendWebPush(
-          s.subscription,
-          {
-            title: 'Liefo: Kannst du einspringen?',
-            body: `Gerade fehlen Fahrer${cap?.extraMin ? `, Lieferzeiten etwa +${cap.extraMin} min` : ''}. Wenn du kannst: App öffnen und Schicht starten.`,
-            tag: 'liefo-call',
-            url: `${deps.env.appUrl}#/driver?live=1&call=1`,
-          },
-          keys,
-          { fetch: deps.fetch, ttlSec: 900, nowSec: Math.floor(deps.now() / 1000) },
-        );
-        if (status === 404 || status === 410) await db.deleteSubscription(s.endpoint);
-        if (status >= 200 && status < 300) sent++;
-        else failed++;
-      } catch {
-        failed++;
-      }
-    }
-    return { asked: new Set(targets.map((t) => t.driverId)).size, sent, failed };
+    const r = await pushDrivers(
+      targets,
+      {
+        title: 'Liefo: Kannst du einspringen?',
+        body: `Gerade fehlen Fahrer${cap?.extraMin ? `, Lieferzeiten etwa +${cap.extraMin} min` : ''}. Wenn du kannst: App öffnen und Schicht starten.`,
+        tag: 'liefo-call',
+        url: `${deps.env.appUrl}#/driver?live=1&call=1`,
+      },
+      900,
+    );
+    return { asked: new Set(targets.map((t) => t.driverId)).size, ...r };
   }
 
   // ------------------------------------------------------------------ offline alarm (D-97)
@@ -1163,6 +1277,69 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
     // and the drivers who are off: maybe someone can step in (D-117)
     const asked = await callDrivers(cap);
     return json(200, { ...r, asked: 'wait_min' in asked ? 0 : asked.asked });
+  }
+
+  /**
+   * 18:00 (D-125): if the day reports say tomorrow needs more drivers in some hours than offered, the drivers
+   * without a wish for tomorrow get one push. Nothing without enough history or without a gap.
+   */
+  async function cronWishReminder(req: Request): Promise<Response> {
+    const secret = await db.getSecret('liefo_cron');
+    if (!secret || !safeEqual(req.headers.get('x-cron-token') ?? '', secret)) return problem(401, 'unauthorized', 'Cron-Token fehlt');
+    const tomorrow = berlinDate(deps.now() + 86_400_000);
+    const need = needForDay(await db.reports(60), tomorrow);
+    if (!need) return json(200, { asked: 0, sent: 0, failed: 0, skipped: 'no_history' });
+    const wishes = (await db.wishes(tomorrow)).filter((w) => w.day === tomorrow);
+    const windows = wishes.map((w) => (w.confirmedFrom != null && w.confirmedTo != null ? { fromMin: w.confirmedFrom, toMin: w.confirmedTo } : w));
+    const gaps = gapText(need, offeredPerHour(windows, need.hours.map((h) => h.hour)));
+    if (!gaps) return json(200, { asked: 0, sent: 0, failed: 0, skipped: 'no_gap' });
+    const offered = new Set(wishes.map((w) => w.driverId));
+    const targets = (await db.allSubscriptions()).filter((s) => !offered.has(s.driverId));
+    const r = await pushDrivers(
+      targets,
+      {
+        title: 'Liefo: Für morgen fehlen Fahrer',
+        body: `Vor allem ${gaps}. Kannst du? In der App unter „Wann kannst du?“ eintragen.`,
+        tag: 'liefo-wish',
+        url: `${deps.env.appUrl}#/driver?live=1&wish=1`,
+      },
+      6 * 3600,
+    );
+    return json(200, { gaps, asked: new Set(targets.map((t) => t.driverId)).size, ...r });
+  }
+
+  /** 30 minutes before a confirmed shift (D-122): a reminder, unless the driver is already on shift. */
+  async function cronShiftReminders(req: Request): Promise<Response> {
+    const secret = await db.getSecret('liefo_cron');
+    if (!secret || !safeEqual(req.headers.get('x-cron-token') ?? '', secret)) return problem(401, 'unauthorized', 'Cron-Token fehlt');
+    const now = deps.now();
+    const today = berlinDate(now);
+    const minute = Math.floor(berlinHour(now) * 60 + 1e-6);
+    const due = (await db.wishes(today)).filter(
+      (w) => w.day === today && w.confirmedFrom != null && w.remindedAt == null && w.confirmedFrom >= minute && w.confirmedFrom <= minute + 30,
+    );
+    if (due.length === 0) return json(200, { reminded: 0, sent: 0, failed: 0 });
+    const drivers = new Map((await db.rows('drivers', 'id', due.map((w) => w.driverId))).map((d) => [String(d.id), d]));
+    let sent = 0;
+    let failed = 0;
+    for (const w of due) {
+      // marked first, so a slow push service does not bring a second reminder next minute
+      await db.markReminded(w.driverId, w.day);
+      if (working(drivers.get(w.driverId))) continue;
+      const r = await pushDrivers(
+        await db.subscriptionsFor([w.driverId]),
+        {
+          title: `Liefo: Deine Schicht beginnt um ${hhmm(w.confirmedFrom ?? 0)}`,
+          body: `Bestätigt bis ${hhmm(w.confirmedTo ?? 0)}. Bitte rechtzeitig in der App „Schicht starten“.`,
+          tag: `liefo-shift-${w.day}`,
+          url: `${deps.env.appUrl}#/driver?live=1`,
+        },
+        1800,
+      );
+      sent += r.sent;
+      failed += r.failed;
+    }
+    return json(200, { reminded: due.length, sent, failed });
   }
 
   /** Monday morning: last week against the week before, from the day reports, to the alarm phones (D-108). */
@@ -1288,6 +1465,8 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
         await db.deleteSession(tokenHash);
         return json(200, r instanceof Response ? { ok: true, console: 'offline' } : r.response);
       }
+      case '/driver/cash':
+        return json(200, await driverCash(session.driverId));
       case '/driver/wishes':
         return json(200, { wishes: (await db.wishes(berlinDate(deps.now()), session.driverId)).map(wishView) });
       case '/driver/wish': {
@@ -1296,6 +1475,10 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
         const today = berlinDate(deps.now());
         const last = berlinDate(deps.now() + WISH_DAYS * 86_400_000);
         if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || day < today || day > last) return problem(400, 'validation_failed', `Tag zwischen ${today} und ${last}`);
+        // a confirmed shift (D-122) stays as agreed
+        const old = (await db.wishes(day, session.driverId)).find((w) => w.day === day);
+        if (old?.confirmedFrom != null)
+          return problem(409, 'confirmed', `Die Schicht ${hhmm(old.confirmedFrom)}–${hhmm(old.confirmedTo ?? 0)} ist bestätigt. Änderungen bitte mit der Disposition absprechen.`);
         if (body.clear === true) await db.deleteWish(session.driverId, day);
         else {
           const from = Number(body.from_min);
@@ -1551,6 +1734,8 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
       if (path === '/cron/watch' && req.method === 'POST') return await cronWatch(req);
       if (path === '/cron/weekly' && req.method === 'POST') return await cronWeekly(req);
       if (path === '/cron/overload' && req.method === 'POST') return await cronOverload(req);
+      if (path === '/cron/wish-reminder' && req.method === 'POST') return await cronWishReminder(req);
+      if (path === '/cron/shift-reminders' && req.method === 'POST') return await cronShiftReminders(req);
       if (path.startsWith('/driver/')) return await driverRoute(req, path);
       if (path === '/track') return await track(url.searchParams.get('token') ?? '');
       if (path === '/track/photo') return await trackPhoto(url.searchParams.get('token') ?? '');

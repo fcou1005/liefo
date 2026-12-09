@@ -88,3 +88,10 @@ export function num(x: number, digits = 1): string {
 export function euro(cents: number): string {
   return (cents / 100).toLocaleString('de-DE', { style: 'currency', currency: 'EUR' });
 }
+
+/** Euro text as typed ("40", "40,50", "-2,5") in cents, or null. */
+export function parseEuro(s: string): number | null {
+  const t = s.trim().replace(/\s|€/g, '').replace(',', '.');
+  if (!/^-?\d+(\.\d{1,2})?$/.test(t)) return null;
+  return Math.round(Number(t) * 100);
+}

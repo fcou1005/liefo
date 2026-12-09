@@ -1,0 +1,103 @@
+// Shift planning from the day reports (DECISIONS D-121, D-125): how many drivers a day probably needs per hour,
+// next to who offered to work. Pure functions; the handler loads the reports and wishes.
+
+/**
+ * Same numbers as FORECAST in packages/engine (defaultOrdersPerDriverHour, utilization); a test keeps them equal.
+ * The function cannot import the engine at run time.
+ */
+export const NEED = {
+  ordersPerDriverHour: 3,
+  utilization: 0.85,
+  /** Fewer reports with hours than this: no need from history (the console falls back to the standard profile). */
+  minReports: 3,
+  /** Reports of the same weekday from this many days back are preferred… */
+  weekdayDays: 56,
+  /** …otherwise all reports of the last 28 days. */
+  allDays: 28,
+  /** Opening hours (D-68): orders come in from 11 to 23 o'clock. */
+  fromHour: 11,
+  toHour: 23,
+} as const;
+
+export interface NeedHour {
+  hour: number;
+  /** Median of the orders in this hour over the reports used. */
+  orders: number;
+  drivers: number;
+}
+
+export interface Need {
+  day: string;
+  /** Which reports: the same weekday, or every day of the last four weeks. */
+  basis: 'weekday' | 'all';
+  /** Days the median comes from, newest first. */
+  days: string[];
+  hours: NeedHour[];
+}
+
+interface ReportLike {
+  day: string;
+  data: unknown;
+}
+
+function hoursOf(data: unknown): { hour: number; orders: number }[] | null {
+  const h = (data as { hours?: unknown } | null)?.hours;
+  if (!Array.isArray(h) || h.length === 0) return null;
+  return h.filter((x): x is { hour: number; orders: number } => typeof x?.hour === 'number' && typeof x?.orders === 'number');
+}
+
+const dayMs = (d: string) => Date.parse(`${d}T12:00:00Z`);
+
+function median(xs: number[]): number {
+  const s = [...xs].sort((a, b) => a - b);
+  const m = Math.floor(s.length / 2);
+  return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
+}
+
+/** Drivers for an hour with this many orders: as the forecast in the console (D-64). */
+export function driversFor(orders: number): number {
+  return Math.max(0, Math.ceil(orders / (NEED.ordersPerDriverHour * NEED.utilization) - 1e-9));
+}
+
+/**
+ * Expected orders and drivers per hour of `day` from the reports before it. The median per hour keeps a load
+ * test day or a day the console went away from dominating. Null with fewer than `minReports` usable reports.
+ */
+export function needForDay(reports: ReportLike[], day: string): Need | null {
+  const target = dayMs(day);
+  const usable = reports
+    .filter((r) => r.day < day && target - dayMs(r.day) <= NEED.weekdayDays * 86_400_000 && hoursOf(r.data))
+    .sort((a, b) => (a.day < b.day ? 1 : -1));
+  const weekday = new Date(target).getUTCDay();
+  const same = usable.filter((r) => new Date(dayMs(r.day)).getUTCDay() === weekday);
+  const recent = usable.filter((r) => target - dayMs(r.day) <= NEED.allDays * 86_400_000);
+  const basis = same.length >= NEED.minReports ? 'weekday' : 'all';
+  const used = basis === 'weekday' ? same : recent;
+  if (used.length < NEED.minReports) return null;
+  const hours: NeedHour[] = [];
+  for (let hour = NEED.fromHour; hour < NEED.toHour; hour++) {
+    const orders = median(used.map((r) => hoursOf(r.data)?.find((x) => x.hour === hour)?.orders ?? 0));
+    hours.push({ hour, orders: Math.round(orders * 10) / 10, drivers: driversFor(orders) });
+  }
+  return { day, basis, days: used.map((r) => r.day), hours };
+}
+
+/** Drivers with a wish (or a confirmed shift, then that window) covering the half past of each hour. */
+export function offeredPerHour(windows: { fromMin: number; toMin: number }[], hours: number[]): Map<number, number> {
+  const out = new Map<number, number>();
+  for (const h of hours) out.set(h, windows.filter((w) => w.fromMin <= h * 60 + 30 && w.toMin > h * 60 + 30).length);
+  return out;
+}
+
+/** Hours where fewer drivers offered than needed, as text: "12–14 Uhr und 18–19 Uhr". Empty when none. */
+export function gapText(need: Need, offered: Map<number, number>): string {
+  const gaps = need.hours.filter((h) => h.drivers > (offered.get(h.hour) ?? 0)).map((h) => h.hour);
+  const ranges: [number, number][] = [];
+  for (const h of gaps) {
+    const last = ranges[ranges.length - 1];
+    if (last && last[1] === h) last[1] = h + 1;
+    else ranges.push([h, h + 1]);
+  }
+  const parts = ranges.map(([a, b]) => `${a}–${b} Uhr`);
+  return parts.length <= 1 ? (parts[0] ?? '') : `${parts.slice(0, -1).join(', ')} und ${parts[parts.length - 1]}`;
+}

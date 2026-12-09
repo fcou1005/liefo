@@ -369,7 +369,17 @@ class Remote {
     const s = this.session;
     if (!s) return { error: 'nicht angemeldet' };
     const r = await callFn<{ wishes: ShiftWish[] }>('/driver/wish', { body: w, headers: { 'X-Driver-Token': s.token } });
-    return r.status === 200 ? r.body.wishes : { error: errorText(r) };
+    if (r.status === 200) return r.body.wishes;
+    // a confirmed day (D-122): the plain sentence, no status code, for the driver
+    const message = (r.body as unknown as { error?: { message?: string } } | null)?.error?.message;
+    return { error: r.status === 409 && message ? message : errorText(r) };
+  }
+
+  async cash(): Promise<DriverCash | { error: string }> {
+    const s = this.session;
+    if (!s) return { error: 'nicht angemeldet' };
+    const r = await callFn<DriverCash>('/driver/cash', { body: {}, headers: { 'X-Driver-Token': s.token } });
+    return r.status === 200 ? r.body : { error: errorText(r) };
   }
 
   async enablePush(): Promise<string | null> {
@@ -413,6 +423,17 @@ export interface ShiftWish {
   day: string;
   from_min: number;
   to_min: number;
+  /** Confirmed by the dispatcher (D-122); then the day is fixed. */
+  confirmed_from?: number | null;
+  confirmed_to?: number | null;
+}
+
+/** Cash taken for orders paid on delivery and what the dispatcher received (D-123). */
+export interface DriverCash {
+  day: string;
+  collected_cents: number;
+  shift_cents: number;
+  handed_cents: number;
 }
 
 export const remote = new Remote();

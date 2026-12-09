@@ -1,4 +1,4 @@
-import type { ConsoleState, Db, InboxEntry, OpsState, Row, RpcItem, ServerState, ShiftWish, Uptime } from '../functions/liefo/handler.ts';
+import type { CashHandover, ConsoleState, Db, InboxEntry, OpsState, Row, RpcItem, ServerState, ShiftWish, Uptime } from '../functions/liefo/handler.ts';
 import type { DbTable } from '../functions/liefo/util.ts';
 import type { PushSubscriptionJson } from '../functions/liefo/webpush.ts';
 
@@ -276,10 +276,29 @@ export class FakeDb implements Db {
       .sort((a, b) => a.day.localeCompare(b.day) || a.fromMin - b.fromMin);
   }
   async putWish(w: ShiftWish) {
-    this.wishRows.set(`${w.driverId}|${w.day}`, { ...w });
+    // an upsert of the wish columns: a confirmation stays, as in Postgres
+    const old = this.wishRows.get(`${w.driverId}|${w.day}`);
+    this.wishRows.set(`${w.driverId}|${w.day}`, { confirmedFrom: null, confirmedTo: null, remindedAt: null, ...old, ...w });
   }
   async deleteWish(driverId: string, day: string) {
     this.wishRows.delete(`${driverId}|${day}`);
+  }
+  async confirmWish(driverId: string, day: string, window: { fromMin: number; toMin: number } | null) {
+    const w = this.wishRows.get(`${driverId}|${day}`);
+    if (!w) return;
+    if (window && (window.fromMin < w.fromMin || window.toMin > w.toMin || window.toMin - window.fromMin < 60)) throw new Error('check constraint');
+    this.wishRows.set(`${driverId}|${day}`, { ...w, confirmedFrom: window?.fromMin ?? null, confirmedTo: window?.toMin ?? null, remindedAt: null });
+  }
+  async markReminded(driverId: string, day: string) {
+    const w = this.wishRows.get(`${driverId}|${day}`);
+    if (w) w.remindedAt = this.clock();
+  }
+  cash: CashHandover[] = [];
+  async cashHandovers(day: string) {
+    return this.cash.filter((h) => h.day === day);
+  }
+  async addCashHandover(h: { driverId: string; day: string; cents: number }) {
+    this.cash.push({ ...h, at: this.clock() });
   }
   async subscriptionsFor(driverIds: string[]) {
     return [...this.subs.values()].filter((s) => driverIds.includes(s.driverId));

@@ -1,6 +1,7 @@
-import { Store, type Order, type Restaurant, type RouteStop } from '@liefo/engine';
+import { assignmentId, Store, type Assignment, type Order, type Restaurant, type RouteStop } from '@liefo/engine';
 import { describe, expect, it } from 'vitest';
-import { monthSettlement, reportMonths, settlement, settlementCsv, type SettlementRow } from './settlement';
+import { parseEuro } from './format';
+import { cashByDriver, monthSettlement, reportMonths, restaurantDays, settlement, settlementCsv, type SettlementRow } from './settlement';
 
 const order = (o: Partial<Order>): Order =>
   ({
@@ -88,3 +89,45 @@ describe('month settlement from the day reports (D-118)', () => {
   });
 });
 
+describe('cash per driver and the month statement (D-123, D-124)', () => {
+  it('adds up delivered orders paid on delivery by whoever holds the assignment', () => {
+    const s = new Store();
+    const put = (id: string, driverId: string | null, o: Partial<Order>) => {
+      s.put('orders', order({ id, ...o }));
+      s.put('assignments', { id: assignmentId(id), orderId: id, driverId } as Assignment);
+    };
+    put('o1', 'drv_a', { paid: false, totalCents: 2450 });
+    put('o2', 'drv_a', { paid: false, totalCents: 1800 });
+    put('o3', 'drv_a', { paid: true, totalCents: 3000 });
+    put('o4', 'drv_a', { paid: false, status: 'picked_up', deliveredAt: null });
+    put('o5', 'drv_b', { paid: false, totalCents: 999 });
+    put('o6', null, { paid: false, status: 'cancelled', deliveredAt: null });
+    expect([...cashByDriver(s).entries()]).toEqual([
+      ['drv_a', 4250],
+      ['drv_b', 999],
+    ]);
+  });
+
+  it('lists the days of one restaurant in a month, oldest first, without days without orders', () => {
+    const row = (orders: number) => ({ restaurantId: 'rst_a', name: 'A', orders, delivered: orders, cancelled: 0, rejected: 0, revenueCents: orders * 100, feeCents: 0, tipsCents: 0, avgDeliveryMin: 30, avgCounterWaitMin: 2, lateReady: 0, ratings: { ok: 0, missing: 0, cold: 0, not_arrived: 0 } });
+    const reports = [
+      { day: '2026-12-07', data: { restaurants: [row(3)] } },
+      { day: '2026-12-02', data: { restaurants: [row(0)] } },
+      { day: '2026-12-01', data: { restaurants: [row(5), { ...row(9), restaurantId: 'rst_b' }] } },
+      { day: '2026-11-30', data: { restaurants: [row(8)] } },
+    ];
+    expect(restaurantDays(reports, '2026-12', 'rst_a').map((d) => [d.day, d.orders])).toEqual([
+      ['2026-12-01', 5],
+      ['2026-12-07', 3],
+    ]);
+  });
+
+  it('reads euro amounts as typed', () => {
+    expect(parseEuro('40')).toBe(4000);
+    expect(parseEuro(' 40,5 € ')).toBe(4050);
+    expect(parseEuro('-2,50')).toBe(-250);
+    expect(parseEuro('4.000')).toBeNull();
+    expect(parseEuro('abc')).toBeNull();
+    expect(parseEuro('')).toBeNull();
+  });
+});

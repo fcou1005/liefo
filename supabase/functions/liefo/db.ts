@@ -1,5 +1,5 @@
 import { createClient } from 'npm:@supabase/supabase-js@2.119.2';
-import type { ConsoleState, Db, InboxEntry, OpsState, Row, RpcItem, ServerState, ShiftWish, Uptime } from './handler.ts';
+import type { CashHandover, ConsoleState, Db, InboxEntry, OpsState, Row, RpcItem, ServerState, ShiftWish, Uptime } from './handler.ts';
 import { ENGINE_TABLES, TABLE_MAP, type DbTable } from './util.ts';
 import type { PushSubscriptionJson } from './webpush.ts';
 
@@ -261,10 +261,63 @@ export function supabaseDb(url: string, serviceKey: string): Db {
       return r.map((x) => ({ endpoint: x.endpoint, driverId: x.driver_id, subscription: x.subscription }));
     },
     async wishes(from, driverId) {
-      let q = sb.from('shift_wishes').select('driver_id, day, from_min, to_min').gte('day', from).order('day').order('from_min');
+      let q = sb
+        .from('shift_wishes')
+        .select('driver_id, day, from_min, to_min, confirmed_from, confirmed_to, reminded_at')
+        .gte('day', from)
+        .order('day')
+        .order('from_min');
       if (driverId) q = q.eq('driver_id', driverId);
-      const r = check(await q) as { driver_id: string; day: string; from_min: number; to_min: number }[];
-      return r.map((x): ShiftWish => ({ driverId: x.driver_id, day: x.day, fromMin: x.from_min, toMin: x.to_min }));
+      const r = check(await q) as {
+        driver_id: string;
+        day: string;
+        from_min: number;
+        to_min: number;
+        confirmed_from: number | null;
+        confirmed_to: number | null;
+        reminded_at: string | null;
+      }[];
+      return r.map(
+        (x): ShiftWish => ({
+          driverId: x.driver_id,
+          day: x.day,
+          fromMin: x.from_min,
+          toMin: x.to_min,
+          confirmedFrom: x.confirmed_from,
+          confirmedTo: x.confirmed_to,
+          remindedAt: x.reminded_at ? Date.parse(x.reminded_at) : null,
+        }),
+      );
+    },
+    async confirmWish(driverId, day, window) {
+      check(
+        await sb
+          .from('shift_wishes')
+          .update({
+            confirmed_from: window?.fromMin ?? null,
+            confirmed_to: window?.toMin ?? null,
+            confirmed_at: window ? nowIso() : null,
+            reminded_at: null,
+            updated_at: nowIso(),
+          })
+          .eq('driver_id', driverId)
+          .eq('day', day),
+      );
+    },
+    async markReminded(driverId, day) {
+      check(await sb.from('shift_wishes').update({ reminded_at: nowIso() }).eq('driver_id', driverId).eq('day', day));
+    },
+    async cashHandovers(day) {
+      const r = check(await sb.from('cash_handovers').select('driver_id, day, cents, created_at').eq('day', day).order('id')) as {
+        driver_id: string;
+        day: string;
+        cents: number;
+        created_at: string;
+      }[];
+      return r.map((x): CashHandover => ({ driverId: x.driver_id, day: x.day, cents: x.cents, at: Date.parse(x.created_at) }));
+    },
+    async addCashHandover(h) {
+      check(await sb.from('cash_handovers').insert({ driver_id: h.driverId, day: h.day, cents: h.cents }));
     },
     async putWish(w) {
       check(await sb.from('shift_wishes').upsert({ driver_id: w.driverId, day: w.day, from_min: w.fromMin, to_min: w.toMin, updated_at: new Date().toISOString() }));

@@ -63,3 +63,40 @@ test('driver app live: request to step in, shift wishes for the next days (D-117
   await expect(box).toContainText('Noch nichts eingetragen.');
   expect(sent[1]).toMatchObject({ day: '2026-12-09', clear: true });
 });
+
+test('driver app live: a confirmed shift is fixed, the shift push opens the wishes, cash to hand over (D-122, D-123)', async ({ page }) => {
+  let cashCalls = 0;
+  await page.route('**/functions/v1/liefo/**', async (route) => {
+    const req = route.request();
+    const path = new URL(req.url()).pathname.replace(/.*\/liefo/, '');
+    if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': '*' } });
+    const json = (b: unknown, status = 200) => route.fulfill({ status, contentType: 'application/json', headers: { 'access-control-allow-origin': '*' }, body: JSON.stringify(b) });
+    if (path === '/driver/login') return json({ token: 'drv-token-e2e', driver_id: 'drv_lea', topic: 'drv-e2e' });
+    if (path === '/driver/state')
+      return json({ now: 50_000, epoch_ms: Date.UTC(2026, 11, 8, 11), console_online: true, tables: { drivers: [driver], vehicles: [{ id: 'veh_lea', type: 'bike', speedFactor: 1, capacity: 2 }] } });
+    if (path === '/driver/wishes') return json({ wishes: [{ day: '2026-12-09', from_min: 660, to_min: 1260, confirmed_from: 660, confirmed_to: 900 }] });
+    if (path === '/driver/wish') return json({ error: { code: 'confirmed', message: 'Die Schicht 11:00–15:00 ist bestätigt. Änderungen bitte mit der Disposition absprechen.' } }, 409);
+    if (path === '/driver/cash') {
+      cashCalls++;
+      return json({ day: '2026-12-08', collected_cents: 4250, shift_cents: 0, handed_cents: 4000 });
+    }
+    return json({ ok: true });
+  });
+  await page.clock.install({ time: new Date('2026-12-08T15:00:00Z') });
+  await page.goto('./#/driver?live=1&wish=1');
+  for (const k of '1001') await page.getByRole('button', { name: k, exact: true }).click();
+  await expect(page.getByTestId('start-shift')).toBeVisible();
+  // off duty with 2,50 € still to hand over
+  await expect(page.getByTestId('driver-cash')).toContainText('Bar kassiert heute 42,50');
+  await expect(page.getByTestId('driver-cash')).toContainText('abgegeben 40,00');
+  await expect(page.getByTestId('driver-cash')).toContainText('Bitte 2,50 € bei der Disposition abgeben.');
+  expect(cashCalls).toBeGreaterThan(0);
+  // the wishes are open from the link, the confirmed day has no delete button
+  const box = page.getByTestId('driver-wishes');
+  await expect(box).toHaveAttribute('open', '');
+  await expect(page.getByTestId('wish-list')).toContainText('Schicht 11:00–15:00 bestätigt (Wunsch 11:00–21:00)');
+  await expect(page.getByTestId('wish-list').getByRole('button', { name: 'Löschen' })).toHaveCount(0);
+  await page.getByTestId('wish-save').click();
+  await expect(box.locator('.err')).toHaveText('Die Schicht 11:00–15:00 ist bestätigt. Änderungen bitte mit der Disposition absprechen.');
+  await page.screenshot({ path: 'test-results/driver-confirmed.png', fullPage: true });
+});

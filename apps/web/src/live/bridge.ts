@@ -339,10 +339,30 @@ class LiveBridge {
     return r.status === 200 ? r.body : { error: errorText(r) };
   }
 
-  /** Shift wishes of all drivers from today on (D-120). */
-  async wishes(): Promise<{ day: string; driver_id: string; first_name: string; from_min: number; to_min: number }[] | { error: string }> {
-    const r = await this.post<{ wishes: { day: string; driver_id: string; first_name: string; from_min: number; to_min: number }[] }>('/console/wishes', {});
-    return r.status === 200 ? r.body.wishes : { error: errorText(r) };
+  /** Shift wishes of all drivers from today on (D-120), confirmed windows (D-122) and tomorrow's need from the day reports (D-121). */
+  async wishes(): Promise<ShiftPlan | { error: string }> {
+    const r = await this.post<ShiftPlan>('/console/wishes', {});
+    return r.status === 200 ? r.body : { error: errorText(r) };
+  }
+
+  /** Confirms a wish as a shift (inside the wish) or, without a window, takes the confirmation back; the driver gets a push. */
+  async confirmShift(driverId: string, day: string, window: { fromMin: number; toMin: number } | null): Promise<(ShiftPlan & { push: { sent: number; failed: number } }) | { error: string }> {
+    const r = await this.post<ShiftPlan & { push: { sent: number; failed: number } }>(
+      '/console/shift-confirm',
+      window ? { driver_id: driverId, day, from_min: window.fromMin, to_min: window.toMin } : { driver_id: driverId, day, clear: true },
+    );
+    return r.status === 200 ? r.body : { error: errorText(r) };
+  }
+
+  /** Cash handed to the dispatcher today (D-123). */
+  async cash(): Promise<CashDay | { error: string }> {
+    const r = await this.post<CashDay>('/console/cash', {});
+    return r.status === 200 ? r.body : { error: errorText(r) };
+  }
+
+  async cashHandover(driverId: string, cents: number): Promise<CashDay | { error: string }> {
+    const r = await this.post<CashDay>('/console/cash-handover', { driver_id: driverId, cents });
+    return r.status === 200 ? r.body : { error: errorText(r) };
   }
 
   async start(
@@ -899,6 +919,34 @@ class LiveBridge {
     if ('answer' in c) return c.answer;
     return rpcAnswer(kind, await simClient.call(c.call));
   }
+}
+
+export interface ShiftWishRow {
+  day: string;
+  driver_id: string;
+  first_name: string;
+  from_min: number;
+  to_min: number;
+  confirmed_from: number | null;
+  confirmed_to: number | null;
+}
+
+/** What tomorrow probably needs per hour, from the day reports (median), or null with fewer than three. */
+export interface NeedView {
+  day: string;
+  basis: 'weekday' | 'all';
+  days: string[];
+  hours: { hour: number; orders: number; drivers: number }[];
+}
+
+export interface ShiftPlan {
+  wishes: ShiftWishRow[];
+  need: NeedView | null;
+}
+
+export interface CashDay {
+  day: string;
+  handovers: { driver_id: string; cents: number; at: number }[];
 }
 
 export const liveBridge = new LiveBridge();

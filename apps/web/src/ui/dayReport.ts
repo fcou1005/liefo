@@ -44,6 +44,8 @@ export interface DayDriver {
   tipsCents: number;
   /** Same tariff as the driver app shows (D-63): per order, per km, plus tips. */
   payCents: number;
+  /** Cash taken for orders paid on delivery (D-123); missing in reports before 09.12.2026. */
+  cashCents?: number;
 }
 
 /** One hour of the day by order time: what came in, what became of it, and who was on shift. */
@@ -109,6 +111,7 @@ export function dayDrivers(store: Store, now: SimTime): DayDriver[] {
       complaints: mine.filter((o) => o.feedback && o.feedback.rating !== 'ok').length,
       tipsCents,
       payCents: mine.length * DRIVER_PAY.perOrderCents + Math.round(km * DRIVER_PAY.perKmCents) + tipsCents,
+      cashCents: mine.reduce((a, o) => a + (o.paid === false ? o.totalCents : 0), 0),
     });
   }
   return rows.sort((a, b) => b.delivered - a.delivered || a.name.localeCompare(b.name));
@@ -157,8 +160,10 @@ export function dayReportCsv(r: DayReport): string {
   if (r.driverRows?.length) {
     const num = (v: number | null) => (v === null ? '' : String(v).replace('.', ','));
     const eur = (c: number) => (c / 100).toFixed(2).replace('.', ',');
-    const dh = 'Fahrer;Stunden im Dienst;zugestellt;je Stunde;km;Leer-km-Anteil;Ø Lieferzeit min;pünktlich;Beschwerden;Trinkgeld EUR;Verdienst EUR';
-    const dr = r.driverRows.map((d) => [d.name, num(d.hours), d.delivered, num(d.perHour), num(d.km), num(d.emptyKmShare), num(d.avgDeliveryMin), num(d.onTimeShare), d.complaints, eur(d.tipsCents), eur(d.payCents)].join(';'));
+    const dh = 'Fahrer;Stunden im Dienst;zugestellt;je Stunde;km;Leer-km-Anteil;Ø Lieferzeit min;pünktlich;Beschwerden;Trinkgeld EUR;Verdienst EUR;bar kassiert EUR';
+    const dr = r.driverRows.map((d) =>
+      [d.name, num(d.hours), d.delivered, num(d.perHour), num(d.km), num(d.emptyKmShare), num(d.avgDeliveryMin), num(d.onTimeShare), d.complaints, eur(d.tipsCents), eur(d.payCents), d.cashCents === undefined ? '' : eur(d.cashCents)].join(';'),
+    );
     out += `\r\n${[dh, ...dr].join('\r\n')}\r\n`;
   }
   return out;

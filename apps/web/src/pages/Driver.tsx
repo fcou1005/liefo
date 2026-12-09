@@ -17,7 +17,7 @@ import {
 } from '@liefo/engine';
 import { useEffect, useRef, useState } from 'react';
 import { MiniMap } from '../components/MiniMap';
-import { remote, useRemote, type ShiftWish } from '../live/remote';
+import { remote, useRemote, type DriverCash, type ShiftWish } from '../live/remote';
 import { photoDHash, preparePhoto, putLocalPhoto, sha256OfBlob } from '../photos';
 import { simClient } from '../sim/client';
 import type { CallResult, DriverAction } from '../sim/protocol';
@@ -637,6 +637,7 @@ export function DriverPage() {
         </div>
       )}
       <ShiftPay driver={d} />
+      {isLive() && <CashLine driver={d} />}
       {isLive() && <ShiftWishes />}
     </div>
   );
@@ -645,6 +646,38 @@ export function DriverPage() {
 /** Opened from the request to step in (D-117): the push links to #/driver?live=1&call=1. */
 function called(): boolean {
   return /[?&]call=1\b/.test(location.hash);
+}
+
+/** Opened from a shift push or the 18:00 reminder (D-122, D-125): #/driver?live=1&wish=1 opens the wishes. */
+function wishLink(): boolean {
+  return /[?&]wish=1\b/.test(location.hash);
+}
+
+/**
+ * Cash taken for orders paid on delivery (D-123): today, in this shift, and what is still to hand over.
+ * Loaded when the app opens and after every delivery; nothing shows before the first cash order.
+ */
+function CashLine({ driver }: { driver: Driver }) {
+  const [cash, setCash] = useState<DriverCash | null>(null);
+  useEffect(() => {
+    let alive = true;
+    void remote.cash().then((r) => {
+      if (alive && !('error' in r)) setCash(r);
+    });
+    return () => {
+      alive = false;
+    };
+  }, [driver.ordersInShift, driver.status]);
+  if (!cash || (cash.collected_cents === 0 && cash.handed_cents === 0)) return null;
+  const open = cash.collected_cents - cash.handed_cents;
+  return (
+    <p className="muted small pad" data-testid="driver-cash">
+      Bar kassiert heute <b>{euro(cash.collected_cents)}</b>
+      {cash.shift_cents > 0 && cash.shift_cents !== cash.collected_cents ? ` (diese Schicht ${euro(cash.shift_cents)})` : ''}
+      {cash.handed_cents ? `, abgegeben ${euro(cash.handed_cents)}` : ''} · offen <b>{euro(open)}</b>
+      {driver.status === 'offline' && open > 0 && <span className="drv-cash-hint"> Bitte {euro(open)} bei der Disposition abgeben.</span>}
+    </p>
+  );
 }
 
 const WISH_TIMES = Array.from({ length: 29 }, (_, i) => 600 + i * 30);
@@ -675,9 +708,10 @@ function ShiftWishes() {
       setErr('');
     }
   };
-  const label = (d: string) => days.find((x) => x.day === d)?.label ?? d;
+  const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Berlin' }).format(Date.now());
+  const label = (d: string) => (d === today ? 'heute' : (days.find((x) => x.day === d)?.label ?? d));
   return (
-    <details className="drv-wishes" onToggle={(e) => (e.currentTarget.open && !list ? void remote.wishes().then(apply) : undefined)} data-testid="driver-wishes">
+    <details className="drv-wishes" open={wishLink()} onToggle={(e) => (e.currentTarget.open && !list ? void remote.wishes().then(apply) : undefined)} data-testid="driver-wishes">
       <summary>Wann kannst du in den nächsten Tagen?</summary>
       <p className="row-btns">
         <select value={day} onChange={(e) => setDay(e.target.value)} aria-label="Tag" data-testid="wish-day">
@@ -709,18 +743,28 @@ function ShiftWishes() {
       {list && list.length === 0 && <p className="muted small">Noch nichts eingetragen.</p>}
       {list && list.length > 0 && (
         <ul className="small" data-testid="wish-list">
-          {list.map((w) => (
-            <li key={w.day}>
-              {label(w.day)}: {hhmm(w.from_min)}–{hhmm(w.to_min)}{' '}
-              <button className="btn small" onClick={() => void remote.setWish({ day: w.day, clear: true }).then(apply)}>
-                Löschen
-              </button>
-            </li>
-          ))}
+          {list.map((w) =>
+            w.confirmed_from != null && w.confirmed_to != null ? (
+              <li key={w.day} className="drv-confirmed">
+                {label(w.day)}: <b>Schicht {hhmm(w.confirmed_from)}–{hhmm(w.confirmed_to)} bestätigt</b>
+                {w.confirmed_from !== w.from_min || w.confirmed_to !== w.to_min ? ` (Wunsch ${hhmm(w.from_min)}–${hhmm(w.to_min)})` : ''}
+              </li>
+            ) : (
+              <li key={w.day}>
+                {label(w.day)}: {hhmm(w.from_min)}–{hhmm(w.to_min)}{' '}
+                <button className="btn small" onClick={() => void remote.setWish({ day: w.day, clear: true }).then(apply)}>
+                  Löschen
+                </button>
+              </li>
+            ),
+          )}
         </ul>
       )}
       {err && <p className="err small">{err}</p>}
-      <p className="muted small">Ein Eintrag pro Tag; ein neuer ersetzt den alten. Die Disposition plant damit, verbindlich ist er nicht.</p>
+      <p className="muted small">
+        Ein Eintrag pro Tag; ein neuer ersetzt den alten. Unverbindlich, bis die Disposition eine Schicht daraus bestätigt: Dann kommt ein Push, der Tag ist fest (Änderungen mit der Disposition absprechen), und 30 min vor Beginn
+        erinnert die App.
+      </p>
     </details>
   );
 }
