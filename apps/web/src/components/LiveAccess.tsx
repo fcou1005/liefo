@@ -472,7 +472,7 @@ export function CallDrivers() {
               ? r.error
               : r.asked === 0
                 ? 'Kein Fahrer außer Dienst hat Benachrichtigungen an.'
-                : `${r.asked} Fahrer gefragt, ${r.sent} Push zugestellt${r.failed ? `, ${r.failed} fehlgeschlagen` : ''}.`,
+                : `${r.asked} Fahrer gefragt${r.free_only ? ' (nur wer heute noch frei ist)' : ''}, ${r.sent} Push zugestellt${r.failed ? `, ${r.failed} fehlgeschlagen` : ''}.`,
           );
         }}
         data-testid="call-drivers"

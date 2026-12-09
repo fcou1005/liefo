@@ -278,7 +278,7 @@ export class FakeDb implements Db {
   }
   async putWish(w: ShiftWish) {
     // a new wish starts over, as the upsert in db.ts
-    this.wishRows.set(`${w.driverId}|${w.day}`, { confirmedFrom: null, confirmedTo: null, remindedAt: null, cancelledAt: null, cancelReason: null, swapOfferedAt: null, swapTo: null, noshowAt: null, seenAt: null, ...w });
+    this.wishRows.set(`${w.driverId}|${w.day}`, { confirmedFrom: null, confirmedTo: null, remindedAt: null, cancelledAt: null, cancelReason: null, swapOfferedAt: null, swapTo: null, noshowAt: null, seenAt: null, bonusCents: 0, ...w });
   }
   async deleteWish(driverId: string, day: string) {
     this.wishRows.delete(`${driverId}|${day}`);
@@ -289,7 +289,7 @@ export class FakeDb implements Db {
     if (window && (window.fromMin < w.fromMin || window.toMin > w.toMin || window.toMin - window.fromMin < 60)) throw new Error('check constraint');
     this.wishRows.set(`${driverId}|${day}`, { ...w, confirmedFrom: window?.fromMin ?? null, confirmedTo: window?.toMin ?? null, remindedAt: null, swapOfferedAt: null, swapTo: null, seenAt: null });
   }
-  async updateWish(driverId: string, day: string, patch: { cancelledAt?: number | null; cancelReason?: string | null; swapOfferedAt?: number | null; swapTo?: string | null; noshowAt?: number | null }) {
+  async updateWish(driverId: string, day: string, patch: { cancelledAt?: number | null; cancelReason?: string | null; swapOfferedAt?: number | null; swapTo?: string | null; noshowAt?: number | null; bonusCents?: number }) {
     const w = this.wishRows.get(`${driverId}|${day}`);
     if (!w) return;
     const next = { ...w, ...patch };
@@ -309,9 +309,9 @@ export class FakeDb implements Db {
     if (this.missing.has('open_shifts')) throw new SchemaMissing('open_shifts');
     return this.openRows.filter((o) => o.day >= fromDay && o.closedAt == null).map((o) => ({ ...o }));
   }
-  async addOpenShift(o: { day: string; fromMin: number; toMin: number; needsApproval: boolean }) {
+  async addOpenShift(o: { day: string; fromMin: number; toMin: number; needsApproval: boolean; bonusCents?: number }) {
     const id = this.openRows.length + 1;
-    this.openRows.push({ id, ...o, takenBy: null, takenAt: null, approvedAt: null, closedAt: null });
+    this.openRows.push({ id, ...o, bonusCents: o.bonusCents ?? 0, takenBy: null, takenAt: null, approvedAt: null, closedAt: null });
     return id;
   }
   async takeOpenShift(id: number, driverId: string) {
@@ -333,7 +333,16 @@ export class FakeDb implements Db {
   async putTimesheetAck(a: Omit<TimesheetAck, 'at'>) {
     this.ackRows.set(`${a.driverId}|${a.month}`, { ...a, at: this.clock() });
   }
-  settings: PlanSettings = { maxShiftMin: null, minRestMin: null, autoOpenCancel: false, autoOpenEvening: false };
+  settings: PlanSettings = { maxShiftMin: null, minRestMin: null, autoOpenCancel: false, autoOpenEvening: false, autoSwap: false };
+  freeRows = new Map<string, { day: string; untilMin: number }>();
+  async freeToday(day: string) {
+    if (this.missing.has('driver_free')) throw new SchemaMissing('driver_free');
+    return [...this.freeRows.entries()].filter(([, f]) => f.day === day).map(([driverId, f]) => ({ driverId, untilMin: f.untilMin }));
+  }
+  async setFree(driverId: string, day: string, untilMin: number | null) {
+    if (untilMin === null) this.freeRows.delete(driverId);
+    else this.freeRows.set(driverId, { day, untilMin });
+  }
   calendarRows = new Map<string, string>();
   async calendarDriver(tokenHash: string) {
     if (this.missing.has('calendar_tokens')) throw new SchemaMissing('calendar_tokens');

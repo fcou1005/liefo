@@ -569,3 +569,86 @@ test('live tab: offer a called-off shift, switch automatic offers on, breaks in 
   await expect(page.getByTestId('timesheet-print')).toContainText('ohne Pausen');
   await expect(page.getByTestId('timesheet-print')).toContainText('30 min');
 });
+
+test('live tab: bonus for open shifts, free today, swaps without approval, the week as a notice (D-157 to D-160)', async ({ page }) => {
+  let settings = { max_shift_min: null, min_rest_min: null, auto_open_cancel: false, auto_open_evening: false, auto_swap: false };
+  const plan = () => ({
+    today: '2026-12-08',
+    wishes: [
+      { day: '2026-12-09', driver_id: 'drv_lea', first_name: 'Lea', from_min: 660, to_min: 900, confirmed_from: 660, confirmed_to: 900, bonus_cents: 500, seen_at: null },
+      { day: '2026-12-10', driver_id: 'drv_can', first_name: 'Can', from_min: 1080, to_min: 1320, confirmed_from: 1080, confirmed_to: 1320, bonus_cents: 0, seen_at: null },
+    ],
+    need: null,
+    week: Array.from({ length: 7 }, (_, i) => ({ day: `2026-12-${String(8 + i).padStart(2, '0')}`, need: null })),
+    limits: {},
+    earnings: {},
+    fleet_rate_cents_per_h: null,
+    patterns: [],
+    absences: [],
+    prefs: {},
+    open_shifts: [{ id: 4, day: '2026-12-11', from_min: 1080, to_min: 1260, needs_approval: false, taken_by: null, taken_name: null, taken_at: null, bonus_cents: 800 }],
+    free_today: [{ driver_id: 'drv_ida', first_name: 'Ida', until_min: 1320 }],
+    settings,
+  });
+  const lea = { driverId: 'drv_lea', name: 'Lea', hours: 4, delivered: 9, perHour: 2.2, km: 31, emptyKmShare: 0.3, avgDeliveryMin: 31, onTimeShare: 0.9, complaints: 0, tipsCents: 300, payCents: 5200, firstStartMin: 660 };
+  const calls = await mockFunction(page, (path, body) => {
+    if (path === '/console/wishes') return plan();
+    if (path === '/console/open-shift') return { ...plan(), push: { sent: 3, failed: 0 }, asked: 3 };
+    if (path === '/console/plan-settings') {
+      settings = { ...settings, ...(body as object) };
+      return { settings };
+    }
+    if (path === '/console/call-drivers') return { asked: 1, sent: 1, failed: 0, free_only: true };
+    if (path === '/console/reports')
+      return {
+        reports: [{ day: '2026-12-07', data: { day: '2026-12-07', orders: 9, delivered: 9, driverRows: [lea], shiftPlan: [{ driverId: 'drv_lea', name: 'Lea', from: 660, to: 900, cancelled: false, noShow: false, bonusCents: 500 }] } }],
+        acks: [],
+      };
+    return undefined;
+  });
+  await page.clock.install({ time: new Date('2026-12-08T15:00:00Z') });
+  await startLive(page);
+  await expect(page.getByTestId('live-status')).toHaveText('live');
+  await page.getByTestId('wishes-load').click();
+
+  // who is still free today, asked first (D-159)
+  await expect(page.getByTestId('free-today')).toContainText('Heute noch frei: Ida bis 22:00');
+  await page.getByTestId('call-drivers').click();
+  await expect(page.getByTestId('call-drivers-msg')).toContainText('1 Fahrer gefragt (nur wer heute noch frei ist)');
+
+  // bonus on an open shift and on the shift taken from one (D-157)
+  await expect(page.getByTestId('open-row-bonus')).toHaveText(/\+8,00\s€/);
+  await expect(page.getByTestId('shift-bonus')).toHaveText(/\+5,00\s€ Zuschlag/);
+  await page.getByTestId('open-bonus').selectOption('500');
+  await page.getByTestId('open-create').click();
+  await expect(page.getByTestId('shift-note')).toContainText(/mit 5,00\s€ Zuschlag ausgeschrieben: 3 Fahrer gefragt/);
+  expect(calls.find((c) => c.path === '/console/open-shift')?.body).toMatchObject({ bonus_cents: 500, needs_approval: false });
+
+  // swaps without approval (D-160)
+  await page.getByTestId('auto-swap').check();
+  await expect(page.getByTestId('auto-swap')).toBeChecked();
+  expect(calls.filter((c) => c.path === '/console/plan-settings').map((c) => c.body)).toEqual([expect.objectContaining({ auto_swap: true })]);
+  await page.screenshot({ path: 'test-results/open-bonus.png', fullPage: true });
+
+  // the week as a notice (D-158)
+  await page.getByTestId('weekplan-btn').click();
+  const wk = page.getByTestId('weekplan-print');
+  await expect(wk.getByTestId('weekplan-row')).toHaveCount(2);
+  await expect(wk.getByTestId('weekplan-row').first()).toContainText('Can');
+  await expect(wk.getByTestId('weekplan-row').nth(1)).toContainText('11:00–15:00');
+  await expect(wk.getByTestId('weekplan-open')).toContainText('18:00–21:00');
+  await page.emulateMedia({ media: 'print' });
+  await expect(wk).toBeVisible();
+  await page.screenshot({ path: 'test-results/weekplan.png', fullPage: true });
+  await page.emulateMedia({ media: 'screen' });
+
+  // the bonus in the timesheet (D-157)
+  await page.getByTestId('reports-load').click();
+  const dl = page.waitForEvent('download');
+  await page.getByTestId('timesheet-csv').click();
+  const csv = await (await (await dl).createReadStream()).toArray().then((b) => Buffer.concat(b).toString('utf8'));
+  expect(csv).toContain(';Pausen Std.;Zuschläge EUR');
+  expect(csv).toMatch(/"Lea";1;4;4;0;0;9;52,00;3,00;0,00;0,00;"offen";0;5,00/);
+  await page.getByTestId('timesheet-print-btn').click();
+  await expect(page.getByTestId('timesheet-print')).toContainText(/Zuschläge für offene Schichten, zusätzlich\s*5,00\s€/);
+});

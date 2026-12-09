@@ -1,11 +1,13 @@
 import { expected, FORECAST } from '@liefo/engine';
 import { useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { useBridge, type NeedView, type ShiftPlan as Plan, type ShiftWishRow } from '../live/bridge';
 import { useMirror } from '../state/mirror';
 import { berlinDay } from '../ui/day';
 import { euro, parseEuro } from '../ui/format';
 import { cellStatus, hourCounts, PLAN_HOURS as HOURS, projectedPay, proposePlan, ruleProblems, standing, weekMinutes, type CellStatus, type PlanRules, type RuleProblem, type WeekBasis } from '../ui/shiftplan';
 import { CallDrivers } from './LiveAccess';
+import { WeekPlanPrint } from './WeekPlanPrint';
 
 const hhmm = (min: number) => `${String(Math.floor(min / 60)).padStart(2, '0')}:${String(min % 60).padStart(2, '0')}`;
 const dm = (day: string) => `${day.slice(8, 10)}.${day.slice(5, 7)}.`;
@@ -263,6 +265,7 @@ function WishRow({ w, plan, onDone }: { w: ShiftWishRow; plan: Plan; onDone: (r:
             <b>
               ✓ {hhmm(w.confirmed_from as number)}–{hhmm(w.confirmed_to as number)}
             </b>{' '}
+            {w.bonus_cents ? <span data-testid="shift-bonus">+{euro(w.bonus_cents)} Zuschlag </span> : null}
             <span className="muted" data-testid="shift-seen-state">
               {w.seen_at ? `· gesehen ${timeBerlin(w.seen_at)} ` : '· noch nicht gesehen '}
             </span>
@@ -351,6 +354,11 @@ export function ShiftPlan() {
   const [note, setNote] = useState('');
   // a gap from the proposal, handed to the form for open shifts (D-146)
   const [draft, setDraft] = useState<{ day: string; fromMin: number; toMin: number; at: number } | null>(null);
+  // the week as a notice for the wall (D-158)
+  const [print, setPrint] = useState<number | null>(null);
+  useEffect(() => {
+    if (print) window.print();
+  }, [print]);
   const load = async () => {
     const r = await b.wishes();
     if ('error' in r) setMsg(`Nicht geladen: ${r.error}`);
@@ -365,18 +373,29 @@ export function ShiftPlan() {
       <h4>Schichtplan</h4>
       <p className="muted small">
         Fahrer tragen in ihrer App ein, wann sie in den nächsten 7 Tagen können. Bestätigen macht daraus eine Schicht: Der Fahrer bekommt einen Push und wird 30 min vor Beginn erinnert. Ändern kann er
-        sie nicht mehr, aber mit Grund absagen oder zum Tausch anbieten; ein Tausch wartet hier auf Freigabe. Um 18 Uhr fragt Liefo Fahrer ohne Eintrag, wenn für morgen Stunden fehlen.
+        sie nicht mehr, aber mit Grund absagen oder zum Tausch anbieten; ein Tausch wartet hier auf Freigabe, wenn Liefo ihn nicht selbst freigeben soll (unter „Schicht ausschreiben“). Um 18 Uhr fragt Liefo Fahrer ohne Eintrag, wenn für morgen Stunden fehlen.
       </p>
       <p className="row-btns">
         <button className="btn small" onClick={() => void load()} data-testid="wishes-load">
           Plan laden
-        </button>
+        </button>{' '}
+        {plan?.week && (
+          <button className="btn small" onClick={() => setPrint(Date.now())} data-testid="weekplan-btn">
+            Wochenplan drucken
+          </button>
+        )}
       </p>
       <CallDrivers />
       {plan && <NeedTable need={plan.need} wishes={plan.wishes} day={tomorrow} />}
       {plan && (plan.absences?.length ?? 0) > 0 && (
         <p className="small" data-testid="absences">
           Abwesend: {plan.absences?.map((a) => `${a.first_name} ${dm(a.from_day)}–${dm(a.to_day)}`).join(', ')}
+        </p>
+      )}
+      {plan && (plan.free_today?.length ?? 0) > 0 && (
+        <p className="small" data-testid="free-today">
+          Heute noch frei: {plan.free_today?.map((f) => `${f.first_name} bis ${hhmm(f.until_min)}`).join(', ')}
+          <span className="muted"> · bei Überlast fragt Liefo zuerst nur sie</span>
         </p>
       )}
       {plan && (
@@ -438,6 +457,9 @@ export function ShiftPlan() {
       {plan && <Limits plan={plan} onChange={(limits) => setPlan({ ...plan, limits })} />}
       <DriverPhones />
       {msg && <p className="err small">{msg}</p>}
+      {plan?.week &&
+        print &&
+        createPortal(<WeekPlanPrint key={print} days={plan.week.map((w) => w.day)} wishes={plan.wishes} open={plan.open_shifts ?? []} generatedAt={print} />, document.body)}
     </>
   );
 }
@@ -760,6 +782,7 @@ function OpenShifts({
   const [from, setFrom] = useState(720);
   const [to, setTo] = useState(840);
   const [approval, setApproval] = useState(false);
+  const [bonus, setBonus] = useState(0);
   const [err, setErr] = useState('');
   const [open, setOpen] = useState(false);
   useEffect(() => {
@@ -773,16 +796,16 @@ function OpenShifts({
   const slots = Array.from({ length: 29 }, (_, i) => 600 + i * 30);
   const pushed = (r: { push: { sent: number } }) => (r.push.sent ? `${r.push.sent} ${r.push.sent === 1 ? 'Push' : 'Pushes'} zugestellt` : 'kein Push zugestellt');
   const create = async () => {
-    const r = await b.openShift(day, from, Math.max(to, from + 60), approval);
+    const r = await b.openShift(day, from, Math.max(to, from + 60), approval, bonus);
     if ('error' in r) setErr(r.error);
     else {
       setErr('');
-      onDone(r, `Schicht ${dayLabel(day)} ${hhmm(from)}–${hhmm(Math.max(to, from + 60))} ausgeschrieben: ${r.asked} ${r.asked === 1 ? 'Fahrer' : 'Fahrer'} gefragt, ${pushed(r)}.`);
+      onDone(r, `Schicht ${dayLabel(day)} ${hhmm(from)}–${hhmm(Math.max(to, from + 60))}${bonus ? ` mit ${euro(bonus)} Zuschlag` : ''} ausgeschrieben: ${r.asked} Fahrer gefragt, ${pushed(r)}.`);
     }
   };
   // shown at once, saved after (D-151, D-154); a refusal puts the box back
-  const [flags, setFlags] = useState({ auto_open_cancel: !!plan.settings?.auto_open_cancel, auto_open_evening: !!plan.settings?.auto_open_evening });
-  const auto = async (patch: { auto_open_cancel?: boolean; auto_open_evening?: boolean }) => {
+  const [flags, setFlags] = useState({ auto_open_cancel: !!plan.settings?.auto_open_cancel, auto_open_evening: !!plan.settings?.auto_open_evening, auto_swap: !!plan.settings?.auto_swap });
+  const auto = async (patch: { auto_open_cancel?: boolean; auto_open_evening?: boolean; auto_swap?: boolean }) => {
     const before = flags;
     setFlags({ ...flags, ...patch });
     const r = await b.planSettings(patch);
@@ -828,6 +851,13 @@ function OpenShifts({
             </option>
           ))}
         </select>
+        <select value={bonus} onChange={(e) => setBonus(Number(e.target.value))} aria-label="Zuschlag" data-testid="open-bonus">
+          {[0, 200, 300, 500, 800, 1000, 1500, 2000].map((c) => (
+            <option key={c} value={c}>
+              {c ? `+${euro(c)} Zuschlag` : 'ohne Zuschlag'}
+            </option>
+          ))}
+        </select>
         <label className="toggle">
           <input type="checkbox" checked={approval} onChange={(e) => setApproval(e.target.checked)} data-testid="open-approval" /> erst nach Freigabe
         </label>
@@ -845,6 +875,10 @@ function OpenShifts({
         <label className="toggle">
           <input type="checkbox" checked={flags.auto_open_evening} onChange={(e) => void auto({ auto_open_evening: e.target.checked })} data-testid="auto-evening" /> um 18 Uhr
           fehlende Stunden für morgen, wenn kein Wunsch passt
+        </label>{' '}
+        <label className="toggle">
+          <input type="checkbox" checked={flags.auto_swap} onChange={(e) => void auto({ auto_swap: e.target.checked })} data-testid="auto-swap" /> Tausch freigeben, wenn keine
+          Grenze im Weg ist (Verdienstgrenze, Wochenstunden, Schichtlänge, Ruhezeit)
         </label>
       </p>
       {list.length > 0 && (
@@ -855,6 +889,7 @@ function OpenShifts({
                 <td>{dayLabel(o.day)}</td>
                 <td>
                   {hhmm(o.from_min)}–{hhmm(o.to_min)}
+                  {o.bonus_cents ? <b data-testid="open-row-bonus"> +{euro(o.bonus_cents)}</b> : null}
                 </td>
                 <td>
                   {o.taken_by ? (

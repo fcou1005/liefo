@@ -2041,6 +2041,41 @@ figcaption .muted {
     color: #555;
   }
 }
+/* week plan as a notice (D-158): A4 landscape, drivers by days */
+@page weekplan {
+  size: A4 landscape;
+  margin: 12mm 12mm;
+}
+@media print {
+  .st-page.wk-page {
+    page: weekplan;
+  }
+  .wk-grid {
+    table-layout: fixed;
+  }
+  .wk-grid th,
+  .wk-grid td {
+    border: 0.4pt solid #999;
+    padding: 2mm 1.5mm;
+    text-align: center;
+    font-size: 11pt;
+  }
+  .wk-grid tbody th,
+  .wk-grid tfoot th {
+    text-align: left;
+    font-weight: 600;
+    color: #000;
+  }
+  .wk-grid thead th {
+    font-weight: 600;
+    color: #000;
+    background: #eee;
+  }
+  .wk-grid tfoot td {
+    font-weight: 400;
+    font-size: 10pt;
+  }
+}
 .drv-wishes li.drv-confirmed b {
   color: #1e7a4c;
 }

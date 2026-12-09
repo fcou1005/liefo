@@ -377,3 +377,75 @@ test('driver app live: subscribe the calendar and stop it, the month push opens 
   expect(sent.filter((x) => x.path === '/driver/calendar').map((x) => x.body)).toEqual([{}, { revoke: true }]);
   expect(await page.evaluate(() => localStorage.getItem('liefo-calendar'))).toBeNull();
 });
+
+test('driver app live: all shifts of an absence off at once, bonus, free today (D-156, D-157, D-159)', async ({ page }) => {
+  const sent: { path: string; body: Record<string, unknown> }[] = [];
+  let wishes: Record<string, unknown>[] = [
+    { day: '2026-12-21', from_min: 660, to_min: 900, confirmed_from: 660, confirmed_to: 900, seen_at: 1 },
+    { day: '2026-12-23', from_min: 1080, to_min: 1260, confirmed_from: 1080, confirmed_to: 1260, seen_at: 1 },
+  ];
+  let opens = [{ id: 5, day: '2026-12-10', from_min: 1080, to_min: 1260, needs_approval: false, mine: false, bonus_cents: 500 }];
+  let free: number | null = null;
+  const lea = { driverId: 'drv_lea', name: 'Lea', hours: 4, delivered: 9, perHour: 2.2, km: 31, emptyKmShare: 0.3, avgDeliveryMin: 31, onTimeShare: 0.9, complaints: 0, tipsCents: 300, payCents: 5200, firstStartMin: 660 };
+  await page.route('**/functions/v1/liefo/**', async (route) => {
+    const req = route.request();
+    const path = new URL(req.url()).pathname.replace(/.*\/liefo/, '');
+    if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': '*' } });
+    const body = (req.postData() ? JSON.parse(req.postData() as string) : {}) as Record<string, unknown>;
+    const json = (b: unknown) => route.fulfill({ status: 200, contentType: 'application/json', headers: { 'access-control-allow-origin': '*' }, body: JSON.stringify(b) });
+    if (path === '/driver/login') return json({ token: 'drv-token-e2e', driver_id: 'drv_lea', topic: 'drv-e2e' });
+    if (path === '/driver/state')
+      return json({ now: 50_000, epoch_ms: Date.UTC(2026, 11, 8, 11), console_online: true, tables: { drivers: [driver], vehicles: [{ id: 'veh_lea', type: 'bike', speedFactor: 1, capacity: 2 }] } });
+    if (path === '/driver/cash') return json({ day: '2026-12-08', collected_cents: 0, shift_cents: 0, handed_cents: 0 });
+    sent.push({ path, body });
+    if (path === '/driver/absences') return json({ absences: [], max_week_min: null });
+    if (path === '/driver/absence')
+      return json({ absences: [{ from_day: '2026-12-20', to_day: '2026-12-27' }], max_week_min: null, conflicts: wishes.filter((w) => (w.day as string) >= '2026-12-20').map((w) => ({ day: w.day, from_min: w.confirmed_from, to_min: w.confirmed_to })), wishes, offers: [], open_shifts: opens });
+    if (path === '/driver/shift-cancel-many') wishes = wishes.map((w) => ((body.days as string[]).includes(w.day as string) ? { ...w, cancelled: true, cancel_reason: body.reason } : w));
+    if (path === '/driver/open-take') {
+      wishes = [{ day: '2026-12-10', from_min: 1080, to_min: 1260, confirmed_from: 1080, confirmed_to: 1260, seen_at: null, bonus_cents: 500 }, ...wishes];
+      opens = [];
+    }
+    if (path === '/driver/free') free = body.clear ? null : (body.until_min as number);
+    if (path === '/driver/month')
+      return json({ month: '2026-12', months: ['2026-12'], days: [{ day: '2026-12-07', row: lea, plan: { driverId: 'drv_lea', name: 'Lea', from: 660, to: 900, cancelled: false, noShow: false, bonusCents: 500 } }], ack: null });
+    return json({ wishes, offers: [], open_shifts: opens, free_until: free });
+  });
+  await page.clock.install({ time: new Date('2026-12-08T15:00:00Z') });
+  await page.goto('./#/driver?live=1&wish=1');
+  for (const k of '1001') await page.getByRole('button', { name: k, exact: true }).click();
+
+  // an open shift with a bonus (D-157)
+  await expect(page.getByTestId('open-bonus')).toHaveText(/\+5,00\s€ Zuschlag/);
+  await page.getByTestId('open-take').click();
+  await expect(page.getByTestId('confirmed-shift').first().getByTestId('shift-bonus')).toHaveText(/\+5,00\s€ Zuschlag/);
+
+  // free today until 22:00, then taken back (D-159)
+  await expect(page.getByTestId('free-until')).toHaveValue('1320');
+  await page.getByTestId('free-save').click();
+  await expect(page.getByTestId('free-today')).toContainText('Heute noch frei bis 22:00 gemeldet.');
+  await page.getByTestId('free-clear').click();
+  await expect(page.getByTestId('free-save')).toBeVisible();
+  expect(sent.filter((x) => x.path === '/driver/free').map((x) => x.body)).toEqual([{ until_min: 1320 }, { clear: true }]);
+
+  // an absence over two confirmed shifts: both off at once (D-156)
+  const away = page.getByTestId('driver-absences');
+  await away.locator('summary').click();
+  await away.getByTestId('absence-from').fill('2026-12-20');
+  await away.getByTestId('absence-to').fill('2026-12-27');
+  await away.getByTestId('absence-save').click();
+  await expect(away.getByTestId('absence-cancel-all')).toHaveText('Alle 2 absagen');
+  await expect(away.getByTestId('absence-cancel-all')).toBeDisabled();
+  await away.getByTestId('absence-cancel-reason').fill('Urlaub');
+  await away.getByTestId('absence-cancel-all').click();
+  await expect(away.getByTestId('absence-conflicts')).toHaveText('2 Schichten abgesagt; die Disposition hat eine Nachricht.');
+  expect(sent.find((x) => x.path === '/driver/shift-cancel-many')?.body).toEqual({ days: ['2026-12-21', '2026-12-23'], reason: 'Urlaub' });
+  await expect(page.locator('.drv-cancelled')).toHaveCount(2);
+  await page.screenshot({ path: 'test-results/driver-cancel-many.png', fullPage: true });
+
+  // the bonus in the own month (D-157)
+  const month = page.getByTestId('driver-month');
+  await month.locator('summary').click();
+  await expect(month.getByTestId('month-bonus')).toContainText(/\+5,00\s€/);
+  await expect(month.getByTestId('month-days')).toContainText(/52,00\s€ \+ 5,00\s€ Zuschlag/);
+});

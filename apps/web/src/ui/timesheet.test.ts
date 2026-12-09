@@ -25,10 +25,10 @@ describe('timesheet per driver and month (D-138)', () => {
       driverRows: [row('Lea', 4, { firstStartMin: 672, cashCents: 4250, handedCents: 4000, breakMin: 30 }), row('Can', 3)],
       shiftPlan: [
         { driverId: 'drv_lea', name: 'Lea', from: 660, to: 900, cancelled: false, noShow: false },
-        { driverId: 'drv_ida', name: 'Ida', from: 660, to: 900, cancelled: false, noShow: true },
+        { driverId: 'drv_ida', name: 'Ida', from: 660, to: 900, cancelled: false, noShow: true, bonusCents: 300 },
       ],
     }),
-    day('2026-12-09', { driverRows: [row('Lea', 2.5, { firstStartMin: 1080, breakMin: 15 })], shiftPlan: [{ driverId: 'drv_lea', name: 'Lea', from: 1080, to: 1260, cancelled: false, noShow: false }] }),
+    day('2026-12-09', { driverRows: [row('Lea', 2.5, { firstStartMin: 1080, breakMin: 15 })], shiftPlan: [{ driverId: 'drv_lea', name: 'Lea', from: 1080, to: 1260, cancelled: false, noShow: false, bonusCents: 500 }] }),
     day('2026-11-30', { driverRows: [row('Lea', 8)] }),
   ];
 
@@ -45,10 +45,18 @@ describe('timesheet per driver and month (D-138)', () => {
     ]);
   });
 
+  it('adds the bonus of an open shift only when it was driven (D-157)', () => {
+    const t = timesheet(reports, '2026-12');
+    expect(t.find((r) => r.name === 'Lea')?.perDay.map((d) => d.bonusCents)).toEqual([0, 500]);
+    expect(t.find((r) => r.name === 'Lea')?.bonusCents).toBe(500);
+    // Ida did not come: no bonus
+    expect(t.find((r) => r.name === 'Ida')?.bonusCents).toBe(0);
+  });
+
   it('writes a CSV line per driver', () => {
     const csv = timesheetCsv(timesheet(reports, '2026-12')).trim().split('\r\n');
-    expect(csv[0]).toBe('Fahrer;Tage gefahren;Std. geplant;Std. gefahren;später gestartet;nicht erschienen;zugestellt;Verdienst EUR (inkl. Trinkgeld);davon Trinkgeld EUR;bar kassiert EUR;bar abgegeben EUR;vom Fahrer;Pausen Std.');
-    expect(csv[3]).toBe('"Lea";2;7;6,5;1;0;13;91,00;4,00;42,50;40,00;"offen";0,8');
+    expect(csv[0]).toBe('Fahrer;Tage gefahren;Std. geplant;Std. gefahren;später gestartet;nicht erschienen;zugestellt;Verdienst EUR (inkl. Trinkgeld);davon Trinkgeld EUR;bar kassiert EUR;bar abgegeben EUR;vom Fahrer;Pausen Std.;Zuschläge EUR');
+    expect(csv[3]).toBe('"Lea";2;7;6,5;1;0;13;91,00;4,00;42,50;40,00;"offen";0,8;5,00');
   });
 
   it("adds the driver's confirmation and notes numbers that changed since (D-149)", () => {
@@ -62,6 +70,6 @@ describe('timesheet per driver and month (D-138)', () => {
     expect(ackText(t.find((r) => r.name === 'Lea')!)).toBe('bestätigt 09.12.2026');
     expect(ackText(t.find((r) => r.name === 'Can')!)).toBe('Einwand 09.12.2026: Am 08.12. fehlt eine Stunde (damals 30,00 EUR, 2 h; seitdem geändert)');
     expect(ackText(t.find((r) => r.name === 'Ida')!)).toBe('offen');
-    expect(timesheetCsv(t).split('\r\n')[3]).toBe('"Lea";2;7;6,5;1;0;13;91,00;4,00;42,50;40,00;"bestätigt 09.12.2026";0,8');
+    expect(timesheetCsv(t).split('\r\n')[3]).toBe('"Lea";2;7;6,5;1;0;13;91,00;4,00;42,50;40,00;"bestätigt 09.12.2026";0,8;5,00');
   });
 });

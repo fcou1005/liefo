@@ -373,6 +373,16 @@ class Remote {
     return this.planCall('/driver/shift-cancel', { day, reason });
   }
 
+  /** Calls several confirmed shifts off at once with one reason, e.g. all in an absence (D-156). */
+  async cancelShifts(days: string[], reason: string): Promise<DriverPlan | { error: string }> {
+    return this.planCall('/driver/shift-cancel-many', { days, reason });
+  }
+
+  /** "Heute noch frei bis …" (D-159): minutes after midnight, or null to take it back. */
+  async setFree(untilMin: number | null): Promise<DriverPlan | { error: string }> {
+    return this.planCall('/driver/free', untilMin === null ? { clear: true } : { until_min: untilMin });
+  }
+
   /** Offers a confirmed shift for a swap, or withdraws the offer (D-130). */
   async offerSwap(day: string, withdraw = false): Promise<DriverPlan | { error: string }> {
     return this.planCall('/driver/swap-offer', withdraw ? { day, withdraw } : { day });
@@ -502,6 +512,8 @@ export interface ShiftWish {
   swap_to?: string | null;
   /** When the driver tapped "Gesehen" (D-147), ms. */
   seen_at?: number | null;
+  /** Extra pay from an open shift (D-157), in cents. */
+  bonus_cents?: number;
 }
 
 /** A shift a colleague offered for a swap; `mine`: I asked to take it. */
@@ -533,10 +545,12 @@ export interface DriverPlan {
   wishes: ShiftWish[];
   offers?: SwapOffer[];
   /** Shifts the dispatcher offers to all (D-146); `mine` waits for approval. */
-  open_shifts?: { id: number; day: string; from_min: number; to_min: number; needs_approval: boolean; mine: boolean }[];
+  open_shifts?: { id: number; day: string; from_min: number; to_min: number; needs_approval: boolean; mine: boolean; bonus_cents?: number }[];
   /** Weekly wishes, only from /driver/patterns and /driver/pattern (D-139), with the weekly cap (D-144). */
   patterns?: { weekday: number; from_min: number; to_min: number }[];
   max_week_min?: number | null;
+  /** Said to be free today until then (D-159), minutes after midnight. */
+  free_until?: number | null;
 }
 
 /** Cash taken for orders paid on delivery and what the dispatcher received (D-123). */

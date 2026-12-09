@@ -64,6 +64,12 @@ export function TimesheetPrint({ reports, month, generatedAt, acks = [] }: { rep
                 <th>davon Trinkgeld</th>
                 <td>{euro(r.tipsCents)}</td>
               </tr>
+              {r.bonusCents > 0 && (
+                <tr>
+                  <th>Zuschläge für offene Schichten, zusätzlich</th>
+                  <td>{euro(r.bonusCents)}</td>
+                </tr>
+              )}
               <tr>
                 <th>bar kassiert / abgegeben</th>
                 <td>
@@ -94,7 +100,10 @@ export function TimesheetPrint({ reports, month, generatedAt, acks = [] }: { rep
                   <td>{d.hours ? h(d.hours) : '–'}</td>
                   <td>{d.breakMin === null ? '–' : `${d.breakMin} min`}</td>
                   <td>{d.delivered}</td>
-                  <td>{euro(d.payCents)}</td>
+                  <td>
+                    {euro(d.payCents)}
+                    {d.bonusCents ? ` + ${euro(d.bonusCents)}` : ''}
+                  </td>
                   <td>{d.cashCents === null ? '–' : `${euro(d.cashCents)} / ${d.handedCents === null ? '–' : euro(d.handedCents)}`}</td>
                 </tr>
               ))}

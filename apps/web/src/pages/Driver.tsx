@@ -711,6 +711,7 @@ function ConfirmedShift({ w, label, apply }: { w: ShiftWish & { confirmed_from: 
   return (
     <li className="drv-confirmed" data-testid="confirmed-shift">
       {label}: <b>Schicht {hhmm(w.confirmed_from)}–{hhmm(w.confirmed_to)} bestätigt</b>
+      {w.bonus_cents ? <span data-testid="shift-bonus"> · +{euro(w.bonus_cents)} Zuschlag</span> : null}
       {w.confirmed_from !== w.from_min || w.confirmed_to !== w.to_min ? ` (Wunsch ${hhmm(w.from_min)}–${hhmm(w.to_min)})` : ''}
       {w.swap_offered && <span className="muted"> · {w.swap_to ? 'ein Kollege will tauschen, wartet auf Freigabe' : 'zum Tausch angeboten'}</span>}
       {w.seen_at ? <span className="muted" data-testid="shift-seen-done"> · ✓ gesehen</span> : null}
@@ -834,6 +835,7 @@ function ShiftWishes() {
           <span className="muted">Bestätigte Schichten als Termine mit Erinnerung; nach einer Änderung erneut tippen.</span>
         </p>
       )}
+      {plan && <FreeToday plan={plan} apply={apply} />}
       {list && <CalendarSubscribe />}
       {plan?.open_shifts && plan.open_shifts.length > 0 && (
         <>
@@ -844,6 +846,7 @@ function ShiftWishes() {
             {plan.open_shifts.map((o) => (
               <li key={o.id}>
                 {label(o.day)} {hhmm(o.from_min)}–{hhmm(o.to_min)}
+                {o.bonus_cents ? <b data-testid="open-bonus"> +{euro(o.bonus_cents)} Zuschlag</b> : null}
                 {o.needs_approval ? ' (mit Freigabe)' : ''}{' '}
                 {o.mine ? (
                   <span className="muted">· zugesagt, wartet auf Freigabe der Disposition</span>
@@ -888,9 +891,50 @@ function ShiftWishes() {
       {err && <p className="err small">{err}</p>}
       <p className="muted small">
         Ein Eintrag pro Tag; ein neuer ersetzt den alten. Unverbindlich, bis die Disposition eine Schicht daraus bestätigt: Dann kommt ein Push, und 30 min vor Beginn erinnert die App. Eine bestätigte Schicht kannst du
-        mit Grund absagen oder zum Tausch anbieten; einen Tausch gibt die Disposition frei.
+        mit Grund absagen oder zum Tausch anbieten; einen Tausch gibt die Disposition frei, oder Liefo selbst, wenn sie das eingestellt hat.
       </p>
     </details>
+  );
+}
+
+const berlinMinutes = (ms: number) => {
+  const [h, m] = new Intl.DateTimeFormat('en-GB', { timeZone: 'Europe/Berlin', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(ms).split(':').map(Number);
+  return (h ?? 0) * 60 + (m ?? 0);
+};
+
+/** "Heute noch frei bis …" (D-159): when drivers are missing today, Liefo asks these first. */
+function FreeToday({ plan, apply }: { plan: DriverPlan; apply: (r: DriverPlan | { error: string }) => void }) {
+  const now = berlinMinutes(Date.now());
+  const slots = Array.from({ length: 48 }, (_, i) => (i + 1) * 30).filter((m) => m > now && m >= 600);
+  const [until, setUntil] = useState(slots.includes(1320) ? 1320 : (slots[slots.length - 1] ?? 1440));
+  if (plan.free_until) {
+    return (
+      <p className="row-btns small" data-testid="free-today">
+        <span>
+          Heute noch frei bis <b>{hhmm(plan.free_until)}</b> gemeldet.
+        </span>
+        <button className="btn small" onClick={() => void remote.setFree(null).then(apply)} data-testid="free-clear">
+          Zurücknehmen
+        </button>
+      </p>
+    );
+  }
+  if (slots.length === 0) return null;
+  return (
+    <p className="row-btns small" data-testid="free-today">
+      Heute noch frei bis
+      <select value={until} onChange={(e) => setUntil(Number(e.target.value))} aria-label="frei bis" data-testid="free-until">
+        {slots.map((m) => (
+          <option key={m} value={m}>
+            {hhmm(m)}
+          </option>
+        ))}
+      </select>
+      <button className="btn small" onClick={() => void remote.setFree(until).then(apply)} data-testid="free-save">
+        Melden
+      </button>
+      <span className="muted">Fehlen heute Fahrer, fragt Liefo zuerst dich.</span>
+    </p>
   );
 }
 
@@ -970,10 +1014,26 @@ function Absences({ apply }: { apply: (r: DriverPlan | { error: string }) => voi
   const [from, setFrom] = useState(dayPlus(today, 1));
   const [to, setTo] = useState(dayPlus(today, 1));
   const [note, setNote] = useState('');
+  // confirmed shifts in the new absence, to call off at once with one reason (D-156)
+  const [conflicts, setConflicts] = useState<{ day: string; from_min: number; to_min: number }[]>([]);
+  const [reason, setReason] = useState('');
   const take = (r: Awaited<ReturnType<typeof remote.setAbsence>>) => {
     if (!('error' in r)) {
       setList(r.absences);
-      setNote(r.conflicts.length ? `Bestätigt in der Zeit: ${r.conflicts.map((c) => `${dmShort(c.day)} ${hhmm(c.from_min)}–${hhmm(c.to_min)}`).join(', ')}. Bitte oben absagen oder zum Tausch anbieten.` : '');
+      setConflicts(r.conflicts);
+      setNote(r.conflicts.length ? `Bestätigt in der Zeit: ${r.conflicts.map((c) => `${dmShort(c.day)} ${hhmm(c.from_min)}–${hhmm(c.to_min)}`).join(', ')}.` : '');
+    }
+    apply(r);
+  };
+  const cancelAll = async () => {
+    const r = await remote.cancelShifts(
+      conflicts.map((c) => c.day),
+      reason,
+    );
+    if (!('error' in r)) {
+      setNote(`${conflicts.length === 1 ? 'Schicht' : `${conflicts.length} Schichten`} abgesagt; die Disposition hat eine Nachricht.`);
+      setConflicts([]);
+      setReason('');
     }
     apply(r);
   };
@@ -1014,6 +1074,15 @@ function Absences({ apply }: { apply: (r: DriverPlan | { error: string }) => voi
       {note && (
         <p className="warn small" data-testid="absence-conflicts">
           {note}
+          {conflicts.length > 0 && ' Alle auf einmal absagen, einzeln oben absagen oder zum Tausch anbieten.'}
+        </p>
+      )}
+      {conflicts.length > 0 && (
+        <p className="row-btns small">
+          <input value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Grund, z. B. Urlaub" maxLength={120} aria-label="Grund der Absage" data-testid="absence-cancel-reason" />
+          <button className="btn small danger" disabled={reason.trim().length < 3} onClick={() => void cancelAll()} data-testid="absence-cancel-all">
+            {conflicts.length === 1 ? 'Absagen' : `Alle ${conflicts.length} absagen`}
+          </button>
         </p>
       )}
       <p className="muted small">In der Zeit trägt Liefo keine wöchentlichen Wünsche ein und fragt dich abends nicht; offene Wünsche darin werden gelöscht. Höchstens 60 Tage am Stück.</p>
@@ -1079,6 +1148,14 @@ function MyMonth() {
                   <b>{euro(sum.payCents)}</b> (Trinkgeld {euro(sum.tipsCents)})
                 </td>
               </tr>
+              {sum.bonusCents > 0 && (
+                <tr data-testid="month-bonus">
+                  <td>Zuschläge für offene Schichten</td>
+                  <td>
+                    <b>+{euro(sum.bonusCents)}</b>
+                  </td>
+                </tr>
+              )}
               <tr>
                 <td>bar kassiert / abgegeben</td>
                 <td>
@@ -1099,6 +1176,7 @@ function MyMonth() {
             {sum.perDay.map((d) => (
               <li key={d.day}>
                 {dmShort(d.day)}: {d.hours ? h(d.hours) : '–'} · {d.delivered} zugestellt · {euro(d.payCents)}
+                {d.bonusCents ? ` + ${euro(d.bonusCents)} Zuschlag` : ''}
                 {d.plan ? ` · Schicht ${hhmm(d.plan.from)}–${hhmm(d.plan.to)} ${STATUS[d.plan.status]}` : ''}
               </li>
             ))}

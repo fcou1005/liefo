@@ -12,6 +12,8 @@ export interface TimesheetDay {
   tipsCents: number;
   cashCents: number | null;
   handedCents: number | null;
+  /** Extra pay from an open shift that was driven (D-157); not for one called off or missed. */
+  bonusCents: number;
 }
 
 /** The driver's own confirmation of his month (D-149), as the console gets it. */
@@ -43,6 +45,8 @@ export interface TimesheetRow {
   tipsCents: number;
   cashCents: number;
   handedCents: number;
+  /** Extra pay for open shifts taken (D-157), on top of the pay. */
+  bonusCents: number;
   perDay: TimesheetDay[];
   /** The driver's confirmation (D-149), and whether the numbers changed since. */
   ack: TimesheetAckView | null;
@@ -64,7 +68,8 @@ export function timesheet(reports: { day: string; data: DayReport }[], month: st
     for (const name of names) {
       const row = data.driverRows?.find((d) => d.name === name);
       const c = checks.find((x) => x.name === name);
-      const id = row?.driverId ?? data.shiftPlan?.find((p) => p.name === name)?.driverId;
+      const planned = data.shiftPlan?.find((p) => (row?.driverId ? p.driverId === row.driverId : p.name === name));
+      const id = row?.driverId ?? planned?.driverId;
       if (id) ids.set(name, id);
       const entry: TimesheetDay = {
         day,
@@ -76,6 +81,7 @@ export function timesheet(reports: { day: string; data: DayReport }[], month: st
         tipsCents: row?.tipsCents ?? 0,
         cashCents: row?.cashCents ?? null,
         handedCents: row?.handedCents ?? null,
+        bonusCents: c && (c.status === 'on_time' || c.status === 'late') ? (planned?.bonusCents ?? 0) : 0,
       };
       by.set(name, [...(by.get(name) ?? []), entry]);
     }
@@ -100,6 +106,7 @@ export function timesheet(reports: { day: string; data: DayReport }[], month: st
         tipsCents: perDay.reduce((a, d) => a + d.tipsCents, 0),
         cashCents: perDay.reduce((a, d) => a + (d.cashCents ?? 0), 0),
         handedCents: perDay.reduce((a, d) => a + (d.handedCents ?? 0), 0),
+        bonusCents: perDay.reduce((a, d) => a + d.bonusCents, 0),
         perDay,
         ack,
         ackChanged: !!ack && (ack.pay_cents !== payCents || ack.driven_min !== drivenMin),
@@ -114,7 +121,7 @@ const eur = (cents: number) => (cents / 100).toFixed(2).replace('.', ',');
 /** CSV with semicolons and decimal commas, as the other exports (D-118). */
 export function timesheetCsv(rows: TimesheetRow[]): string {
   const head =
-    'Fahrer;Tage gefahren;Std. geplant;Std. gefahren;später gestartet;nicht erschienen;zugestellt;Verdienst EUR (inkl. Trinkgeld);davon Trinkgeld EUR;bar kassiert EUR;bar abgegeben EUR;vom Fahrer;Pausen Std.';
+    'Fahrer;Tage gefahren;Std. geplant;Std. gefahren;später gestartet;nicht erschienen;zugestellt;Verdienst EUR (inkl. Trinkgeld);davon Trinkgeld EUR;bar kassiert EUR;bar abgegeben EUR;vom Fahrer;Pausen Std.;Zuschläge EUR';
   const lines = rows.map((r) =>
     [
       `"${r.name.replace(/"/g, '""')}"`,
@@ -130,6 +137,7 @@ export function timesheetCsv(rows: TimesheetRow[]): string {
       eur(r.handedCents),
       `"${ackText(r).replace(/"/g, '""')}"`,
       num(r.breakHours),
+      eur(r.bonusCents),
     ].join(';'),
   );
   return [head, ...lines].join('\r\n') + '\r\n';

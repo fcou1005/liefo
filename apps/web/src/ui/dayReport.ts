@@ -39,6 +39,8 @@ export interface DayShiftPlan {
   to: number;
   cancelled: boolean;
   noShow: boolean;
+  /** Extra pay from an open shift (D-157), in cents; left out when none. */
+  bonusCents?: number;
 }
 
 /** A start this many minutes after the confirmed one counts as late (D-132). */

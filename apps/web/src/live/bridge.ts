@@ -341,8 +341,14 @@ class LiveBridge {
   }
 
   /** Offers a shift to every driver without one that day (D-146). */
-  async openShift(day: string, fromMin: number, toMin: number, needsApproval: boolean): Promise<(ShiftPlan & { push: { sent: number; failed: number }; asked: number }) | { error: string }> {
-    const r = await this.post<ShiftPlan & { push: { sent: number; failed: number }; asked: number }>('/console/open-shift', { day, from_min: fromMin, to_min: toMin, needs_approval: needsApproval });
+  async openShift(day: string, fromMin: number, toMin: number, needsApproval: boolean, bonusCents = 0): Promise<(ShiftPlan & { push: { sent: number; failed: number }; asked: number }) | { error: string }> {
+    const r = await this.post<ShiftPlan & { push: { sent: number; failed: number }; asked: number }>('/console/open-shift', {
+      day,
+      from_min: fromMin,
+      to_min: toMin,
+      needs_approval: needsApproval,
+      ...(bonusCents ? { bonus_cents: bonusCents } : {}),
+    });
     return r.status === 200 ? r.body : { error: errorText(r) };
   }
 
@@ -362,8 +368,8 @@ class LiveBridge {
   }
 
   /** Push to every driver off duty with notifications on: "Kannst du einspringen?" (D-117). At most every 10 min. */
-  async callDrivers(): Promise<{ asked: number; sent: number; failed: number } | { error: string }> {
-    const r = await this.post<{ asked: number; sent: number; failed: number }>('/console/call-drivers', {});
+  async callDrivers(): Promise<{ asked: number; sent: number; failed: number; free_only?: boolean } | { error: string }> {
+    const r = await this.post<{ asked: number; sent: number; failed: number; free_only?: boolean }>('/console/call-drivers', {});
     return r.status === 200 ? r.body : { error: errorText(r) };
   }
 
@@ -1004,6 +1010,8 @@ export interface ShiftWishRow {
   no_show?: boolean;
   /** When the driver tapped "Gesehen" (D-147), ms. */
   seen_at?: number | null;
+  /** Extra pay for a shift taken from the open ones (D-157), in cents. */
+  bonus_cents?: number;
 }
 
 /** A shift offered to all drivers (D-146). */
@@ -1016,6 +1024,8 @@ export interface OpenShiftRow {
   taken_by: string | null;
   taken_name: string | null;
   taken_at: number | null;
+  /** Extra pay for whoever takes it (D-157), in cents. */
+  bonus_cents?: number;
 }
 
 export interface PlanSettingsView {
@@ -1024,6 +1034,8 @@ export interface PlanSettingsView {
   /** Offer a shift called off less than 24 h ahead at once (D-151); at 18:00 the gaps no wish fits (D-154). */
   auto_open_cancel?: boolean;
   auto_open_evening?: boolean;
+  /** Liefo approves a swap itself when no limit is in the way (D-160). */
+  auto_swap?: boolean;
 }
 
 /** What tomorrow probably needs per hour, from the day reports (median), or null with fewer than three. */
@@ -1057,6 +1069,8 @@ export interface ShiftPlan {
   /** Shifts offered to all (D-146) and the dispatcher's limits (D-150). */
   open_shifts?: OpenShiftRow[];
   settings?: PlanSettingsView;
+  /** Drivers who said they could still come today, until when (D-159). */
+  free_today?: { driver_id: string; first_name: string; until_min: number }[];
 }
 
 /** Checklist for live operation (D-141). */
