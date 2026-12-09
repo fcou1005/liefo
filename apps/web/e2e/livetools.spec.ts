@@ -502,10 +502,70 @@ test('live tab: open shift from a gap, approval, seen, limits for length and res
 
   // the drivers' confirmations next to the timesheet (D-149)
   await page.getByTestId('reports-load').click();
-  await expect(page.getByTestId('timesheet-acks')).toHaveText('Vom Fahrer bestätigt: Ida – · Lea ✓');
+  await expect(page.getByTestId('timesheet-acks')).toHaveText('Vom Fahrer bestätigt (1 von 2): Ida – · Lea ✓');
   const dl = page.waitForEvent('download');
   await page.getByTestId('timesheet-csv').click();
   const csv = await (await (await dl).createReadStream()).toArray().then((b) => Buffer.concat(b).toString('utf8'));
   expect(csv).toContain(';"bestätigt 08.12.2026"');
   expect(csv).toContain('"Ida";1;0;2;0;0;9;28,00;3,00;0,00;0,00;"offen"');
+});
+
+test('live tab: offer a called-off shift, switch automatic offers on, breaks in the timesheet (D-151, D-154, D-155)', async ({ page }) => {
+  let settings = { max_shift_min: null, min_rest_min: null, auto_open_cancel: false, auto_open_evening: false };
+  const plan = () => ({
+    today: '2026-12-08',
+    wishes: [{ day: '2026-12-09', driver_id: 'drv_can', first_name: 'Can', from_min: 660, to_min: 900, confirmed_from: 660, confirmed_to: 900, cancelled: true, cancel_reason: 'krank' }],
+    need: null,
+    week: Array.from({ length: 7 }, (_, i) => ({ day: `2026-12-${String(8 + i).padStart(2, '0')}`, need: null })),
+    limits: {},
+    earnings: {},
+    fleet_rate_cents_per_h: null,
+    patterns: [],
+    absences: [],
+    prefs: {},
+    open_shifts: [],
+    settings,
+  });
+  const lea = { driverId: 'drv_lea', name: 'Lea', hours: 6.5, delivered: 14, perHour: 2.2, km: 51, emptyKmShare: 0.3, avgDeliveryMin: 31, onTimeShare: 0.9, complaints: 0, tipsCents: 300, payCents: 9100, firstStartMin: 660, breakMin: 30 };
+  const calls = await mockFunction(page, (path, body) => {
+    if (path === '/console/wishes') return plan();
+    if (path === '/console/open-shift') return { ...plan(), push: { sent: 2, failed: 0 }, asked: 2 };
+    if (path === '/console/plan-settings') {
+      settings = { ...settings, ...(body as object) };
+      return { settings };
+    }
+    if (path === '/console/reports') return { reports: [{ day: '2026-12-07', data: { day: '2026-12-07', orders: 14, delivered: 14, driverRows: [lea] } }], acks: [] };
+    return undefined;
+  });
+  await page.clock.install({ time: new Date('2026-12-08T15:00:00Z') });
+  await startLive(page);
+  await expect(page.getByTestId('live-status')).toHaveText('live');
+  await page.getByTestId('wishes-load').click();
+
+  // the called-off shift, offered to all (D-151)
+  await page.getByTestId('shift-reopen').click();
+  await expect(page.getByTestId('shift-note')).toHaveText('Abgesagte Schicht Mi., 09.12. 11:00–15:00 ausgeschrieben: 2 Fahrer gefragt.');
+  expect(calls.find((c) => c.path === '/console/open-shift')?.body).toMatchObject({ day: '2026-12-09', from_min: 660, to_min: 900, needs_approval: false });
+
+  // automatic offers (D-151, D-154): only the key that changed goes out
+  await page.getByTestId('open-shifts').locator('summary').click();
+  await page.getByTestId('auto-cancel').check();
+  await expect(page.getByTestId('auto-cancel')).toBeChecked();
+  expect(calls.filter((c) => c.path === '/console/plan-settings').map((c) => c.body)).toEqual([expect.objectContaining({ auto_open_cancel: true })]);
+  expect(calls.find((c) => c.path === '/console/plan-settings')?.body).not.toHaveProperty('auto_open_evening');
+  await page.getByTestId('auto-evening').check();
+  await expect(page.getByTestId('auto-evening')).toBeChecked();
+  await page.screenshot({ path: 'test-results/auto-open.png', fullPage: true });
+
+  // breaks in the timesheet (D-155)
+  await page.getByTestId('reports-load').click();
+  const dl = page.waitForEvent('download');
+  await page.getByTestId('timesheet-csv').click();
+  const csv = await (await (await dl).createReadStream()).toArray().then((b) => Buffer.concat(b).toString('utf8'));
+  expect(csv).toContain(';Pausen Std.');
+  expect(csv).toContain('"Lea";1;0;6,5;0;0;14;91,00;3,00;0,00;0,00;"offen";0,5');
+  await page.getByTestId('timesheet-print-btn').click();
+  await expect(page.getByTestId('timesheet-print')).toContainText('Pausen');
+  await expect(page.getByTestId('timesheet-print')).toContainText('ohne Pausen');
+  await expect(page.getByTestId('timesheet-print')).toContainText('30 min');
 });

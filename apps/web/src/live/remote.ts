@@ -413,6 +413,11 @@ class Remote {
     return this.planCall('/driver/open-take', { id });
   }
 
+  /** A new read-only link for a calendar subscription, or none (D-153). */
+  async calendar(revoke = false): Promise<{ token: string | null } | { error: string }> {
+    return this.planCall<{ token: string | null }>('/driver/calendar', revoke ? { revoke: true } : {});
+  }
+
   /** "Gesehen" on a confirmed shift (D-147). */
   async shiftSeen(day: string): Promise<DriverPlan | { error: string }> {
     return this.planCall('/driver/shift-seen', { day });

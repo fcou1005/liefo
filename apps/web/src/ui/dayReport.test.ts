@@ -5,6 +5,21 @@ import { berlinDay, berlinHour, openOrders } from './day';
 import { buildDayReport, dayReportCsv, driverTrend, planCheck, type DayDriver, type DayReport } from './dayReport';
 
 describe('day report (D-72)', () => {
+  it("keeps the breaks of a driver's last shift of the day (D-155)", () => {
+    const sim = new Simulation({ seed: 7, strategy: 'optimized', startAt: 11 * 3600, arrivalsUntil: 12 * 3600 });
+    sim.run(2 * 3600);
+    const shift = sim.store.all('shifts').find((s) => s.startedAt !== null);
+    expect(shift).toBeDefined();
+    const d = sim.store.must('drivers', shift!.driverId);
+    sim.store.put('drivers', { ...d, breaks: { shiftId: shift!.id, takenSec: 1800, startedAt: sim.now - 300, until: sim.now + 600, lastEndAt: null } });
+    const rows = buildDayReport(sim.store, Date.UTC(2026, 10, 27, 23), sim.now, 50).driverRows ?? [];
+    // 30 min taken plus 5 min of the running break
+    expect(rows.find((r) => r.driverId === d.id)?.breakMin).toBe(35);
+    // breaks of another shift do not count
+    sim.store.put('drivers', { ...d, breaks: { shiftId: 'shf_other', takenSec: 1800, startedAt: null, until: null, lastEndAt: null } });
+    expect((buildDayReport(sim.store, Date.UTC(2026, 10, 27, 23), sim.now, 50).driverRows ?? []).find((r) => r.driverId === d.id)?.breakMin).toBe(0);
+  });
+
   it('sums the settlement of the day and carries no personal data', () => {
     const sim = new Simulation({ seed: 7, strategy: 'optimized', startAt: 11 * 3600, arrivalsUntil: 12 * 3600 });
     sim.run(2 * 3600);

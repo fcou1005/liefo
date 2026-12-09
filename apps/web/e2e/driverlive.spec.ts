@@ -339,3 +339,41 @@ test('driver app live: seen, take an open shift, shifts into the calendar, dispu
   await expect(month.getByTestId('month-ack')).toContainText('Einwand am 08.12.: Am 07.12. fehlt eine Stunde');
   expect(sent.find((x) => x.path === '/driver/timesheet-ack')?.body).toEqual({ month: '2026-12', status: 'disputed', reason: 'Am 07.12. fehlt eine Stunde' });
 });
+
+test('driver app live: subscribe the calendar and stop it, the month push opens last month (D-152, D-153)', async ({ page }) => {
+  const sent: { path: string; body: Record<string, unknown> }[] = [];
+  const token = 'Ab1-_' + 'x'.repeat(38);
+  await page.route('**/functions/v1/liefo/**', async (route) => {
+    const req = route.request();
+    const path = new URL(req.url()).pathname.replace(/.*\/liefo/, '');
+    if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': '*' } });
+    const body = (req.postData() ? JSON.parse(req.postData() as string) : {}) as Record<string, unknown>;
+    const json = (b: unknown) => route.fulfill({ status: 200, contentType: 'application/json', headers: { 'access-control-allow-origin': '*' }, body: JSON.stringify(b) });
+    if (path === '/driver/login') return json({ token: 'drv-token-e2e', driver_id: 'drv_lea', topic: 'drv-e2e' });
+    if (path === '/driver/state')
+      return json({ now: 50_000, epoch_ms: Date.UTC(2026, 11, 8, 11), console_online: true, tables: { drivers: [driver], vehicles: [{ id: 'veh_lea', type: 'bike', speedFactor: 1, capacity: 2 }] } });
+    if (path === '/driver/cash') return json({ day: '2026-12-08', collected_cents: 0, shift_cents: 0, handed_cents: 0 });
+    sent.push({ path, body });
+    if (path === '/driver/calendar') return json({ token: body.revoke ? null : token });
+    if (path === '/driver/month') return json({ month: body.month ?? '2026-12', months: ['2026-11', '2026-12'], days: [], ack: null });
+    return json({ wishes: [], offers: [], open_shifts: [] });
+  });
+  await page.clock.install({ time: new Date('2026-12-08T15:00:00Z') });
+  // the push on the 1st links to last month (D-152)
+  await page.goto('./#/driver?live=1&wish=1&month=2026-11');
+  for (const k of '1001') await page.getByRole('button', { name: k, exact: true }).click();
+  await expect(page.getByTestId('driver-month').locator('summary')).toHaveText('Mein Monat: November');
+  expect(sent.filter((x) => x.path === '/driver/month').map((x) => x.body)).toEqual([{ month: '2026-11' }]);
+
+  // calendar subscription (D-153)
+  await page.getByTestId('calendar-create').click();
+  const link = page.getByTestId('calendar-webcal');
+  await expect(link).toHaveAttribute('href', new RegExp(`^webcal://.+/functions/v1/liefo/calendar/${token}\\.ics$`));
+  await page.screenshot({ path: 'test-results/driver-calendar.png', fullPage: true });
+  // kept on this phone after a reload
+  expect(await page.evaluate(() => localStorage.getItem('liefo-calendar'))).toBe(token);
+  await page.getByTestId('calendar-revoke').click();
+  await expect(page.getByTestId('calendar-create')).toBeVisible();
+  expect(sent.filter((x) => x.path === '/driver/calendar').map((x) => x.body)).toEqual([{}, { revoke: true }]);
+  expect(await page.evaluate(() => localStorage.getItem('liefo-calendar'))).toBeNull();
+});

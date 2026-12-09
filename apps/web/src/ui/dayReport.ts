@@ -87,6 +87,11 @@ export interface DayDriver {
   handedCents?: number;
   /** First shift start of the day in minutes after midnight (D-132); missing before 09.12.2026. */
   firstStartMin?: number;
+  /**
+   * Break minutes (D-155) of the driver's last shift of the day: the engine keeps breaks for the current shift only
+   * (D-59). Missing before 10.12.2026.
+   */
+  breakMin?: number;
 }
 
 /** One hour of the day by order time: what came in, what became of it, and who was on shift. */
@@ -140,10 +145,15 @@ export function dayDrivers(store: Store, now: SimTime): DayDriver[] {
     const km = d.metersTotal / 1000;
     const tipsCents = mine.reduce((a, o) => a + (o.tipCents ?? 0), 0);
     const minutes = mine.reduce((a, o) => a + ((o.deliveredAt as number) - o.orderedAt) / 60, 0);
-    const starts = [...store.values('shifts')].filter((s) => s.driverId === d.id && s.startedAt !== null).map((s) => s.startedAt as number);
+    const shifts = [...store.values('shifts')].filter((s) => s.driverId === d.id && s.startedAt !== null);
+    const starts = shifts.map((s) => s.startedAt as number);
+    // breaks are kept for the driver's current (or last) shift only (D-59, D-155)
+    const b = d.breaks && shifts.some((s) => s.id === d.breaks?.shiftId) ? d.breaks : null;
+    const breakSec = b ? b.takenSec + (b.startedAt !== null ? Math.max(0, Math.min(now, b.until ?? now) - b.startedAt) : 0) : 0;
     rows.push({
       driverId: d.id,
       ...(starts.length ? { firstStartMin: Math.round(Math.min(...starts) / 60) } : {}),
+      breakMin: Math.round(breakSec / 60),
       name: d.firstName,
       hours: Math.round((shiftSec / 3600) * 10) / 10,
       delivered: mine.length,

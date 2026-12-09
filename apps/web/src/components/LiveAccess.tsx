@@ -359,7 +359,10 @@ export function DayReports() {
       )}
       {list && months.length > 0 && timesheet(list, month).length > 0 && (
         <p className="small" data-testid="timesheet-acks">
-          Vom Fahrer bestätigt:{' '}
+          {(() => {
+            const rows = timesheet(list, month, acks);
+            return `Vom Fahrer bestätigt (${rows.filter((r) => r.ack?.status === 'ok').length} von ${rows.length}): `;
+          })()}
           {timesheet(list, month, acks)
             .map((r) => `${r.name} ${r.ack ? (r.ack.status === 'ok' && !r.ackChanged ? '✓' : r.ack.status === 'ok' ? '✓ (seitdem geändert)' : `✕ ${r.ack.reason ?? ''}`) : '–'}`)
             .join(' · ')}

@@ -355,9 +355,9 @@ class LiveBridge {
     return r.status === 200 ? r.body : { error: errorText(r) };
   }
 
-  /** The dispatcher's own limits for shift length and rest (D-150), minutes or null. */
-  async planSettings(maxShiftMin: number | null, minRestMin: number | null): Promise<{ settings: PlanSettingsView } | { error: string }> {
-    const r = await this.post<{ settings: PlanSettingsView }>('/console/plan-settings', { max_shift_min: maxShiftMin, min_rest_min: minRestMin });
+  /** The dispatcher's own limits (D-150) and what Liefo offers by itself (D-151, D-154); keys left out stay. */
+  async planSettings(patch: Partial<PlanSettingsView>): Promise<{ settings: PlanSettingsView } | { error: string }> {
+    const r = await this.post<{ settings: PlanSettingsView }>('/console/plan-settings', patch);
     return r.status === 200 ? r.body : { error: errorText(r) };
   }
 
@@ -1021,6 +1021,9 @@ export interface OpenShiftRow {
 export interface PlanSettingsView {
   max_shift_min: number | null;
   min_rest_min: number | null;
+  /** Offer a shift called off less than 24 h ahead at once (D-151); at 18:00 the gaps no wish fits (D-154). */
+  auto_open_cancel?: boolean;
+  auto_open_evening?: boolean;
 }
 
 /** What tomorrow probably needs per hour, from the day reports (median), or null with fewer than three. */

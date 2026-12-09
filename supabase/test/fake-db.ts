@@ -333,7 +333,16 @@ export class FakeDb implements Db {
   async putTimesheetAck(a: Omit<TimesheetAck, 'at'>) {
     this.ackRows.set(`${a.driverId}|${a.month}`, { ...a, at: this.clock() });
   }
-  settings: PlanSettings = { maxShiftMin: null, minRestMin: null };
+  settings: PlanSettings = { maxShiftMin: null, minRestMin: null, autoOpenCancel: false, autoOpenEvening: false };
+  calendarRows = new Map<string, string>();
+  async calendarDriver(tokenHash: string) {
+    if (this.missing.has('calendar_tokens')) throw new SchemaMissing('calendar_tokens');
+    return [...this.calendarRows.entries()].find(([, h]) => h === tokenHash)?.[0] ?? null;
+  }
+  async setCalendarToken(driverId: string, tokenHash: string | null) {
+    if (tokenHash === null) this.calendarRows.delete(driverId);
+    else this.calendarRows.set(driverId, tokenHash);
+  }
   async planSettings() {
     if (this.missing.has('plan_settings')) throw new SchemaMissing('plan_settings');
     return { ...this.settings };

@@ -5,6 +5,8 @@ export interface TimesheetDay {
   day: string;
   plan: { from: number; to: number; status: 'on_time' | 'late' | 'missing' | 'cancelled'; startMin: number | null } | null;
   hours: number;
+  /** Break minutes (D-155); null in reports before they were kept. */
+  breakMin: number | null;
   delivered: number;
   payCents: number;
   tipsCents: number;
@@ -31,6 +33,8 @@ export interface TimesheetRow {
   days: number;
   plannedHours: number;
   drivenHours: number;
+  /** Breaks in hours (D-155); the work time is driven minus breaks. */
+  breakHours: number;
   lateStarts: number;
   missed: number;
   delivered: number;
@@ -66,6 +70,7 @@ export function timesheet(reports: { day: string; data: DayReport }[], month: st
         day,
         plan: c ? { from: c.from, to: c.to, status: c.status, startMin: c.startMin } : null,
         hours: row?.hours ?? 0,
+        breakMin: typeof row?.breakMin === 'number' ? row.breakMin : null,
         delivered: row?.delivered ?? 0,
         payCents: row?.payCents ?? 0,
         tipsCents: row?.tipsCents ?? 0,
@@ -87,6 +92,7 @@ export function timesheet(reports: { day: string; data: DayReport }[], month: st
         days: perDay.filter((d) => d.hours > 0).length,
         plannedHours: round1(perDay.reduce((a, d) => a + (d.plan && d.plan.status !== 'cancelled' ? (d.plan.to - d.plan.from) / 60 : 0), 0)),
         drivenHours: round1(perDay.reduce((a, d) => a + d.hours, 0)),
+        breakHours: round1(perDay.reduce((a, d) => a + (d.breakMin ?? 0), 0) / 60),
         lateStarts: perDay.filter((d) => d.plan?.status === 'late').length,
         missed: perDay.filter((d) => d.plan?.status === 'missing').length,
         delivered: perDay.reduce((a, d) => a + d.delivered, 0),
@@ -108,7 +114,7 @@ const eur = (cents: number) => (cents / 100).toFixed(2).replace('.', ',');
 /** CSV with semicolons and decimal commas, as the other exports (D-118). */
 export function timesheetCsv(rows: TimesheetRow[]): string {
   const head =
-    'Fahrer;Tage gefahren;Std. geplant;Std. gefahren;später gestartet;nicht erschienen;zugestellt;Verdienst EUR (inkl. Trinkgeld);davon Trinkgeld EUR;bar kassiert EUR;bar abgegeben EUR;vom Fahrer';
+    'Fahrer;Tage gefahren;Std. geplant;Std. gefahren;später gestartet;nicht erschienen;zugestellt;Verdienst EUR (inkl. Trinkgeld);davon Trinkgeld EUR;bar kassiert EUR;bar abgegeben EUR;vom Fahrer;Pausen Std.';
   const lines = rows.map((r) =>
     [
       `"${r.name.replace(/"/g, '""')}"`,
@@ -123,6 +129,7 @@ export function timesheetCsv(rows: TimesheetRow[]): string {
       eur(r.cashCents),
       eur(r.handedCents),
       `"${ackText(r).replace(/"/g, '""')}"`,
+      num(r.breakHours),
     ].join(';'),
   );
   return [head, ...lines].join('\r\n') + '\r\n';

@@ -41,6 +41,12 @@ export function TimesheetPrint({ reports, month, generatedAt, acks = [] }: { rep
                 <td>{h(r.drivenHours)}</td>
               </tr>
               <tr>
+                <th>Pausen</th>
+                <td>{h(r.breakHours)}</td>
+                <th>ohne Pausen</th>
+                <td>{h(Math.round((r.drivenHours - r.breakHours) * 10) / 10)}</td>
+              </tr>
+              <tr>
                 <th>später gestartet</th>
                 <td>{r.lateStarts}</td>
                 <th>nicht erschienen</th>
@@ -73,6 +79,7 @@ export function TimesheetPrint({ reports, month, generatedAt, acks = [] }: { rep
                 <th>Schicht geplant</th>
                 <th>Start</th>
                 <th>Stunden</th>
+                <th>Pause</th>
                 <th>zugestellt</th>
                 <th>Verdienst</th>
                 <th>bar / abgegeben</th>
@@ -85,6 +92,7 @@ export function TimesheetPrint({ reports, month, generatedAt, acks = [] }: { rep
                   <td>{d.plan ? `${hhmm(d.plan.from)}–${hhmm(d.plan.to)}` : '–'}</td>
                   <td>{d.plan ? `${STATUS[d.plan.status]}${d.plan.startMin !== null && d.plan.status !== 'cancelled' ? ` ${hhmm(d.plan.startMin)}` : ''}` : '–'}</td>
                   <td>{d.hours ? h(d.hours) : '–'}</td>
+                  <td>{d.breakMin === null ? '–' : `${d.breakMin} min`}</td>
                   <td>{d.delivered}</td>
                   <td>{euro(d.payCents)}</td>
                   <td>{d.cashCents === null ? '–' : `${euro(d.cashCents)} / ${d.handedCents === null ? '–' : euro(d.handedCents)}`}</td>

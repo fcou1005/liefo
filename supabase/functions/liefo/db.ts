@@ -376,11 +376,28 @@ export function supabaseDb(url: string, serviceKey: string): Db {
       );
     },
     async planSettings() {
-      const r = check(await sb.from('plan_settings').select('max_shift_min, min_rest_min').eq('id', 1).maybeSingle()) as { max_shift_min: number | null; min_rest_min: number | null } | null;
-      return { maxShiftMin: r?.max_shift_min ?? null, minRestMin: r?.min_rest_min ?? null };
+      const r = check(await sb.from('plan_settings').select('max_shift_min, min_rest_min, auto_open_cancel, auto_open_evening').eq('id', 1).maybeSingle()) as {
+        max_shift_min: number | null;
+        min_rest_min: number | null;
+        auto_open_cancel: boolean;
+        auto_open_evening: boolean;
+      } | null;
+      return { maxShiftMin: r?.max_shift_min ?? null, minRestMin: r?.min_rest_min ?? null, autoOpenCancel: r?.auto_open_cancel ?? false, autoOpenEvening: r?.auto_open_evening ?? false };
     },
     async setPlanSettings(x) {
-      check(await sb.from('plan_settings').upsert({ id: 1, max_shift_min: x.maxShiftMin, min_rest_min: x.minRestMin, updated_at: nowIso() }));
+      check(
+        await sb
+          .from('plan_settings')
+          .upsert({ id: 1, max_shift_min: x.maxShiftMin, min_rest_min: x.minRestMin, auto_open_cancel: x.autoOpenCancel, auto_open_evening: x.autoOpenEvening, updated_at: nowIso() }),
+      );
+    },
+    async calendarDriver(tokenHash) {
+      const r = check(await sb.from('calendar_tokens').select('driver_id').eq('token_hash', tokenHash).maybeSingle()) as { driver_id: string } | null;
+      return r?.driver_id ?? null;
+    },
+    async setCalendarToken(driverId, tokenHash) {
+      if (tokenHash === null) check(await sb.from('calendar_tokens').delete().eq('driver_id', driverId));
+      else check(await sb.from('calendar_tokens').upsert({ driver_id: driverId, token_hash: tokenHash, created_at: nowIso() }));
     },
     async confirmWish(driverId, day, window) {
       const write = () =>

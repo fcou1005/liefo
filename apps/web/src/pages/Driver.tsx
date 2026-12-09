@@ -21,6 +21,8 @@ import { remote, useRemote, type DriverCash, type DriverMonth, type DriverPlan, 
 import type { DayReport } from '../ui/dayReport';
 import { timesheet } from '../ui/timesheet';
 import { shiftsIcs } from '../ui/ics';
+import { Copy } from '../components/Copy';
+import { FUNCTION_URL } from '../live/config';
 import { photoDHash, preparePhoto, putLocalPhoto, sha256OfBlob } from '../photos';
 import { simClient } from '../sim/client';
 import type { CallResult, DriverAction } from '../sim/protocol';
@@ -657,6 +659,11 @@ function wishLink(): boolean {
   return /[?&]wish=1\b/.test(location.hash);
 }
 
+/** The month push on the 1st opens "Mein Monat" for last month (D-152). */
+function monthLink(): string | null {
+  return /[?&]month=(\d{4}-\d{2})\b/.exec(location.hash)?.[1] ?? null;
+}
+
 /**
  * Cash taken for orders paid on delivery (D-123): today, in this shift, and what is still to hand over.
  * Loaded when the app opens and after every delivery; nothing shows before the first cash order.
@@ -827,6 +834,7 @@ function ShiftWishes() {
           <span className="muted">Bestätigte Schichten als Termine mit Erinnerung; nach einer Änderung erneut tippen.</span>
         </p>
       )}
+      {list && <CalendarSubscribe />}
       {plan?.open_shifts && plan.open_shifts.length > 0 && (
         <>
           <p className="small">
@@ -883,6 +891,60 @@ function ShiftWishes() {
         mit Grund absagen oder zum Tausch anbieten; einen Tausch gibt die Disposition frei.
       </p>
     </details>
+  );
+}
+
+const CAL_KEY = 'liefo-calendar';
+
+/**
+ * Calendar subscription (D-153): a read-only link the phone's calendar fetches by itself, so changes and call-offs
+ * arrive without importing again. The link is kept on this phone only; a new one makes the old one stop.
+ */
+function CalendarSubscribe() {
+  const [token, setToken] = useState<string | null>(() => {
+    try {
+      return localStorage.getItem(CAL_KEY);
+    } catch {
+      return null;
+    }
+  });
+  const [err, setErr] = useState('');
+  const take = (r: { token: string | null } | { error: string }) => {
+    if ('error' in r) return setErr(r.error);
+    setErr('');
+    setToken(r.token);
+    try {
+      if (r.token) localStorage.setItem(CAL_KEY, r.token);
+      else localStorage.removeItem(CAL_KEY);
+    } catch {
+      // private mode: the link is shown now and gone after a reload
+    }
+  };
+  const https = token ? `${FUNCTION_URL}/calendar/${token}.ics` : '';
+  return (
+    <div className="small" data-testid="calendar-sub">
+      <p className="row-btns">
+        {token ? (
+          <>
+            <a className="btn small btn-primary" href={https.replace(/^https:/, 'webcal:')} data-testid="calendar-webcal">
+              Im Kalender abonnieren
+            </a>
+            <Copy text={https} label="Link kopieren" />
+            <button className="btn small" onClick={() => void remote.calendar(true).then(take)} data-testid="calendar-revoke">
+              Link sperren
+            </button>
+          </>
+        ) : (
+          <button className="btn small" onClick={() => void remote.calendar().then(take)} data-testid="calendar-create">
+            Kalender abonnieren
+          </button>
+        )}
+      </p>
+      <p className="muted">
+        Ein Abo holt deine bestätigten Schichten selbst, etwa stündlich, mit Änderungen und Absagen. Wer den Link hat, sieht deine Schichten; „Link sperren“ macht ihn ungültig, ein neuer Link ersetzt den alten.
+      </p>
+      {err && <p className="err">{err}</p>}
+    </div>
   );
 }
 
@@ -966,6 +1028,7 @@ function Absences({ apply }: { apply: (r: DriverPlan | { error: string }) => voi
 function MyMonth() {
   const [data, setData] = useState<DriverMonth | null>(null);
   const [err, setErr] = useState('');
+  const linked = monthLink();
   const load = (month?: string) =>
     void remote.month(month).then((r) => {
       if ('error' in r) setErr(r.error);
@@ -974,13 +1037,16 @@ function MyMonth() {
         setErr('');
       }
     });
+  useEffect(() => {
+    if (linked) load(linked);
+  }, []);
   const monthName = (m: string) => new Intl.DateTimeFormat('de-DE', { month: 'long', timeZone: 'UTC' }).format(Date.parse(`${m}-15T12:00:00Z`));
   const h = (v: number) => `${String(v).replace('.', ',')} h`;
   const reports = (data?.days ?? []).map((d) => ({ day: d.day, data: { day: d.day, driverRows: d.row ? [d.row] : [], shiftPlan: d.plan ? [d.plan] : [] } as unknown as DayReport }));
   const sum = data ? timesheet(reports, data.month)[0] : undefined;
   const STATUS = { on_time: 'pünktlich', late: 'später', missing: 'nicht erschienen', cancelled: 'abgesagt' } as const;
   return (
-    <details className="drv-wishes" onToggle={(e) => (e.currentTarget.open && !data ? load() : undefined)} data-testid="driver-month">
+    <details className="drv-wishes" open={!!linked || undefined} onToggle={(e) => (e.currentTarget.open && !data && !linked ? load() : undefined)} data-testid="driver-month">
       <summary>Mein Monat{data ? `: ${monthName(data.month)}` : ''}</summary>
       {data && (
         <p className="row-btns small">
@@ -999,7 +1065,8 @@ function MyMonth() {
               <tr>
                 <td>Stunden gefahren</td>
                 <td>
-                  <b>{h(sum.drivenHours)}</b> an {sum.days} {sum.days === 1 ? 'Tag' : 'Tagen'} (geplant {h(sum.plannedHours)})
+                  <b>{h(sum.drivenHours)}</b> an {sum.days} {sum.days === 1 ? 'Tag' : 'Tagen'} (geplant {h(sum.plannedHours)}
+                  {sum.breakHours ? `, davon Pausen ${h(sum.breakHours)}` : ''})
                 </td>
               </tr>
               <tr>

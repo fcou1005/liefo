@@ -218,6 +218,15 @@ function WishRow({ w, plan, onDone }: { w: ShiftWishRow; plan: Plan; onDone: (r:
       onDone(r, w.cancelled ? `${w.first_name}: Absage aus dem Plan entfernt.` : `${w.first_name}: ${window ? 'bestätigt' : 'zurückgenommen'}, ${pushed(r)}.`);
     }
   };
+  // a called-off shift, offered to all at once (D-151)
+  const reopen = async () => {
+    const r = await b.openShift(w.day, w.confirmed_from as number, w.confirmed_to as number, false);
+    if ('error' in r) setErr(r.error);
+    else {
+      setErr('');
+      onDone(r, `Abgesagte Schicht ${dayLabel(w.day)} ${hhmm(w.confirmed_from as number)}–${hhmm(w.confirmed_to as number)} ausgeschrieben: ${r.asked} Fahrer gefragt.`);
+    }
+  };
   const swap = async (approve: boolean) => {
     const r = await b.swap(w.driver_id, w.day, approve);
     if ('error' in r) setErr(r.error);
@@ -242,7 +251,12 @@ function WishRow({ w, plan, onDone }: { w: ShiftWishRow; plan: Plan; onDone: (r:
             </span>{' '}
             <button className="btn small" onClick={() => void send(null)} data-testid="shift-remove">
               Entfernen
-            </button>
+            </button>{' '}
+            {w.confirmed_from !== null && w.day >= (plan.today ?? '') && (
+              <button className="btn small btn-primary" onClick={() => void reopen()} data-testid="shift-reopen">
+                Ausschreiben
+              </button>
+            )}
           </>
         ) : confirmed ? (
           <>
@@ -384,6 +398,7 @@ export function ShiftPlan() {
             setPlan(r);
             setNote(text);
           }}
+          onSettings={(settings) => setPlan({ ...plan, settings })}
         />
       )}
       {plan?.week && <WeekGrid week={plan.week} wishes={plan.wishes} />}
@@ -728,7 +743,17 @@ function DriverPhones() {
  * Open shifts (D-146): a shift for every driver without one that day, by push. Without approval the first who
  * takes it has it; with approval the dispatcher confirms here.
  */
-function OpenShifts({ plan, draft, onDone }: { plan: Plan; draft: { day: string; fromMin: number; toMin: number; at: number } | null; onDone: (r: Plan, note: string) => void }) {
+function OpenShifts({
+  plan,
+  draft,
+  onDone,
+  onSettings,
+}: {
+  plan: Plan;
+  draft: { day: string; fromMin: number; toMin: number; at: number } | null;
+  onDone: (r: Plan, note: string) => void;
+  onSettings: (s: NonNullable<Plan['settings']>) => void;
+}) {
   const b = useBridge();
   const days = (plan.week ?? []).map((w) => w.day);
   const [day, setDay] = useState(days[1] ?? days[0] ?? '');
@@ -753,6 +778,20 @@ function OpenShifts({ plan, draft, onDone }: { plan: Plan; draft: { day: string;
     else {
       setErr('');
       onDone(r, `Schicht ${dayLabel(day)} ${hhmm(from)}–${hhmm(Math.max(to, from + 60))} ausgeschrieben: ${r.asked} ${r.asked === 1 ? 'Fahrer' : 'Fahrer'} gefragt, ${pushed(r)}.`);
+    }
+  };
+  // shown at once, saved after (D-151, D-154); a refusal puts the box back
+  const [flags, setFlags] = useState({ auto_open_cancel: !!plan.settings?.auto_open_cancel, auto_open_evening: !!plan.settings?.auto_open_evening });
+  const auto = async (patch: { auto_open_cancel?: boolean; auto_open_evening?: boolean }) => {
+    const before = flags;
+    setFlags({ ...flags, ...patch });
+    const r = await b.planSettings(patch);
+    if ('error' in r) {
+      setErr(r.error);
+      setFlags(before);
+    } else {
+      setErr('');
+      onSettings(r.settings);
     }
   };
   const decide = async (id: number, action: 'close' | 'approve' | 'reject', text: string) => {
@@ -797,6 +836,17 @@ function OpenShifts({ plan, draft, onDone }: { plan: Plan; draft: { day: string;
         </button>
       </p>
       <p className="muted small">Push an alle Fahrer ohne Schicht an dem Tag (außer abwesend). Ohne Freigabe bekommt sie, wer zuerst „Übernehmen“ tippt; die Alarm-Handys hören davon.</p>
+      <p className="small" data-testid="open-auto">
+        Automatisch, ohne Freigabe:{' '}
+        <label className="toggle">
+          <input type="checkbox" checked={flags.auto_open_cancel} onChange={(e) => void auto({ auto_open_cancel: e.target.checked })} data-testid="auto-cancel" /> Absage weniger
+          als 24 h vorher
+        </label>{' '}
+        <label className="toggle">
+          <input type="checkbox" checked={flags.auto_open_evening} onChange={(e) => void auto({ auto_open_evening: e.target.checked })} data-testid="auto-evening" /> um 18 Uhr
+          fehlende Stunden für morgen, wenn kein Wunsch passt
+        </label>
+      </p>
       {list.length > 0 && (
         <table className="keys small">
           <tbody>
@@ -840,7 +890,7 @@ function Rules({ plan, onChange }: { plan: Plan; onChange: (s: NonNullable<Plan[
   const [err, setErr] = useState('');
   const cur = plan.settings ?? { max_shift_min: null, min_rest_min: null };
   const save = async (next: NonNullable<Plan['settings']>) => {
-    const r = await b.planSettings(next.max_shift_min, next.min_rest_min);
+    const r = await b.planSettings({ max_shift_min: next.max_shift_min, min_rest_min: next.min_rest_min });
     if ('error' in r) setErr(r.error);
     else {
       setErr('');

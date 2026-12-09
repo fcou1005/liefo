@@ -24,6 +24,7 @@ import { isPushSubscription, sendWebPush, type PushSubscriptionJson, type VapidK
 import { gapText, needForDay, offeredPerHour } from './plan.ts';
 import { todaySummary } from './today.ts';
 import { cashOpenText, weekSummary, weekText } from './weekly.ts';
+import { berlinToUtc, feedIcs } from './ics.ts';
 
 /**
  * Live backend of Liefo (M7, PLAN.md §12). The dispatcher console in the browser runs the unchanged engine
@@ -123,10 +124,12 @@ export interface TimesheetAck {
   at: number;
 }
 
-/** The dispatcher's own limits for shifts (D-150). */
+/** The dispatcher's own limits for shifts (D-150) and what Liefo offers by itself (D-151, D-154). */
 export interface PlanSettings {
   maxShiftMin: number | null;
   minRestMin: number | null;
+  autoOpenCancel: boolean;
+  autoOpenEvening: boolean;
 }
 
 /** A table of a migration that is not applied yet (D-136). */
@@ -151,6 +154,7 @@ export const PLAN_SCHEMA: Record<string, string> = {
   open_shifts: OPEN_MIGRATION,
   timesheet_acks: OPEN_MIGRATION,
   plan_settings: OPEN_MIGRATION,
+  calendar_tokens: OPEN_MIGRATION,
   'shift_wishes.seen_at': OPEN_MIGRATION,
 };
 export const PLAN_TABLES = Object.keys(PLAN_SCHEMA);
@@ -252,6 +256,11 @@ function wishView(w: ShiftWish) {
     seen_at: w.seenAt ?? null,
   };
 }
+
+function settingsView(x: PlanSettings) {
+  return { max_shift_min: x.maxShiftMin, min_rest_min: x.minRestMin, auto_open_cancel: x.autoOpenCancel, auto_open_evening: x.autoOpenEvening };
+}
+const NO_SETTINGS: PlanSettings = { maxShiftMin: null, minRestMin: null, autoOpenCancel: false, autoOpenEvening: false };
 
 function ackView(a: TimesheetAck) {
   return { driver_id: a.driverId, month: a.month, status: a.status, reason: a.reason, pay_cents: a.payCents, driven_min: a.drivenMin, at: a.at };
@@ -432,6 +441,10 @@ export interface Db {
   putTimesheetAck(a: Omit<TimesheetAck, 'at'>): Promise<void>;
   planSettings(): Promise<PlanSettings>;
   setPlanSettings(s: PlanSettings): Promise<void>;
+  /** The driver whose calendar link has this hash (D-153). */
+  calendarDriver(tokenHash: string): Promise<string | null>;
+  /** One link per driver; null revokes it. */
+  setCalendarToken(driverId: string, tokenHash: string | null): Promise<void>;
   /** Monthly earnings limits per driver (D-133). */
   limits(): Promise<{ driverId: string; capCents: number }[]>;
   setLimit(driverId: string, capCents: number | null): Promise<void>;
@@ -975,22 +988,8 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
       if (!ok(from) || !ok(to) || to - from < 60) return problem(400, 'validation_failed', 'Von/bis in halben Stunden zwischen 10:00 und 24:00, mindestens 1 h');
       if (day === today && from <= berlinHour(now) * 60) return problem(400, 'validation_failed', 'Beginn liegt schon in der Vergangenheit');
       if ((await db.openShifts(today)).filter((x) => x.day === day).length >= 10) return problem(409, 'too_many', 'Höchstens 10 offene Schichten je Tag');
-      const needsApproval = body.needs_approval === true;
-      const id = await db.addOpenShift({ day, fromMin: from, toMin: to, needsApproval });
-      const busy = new Set((await db.wishes(day)).filter((w) => w.day === day && activeShift(w)).map((w) => w.driverId));
-      const gone = await db.absences().catch(() => [] as DriverAbsence[]);
-      const targets = (await db.allSubscriptions()).filter((x) => !busy.has(x.driverId) && !away(gone, x.driverId, day));
-      const r = await pushDrivers(
-        targets,
-        {
-          title: 'Liefo: Schicht zu vergeben',
-          body: `${dayLabel(day)} ${hhmm(from)}–${hhmm(to)}. ${needsApproval ? 'Wer zusagt, wird nach Freigabe eingeteilt.' : 'Wer zuerst zusagt, bekommt sie.'} In der App unter „Schichten zu vergeben“.`,
-          tag: `liefo-open-${id}`,
-          url: `${deps.env.appUrl}#/driver?live=1&wish=1`,
-        },
-        6 * 3600,
-      );
-      return json(200, { ...(await consoleWishes()), push: r, asked: new Set(targets.map((t) => t.driverId)).size });
+      const r = await publishOpenShift(day, from, to, body.needs_approval === true);
+      return json(200, { ...(await consoleWishes()), push: r.push, asked: r.asked });
     }
     if (path === '/console/open-shift-close' || path === '/console/open-shift-approve') {
       const id = Number(body.id);
@@ -1023,13 +1022,17 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
     }
     if (path === '/console/plan-settings') {
       // the dispatcher's own limits (D-150): longest shift and shortest rest between two, null for none
-      const v = (x: unknown) => (x === null || x === undefined ? null : Number(x));
-      const maxShiftMin = v(body.max_shift_min);
-      const minRestMin = v(body.min_rest_min);
+      // and whether Liefo offers called-off shifts (D-151) and the evening's gaps (D-154) by itself; keys left out stay
+      const cur = await db.planSettings();
+      const v = (key: string, old: number | null) => (!(key in body) ? old : body[key] === null ? null : Number(body[key]));
+      const maxShiftMin = v('max_shift_min', cur.maxShiftMin);
+      const minRestMin = v('min_rest_min', cur.minRestMin);
       const ok = (m: number | null) => m === null || (Number.isInteger(m) && m % 30 === 0 && m >= 60 && m <= 1440);
       if (!ok(maxShiftMin) || !ok(minRestMin)) return problem(400, 'validation_failed', 'In halben Stunden, 1 bis 24 h, oder null');
-      await db.setPlanSettings({ maxShiftMin, minRestMin });
-      return json(200, { settings: { max_shift_min: maxShiftMin, min_rest_min: minRestMin } });
+      const flag = (key: string, old: boolean) => (typeof body[key] === 'boolean' ? (body[key] as boolean) : old);
+      const next = { maxShiftMin, minRestMin, autoOpenCancel: flag('auto_open_cancel', cur.autoOpenCancel), autoOpenEvening: flag('auto_open_evening', cur.autoOpenEvening) };
+      await db.setPlanSettings(next);
+      return json(200, { settings: settingsView(next) });
     }
     if (path === '/console/limit') {
       // monthly earnings limit for a driver (D-133), e.g. a mini job; null removes it
@@ -1478,8 +1481,7 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
       taken_name: o.takenBy ? (takers.get(o.takenBy) ?? o.takenBy) : null,
       taken_at: o.takenAt,
     }));
-    const st = await db.planSettings().catch(() => ({ maxShiftMin: null, minRestMin: null }) as PlanSettings);
-    const settings = { max_shift_min: st.maxShiftMin, min_rest_min: st.minRestMin };
+    const settings = settingsView(await db.planSettings().catch(() => NO_SETTINGS));
     return { today, wishes, need, week, limits, patterns, absences, prefs, week_start: weekStart, past_week_minutes: pastWeek, open_shifts, settings, ...earnings(reports) };
   }
 
@@ -1561,6 +1563,84 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
       offers: open.map((w) => ({ day: w.day, driver_id: w.driverId, first_name: names.get(w.driverId) ?? '', from_min: w.confirmedFrom, to_min: w.confirmedTo, mine: w.swapTo === driverId })),
       open_shifts: opens.map((o) => ({ id: o.id, day: o.day, from_min: o.fromMin, to_min: o.toMin, needs_approval: o.needsApproval, mine: o.takenBy === driverId })),
     };
+  }
+
+  /**
+   * Offers a shift to every driver without one that day and not away (D-146), by push; `exclude` leaves out e.g.
+   * the driver who just called it off (D-151).
+   */
+  async function publishOpenShift(day: string, fromMin: number, toMin: number, needsApproval: boolean, exclude: string[] = []) {
+    const id = await db.addOpenShift({ day, fromMin, toMin, needsApproval });
+    const busy = new Set((await db.wishes(day)).filter((w) => w.day === day && activeShift(w)).map((w) => w.driverId));
+    const gone = await db.absences().catch(() => [] as DriverAbsence[]);
+    const targets = (await db.allSubscriptions()).filter((x) => !busy.has(x.driverId) && !exclude.includes(x.driverId) && !away(gone, x.driverId, day));
+    const push = await pushDrivers(
+      targets,
+      {
+        title: 'Liefo: Schicht zu vergeben',
+        body: `${dayLabel(day)} ${hhmm(fromMin)}–${hhmm(toMin)}. ${needsApproval ? 'Wer zusagt, wird nach Freigabe eingeteilt.' : 'Wer zuerst zusagt, bekommt sie.'} In der App unter „Von der Disposition ausgeschrieben“.`,
+        tag: `liefo-open-${id}`,
+        url: `${deps.env.appUrl}#/driver?live=1&wish=1`,
+      },
+      6 * 3600,
+    );
+    return { id, asked: new Set(targets.map((t) => t.driverId)).size, push };
+  }
+
+  /** The calendar feed behind a driver's subscription link (D-153): plain GET, as calendar apps fetch it. */
+  async function calendarFeed(token: string): Promise<Response> {
+    const driverId = await db.calendarDriver(await sha256Hex(`calendar:${token}`));
+    if (!driverId) return new Response('Kalender-Link ungültig oder gesperrt.\n', { status: 404, headers: { ...CORS_HEADERS, 'Content-Type': 'text/plain; charset=utf-8' } });
+    const shifts = (await db.wishes(addDays(berlinDate(deps.now()), -1), driverId)).filter((w) => activeShift(w)).map((w) => ({ day: w.day, fromMin: w.confirmedFrom as number, toMin: w.confirmedTo as number }));
+    return new Response(feedIcs(shifts, driverId, deps.now(), deps.env.appUrl), {
+      status: 200,
+      headers: { ...CORS_HEADERS, 'Content-Type': 'text/calendar; charset=utf-8', 'Cache-Control': 'private, max-age=900' },
+    });
+  }
+
+  /**
+   * The 1st at 12:00 (D-152): every driver with rows in last month's day reports who has not confirmed the month
+   * yet hears of his numbers.
+   */
+  async function cronMonthAck(req: Request): Promise<Response> {
+    const secret = await db.getSecret('liefo_cron');
+    if (!secret || !safeEqual(req.headers.get('x-cron-token') ?? '', secret)) return problem(401, 'unauthorized', 'Cron-Token fehlt');
+    const month = addDays(`${berlinDate(deps.now()).slice(0, 7)}-01`, -1).slice(0, 7);
+    const per = new Map<string, { pay: number; hours: number }>();
+    for (const r of (await db.reports(62)).filter((x) => x.day.startsWith(month))) {
+      for (const x of (obj(r.data).driverRows as { driverId?: string; hours?: number; payCents?: number }[] | undefined) ?? []) {
+        if (!x.driverId) continue;
+        const e = per.get(x.driverId) ?? { pay: 0, hours: 0 };
+        e.pay += x.payCents ?? 0;
+        e.hours += x.hours ?? 0;
+        per.set(x.driverId, e);
+      }
+    }
+    if (per.size === 0) return json(200, { month, asked: 0, sent: 0, failed: 0, skipped: 'no_reports' });
+    const acked = new Set((await db.timesheetAcks([month])).map((a) => a.driverId));
+    const name = new Intl.DateTimeFormat('de-DE', { month: 'long', timeZone: 'UTC' }).format(Date.parse(`${month}-15T12:00:00Z`));
+    let asked = 0;
+    let sent = 0;
+    let failed = 0;
+    for (const [driverId, e] of per) {
+      if (acked.has(driverId)) continue;
+      const subs = await db.subscriptionsFor([driverId]);
+      if (subs.length === 0) continue;
+      asked++;
+      const r = await pushDrivers(
+        subs,
+        {
+          title: `Liefo: Stundenzettel ${name}`,
+          body: `${String(Math.round(e.hours * 10) / 10).replace('.', ',')} h, ${eur(e.pay)} nach App-Tarif laut Tagesberichten. Stimmt das? In der App unter „Mein Monat“ bestätigen.`,
+          tag: `liefo-month-${month}`,
+          url: `${deps.env.appUrl}#/driver?live=1&month=${month}`,
+        },
+        24 * 3600,
+      );
+      sent += r.sent;
+      failed += r.failed;
+    }
+    return json(200, { month, asked, sent, failed });
   }
 
   /** The driver's absences from today on and the hours per week he wants at most (D-142, D-144). */
@@ -1759,17 +1839,37 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
     const confirmed = offeredPerHour(wishes.filter((w) => activeShift(w)).map((w) => ({ fromMin: w.confirmedFrom as number, toMin: w.confirmedTo as number })), hours);
     const holes = gapText(need, confirmed);
     let ops = { sent: 0, failed: 0 };
+    const opened: string[] = [];
     if (holes) {
       const short = need.hours.filter((h) => h.drivers > (confirmed.get(h.hour) ?? 0)).map((h) => h.hour);
       const fit = wishes.filter((w) => w.cancelledAt == null && w.confirmedFrom == null && short.some((h) => w.fromMin <= h * 60 + 30 && w.toMin > h * 60 + 30)).length;
+      // no wish fits and switched on: the runs of missing hours are offered to all, at most three (D-154)
+      if (!fit && (await db.planSettings().catch(() => NO_SETTINGS)).autoOpenEvening) {
+        const existing = await db.openShifts(tomorrow).catch(() => [] as OpenShift[]);
+        const runs: [number, number][] = [];
+        for (const h of short) {
+          const last = runs[runs.length - 1];
+          if (last && last[1] === h) last[1] = h + 1;
+          else runs.push([h, h + 1]);
+        }
+        for (const [a, b] of runs.slice(0, 3)) {
+          if (existing.some((o) => o.day === tomorrow && o.fromMin < b * 60 && o.toMin > a * 60)) continue;
+          await publishOpenShift(tomorrow, a * 60, b * 60, false);
+          opened.push(`${a}–${b} Uhr`);
+        }
+      }
       ops = await alarm({
         title: 'Liefo: Schichtplan für morgen offen',
         body: fit
           ? `Noch ohne genug bestätigte Fahrer: ${holes}. ${fit} ${fit === 1 ? 'offener Wunsch passt' : 'offene Wünsche passen'}: Reiter „Live“ → Schichtplan → „Vorschlag für morgen“.`
-          : `Noch ohne genug bestätigte Fahrer: ${holes}. Kein offener Wunsch passt${gaps ? '; Fahrer ohne Eintrag werden gefragt' : ''}. Im Schichtplan lässt sich die Lücke ausschreiben.`,
+          : opened.length
+            ? `Noch ohne genug bestätigte Fahrer: ${holes}. Kein offener Wunsch passt; automatisch ausgeschrieben: ${opened.join(', ')}.`
+            : `Noch ohne genug bestätigte Fahrer: ${holes}. Kein offener Wunsch passt${gaps ? '; Fahrer ohne Eintrag werden gefragt' : ''}. Im Schichtplan lässt sich die Lücke ausschreiben.`,
         tag: `liefo-plan-${tomorrow}`,
       });
     }
+    // the open shifts already asked the drivers
+    if (opened.length) return json(200, { asked: 0, sent: 0, failed: 0, skipped: 'opened', holes, ops, opened });
     if (!gaps) return json(200, { asked: 0, sent: 0, failed: 0, skipped: 'no_gap', holes, ops });
     const offered = new Set(wishes.map((w) => w.driverId));
     // a driver away tomorrow is not asked (D-142)
@@ -2101,6 +2201,16 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
         }
         return json(200, await driverWishes(session.driverId));
       }
+      case '/driver/calendar': {
+        // a read-only link for a calendar subscription (D-153); a new one replaces the old, only its hash is kept
+        if (body.revoke === true) {
+          await db.setCalendarToken(session.driverId, null);
+          return json(200, { token: null });
+        }
+        const token = randomToken(32);
+        await db.setCalendarToken(session.driverId, await sha256Hex(`calendar:${token}`));
+        return json(200, { token });
+      }
       case '/driver/shift-seen': {
         // "Gesehen" on a confirmed shift (D-147): the dispatcher knows it arrived
         const day = String(body.day ?? '');
@@ -2162,9 +2272,15 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
         if (started(w)) return problem(409, 'started', 'Die Schicht hat schon begonnen. Bitte direkt bei der Disposition melden.');
         await db.updateWish(session.driverId, day, { cancelledAt: deps.now(), cancelReason: reason, swapOfferedAt: null, swapTo: null });
         const [me] = await db.rows('drivers', 'id', [session.driverId]);
+        // less than 24 h ahead and switched on: offered to all at once, first come (D-151)
+        const st = await db.planSettings().catch(() => NO_SETTINGS);
+        const soon = berlinToUtc(day, w.confirmedFrom) - deps.now() < 24 * 3600_000;
+        const reopened = st.autoOpenCancel && soon ? await publishOpenShift(day, w.confirmedFrom, w.confirmedTo, false, [session.driverId]).catch(() => null) : null;
         await alarm({
           title: 'Liefo: Schicht abgesagt',
-          body: `${String(me?.firstName ?? 'Ein Fahrer')}, ${dayLabel(day)} ${hhmm(w.confirmedFrom)}–${hhmm(w.confirmedTo)}: ${reason}. Im Schichtplan neu besetzen.`,
+          body: `${String(me?.firstName ?? 'Ein Fahrer')}, ${dayLabel(day)} ${hhmm(w.confirmedFrom)}–${hhmm(w.confirmedTo)}: ${reason}. ${
+            reopened ? `Automatisch ausgeschrieben, ${reopened.asked} Fahrer gefragt.` : 'Im Schichtplan neu besetzen oder ausschreiben.'
+          }`,
           tag: `liefo-cancel-${day}`,
         });
         return json(200, await driverWishes(session.driverId));
@@ -2487,6 +2603,9 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
       if (path === '/cron/cash-check' && req.method === 'POST') return await cronCashCheck(req);
       if (path === '/cron/no-show' && req.method === 'POST') return await cronNoShow(req);
       if (path === '/cron/week-plan' && req.method === 'POST') return await cronWeekPlan(req);
+      if (path === '/cron/month-ack' && req.method === 'POST') return await cronMonthAck(req);
+      const cal = /^\/calendar\/([A-Za-z0-9_-]{32,64})\.ics$/.exec(path);
+      if (cal && (req.method === 'GET' || req.method === 'HEAD')) return await calendarFeed(cal[1] as string);
       if (path.startsWith('/driver/')) return await driverRoute(req, path);
       if (path === '/track') return await track(url.searchParams.get('token') ?? '');
       if (path === '/track/photo') return await trackPhoto(url.searchParams.get('token') ?? '');
