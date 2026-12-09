@@ -624,7 +624,10 @@ function DayDrivers({ rows }: { rows: DayDriver[] }) {
             <td>{pct(d.onTimeShare)}</td>
             <td>{d.complaints || '–'}</td>
             <td>{euro(d.payCents)}</td>
-            <td>{d.cashCents === undefined ? '–' : euro(d.cashCents)}</td>
+            <td>
+              {d.cashCents === undefined ? '–' : euro(d.cashCents)}
+              {d.cashCents !== undefined && d.handedCents !== undefined && d.cashCents !== d.handedCents && <span className="err"> (offen {euro(d.cashCents - d.handedCents)})</span>}
+            </td>
           </tr>
         ))}
       </tbody>

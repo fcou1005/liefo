@@ -345,6 +345,18 @@ class LiveBridge {
     return r.status === 200 ? r.body : { error: errorText(r) };
   }
 
+  /** Wishes and confirmed shifts only, without the need from the reports: for the forecast that polls them (D-129). */
+  async confirmedToday(): Promise<{ today: string; wishes: ShiftWishRow[] } | { error: string }> {
+    const r = await this.post<{ today: string; wishes: ShiftWishRow[] }>('/console/wishes', { need: false });
+    return r.status === 200 ? r.body : { error: errorText(r) };
+  }
+
+  /** Approves or rejects a swap a driver asked for (D-130); both drivers get a push. */
+  async swap(driverId: string, day: string, approve: boolean): Promise<(ShiftPlan & { push: { sent: number; failed: number } }) | { error: string }> {
+    const r = await this.post<ShiftPlan & { push: { sent: number; failed: number } }>('/console/swap', { driver_id: driverId, day, approve });
+    return r.status === 200 ? r.body : { error: errorText(r) };
+  }
+
   /** Confirms a wish as a shift (inside the wish) or, without a window, takes the confirmation back; the driver gets a push. */
   async confirmShift(driverId: string, day: string, window: { fromMin: number; toMin: number } | null): Promise<(ShiftPlan & { push: { sent: number; failed: number } }) | { error: string }> {
     const r = await this.post<ShiftPlan & { push: { sent: number; failed: number } }>(
@@ -929,6 +941,13 @@ export interface ShiftWishRow {
   to_min: number;
   confirmed_from: number | null;
   confirmed_to: number | null;
+  /** Called off by the driver (D-126), with the reason. */
+  cancelled?: boolean;
+  cancel_reason?: string | null;
+  /** Offered for a swap and who wants it (D-130). */
+  swap_offered?: boolean;
+  swap_to?: string | null;
+  swap_to_name?: string | null;
 }
 
 /** What tomorrow probably needs per hour, from the day reports (median), or null with fewer than three. */
@@ -940,8 +959,11 @@ export interface NeedView {
 }
 
 export interface ShiftPlan {
+  today?: string;
   wishes: ShiftWishRow[];
   need: NeedView | null;
+  /** Today and the next six days (D-128); need null where fewer than three reports. */
+  week?: { day: string; need: NeedView | null }[];
 }
 
 export interface CashDay {

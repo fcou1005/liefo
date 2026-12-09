@@ -1,10 +1,12 @@
--- Shift plan and cash (DECISIONS D-120 to D-125). Replaces the shift_wishes migration of 08.12., which was
+-- Shift plan and cash (DECISIONS D-120 to D-130). Replaces the shift_wishes migration of 08.12., which was
 -- never applied.
 --
 -- shift_wishes: when a driver can work in the next seven days, entered in the driver app (D-120), and the
 -- window the dispatcher confirmed (D-122). Minutes after midnight Berlin, half-hour steps. reminded_at: the
--- reminder 30 minutes before the confirmed start went out.
--- cash_handovers: cash a driver handed to the dispatcher (D-123), per Berlin day.
+-- reminder 30 minutes before the confirmed start went out. cancelled_at/cancel_reason: the driver called a
+-- confirmed shift off (D-126). swap_offered_at/swap_to: the driver offered it for a swap and who wants it (D-130).
+-- cash_handovers: cash a driver handed to the dispatcher (D-123), per business day (Berlin, changes at 4 am
+-- like the live day, D-72).
 -- Only the Edge Function reads and writes (RLS without policies, as everywhere).
 create table public.shift_wishes (
   driver_id text not null,
@@ -15,10 +17,17 @@ create table public.shift_wishes (
   confirmed_to smallint check (confirmed_to % 30 = 0),
   confirmed_at timestamptz,
   reminded_at timestamptz,
+  cancelled_at timestamptz,
+  cancel_reason text check (char_length(cancel_reason) between 3 and 120),
+  swap_offered_at timestamptz,
+  swap_to text,
   updated_at timestamptz not null default now(),
   primary key (driver_id, day),
   check ((confirmed_from is null) = (confirmed_to is null)),
-  check (confirmed_from is null or (confirmed_from >= from_min and confirmed_to <= to_min and confirmed_to >= confirmed_from + 60))
+  check (confirmed_from is null or (confirmed_from >= from_min and confirmed_to <= to_min and confirmed_to >= confirmed_from + 60)),
+  check (cancelled_at is null or (confirmed_from is not null and cancel_reason is not null)),
+  check (swap_offered_at is null or (confirmed_from is not null and cancelled_at is null)),
+  check (swap_to is null or (swap_offered_at is not null and swap_to <> driver_id))
 );
 alter table public.shift_wishes enable row level security;
 create index shift_wishes_day_idx on public.shift_wishes (day);
@@ -61,8 +70,9 @@ begin
 end;
 $$;
 
--- liefo-watch (D-97 ff.) gains two cheap SQL checks; a function call only when one fires:
--- the wish reminder at 18:00 (D-125) and the shift reminders 30 min before a confirmed start (D-122).
+-- liefo-watch (D-97 ff.) gains three cheap SQL checks; a function call only when one fires: the wish
+-- reminder at 18:00 (D-125), the shift reminders 30 min before a confirmed start (D-122), and at 23:45 the
+-- cash still out with drivers to the alarm phones (D-127).
 create or replace function public.liefo_watch()
 returns void
 language plpgsql
@@ -90,6 +100,7 @@ declare
   now_min int := extract(hour from berlin)::int * 60 + extract(minute from berlin)::int;
   wishrem boolean;
   shiftrem boolean;
+  cashcheck boolean;
   tok text;
 begin
   select data, updated_at into st from public.engine_state where id = 'main';
@@ -157,9 +168,12 @@ begin
   -- 30 minutes before a confirmed shift: a reminder to the driver (D-122)
   shiftrem := live and exists (
     select 1 from public.shift_wishes w
-     where w.day = berlin::date and w.confirmed_from is not null and w.reminded_at is null
+     where w.day = berlin::date and w.confirmed_from is not null and w.reminded_at is null and w.cancelled_at is null
        and w.confirmed_from between now_min and now_min + 30);
-  if not (alarm or weekly or overload or wishrem or shiftrem) then
+  -- 23:45: cash for orders paid on delivery that nobody handed over yet (D-127), once a day
+  cashcheck := live and h >= 23.75 and phones and coalesce(ops ->> 'cashCheck', '') <> day
+    and exists (select 1 from public.orders o where o.status = 'delivered' and o.data ->> 'paid' = 'false');
+  if not (alarm or weekly or overload or wishrem or shiftrem or cashcheck) then
     return;
   end if;
   select decrypted_secret into tok from vault.decrypted_secrets where name = 'liefo_cron';
@@ -199,6 +213,16 @@ begin
   if shiftrem then
     perform net.http_post(
       url := 'https://ypzqwdewnzuebpzjokcz.supabase.co/functions/v1/liefo/cron/shift-reminders',
+      body := '{}'::jsonb,
+      headers := jsonb_build_object('Content-Type', 'application/json', 'X-Cron-Token', tok),
+      timeout_milliseconds := 15000
+    );
+  end if;
+  if cashcheck then
+    insert into public.engine_state (id, data) values ('ops', jsonb_build_object('cashCheck', day))
+    on conflict (id) do update set data = public.engine_state.data || jsonb_build_object('cashCheck', day), updated_at = now();
+    perform net.http_post(
+      url := 'https://ypzqwdewnzuebpzjokcz.supabase.co/functions/v1/liefo/cron/cash-check',
       body := '{}'::jsonb,
       headers := jsonb_build_object('Content-Type', 'application/json', 'X-Cron-Token', tok),
       timeout_milliseconds := 15000

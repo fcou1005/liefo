@@ -51,7 +51,7 @@ test('live tab: driver trend over the days, QR codes for phones, function budget
   await page.screenshot({ path: 'test-results/driver-trend.png', fullPage: true });
 });
 
-test('live tab: month CSV and statement, shift plan, cash, asking drivers to step in (D-117, D-118, D-120 to D-124)', async ({ page }) => {
+test('live tab: month CSV and statement, shift plan with week, cancel and swap, cash, forecast, asking drivers (D-117 to D-130)', async ({ page }) => {
   const row = (orders: number, revenueCents: number) => ({
     restaurantId: 'rst_burgerwerk',
     name: 'Burgerwerk Rotebühl',
@@ -70,21 +70,39 @@ test('live tab: month CSV and statement, shift plan, cash, asking drivers to ste
   });
   const day = (d: string, r: unknown[]) => ({ day: d, data: { day: d, orders: 10, delivered: 10, avgDeliveryMin: 30, revenueCents: 20_000, restaurants: r } });
   let asked = 0;
+  let swapped = false;
+  let removed = false;
   const wishes = (confirmed: boolean) => [
     { day: '2026-12-09', driver_id: 'drv_lea', first_name: 'Lea', from_min: 690, to_min: 900, confirmed_from: confirmed ? 720 : null, confirmed_to: confirmed ? 840 : null },
     { day: '2026-12-09', driver_id: 'drv_can', first_name: 'Can', from_min: 720, to_min: 1320, confirmed_from: null, confirmed_to: null },
+    ...(removed ? [] : [{ day: '2026-12-10', driver_id: 'drv_ida', first_name: 'Ida', from_min: 660, to_min: 900, confirmed_from: 660, confirmed_to: 900, cancelled: true, cancel_reason: 'krank' }]),
     { day: '2026-12-11', driver_id: 'drv_lea', first_name: 'Lea', from_min: 1080, to_min: 1380, confirmed_from: null, confirmed_to: null },
+    swapped
+      ? { day: '2026-12-12', driver_id: 'drv_can', first_name: 'Can', from_min: 660, to_min: 900, confirmed_from: 660, confirmed_to: 900 }
+      : { day: '2026-12-12', driver_id: 'drv_ben', first_name: 'Ben', from_min: 660, to_min: 900, confirmed_from: 660, confirmed_to: 900, swap_offered: true, swap_to: 'drv_can', swap_to_name: 'Can' },
   ];
+  // today: Mia is confirmed 10–24 and has not started; the forecast counts her (D-129). The simulation runs in
+  // a worker on the real clock (page.clock does not reach it), so her day is the real Berlin date.
+  const realDay = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Berlin' }).format(Date.now());
+  const today = () => [{ day: realDay(), driver_id: 'drv_mia', first_name: 'Mia', from_min: 600, to_min: 1440, confirmed_from: 600, confirmed_to: 1440 }];
+  const week = (n: unknown) => ['2026-12-08', '2026-12-09', '2026-12-10', '2026-12-11', '2026-12-12', '2026-12-13', '2026-12-14'].map((day) => ({ day, need: day === '2026-12-09' ? n : null }));
   const need = {
     day: '2026-12-09',
     basis: 'all',
     days: ['2026-12-07', '2026-12-01', '2026-11-30'],
     hours: [11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22].map((hour) => ({ hour, orders: 0, drivers: hour === 12 ? 2 : hour === 13 ? 3 : hour === 19 ? 2 : 0 })),
   };
-  const calls = await mockFunction(page, (path) => {
+  const calls = await mockFunction(page, (path, body) => {
     if (path === '/console/reports') return { reports: [day('2026-12-07', [row(10, 20_000)]), day('2026-12-01', [row(5, 10_000)]), day('2026-11-30', [row(8, 16_000)])] };
-    if (path === '/console/wishes') return { wishes: wishes(false), need };
-    if (path === '/console/shift-confirm') return { wishes: wishes(true), need, push: { sent: 1, failed: 0 } };
+    if (path === '/console/wishes') return body.need === false ? { today: realDay(), wishes: today() } : { today: '2026-12-08', wishes: wishes(false), need, week: week(need) };
+    if (path === '/console/shift-confirm') {
+      if (body.driver_id === 'drv_ida') removed = true;
+      return { today: '2026-12-08', wishes: wishes(true), need, week: week(need), push: { sent: body.driver_id === 'drv_ida' ? 0 : 1, failed: 0 } };
+    }
+    if (path === '/console/swap') {
+      swapped = true;
+      return { today: '2026-12-08', wishes: wishes(true), need, week: week(need), push: { sent: 2, failed: 0 } };
+    }
     if (path === '/console/cash') return { day: '2026-12-08', handovers: [{ driver_id: 'drv_x', cents: 4000, at: 0 }] };
     if (path === '/console/cash-handover') return { day: '2026-12-08', handovers: [{ driver_id: 'drv_x', cents: 4000, at: 0 }, { driver_id: 'drv_x', cents: -4000, at: 1 }] };
     if (path === '/console/call-drivers') return asked++ === 0 ? { asked: 3, sent: 2, failed: 1 } : undefined;
@@ -130,7 +148,7 @@ test('live tab: month CSV and statement, shift plan, cash, asking drivers to ste
 
   // shift plan: need per hour from the reports next to wishes, then confirm a window
   await page.getByTestId('wishes-load').click();
-  await expect(page.getByTestId('wishes').locator('tbody tr')).toHaveCount(3);
+  await expect(page.getByTestId('wishes').locator('tbody tr')).toHaveCount(5);
   await expect(page.getByTestId('wishes')).toContainText('11:30–15:00');
   const table = page.getByTestId('need-table');
   await expect(table.locator('tbody tr').nth(0)).toContainText('Bedarf');
@@ -144,7 +162,31 @@ test('live tab: month CSV and statement, shift plan, cash, asking drivers to ste
   await expect(page.getByTestId('shift-note')).toHaveText('Lea: bestätigt, per Push benachrichtigt.');
   expect(calls.find((c) => c.path === '/console/shift-confirm')?.body).toMatchObject({ driver_id: 'drv_lea', day: '2026-12-09', from_min: 720, to_min: 840 });
   await expect(page.getByTestId('wish-row').first()).toContainText('✓ 12:00–14:00');
+
+  // week grid (D-128): Wednesday from the reports, the other days from the profile (°)
+  const grid = page.getByTestId('week-grid');
+  await expect(grid.locator('tbody tr')).toHaveCount(7);
+  const wed = grid.locator('tbody tr').nth(1);
+  await expect(wed.locator('th')).toHaveText('Mi., 09.12.');
+  await expect(wed.locator('td').nth(1)).toHaveText('○ 1/2');
+  await expect(wed.locator('td').nth(1)).toHaveClass(/wk-warning/);
+  await expect(wed.locator('td').nth(2)).toHaveText('✕ 1/3');
+  await expect(wed.locator('td').nth(3)).toHaveText('–');
+  await expect(grid.locator('tbody tr').nth(0).locator('th')).toHaveText('heute°');
   await page.screenshot({ path: 'test-results/shift-plan.png', fullPage: true });
+
+  // a shift the driver called off (D-126) and a swap waiting for approval (D-130)
+  const ida = page.getByTestId('wish-row').filter({ hasText: 'Ida' });
+  await expect(ida.getByTestId('shift-cancelled')).toHaveText('✕ abgesagt (11:00–15:00): krank');
+  await ida.getByTestId('shift-remove').click();
+  await expect(page.getByTestId('shift-note')).toHaveText('Ida: Absage aus dem Plan entfernt.');
+  await expect(page.getByTestId('wish-row').filter({ hasText: 'Ida' })).toHaveCount(0);
+  const ben = page.getByTestId('wish-row').filter({ hasText: 'Ben' });
+  await expect(ben.getByTestId('swap-request')).toContainText('Can will übernehmen');
+  await ben.getByTestId('swap-approve').click();
+  await expect(page.getByTestId('shift-note')).toHaveText('Tausch freigegeben: Can übernimmt von Ben, per Push benachrichtigt.');
+  expect(calls.find((c) => c.path === '/console/swap')?.body).toMatchObject({ driver_id: 'drv_ben', day: '2026-12-12', approve: true });
+  await expect(page.getByTestId('wish-row').filter({ hasText: 'Ben' })).toHaveCount(0);
 
   // cash: a handover of 40 € with nothing taken shows −40 € open; a correction goes in as a negative amount
   await page.getByTestId('cash-load').click();
@@ -161,4 +203,11 @@ test('live tab: month CSV and statement, shift plan, cash, asking drivers to ste
   await expect(page.getByTestId('call-drivers-msg').first()).toHaveText('3 Fahrer gefragt, 2 Push zugestellt, 1 fehlgeschlagen.');
   await page.getByTestId('call-drivers').first().click();
   await expect(page.getByTestId('call-drivers-msg').first()).toContainText('nächste in 8 min');
+
+  // the forecast counts Mia's confirmed shift as planned until she starts it (D-129); on the real clock the
+  // next six hours touch her 10–24 only between 4 and 23 o'clock
+  await page.getByTestId('tab-situation').click();
+  const berlinHour = Number(new Intl.DateTimeFormat('en-GB', { timeZone: 'Europe/Berlin', hour: '2-digit', hourCycle: 'h23' }).format(Date.now()));
+  if (berlinHour >= 4 && berlinHour <= 22) await expect(page.getByTestId('forecast').getByText('+1 best.').first()).toBeVisible();
+  expect(calls.some((c) => c.path === '/console/wishes' && c.body.need === false)).toBe(true);
 });

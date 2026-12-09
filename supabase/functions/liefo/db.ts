@@ -263,7 +263,7 @@ export function supabaseDb(url: string, serviceKey: string): Db {
     async wishes(from, driverId) {
       let q = sb
         .from('shift_wishes')
-        .select('driver_id, day, from_min, to_min, confirmed_from, confirmed_to, reminded_at')
+        .select('driver_id, day, from_min, to_min, confirmed_from, confirmed_to, reminded_at, cancelled_at, cancel_reason, swap_offered_at, swap_to')
         .gte('day', from)
         .order('day')
         .order('from_min');
@@ -276,6 +276,10 @@ export function supabaseDb(url: string, serviceKey: string): Db {
         confirmed_from: number | null;
         confirmed_to: number | null;
         reminded_at: string | null;
+        cancelled_at: string | null;
+        cancel_reason: string | null;
+        swap_offered_at: string | null;
+        swap_to: string | null;
       }[];
       return r.map(
         (x): ShiftWish => ({
@@ -286,6 +290,10 @@ export function supabaseDb(url: string, serviceKey: string): Db {
           confirmedFrom: x.confirmed_from,
           confirmedTo: x.confirmed_to,
           remindedAt: x.reminded_at ? Date.parse(x.reminded_at) : null,
+          cancelledAt: x.cancelled_at ? Date.parse(x.cancelled_at) : null,
+          cancelReason: x.cancel_reason,
+          swapOfferedAt: x.swap_offered_at ? Date.parse(x.swap_offered_at) : null,
+          swapTo: x.swap_to,
         }),
       );
     },
@@ -298,11 +306,22 @@ export function supabaseDb(url: string, serviceKey: string): Db {
             confirmed_to: window?.toMin ?? null,
             confirmed_at: window ? nowIso() : null,
             reminded_at: null,
+            swap_offered_at: null,
+            swap_to: null,
             updated_at: nowIso(),
           })
           .eq('driver_id', driverId)
           .eq('day', day),
       );
+    },
+    async updateWish(driverId, day, patch) {
+      const iso = (v: number | null | undefined) => (v == null ? null : new Date(v).toISOString());
+      const row: Record<string, unknown> = { updated_at: nowIso() };
+      if ('cancelledAt' in patch) row.cancelled_at = iso(patch.cancelledAt);
+      if ('cancelReason' in patch) row.cancel_reason = patch.cancelReason ?? null;
+      if ('swapOfferedAt' in patch) row.swap_offered_at = iso(patch.swapOfferedAt);
+      if ('swapTo' in patch) row.swap_to = patch.swapTo ?? null;
+      check(await sb.from('shift_wishes').update(row).eq('driver_id', driverId).eq('day', day));
     },
     async markReminded(driverId, day) {
       check(await sb.from('shift_wishes').update({ reminded_at: nowIso() }).eq('driver_id', driverId).eq('day', day));
@@ -320,7 +339,24 @@ export function supabaseDb(url: string, serviceKey: string): Db {
       check(await sb.from('cash_handovers').insert({ driver_id: h.driverId, day: h.day, cents: h.cents }));
     },
     async putWish(w) {
-      check(await sb.from('shift_wishes').upsert({ driver_id: w.driverId, day: w.day, from_min: w.fromMin, to_min: w.toMin, updated_at: new Date().toISOString() }));
+      // a new wish starts over: only allowed while the day has no standing shift (the handler checks)
+      check(
+        await sb.from('shift_wishes').upsert({
+          driver_id: w.driverId,
+          day: w.day,
+          from_min: w.fromMin,
+          to_min: w.toMin,
+          confirmed_from: null,
+          confirmed_to: null,
+          confirmed_at: null,
+          reminded_at: null,
+          cancelled_at: null,
+          cancel_reason: null,
+          swap_offered_at: null,
+          swap_to: null,
+          updated_at: new Date().toISOString(),
+        }),
+      );
     },
     async deleteWish(driverId, day) {
       check(await sb.from('shift_wishes').delete().eq('driver_id', driverId).eq('day', day));

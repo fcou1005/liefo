@@ -1,10 +1,13 @@
 import { DEFAULT_EPOCH_MS, expectedReadyAt, forecast, RISK, riskScore, workState, type Driver, type Id, type Order, type RiskSignal } from '@liefo/engine';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
+import { liveBridge, type ShiftWishRow } from '../live/bridge';
 import { simClient } from '../sim/client';
 import { addDriversText, MAX_TEST_DRIVERS } from '../sim/protocol';
 import { mirror, useMeta, useMirror } from '../state/mirror';
 import { clock } from '../ui/format';
 import { downloadCsv, settlement, settlementCsv } from '../ui/settlement';
+import { berlinDay } from '../ui/day';
+import { confirmedExtra } from '../ui/shiftplan';
 import { atDoorSince } from '../ui/stops';
 import { setAlarm, useAlarmEnabled } from '../ui/alarm';
 import { CallDrivers } from './LiveAccess';
@@ -249,11 +252,37 @@ export function SituationPanel({ onOrder, onDriver }: { onOrder(id: Id): void; o
   );
 }
 
+/**
+ * Confirmed shifts of the live day (D-129), loaded every 10 minutes while the console is live; they count as
+ * planned in the forecast until the driver starts the shift (then the engine has it).
+ */
+function useConfirmedShifts(live: boolean): { today: string; wishes: ShiftWishRow[] } | null {
+  const [plan, setPlan] = useState<{ today: string; wishes: ShiftWishRow[] } | null>(null);
+  useEffect(() => {
+    if (!live) return;
+    let alive = true;
+    const load = () =>
+      void liveBridge.confirmedToday().then((r) => {
+        if (alive && !('error' in r)) setPlan(r);
+      });
+    load();
+    const t = setInterval(load, 10 * 60_000);
+    return () => {
+      alive = false;
+      clearInterval(t);
+    };
+  }, [live]);
+  return live ? plan : null;
+}
+
 /** Expected orders and drivers for the next hours, against the shift plan (D-64). */
 function ForecastBox() {
   const meta = useMeta();
   const minute = Math.floor((meta?.now ?? 0) / 60);
   const f = useMirror((m) => forecast(m.store, m.meta?.now ?? 0), [minute]);
+  const confirmed = useConfirmedShifts(!!meta?.live);
+  const liveDay = berlinDay((meta?.live?.epochMs ?? DEFAULT_EPOCH_MS) + 12 * 3_600_000);
+  const extra = useMirror((m) => f.hours.map((h) => (confirmed ? confirmedExtra(m.store, confirmed.wishes, liveDay, h.from + 1800) : 0)), [minute, confirmed, liveDay]);
   const exportCsv = () => {
     const now = meta?.now ?? 0;
     const dayStart = Math.floor(now / 86400) * 86400;
@@ -275,21 +304,34 @@ function ForecastBox() {
           </tr>
         </thead>
         <tbody>
-          {f.hours.map((h) => (
-            <tr key={h.from} className={h.gap > 0 ? 'gap' : ''}>
-              <td>{clock(h.from)}</td>
-              <td>{Math.round(h.orders)}</td>
-              <td>{h.driversNeeded}</td>
-              <td>{h.driversPlanned}</td>
-              <td>{h.gap > 0 ? h.gap : '–'}</td>
-              <td className="muted">{h.byDistrict.filter((d) => d.orders >= 0.5).slice(0, 2).map((d) => d.district).join(', ') || '–'}</td>
-            </tr>
-          ))}
+          {f.hours.map((h, i) => {
+            const plus = extra[i] ?? 0;
+            const gap = Math.max(0, h.driversNeeded - h.driversPlanned - plus);
+            return (
+              <tr key={h.from} className={gap > 0 ? 'gap' : ''}>
+                <td>{clock(h.from)}</td>
+                <td>{Math.round(h.orders)}</td>
+                <td>{h.driversNeeded}</td>
+                <td data-testid="forecast-planned">
+                  {h.driversPlanned}
+                  {plus > 0 && (
+                    <span className="muted" title="bestätigte Schichten aus dem Schichtplan, noch nicht begonnen">
+                      {' '}
+                      +{plus} best.
+                    </span>
+                  )}
+                </td>
+                <td>{gap > 0 ? gap : '–'}</td>
+                <td className="muted">{h.byDistrict.filter((d) => d.orders >= 0.5).slice(0, 2).map((d) => d.district).join(', ') || '–'}</td>
+              </tr>
+            );
+          })}
         </tbody>
       </table>
       <p className="muted small">
         Tagesprofil der Nachfrage × {String(f.factor).replace('.', ',')} (heute im Vergleich, letzte 2 h) · {String(f.ordersPerDriverHour).replace('.', ',')} Lieferungen je Fahrerstunde
-        (gemessen unter Last, höher, wenn heute mehr geschafft wurde) · Fahrer zu 85 % ausgelastet geplant.{' '}
+        (gemessen unter Last, höher, wenn heute mehr geschafft wurde) · Fahrer zu 85 % ausgelastet geplant.
+        {confirmed ? ' „+ best.“: bestätigte Schichten aus dem Schichtplan, die noch nicht begonnen haben (alle 10 min neu geladen).' : ''}{' '}
         <button className="btn small" onClick={exportCsv} data-testid="settlement-csv">
           Tagesabrechnung (CSV)
         </button>

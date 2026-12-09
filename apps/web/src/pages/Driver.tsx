@@ -17,7 +17,7 @@ import {
 } from '@liefo/engine';
 import { useEffect, useRef, useState } from 'react';
 import { MiniMap } from '../components/MiniMap';
-import { remote, useRemote, type DriverCash, type ShiftWish } from '../live/remote';
+import { remote, useRemote, type DriverCash, type DriverPlan, type ShiftWish } from '../live/remote';
 import { photoDHash, preparePhoto, putLocalPhoto, sha256OfBlob } from '../photos';
 import { simClient } from '../sim/client';
 import type { CallResult, DriverAction } from '../sim/protocol';
@@ -693,18 +693,59 @@ function nextDays(): { day: string; label: string }[] {
   });
 }
 
+/** A confirmed shift (D-122): call it off with a reason (D-126) or offer it for a swap (D-130). */
+function ConfirmedShift({ w, label, apply }: { w: ShiftWish & { confirmed_from: number; confirmed_to: number }; label: string; apply: (r: DriverPlan | { error: string }) => void }) {
+  const [cancel, setCancel] = useState(false);
+  const [reason, setReason] = useState('');
+  return (
+    <li className="drv-confirmed" data-testid="confirmed-shift">
+      {label}: <b>Schicht {hhmm(w.confirmed_from)}–{hhmm(w.confirmed_to)} bestätigt</b>
+      {w.confirmed_from !== w.from_min || w.confirmed_to !== w.to_min ? ` (Wunsch ${hhmm(w.from_min)}–${hhmm(w.to_min)})` : ''}
+      {w.swap_offered && <span className="muted"> · {w.swap_to ? 'ein Kollege will tauschen, wartet auf Freigabe' : 'zum Tausch angeboten'}</span>}
+      <span className="row-btns drv-shift-btns">
+        {w.swap_offered ? (
+          <button className="btn small" onClick={() => void remote.offerSwap(w.day, true).then(apply)} data-testid="swap-withdraw">
+            Angebot zurückziehen
+          </button>
+        ) : (
+          <button className="btn small" onClick={() => void remote.offerSwap(w.day).then(apply)} data-testid="swap-offer">
+            Zum Tausch anbieten
+          </button>
+        )}
+        {!cancel && (
+          <button className="btn small" onClick={() => setCancel(true)} data-testid="shift-cancel">
+            Absagen
+          </button>
+        )}
+      </span>
+      {cancel && (
+        <span className="row-btns drv-shift-btns">
+          <input value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Grund, z. B. krank" maxLength={120} aria-label="Grund der Absage" data-testid="cancel-reason" />
+          <button className="btn small danger" disabled={reason.trim().length < 3} onClick={() => void remote.cancelShift(w.day, reason).then(apply)} data-testid="cancel-send">
+            Absage senden
+          </button>
+          <button className="btn small" onClick={() => setCancel(false)}>
+            Doch nicht
+          </button>
+        </span>
+      )}
+    </li>
+  );
+}
+
 /** When the driver can work in the next days (D-120); the dispatcher sees it next to the expected need. */
 function ShiftWishes() {
   const days = nextDays();
-  const [list, setList] = useState<ShiftWish[] | null>(null);
+  const [plan, setPlan] = useState<DriverPlan | null>(null);
+  const list = plan?.wishes ?? null;
   const [day, setDay] = useState(days[0]?.day ?? '');
   const [from, setFrom] = useState(660);
   const [to, setTo] = useState(900);
   const [err, setErr] = useState('');
-  const apply = (r: ShiftWish[] | { error: string }) => {
+  const apply = (r: DriverPlan | { error: string }) => {
     if ('error' in r) setErr(r.error);
     else {
-      setList(r);
+      setPlan(r);
       setErr('');
     }
   };
@@ -744,11 +785,12 @@ function ShiftWishes() {
       {list && list.length > 0 && (
         <ul className="small" data-testid="wish-list">
           {list.map((w) =>
-            w.confirmed_from != null && w.confirmed_to != null ? (
-              <li key={w.day} className="drv-confirmed">
-                {label(w.day)}: <b>Schicht {hhmm(w.confirmed_from)}–{hhmm(w.confirmed_to)} bestätigt</b>
-                {w.confirmed_from !== w.from_min || w.confirmed_to !== w.to_min ? ` (Wunsch ${hhmm(w.from_min)}–${hhmm(w.to_min)})` : ''}
+            w.cancelled ? (
+              <li key={w.day} className="drv-cancelled">
+                {label(w.day)}: Schicht {hhmm(w.confirmed_from ?? w.from_min)}–{hhmm(w.confirmed_to ?? w.to_min)} abgesagt ({w.cancel_reason}). Du kannst den Tag neu eintragen.
               </li>
+            ) : w.confirmed_from != null && w.confirmed_to != null ? (
+              <ConfirmedShift key={w.day} w={w as ShiftWish & { confirmed_from: number; confirmed_to: number }} label={label(w.day)} apply={apply} />
             ) : (
               <li key={w.day}>
                 {label(w.day)}: {hhmm(w.from_min)}–{hhmm(w.to_min)}{' '}
@@ -760,10 +802,36 @@ function ShiftWishes() {
           )}
         </ul>
       )}
+      {plan?.offers && plan.offers.length > 0 && (
+        <>
+          <p className="small">
+            <b>Schichten zu vergeben</b>
+          </p>
+          <ul className="small" data-testid="swap-offers">
+            {plan.offers.map((o) => (
+              <li key={`${o.day}-${o.driver_id}`}>
+                {label(o.day)} {hhmm(o.from_min)}–{hhmm(o.to_min)} von {o.first_name}{' '}
+                {o.mine ? (
+                  <>
+                    <span className="muted">· wartet auf Freigabe der Disposition</span>{' '}
+                    <button className="btn small" onClick={() => void remote.takeSwap(o.day, o.driver_id, true).then(apply)}>
+                      Zurückziehen
+                    </button>
+                  </>
+                ) : (
+                  <button className="btn small" onClick={() => void remote.takeSwap(o.day, o.driver_id).then(apply)} data-testid="swap-take">
+                    Übernehmen
+                  </button>
+                )}
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
       {err && <p className="err small">{err}</p>}
       <p className="muted small">
-        Ein Eintrag pro Tag; ein neuer ersetzt den alten. Unverbindlich, bis die Disposition eine Schicht daraus bestätigt: Dann kommt ein Push, der Tag ist fest (Änderungen mit der Disposition absprechen), und 30 min vor Beginn
-        erinnert die App.
+        Ein Eintrag pro Tag; ein neuer ersetzt den alten. Unverbindlich, bis die Disposition eine Schicht daraus bestätigt: Dann kommt ein Push, und 30 min vor Beginn erinnert die App. Eine bestätigte Schicht kannst du
+        mit Grund absagen oder zum Tausch anbieten; einen Tausch gibt die Disposition frei.
       </p>
     </details>
   );

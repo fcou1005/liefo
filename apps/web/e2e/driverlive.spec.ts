@@ -100,3 +100,63 @@ test('driver app live: a confirmed shift is fixed, the shift push opens the wish
   await expect(box.locator('.err')).toHaveText('Die Schicht 11:00–15:00 ist bestätigt. Änderungen bitte mit der Disposition absprechen.');
   await page.screenshot({ path: 'test-results/driver-confirmed.png', fullPage: true });
 });
+
+test('driver app live: call a confirmed shift off, offer it for a swap, take a colleague\'s shift (D-126, D-130)', async ({ page }) => {
+  const sent: { path: string; body: Record<string, unknown> }[] = [];
+  let state: 'confirmed' | 'offered' | 'cancelled' = 'confirmed';
+  let taken = false;
+  const plan = () => ({
+    wishes: [
+      {
+        day: '2026-12-09',
+        from_min: 660,
+        to_min: 900,
+        confirmed_from: 660,
+        confirmed_to: 900,
+        cancelled: state === 'cancelled',
+        cancel_reason: state === 'cancelled' ? 'Arzttermin' : null,
+        swap_offered: state === 'offered',
+        swap_to: null,
+      },
+    ],
+    offers: [{ day: '2026-12-11', driver_id: 'drv_can', first_name: 'Can', from_min: 1080, to_min: 1320, mine: taken }],
+  });
+  await page.route('**/functions/v1/liefo/**', async (route) => {
+    const req = route.request();
+    const path = new URL(req.url()).pathname.replace(/.*\/liefo/, '');
+    if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': '*' } });
+    const body = (req.postData() ? JSON.parse(req.postData() as string) : {}) as Record<string, unknown>;
+    const json = (b: unknown) => route.fulfill({ status: 200, contentType: 'application/json', headers: { 'access-control-allow-origin': '*' }, body: JSON.stringify(b) });
+    if (path === '/driver/login') return json({ token: 'drv-token-e2e', driver_id: 'drv_lea', topic: 'drv-e2e' });
+    if (path === '/driver/state')
+      return json({ now: 50_000, epoch_ms: Date.UTC(2026, 11, 8, 11), console_online: true, tables: { drivers: [driver], vehicles: [{ id: 'veh_lea', type: 'bike', speedFactor: 1, capacity: 2 }] } });
+    if (path === '/driver/cash') return json({ day: '2026-12-08', collected_cents: 0, shift_cents: 0, handed_cents: 0 });
+    if (path.startsWith('/driver/s')) sent.push({ path, body });
+    if (path === '/driver/swap-offer') state = body.withdraw ? 'confirmed' : 'offered';
+    if (path === '/driver/shift-cancel') state = 'cancelled';
+    if (path === '/driver/swap-take') taken = !body.withdraw;
+    return json(plan());
+  });
+  await page.clock.install({ time: new Date('2026-12-08T15:00:00Z') });
+  await page.goto('./#/driver?live=1&wish=1');
+  for (const k of '1001') await page.getByRole('button', { name: k, exact: true }).click();
+  const shift = page.getByTestId('confirmed-shift');
+  await expect(shift).toContainText('Schicht 11:00–15:00 bestätigt');
+  // offer for a swap and withdraw
+  await shift.getByTestId('swap-offer').click();
+  await expect(shift).toContainText('zum Tausch angeboten');
+  await shift.getByTestId('swap-withdraw').click();
+  await expect(shift.getByTestId('swap-offer')).toBeVisible();
+  // a colleague's shift: take it, it waits for the dispatcher
+  await page.getByTestId('swap-offers').getByTestId('swap-take').click();
+  await expect(page.getByTestId('swap-offers')).toContainText('wartet auf Freigabe der Disposition');
+  expect(sent.find((x) => x.path === '/driver/swap-take')?.body).toEqual({ day: '2026-12-11', driver_id: 'drv_can' });
+  // call it off: a reason of at least three characters
+  await shift.getByTestId('shift-cancel').click();
+  await expect(shift.getByTestId('cancel-send')).toBeDisabled();
+  await shift.getByTestId('cancel-reason').fill('Arzttermin');
+  await page.screenshot({ path: 'test-results/driver-cancel.png', fullPage: true });
+  await shift.getByTestId('cancel-send').click();
+  await expect(page.getByTestId('wish-list')).toContainText('Schicht 11:00–15:00 abgesagt (Arzttermin). Du kannst den Tag neu eintragen.');
+  expect(sent.find((x) => x.path === '/driver/shift-cancel')?.body).toEqual({ day: '2026-12-09', reason: 'Arzttermin' });
+});

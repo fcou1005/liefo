@@ -11,6 +11,8 @@ interface DayFigures {
   onTimeShare?: number | null;
   revenueCents?: number;
   availability?: { browser?: number; server?: number; ready?: number; down?: number };
+  /** Per driver: cash taken and, since D-127, handed over that day. */
+  driverRows?: { name?: string; cashCents?: number; handedCents?: number }[];
 }
 
 export interface WeekFigures {
@@ -26,6 +28,8 @@ export interface WeekFigures {
   /** Minutes the server console ran and minutes nobody could answer, 11:00–23:30 (D-111). */
   serverMin: number;
   downMin: number;
+  /** Cash a driver took and did not hand over by the end of the day (D-127), summed per name. */
+  cashOpen: { name: string; cents: number }[];
 }
 
 export interface WeekSummary {
@@ -70,8 +74,15 @@ function figures(reports: { day: string; data: unknown }[]): WeekFigures {
   let best: WeekFigures['best'] = null;
   let serverMin = 0;
   let downMin = 0;
+  const cash = new Map<string, number>();
   for (const r of reports) {
     const f = (r.data ?? {}) as DayFigures;
+    for (const d of f.driverRows ?? []) {
+      // only days that recorded handovers: before D-127 the reports know the cash taken, not what came back
+      if (typeof d.cashCents !== 'number' || typeof d.handedCents !== 'number' || !d.name) continue;
+      const open = d.cashCents - d.handedCents;
+      if (open > 0) cash.set(d.name, (cash.get(d.name) ?? 0) + open);
+    }
     serverMin += f.availability?.server ?? 0;
     downMin += f.availability?.down ?? 0;
     const o = f.orders ?? 0;
@@ -101,7 +112,17 @@ function figures(reports: { day: string; data: unknown }[]): WeekFigures {
     best,
     serverMin,
     downMin,
+    cashOpen: [...cash.entries()].map(([name, cents]) => ({ name, cents })).sort((a, b) => b.cents - a.cents),
   };
+}
+
+const eur = (cents: number) => `${(cents / 100).toFixed(2).replace('.', ',')} €`;
+
+/** "Lea 12,50 €, Can 4,00 € (zusammen 16,50 €)." for the cash still out (D-127). */
+export function cashOpenText(list: { name: string; cents: number }[]): string {
+  const sorted = [...list].sort((a, b) => b.cents - a.cents);
+  const total = sorted.reduce((a, x) => a + x.cents, 0);
+  return `${sorted.map((x) => `${x.name} ${eur(x.cents)}`).join(', ')}${sorted.length > 1 ? ` (zusammen ${eur(total)})` : ''}.`;
 }
 
 /** `today` is the Berlin calendar day of the run (a Monday): the week is the seven days before it. */
@@ -148,5 +169,6 @@ export function weekText(s: WeekSummary): { title: string; body: string } {
   if (c.best) parts.push(`stärkster Tag ${WEEKDAY[new Date(dayMs(c.best.day)).getUTCDay()]} mit ${c.best.orders}`);
   if (c.serverMin > 0) parts.push(`Server-Notbetrieb ${duration(c.serverMin)}`);
   if (c.downMin > 0) parts.push(`Ausfall ${duration(c.downMin)}`);
-  return { title, body: `${parts.join(', ')}.` };
+  const body = `${parts.join(', ')}.`;
+  return { title, body: c.cashOpen.length ? `${body} Bargeld nicht abgegeben: ${cashOpenText(c.cashOpen)}` : body };
 }

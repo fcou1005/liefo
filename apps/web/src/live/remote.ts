@@ -357,22 +357,39 @@ class Remote {
 
   /** Web Push needs a click (permission prompt); on iPhone only from the app on the home screen. */
   /** Own shift wishes from today on (D-120). */
-  async wishes(): Promise<ShiftWish[] | { error: string }> {
-    const s = this.session;
-    if (!s) return { error: 'nicht angemeldet' };
-    const r = await callFn<{ wishes: ShiftWish[] }>('/driver/wishes', { body: {}, headers: { 'X-Driver-Token': s.token } });
-    return r.status === 200 ? r.body.wishes : { error: errorText(r) };
+  /** Own wishes and shifts plus the shifts colleagues offered for a swap (D-120, D-130). */
+  async wishes(): Promise<DriverPlan | { error: string }> {
+    return this.planCall('/driver/wishes', {});
   }
 
-  /** Enters (or with `clear` removes) the wish for one day; answers with the new list. */
-  async setWish(w: { day: string; from_min?: number; to_min?: number; clear?: boolean }): Promise<ShiftWish[] | { error: string }> {
+  /** Enters (or with `clear` removes) the wish for one day; answers with the new plan. */
+  async setWish(w: { day: string; from_min?: number; to_min?: number; clear?: boolean }): Promise<DriverPlan | { error: string }> {
+    return this.planCall('/driver/wish', w);
+  }
+
+  /** Calls a confirmed shift off with a reason (D-126). */
+  async cancelShift(day: string, reason: string): Promise<DriverPlan | { error: string }> {
+    return this.planCall('/driver/shift-cancel', { day, reason });
+  }
+
+  /** Offers a confirmed shift for a swap, or withdraws the offer (D-130). */
+  async offerSwap(day: string, withdraw = false): Promise<DriverPlan | { error: string }> {
+    return this.planCall('/driver/swap-offer', withdraw ? { day, withdraw } : { day });
+  }
+
+  /** Takes over a colleague's offered shift, or steps back (D-130); the dispatcher approves. */
+  async takeSwap(day: string, driverId: string, withdraw = false): Promise<DriverPlan | { error: string }> {
+    return this.planCall('/driver/swap-take', withdraw ? { day, driver_id: driverId, withdraw } : { day, driver_id: driverId });
+  }
+
+  private async planCall(path: string, body: unknown): Promise<DriverPlan | { error: string }> {
     const s = this.session;
     if (!s) return { error: 'nicht angemeldet' };
-    const r = await callFn<{ wishes: ShiftWish[] }>('/driver/wish', { body: w, headers: { 'X-Driver-Token': s.token } });
-    if (r.status === 200) return r.body.wishes;
-    // a confirmed day (D-122): the plain sentence, no status code, for the driver
+    const r = await callFn<DriverPlan>(path, { body, headers: { 'X-Driver-Token': s.token } });
+    if (r.status === 200) return r.body;
+    // a refusal the driver can act on (confirmed day, taken offer, started shift): the plain sentence
     const message = (r.body as unknown as { error?: { message?: string } } | null)?.error?.message;
-    return { error: r.status === 409 && message ? message : errorText(r) };
+    return { error: r.status >= 400 && r.status < 500 && r.status !== 401 && message ? message : errorText(r) };
   }
 
   async cash(): Promise<DriverCash | { error: string }> {
@@ -426,6 +443,27 @@ export interface ShiftWish {
   /** Confirmed by the dispatcher (D-122); then the day is fixed. */
   confirmed_from?: number | null;
   confirmed_to?: number | null;
+  /** Called off by the driver (D-126). */
+  cancelled?: boolean;
+  cancel_reason?: string | null;
+  /** Offered for a swap; swap_to: a colleague wants it, waiting for the dispatcher (D-130). */
+  swap_offered?: boolean;
+  swap_to?: string | null;
+}
+
+/** A shift a colleague offered for a swap; `mine`: I asked to take it. */
+export interface SwapOffer {
+  day: string;
+  driver_id: string;
+  first_name: string;
+  from_min: number;
+  to_min: number;
+  mine: boolean;
+}
+
+export interface DriverPlan {
+  wishes: ShiftWish[];
+  offers?: SwapOffer[];
 }
 
 /** Cash taken for orders paid on delivery and what the dispatcher received (D-123). */

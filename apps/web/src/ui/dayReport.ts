@@ -1,4 +1,4 @@
-import { assignmentId, computeKpis, DRIVER_PAY, type SimTime, type Store } from '@liefo/engine';
+import { assignmentId, computeKpis, DRIVER_PAY, type Id, type SimTime, type Store } from '@liefo/engine';
 import { berlinDay } from './day';
 import { settlement, settlementCsv, type SettlementRow } from './settlement';
 
@@ -31,6 +31,8 @@ export interface DayReport {
 }
 
 export interface DayDriver {
+  /** Since 09.12.2026, so the function can add the cash handed over (D-127). */
+  driverId?: Id;
   name: string;
   hours: number;
   delivered: number;
@@ -46,6 +48,8 @@ export interface DayDriver {
   payCents: number;
   /** Cash taken for orders paid on delivery (D-123); missing in reports before 09.12.2026. */
   cashCents?: number;
+  /** Cash handed to the dispatcher that business day, added by the function when the report is stored (D-127). */
+  handedCents?: number;
 }
 
 /** One hour of the day by order time: what came in, what became of it, and who was on shift. */
@@ -100,6 +104,7 @@ export function dayDrivers(store: Store, now: SimTime): DayDriver[] {
     const tipsCents = mine.reduce((a, o) => a + (o.tipCents ?? 0), 0);
     const minutes = mine.reduce((a, o) => a + ((o.deliveredAt as number) - o.orderedAt) / 60, 0);
     rows.push({
+      driverId: d.id,
       name: d.firstName,
       hours: Math.round((shiftSec / 3600) * 10) / 10,
       delivered: mine.length,
@@ -160,9 +165,9 @@ export function dayReportCsv(r: DayReport): string {
   if (r.driverRows?.length) {
     const num = (v: number | null) => (v === null ? '' : String(v).replace('.', ','));
     const eur = (c: number) => (c / 100).toFixed(2).replace('.', ',');
-    const dh = 'Fahrer;Stunden im Dienst;zugestellt;je Stunde;km;Leer-km-Anteil;Ø Lieferzeit min;pünktlich;Beschwerden;Trinkgeld EUR;Verdienst EUR;bar kassiert EUR';
+    const dh = 'Fahrer;Stunden im Dienst;zugestellt;je Stunde;km;Leer-km-Anteil;Ø Lieferzeit min;pünktlich;Beschwerden;Trinkgeld EUR;Verdienst EUR;bar kassiert EUR;bar abgegeben EUR';
     const dr = r.driverRows.map((d) =>
-      [d.name, num(d.hours), d.delivered, num(d.perHour), num(d.km), num(d.emptyKmShare), num(d.avgDeliveryMin), num(d.onTimeShare), d.complaints, eur(d.tipsCents), eur(d.payCents), d.cashCents === undefined ? '' : eur(d.cashCents)].join(';'),
+      [d.name, num(d.hours), d.delivered, num(d.perHour), num(d.km), num(d.emptyKmShare), num(d.avgDeliveryMin), num(d.onTimeShare), d.complaints, eur(d.tipsCents), eur(d.payCents), d.cashCents === undefined ? '' : eur(d.cashCents), d.handedCents === undefined ? '' : eur(d.handedCents)].join(';'),
     );
     out += `\r\n${[dh, ...dr].join('\r\n')}\r\n`;
   }

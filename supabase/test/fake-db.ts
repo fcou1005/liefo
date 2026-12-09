@@ -276,9 +276,8 @@ export class FakeDb implements Db {
       .sort((a, b) => a.day.localeCompare(b.day) || a.fromMin - b.fromMin);
   }
   async putWish(w: ShiftWish) {
-    // an upsert of the wish columns: a confirmation stays, as in Postgres
-    const old = this.wishRows.get(`${w.driverId}|${w.day}`);
-    this.wishRows.set(`${w.driverId}|${w.day}`, { confirmedFrom: null, confirmedTo: null, remindedAt: null, ...old, ...w });
+    // a new wish starts over, as the upsert in db.ts
+    this.wishRows.set(`${w.driverId}|${w.day}`, { confirmedFrom: null, confirmedTo: null, remindedAt: null, cancelledAt: null, cancelReason: null, swapOfferedAt: null, swapTo: null, ...w });
   }
   async deleteWish(driverId: string, day: string) {
     this.wishRows.delete(`${driverId}|${day}`);
@@ -287,7 +286,17 @@ export class FakeDb implements Db {
     const w = this.wishRows.get(`${driverId}|${day}`);
     if (!w) return;
     if (window && (window.fromMin < w.fromMin || window.toMin > w.toMin || window.toMin - window.fromMin < 60)) throw new Error('check constraint');
-    this.wishRows.set(`${driverId}|${day}`, { ...w, confirmedFrom: window?.fromMin ?? null, confirmedTo: window?.toMin ?? null, remindedAt: null });
+    this.wishRows.set(`${driverId}|${day}`, { ...w, confirmedFrom: window?.fromMin ?? null, confirmedTo: window?.toMin ?? null, remindedAt: null, swapOfferedAt: null, swapTo: null });
+  }
+  async updateWish(driverId: string, day: string, patch: { cancelledAt?: number | null; cancelReason?: string | null; swapOfferedAt?: number | null; swapTo?: string | null }) {
+    const w = this.wishRows.get(`${driverId}|${day}`);
+    if (!w) return;
+    const next = { ...w, ...patch };
+    // the checks of the table (shift_plan_cash)
+    if (next.cancelledAt != null && (next.confirmedFrom == null || !next.cancelReason)) throw new Error('check constraint: cancel');
+    if (next.swapOfferedAt != null && (next.confirmedFrom == null || next.cancelledAt != null)) throw new Error('check constraint: swap');
+    if (next.swapTo != null && (next.swapOfferedAt == null || next.swapTo === driverId)) throw new Error('check constraint: swap_to');
+    this.wishRows.set(`${driverId}|${day}`, next);
   }
   async markReminded(driverId: string, day: string) {
     const w = this.wishRows.get(`${driverId}|${day}`);
