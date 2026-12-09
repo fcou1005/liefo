@@ -1933,6 +1933,12 @@ figcaption .muted {
 .drv-wishes li {
   margin: 4px 0;
 }
+/* D-139 weekly wishes */
+.drv-weekly {
+  margin: 6px 0;
+  padding-left: 8px;
+  border-left: 3px solid #cfdcf7;
+}
 
 /* shift plan (D-121, D-122) and cash (D-123) in the live tab */
 .need-table th,
@@ -2132,6 +2138,12 @@ div.warn.small {
   margin-top: 3px;
   border-radius: 3px;
 }
-details.limits {
+details.limits,
+details.patterns,
+details.driver-phones {
   margin-top: 8px;
+}
+/* D-137 proposal for tomorrow */
+.proposal td:first-child {
+  width: 1.5em;
 }

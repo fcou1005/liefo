@@ -245,3 +245,99 @@ test('live tab: month CSV and statement, shift plan with week, cancel and swap, 
   if (berlinHour >= 4 && berlinHour <= 22) await expect(page.getByTestId('forecast').getByText('+1 best.').first()).toBeVisible();
   expect(calls.some((c) => c.path === '/console/wishes' && c.body.need === false)).toBe(true);
 });
+
+test('live tab: missing migration, proposal for tomorrow, weekly wishes, driver phones, timesheet (D-136 to D-140)', async ({ page }) => {
+  const lea7 = { driverId: 'drv_lea', name: 'Lea', hours: 3.8, delivered: 9, perHour: 2.4, km: 31, emptyKmShare: 0.3, avgDeliveryMin: 31, onTimeShare: 0.9, complaints: 0, tipsCents: 300, payCents: 5200, firstStartMin: 672 };
+  const plan7 = [
+    { driverId: 'drv_lea', name: 'Lea', from: 660, to: 900, cancelled: false, noShow: false },
+    { driverId: 'drv_ida', name: 'Ida', from: 660, to: 900, cancelled: false, noShow: true },
+  ];
+  const need = {
+    day: '2026-12-09',
+    basis: 'all',
+    days: ['2026-12-07', '2026-12-01', '2026-11-30'],
+    hours: [11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22].map((hour) => ({ hour, orders: 0, drivers: hour === 12 || hour === 13 ? 2 : 0 })),
+  };
+  let confirmed = false;
+  const wishes = () => [
+    { day: '2026-12-09', driver_id: 'drv_lea', first_name: 'Lea', from_min: 690, to_min: 900, confirmed_from: null, confirmed_to: null },
+    { day: '2026-12-09', driver_id: 'drv_can', first_name: 'Can', from_min: 720, to_min: 1320, confirmed_from: confirmed ? 720 : null, confirmed_to: confirmed ? 840 : null },
+    { day: '2026-12-09', driver_id: 'drv_ida', first_name: 'Ida', from_min: 1080, to_min: 1320, confirmed_from: null, confirmed_to: null },
+  ];
+  // Lea's limit 603 €: 590 € paid, 2 h × 14 € would pass it (D-133), so the proposal leaves her out
+  const plan = () => ({
+    today: '2026-12-08',
+    wishes: wishes(),
+    need,
+    limits: { drv_lea: 60300 },
+    earnings: { drv_lea: { months: { '2026-12': 59000 }, rate_cents_per_h: 1400 } },
+    fleet_rate_cents_per_h: 1200,
+    patterns: [{ driver_id: 'drv_lea', first_name: 'Lea', weekday: 3, from_min: 690, to_min: 900 }],
+  });
+  const calls = await mockFunction(page, (path, body) => {
+    if (path === '/console/schema') return { missing: ['wish_patterns'], migration: 'supabase/migrations/20261209000001_shift_plan_cash.sql' };
+    if (path === '/console/reports') return { reports: [{ day: '2026-12-07', data: { day: '2026-12-07', orders: 10, delivered: 10, driverRows: [lea7], shiftPlan: plan7 } }] };
+    if (path === '/console/wishes') return plan();
+    if (path === '/console/shift-confirm') {
+      confirmed = true;
+      return { ...plan(), push: { sent: 1, failed: 0 } };
+    }
+    if (path === '/console/driver-devices') return { devices: { drv_01: 2 } };
+    if (path === '/console/driver-test-push') return { devices: 2, sent: 2, failed: 0 };
+    return undefined;
+  });
+  await page.clock.install({ time: new Date('2026-12-08T15:00:00Z') });
+  await startLive(page);
+  await expect(page.getByTestId('live-status')).toHaveText('live');
+
+  // the database lacks a table of the latest migration: say so, with the file to run (D-136)
+  await expect(page.getByTestId('schema-banner')).toContainText('Es fehlen die Tabellen wish_patterns');
+  await expect(page.getByTestId('schema-banner')).toContainText('20261209000001_shift_plan_cash.sql');
+
+  // proposal for tomorrow (D-137): Can fills 12–14, Lea would pass her limit, one driver still missing
+  await page.getByTestId('wishes-load').click();
+  await page.getByTestId('proposal-make').click();
+  await expect(page.getByTestId('proposal-row')).toHaveCount(1);
+  await expect(page.getByTestId('proposal-row')).toContainText('Can');
+  await expect(page.getByTestId('proposal-row')).toContainText('12:00–14:00');
+  await expect(page.getByTestId('proposal-row')).toContainText('füllt 12–14 Uhr');
+  await expect(page.getByTestId('proposal-gaps')).toContainText('Danach fehlen noch Fahrer: 12–14 Uhr.');
+  await expect(page.getByTestId('proposal-gaps')).toContainText('Über der Verdienstgrenze, nicht vorgeschlagen: Lea.');
+  await page.screenshot({ path: 'test-results/shift-proposal.png', fullPage: true });
+  await page.getByTestId('proposal-confirm').click();
+  await expect(page.getByTestId('shift-note')).toHaveText('Vorschlag übernommen: 1 Schicht bestätigt, 1 Push zugestellt.');
+  expect(calls.find((c) => c.path === '/console/shift-confirm')?.body).toMatchObject({ driver_id: 'drv_can', day: '2026-12-09', from_min: 720, to_min: 840 });
+  await expect(page.getByTestId('proposal-row')).toHaveCount(0);
+
+  // the weekly wishes the drivers set (D-139)
+  await page.getByTestId('patterns').locator('summary').click();
+  await expect(page.getByTestId('pattern-row')).toHaveText(/Mi\s*Lea\s*11:30–15:00/);
+
+  // which drivers a push reaches, and a test push (D-140)
+  await page.getByTestId('driver-phones').locator('summary').click();
+  await expect(page.getByTestId('driver-phones').locator('summary')).toContainText(/1 von \d+ erreichbar/);
+  const lena = page.getByTestId('driver-phone-row').filter({ hasText: 'Lena' });
+  await expect(lena).toContainText('✓ 2 Handys');
+  await lena.getByTestId('driver-test-push').click();
+  await expect(page.getByTestId('driver-phones-msg')).toHaveText('Lena: Test an 2 Handys, 2 zugestellt.');
+  expect(calls.find((c) => c.path === '/console/driver-test-push')?.body).toMatchObject({ driver_id: 'drv_01' });
+
+  // timesheet per driver and month (D-138): CSV and one printed page per driver
+  await page.getByTestId('reports-load').click();
+  const dl = page.waitForEvent('download');
+  await page.getByTestId('timesheet-csv').click();
+  const file = await dl;
+  expect(file.suggestedFilename()).toBe('liefo-stundenzettel-2026-12.csv');
+  const csv = await (await file.createReadStream()).toArray().then((b) => Buffer.concat(b).toString('utf8'));
+  expect(csv).toContain('"Ida";0;4;0;0;1;0;0,00;0,00;0,00;0,00');
+  expect(csv).toContain('"Lea";1;4;3,8;1;0;9;52,00;3,00;0,00;0,00');
+  await page.getByTestId('timesheet-print-btn').click();
+  const ts = page.getByTestId('timesheet-print');
+  await expect(ts.locator('section')).toHaveCount(2);
+  await expect(ts).toContainText('Stundenzettel Dezember 2026');
+  await expect(ts).toContainText('Grundlage für die Lohnabrechnung, keine Lohnabrechnung');
+  await page.emulateMedia({ media: 'print' });
+  await expect(ts).toBeVisible();
+  await page.screenshot({ path: 'test-results/timesheet.png', fullPage: true });
+  await page.emulateMedia({ media: 'screen' });
+});

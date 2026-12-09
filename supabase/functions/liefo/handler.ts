@@ -97,6 +97,26 @@ export interface ShiftWish {
   noshowAt?: number | null;
 }
 
+/** A table of a migration that is not applied yet (D-136). */
+export class SchemaMissing extends Error {
+  constructor(readonly table: string) {
+    super(`Tabelle ${table} fehlt`);
+    this.name = 'SchemaMissing';
+  }
+}
+
+/** Tables of the shift plan migration (D-120 to D-139); the console checks them once when the live tab opens. */
+export const PLAN_TABLES = ['shift_wishes', 'cash_handovers', 'driver_limits', 'wish_patterns'];
+export const PLAN_MIGRATION = 'supabase/migrations/20261209000001_shift_plan_cash.sql';
+
+/** A standing weekly wish (D-139); weekday 1 = Monday (ISO). */
+export interface WishPattern {
+  driverId: string;
+  weekday: number;
+  fromMin: number;
+  toMin: number;
+}
+
 /** A confirmed shift that still stands: not called off. */
 export function activeShift(w: ShiftWish | undefined): w is ShiftWish & { confirmedFrom: number; confirmedTo: number } {
   return !!w && w.confirmedFrom != null && w.confirmedTo != null && w.cancelledAt == null;
@@ -172,6 +192,10 @@ function wishView(w: ShiftWish) {
     swap_to: w.swapTo ?? null,
     no_show: w.noshowAt != null,
   };
+}
+
+function patternView(p: WishPattern) {
+  return { weekday: p.weekday, from_min: p.fromMin, to_min: p.toMin };
 }
 
 /**
@@ -305,6 +329,12 @@ export interface Db {
     day: string,
     patch: { cancelledAt?: number | null; cancelReason?: string | null; swapOfferedAt?: number | null; swapTo?: string | null; noshowAt?: number | null },
   ): Promise<void>;
+  /** Which of these tables do not exist yet (D-136). */
+  missingTables(names: string[]): Promise<string[]>;
+  /** Standing weekly wishes (D-139). */
+  patterns(driverId?: string): Promise<WishPattern[]>;
+  putPattern(p: WishPattern): Promise<void>;
+  deletePattern(driverId: string, weekday: number): Promise<void>;
   /** Monthly earnings limits per driver (D-133). */
   limits(): Promise<{ driverId: string; capCents: number }[]>;
   setLimit(driverId: string, capCents: number | null): Promise<void>;
@@ -797,6 +827,21 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
       );
       return json(200, { ...(await consoleWishes()), push: r });
     }
+    if (path === '/console/schema') return json(200, { missing: await db.missingTables(PLAN_TABLES), migration: PLAN_MIGRATION });
+    if (path === '/console/driver-devices') {
+      // which drivers can get pushes at all (D-140): phones with notifications on, per driver
+      const subs = await db.allSubscriptions();
+      const counts = new Map<string, number>();
+      for (const x of subs) counts.set(x.driverId, (counts.get(x.driverId) ?? 0) + 1);
+      return json(200, { devices: Object.fromEntries(counts) });
+    }
+    if (path === '/console/driver-test-push') {
+      const driverId = String(body.driver_id ?? '');
+      const subs = await db.subscriptionsFor([driverId]);
+      if (subs.length === 0) return problem(404, 'no_device', 'Dieser Fahrer hat auf keinem Handy Benachrichtigungen eingeschaltet (Fahrer-App → Benachrichtigungen an).');
+      const r = await pushDrivers(subs, { title: 'Liefo-Test', body: 'Benachrichtigungen kommen an: so sehen Schicht, Erinnerung und Quittung aus.', tag: 'liefo-test', url: `${deps.env.appUrl}#/driver?live=1` }, 600);
+      return json(200, { devices: subs.length, ...r });
+    }
     if (path === '/console/limit') {
       // monthly earnings limit for a driver (D-133), e.g. a mini job; null removes it
       const driverId = String(body.driver_id ?? '');
@@ -1215,7 +1260,10 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
     const week = Array.from({ length: WISH_DAYS }, (_, i) => berlinDate(now + i * 86_400_000)).map((day) => ({ day, need: needForDay(reports, day) }));
     const need = week[1]?.need ?? null;
     const limits = Object.fromEntries((await db.limits().catch(() => [])).map((l) => [l.driverId, l.capCents]));
-    return { today, wishes, need, week, limits, ...earnings(reports) };
+    const pats = await db.patterns().catch(() => [] as WishPattern[]);
+    const patNames = new Map((await db.rows('drivers', 'id', [...new Set(pats.map((x) => x.driverId))])).map((d) => [String(d.id), String(d.firstName ?? '')]));
+    const patterns = pats.map((x) => ({ driver_id: x.driverId, first_name: patNames.get(x.driverId) ?? x.driverId, weekday: x.weekday, from_min: x.fromMin, to_min: x.toMin }));
+    return { today, wishes, need, week, limits, patterns, ...earnings(reports) };
   }
 
   /**
@@ -1723,6 +1771,29 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
       }
       case '/driver/cash':
         return json(200, await driverCash(session.driverId));
+      case '/driver/patterns':
+        return json(200, { patterns: (await db.patterns(session.driverId)).map(patternView), ...(await driverWishes(session.driverId)) });
+      case '/driver/pattern': {
+        // a standing weekly wish (D-139): saved, and turned into wishes for the next seven days at once
+        const weekday = Number(body.weekday);
+        if (!Number.isInteger(weekday) || weekday < 1 || weekday > 7) return problem(400, 'validation_failed', 'Wochentag 1 (Montag) bis 7 (Sonntag)');
+        if (body.clear === true) await db.deletePattern(session.driverId, weekday);
+        else {
+          const from = Number(body.from_min);
+          const to = Number(body.to_min);
+          const ok = (m: number) => Number.isInteger(m) && m % 30 === 0 && m >= 600 && m <= 1440;
+          if (!ok(from) || !ok(to) || to - from < 60) return problem(400, 'validation_failed', 'Von/bis in halben Stunden zwischen 10:00 und 24:00, mindestens 1 h');
+          await db.putPattern({ driverId: session.driverId, weekday, fromMin: from, toMin: to });
+          const now = deps.now();
+          const mine = await db.wishes(berlinDate(now), session.driverId);
+          for (let i = 1; i <= WISH_DAYS; i++) {
+            const day = berlinDate(now + i * 86_400_000);
+            const iso = ((new Date(`${day}T12:00:00Z`).getUTCDay() + 6) % 7) + 1;
+            if (iso === weekday && !mine.some((w) => w.day === day)) await db.putWish({ driverId: session.driverId, day, fromMin: from, toMin: to });
+          }
+        }
+        return json(200, { patterns: (await db.patterns(session.driverId)).map(patternView), ...(await driverWishes(session.driverId)) });
+      }
       case '/driver/wishes':
         return json(200, await driverWishes(session.driverId));
       case '/driver/shift-cancel': {
@@ -2072,6 +2143,8 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
       if (sink && req.method === 'POST') return await webhookSink(req, sink[1] as string);
       return problem(404, 'not_found', `keine Route für ${req.method} ${path}`);
     } catch (e) {
+      if (e instanceof SchemaMissing)
+        return problem(503, 'schema_missing', `Datenbank-Update fehlt (Tabelle ${e.table}). ${PLAN_MIGRATION} einmal im SQL-Editor von Supabase ausführen.`);
       console.error('[liefo]', e);
       return problem(500, 'internal_error', e instanceof Error ? e.message : String(e));
     }

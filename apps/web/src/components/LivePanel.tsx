@@ -88,6 +88,7 @@ export function LivePanel() {
         {b.status === 'on' && <span className="muted small">{b.realtime ? 'Echtzeit verbunden' : 'Abfrage alle 5 s'}</span>}
       </div>
       {b.message && <p className={b.status === 'error' || b.status === 'conflict' ? 'err' : 'muted small'}>{b.message}</p>}
+      {role === 'leader' && b.status === 'on' && <SchemaBanner />}
       <p className="muted small">
         Echte Bestell-API, Fahrer-Handys mit Web Push und signierte Webhooks über Supabase. Der Dispatch-Takt läuft in diesem Tab; ist er zu,
         übernimmt der Server-Notbetrieb (wenn an), sonst antwortet die API mit 503.
@@ -278,6 +279,31 @@ export function LivePanel() {
           </ul>
         </>
       )}
+    </div>
+  );
+}
+
+/**
+ * Banner when the database lacks tables of the latest migration (D-136): asked once per live start, so a
+ * feature that needs them does not fail without a word.
+ */
+function SchemaBanner() {
+  const b = useBridge();
+  const [missing, setMissing] = useState<{ missing: string[]; migration: string } | null>(null);
+  useEffect(() => {
+    let off = false;
+    void b.schema().then((r) => {
+      if (!off && !('error' in r) && Array.isArray(r.missing) && r.missing.length) setMissing(r);
+    });
+    return () => {
+      off = true;
+    };
+  }, [b]);
+  if (!missing) return null;
+  return (
+    <div className="hint-box warn" role="alert" data-testid="schema-banner">
+      <b>Datenbank-Update fehlt.</b> Es fehlen die Tabellen {missing.missing.join(', ')}. Schichtplan, Kasse, Verdienstgrenzen und regelmäßige Wünsche gehen erst danach. Einmal im SQL-Editor von Supabase ausführen:{' '}
+      <code>{missing.migration}</code> <Copy text={missing.migration} label="Pfad kopieren" />
     </div>
   );
 }

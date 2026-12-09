@@ -4,7 +4,7 @@ import { useBridge, type NeedView, type ShiftPlan as Plan, type ShiftWishRow } f
 import { useMirror } from '../state/mirror';
 import { berlinDay } from '../ui/day';
 import { euro, parseEuro } from '../ui/format';
-import { cellStatus, hourCounts, PLAN_HOURS as HOURS, projectedPay, standing, type CellStatus } from '../ui/shiftplan';
+import { cellStatus, hourCounts, PLAN_HOURS as HOURS, projectedPay, proposePlan, standing, type CellStatus } from '../ui/shiftplan';
 import { CallDrivers } from './LiveAccess';
 
 const hhmm = (min: number) => `${String(Math.floor(min / 60)).padStart(2, '0')}:${String(min % 60).padStart(2, '0')}`;
@@ -313,6 +313,16 @@ export function ShiftPlan() {
       </p>
       <CallDrivers />
       {plan && <NeedTable need={plan.need} wishes={plan.wishes} day={tomorrow} />}
+      {plan && (
+        <ProposalBox
+          plan={plan}
+          day={tomorrow}
+          onDone={(r, text) => {
+            setPlan(r);
+            setNote(text);
+          }}
+        />
+      )}
       {plan?.week && <WeekGrid week={plan.week} wishes={plan.wishes} />}
       {plan && plan.wishes.length === 0 && <p className="muted small">Noch keine Wünsche eingetragen.</p>}
       {plan && plan.wishes.length > 0 && (
@@ -345,7 +355,9 @@ export function ShiftPlan() {
           {note}
         </p>
       )}
+      {plan && <Patterns plan={plan} />}
       {plan && <Limits plan={plan} onChange={(limits) => setPlan({ ...plan, limits })} />}
+      <DriverPhones />
       {msg && <p className="err small">{msg}</p>}
     </>
   );
@@ -413,6 +425,211 @@ function Limits({ plan, onChange }: { plan: Plan; onChange: (limits: Record<stri
         </tbody>
       </table>
       {err && <p className="err small">{err}</p>}
+    </details>
+  );
+}
+
+const hoursText = (hours: number[]) => {
+  const runs: string[] = [];
+  for (let i = 0; i < hours.length; i++) {
+    let j = i;
+    while (j + 1 < hours.length && hours[j + 1] === (hours[j] as number) + 1) j++;
+    runs.push(i === j ? `${hours[i]}` : `${hours[i]}–${(hours[j] as number) + 1}`);
+    i = j;
+  }
+  return `${runs.join(', ')} Uhr`;
+};
+
+/**
+ * Proposal for tomorrow (D-137): fills the hours that lack confirmed drivers from the open wishes, the wish
+ * covering most missing hours first. Nothing is confirmed until the dispatcher picks and confirms.
+ */
+function ProposalBox({ plan, day, onDone }: { plan: Plan; day: string; onDone: (r: Plan, note: string) => void }) {
+  const b = useBridge();
+  const profile = useProfileNeed();
+  const [shown, setShown] = useState<ReturnType<typeof proposePlan> | null>(null);
+  const [picked, setPicked] = useState<Set<string>>(new Set());
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState('');
+  const make = () => {
+    const need = new Map(HOURS.map((h) => [h, plan.need ? (plan.need.hours.find((x) => x.hour === h)?.drivers ?? 0) : (profile.get(h) ?? 0)]));
+    const r = proposePlan({ today: plan.today ?? day, wishes: plan.wishes, earnings: plan.earnings, fleet_rate_cents_per_h: plan.fleet_rate_cents_per_h, limits: plan.limits }, plan.wishes, day, need);
+    setShown(r);
+    setPicked(new Set(r.proposals.map((p) => p.driver_id)));
+    setErr('');
+  };
+  const confirm = async () => {
+    if (!shown) return;
+    setBusy(true);
+    let last: (Plan & { push: { sent: number } }) | null = null;
+    let done = 0;
+    let pushed = 0;
+    for (const p of shown.proposals.filter((x) => picked.has(x.driver_id))) {
+      const r = await b.confirmShift(p.driver_id, p.day, { fromMin: p.fromMin, toMin: p.toMin });
+      if ('error' in r) {
+        setErr(`${p.first_name}: ${r.error}`);
+        break;
+      }
+      last = r;
+      done++;
+      pushed += r.push.sent;
+    }
+    setBusy(false);
+    if (last) {
+      setShown(null);
+      onDone(last, `Vorschlag übernommen: ${done} ${done === 1 ? 'Schicht' : 'Schichten'} bestätigt, ${pushed} ${pushed === 1 ? 'Push' : 'Pushes'} zugestellt.`);
+    }
+  };
+  return (
+    <div className="proposal" data-testid="proposal">
+      <p className="row-btns">
+        <button className="btn small" onClick={make} data-testid="proposal-make">
+          Vorschlag für morgen
+        </button>
+      </p>
+      {shown && (
+        <>
+          {shown.proposals.length === 0 ? (
+            <p className="muted small" data-testid="proposal-empty">
+              {shown.gaps.length ? 'Kein offener Wunsch deckt die fehlenden Stunden.' : 'Morgen ist jede Stunde mit bestätigten Schichten gedeckt.'}
+            </p>
+          ) : (
+            <table className="keys small" data-testid="proposal-list">
+              <tbody>
+                {shown.proposals.map((p) => (
+                  <tr key={p.driver_id} data-testid="proposal-row">
+                    <td>
+                      <input
+                        type="checkbox"
+                        checked={picked.has(p.driver_id)}
+                        onChange={(e) =>
+                          setPicked((cur) => {
+                            const next = new Set(cur);
+                            if (e.target.checked) next.add(p.driver_id);
+                            else next.delete(p.driver_id);
+                            return next;
+                          })
+                        }
+                        aria-label={`${p.first_name} übernehmen`}
+                      />
+                    </td>
+                    <td>{p.first_name}</td>
+                    <td>
+                      {hhmm(p.fromMin)}–{hhmm(p.toMin)}
+                    </td>
+                    <td className="muted">füllt {hoursText(p.hours)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+          {(shown.gaps.length > 0 || shown.overLimit.length > 0) && (
+            <p className="small" data-testid="proposal-gaps">
+              {shown.gaps.length > 0 && <span className="err">Danach fehlen noch Fahrer: {hoursText(shown.gaps)}. </span>}
+              {shown.overLimit.length > 0 && <span className="warn">Über der Verdienstgrenze, nicht vorgeschlagen: {shown.overLimit.join(', ')}.</span>}
+            </p>
+          )}
+          {shown.proposals.length > 0 && (
+            <p className="row-btns">
+              <button className="btn small btn-primary" disabled={busy || picked.size === 0} onClick={() => void confirm()} data-testid="proposal-confirm">
+                Ausgewählte bestätigen ({picked.size})
+              </button>
+            </p>
+          )}
+        </>
+      )}
+      {err && <p className="err small">{err}</p>}
+    </div>
+  );
+}
+
+const WEEKDAYS = ['Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa', 'So'];
+
+/** Weekly wishes the drivers set in their app (D-139); Liefo turns them into wishes a week ahead. */
+function Patterns({ plan }: { plan: Plan }) {
+  const list = [...(plan.patterns ?? [])].sort((a, c) => a.weekday - c.weekday || a.from_min - c.from_min || a.first_name.localeCompare(c.first_name, 'de'));
+  return (
+    <details className="patterns" data-testid="patterns">
+      <summary>Regelmäßige Wünsche ({list.length})</summary>
+      <p className="muted small">Fahrer legen in ihrer App fest, wann sie jede Woche können. Liefo trägt daraus jeden Tag den Wunsch für in 7 Tagen ein, außer der Fahrer hat für den Tag schon etwas eingetragen.</p>
+      {list.length === 0 ? (
+        <p className="muted small">Noch keine.</p>
+      ) : (
+        <table className="keys small">
+          <tbody>
+            {list.map((p) => (
+              <tr key={`${p.driver_id}-${p.weekday}`} data-testid="pattern-row">
+                <td>{WEEKDAYS[p.weekday - 1]}</td>
+                <td>{p.first_name}</td>
+                <td>
+                  {hhmm(p.from_min)}–{hhmm(p.to_min)}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </details>
+  );
+}
+
+/**
+ * Which drivers would get a push at all (D-140): phones with notifications on, per driver, and a test push to
+ * one of them. Without a phone, confirmations, reminders and receipts reach nobody.
+ */
+function DriverPhones() {
+  const b = useBridge();
+  const drivers = useMirror((m) => m.store.all('drivers').map((d) => ({ id: d.id, name: d.firstName })), []);
+  const [devices, setDevices] = useState<Record<string, number> | null>(null);
+  const [msg, setMsg] = useState('');
+  const load = async () => {
+    const r = await b.driverDevices();
+    if ('error' in r) setMsg(`Nicht geladen: ${r.error}`);
+    else {
+      setDevices(r);
+      setMsg('');
+    }
+  };
+  const test = async (id: string, name: string) => {
+    const r = await b.driverTestPush(id);
+    if ('error' in r) setMsg(`${name}: ${r.error.includes('no_device') ? 'kein Handy mit Benachrichtigungen' : r.error}`);
+    else setMsg(`${name}: Test an ${r.devices} ${r.devices === 1 ? 'Handy' : 'Handys'}, ${r.sent} zugestellt${r.failed ? `, ${r.failed} fehlgeschlagen` : ''}.`);
+  };
+  const sorted = [...drivers].sort((a, c) => a.name.localeCompare(c.name, 'de'));
+  const reach = devices ? sorted.filter((d) => (devices[d.id] ?? 0) > 0).length : 0;
+  return (
+    <details className="driver-phones" data-testid="driver-phones" onToggle={(e) => (e.currentTarget as HTMLDetailsElement).open && !devices && void load()}>
+      <summary>Push an Fahrer{devices ? `: ${reach} von ${sorted.length} erreichbar` : ''}</summary>
+      <p className="muted small">
+        Bestätigungen, Erinnerungen, Tausch und Quittungen kommen nur an, wenn der Fahrer in seiner App „Benachrichtigungen aktivieren“ getippt hat. Der Test schickt „Liefo-Test“ an alle seine Handys.
+      </p>
+      {devices && (
+        <table className="keys small">
+          <tbody>
+            {sorted.map((d) => {
+              const n = devices[d.id] ?? 0;
+              return (
+                <tr key={d.id} data-testid="driver-phone-row">
+                  <td>{d.name}</td>
+                  <td className={n ? '' : 'muted'}>{n ? `✓ ${n} ${n === 1 ? 'Handy' : 'Handys'}` : '– keins'}</td>
+                  <td>
+                    {n > 0 && (
+                      <button className="btn small" onClick={() => void test(d.id, d.name)} data-testid="driver-test-push">
+                        Test-Push
+                      </button>
+                    )}
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      )}
+      {msg && (
+        <p className="small" data-testid="driver-phones-msg">
+          {msg}
+        </p>
+      )}
     </details>
   );
 }

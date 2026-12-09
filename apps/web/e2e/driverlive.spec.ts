@@ -51,7 +51,7 @@ test('driver app live: request to step in, shift wishes for the next days (D-117
   await expect(page.getByTestId('driver-call')).toContainText('starte jetzt deine Schicht');
 
   const box = page.getByTestId('driver-wishes');
-  await box.locator('summary').click();
+  await box.locator('> summary').click();
   await expect(box).toContainText('Noch nichts eingetragen.');
   await expect(page.getByTestId('wish-day').locator('option').first()).toHaveText(/^morgen, Mi\.?, 09\.12\.?$/);
   await page.getByTestId('wish-to').selectOption({ label: '21:00' });
@@ -159,4 +159,49 @@ test('driver app live: call a confirmed shift off, offer it for a swap, take a c
   await shift.getByTestId('cancel-send').click();
   await expect(page.getByTestId('wish-list')).toContainText('Schicht 11:00–15:00 abgesagt (Arzttermin). Du kannst den Tag neu eintragen.');
   expect(sent.find((x) => x.path === '/driver/shift-cancel')?.body).toEqual({ day: '2026-12-09', reason: 'Arzttermin' });
+});
+
+test('driver app live: a weekly wish, entered for the next such day at once (D-139)', async ({ page }) => {
+  const sent: Record<string, unknown>[] = [];
+  let patterns: { weekday: number; from_min: number; to_min: number }[] = [];
+  let wishes: { day: string; from_min: number; to_min: number }[] = [];
+  await page.route('**/functions/v1/liefo/**', async (route) => {
+    const req = route.request();
+    const path = new URL(req.url()).pathname.replace(/.*\/liefo/, '');
+    if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': '*' } });
+    const body = (req.postData() ? JSON.parse(req.postData() as string) : {}) as Record<string, unknown>;
+    const json = (b: unknown) => route.fulfill({ status: 200, contentType: 'application/json', headers: { 'access-control-allow-origin': '*' }, body: JSON.stringify(b) });
+    if (path === '/driver/login') return json({ token: 'drv-token-e2e', driver_id: 'drv_lea', topic: 'drv-e2e' });
+    if (path === '/driver/state')
+      return json({ now: 50_000, epoch_ms: Date.UTC(2026, 11, 8, 11), console_online: true, tables: { drivers: [driver], vehicles: [{ id: 'veh_lea', type: 'bike', speedFactor: 1, capacity: 2 }] } });
+    if (path === '/driver/cash') return json({ day: '2026-12-08', collected_cents: 0, shift_cents: 0, handed_cents: 0 });
+    if (path === '/driver/pattern') {
+      sent.push(body);
+      if (body.clear) patterns = [];
+      else {
+        patterns = [{ weekday: Number(body.weekday), from_min: Number(body.from_min), to_min: Number(body.to_min) }];
+        // 09.12.2026 is the next Wednesday
+        wishes = [{ day: '2026-12-09', from_min: Number(body.from_min), to_min: Number(body.to_min) }];
+      }
+    }
+    if (path === '/driver/patterns' || path === '/driver/pattern') return json({ patterns, wishes, offers: [] });
+    return json({ wishes, offers: [] });
+  });
+  await page.clock.install({ time: new Date('2026-12-08T15:00:00Z') });
+  await page.goto('./#/driver?live=1&wish=1');
+  for (const k of '1001') await page.getByRole('button', { name: k, exact: true }).click();
+  const weekly = page.getByTestId('driver-weekly');
+  await weekly.locator('summary').click();
+  await weekly.getByTestId('pattern-weekday').selectOption({ label: 'Mittwoch' });
+  await weekly.getByLabel('von').selectOption({ label: '11:00' });
+  await weekly.getByLabel('bis').selectOption({ label: '15:00' });
+  await weekly.getByTestId('pattern-save').click();
+  await expect(weekly.getByTestId('pattern-list')).toContainText('Jeden Mittwoch 11:00–15:00');
+  await expect(weekly.locator('summary')).toHaveText('Jede Woche gleich (1)');
+  await expect(page.getByTestId('wish-list')).toContainText('11:00–15:00');
+  expect(sent[0]).toEqual({ weekday: 3, from_min: 660, to_min: 900 });
+  await page.screenshot({ path: 'test-results/driver-weekly.png', fullPage: true });
+  await weekly.getByTestId('pattern-list').getByRole('button', { name: 'Löschen' }).click();
+  await expect(weekly.getByTestId('pattern-list')).toHaveCount(0);
+  expect(sent[1]).toEqual({ weekday: 3, clear: true });
 });

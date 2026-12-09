@@ -1,5 +1,5 @@
 import { createClient } from 'npm:@supabase/supabase-js@2.119.2';
-import type { CashHandover, ConsoleState, Db, InboxEntry, OpsState, Row, RpcItem, ServerState, ShiftWish, Uptime } from './handler.ts';
+import { SchemaMissing, type CashHandover, type ConsoleState, type Db, type InboxEntry, type OpsState, type Row, type RpcItem, type ServerState, type ShiftWish, type Uptime, type WishPattern } from './handler.ts';
 import { ENGINE_TABLES, TABLE_MAP, type DbTable } from './util.ts';
 import type { PushSubscriptionJson } from './webpush.ts';
 
@@ -9,8 +9,13 @@ const IN_CHUNK = 150;
 const PAGE = 1000;
 let lastInboxPrune = 0;
 
-function check<T>(r: { data: T; error: { message: string } | null }): T {
-  if (r.error) throw new Error(r.error.message);
+function check<T>(r: { data: T; error: { message: string; code?: string } | null }): T {
+  if (r.error) {
+    // a table of a migration that is not applied yet (D-136): its own error, so the console can say so
+    const m = /Could not find the table '(?:public\.)?([a-z_]+)'|relation "(?:public\.)?([a-z_]+)" does not exist/.exec(r.error.message);
+    if (r.error.code === 'PGRST205' || r.error.code === '42P01' || m) throw new SchemaMissing(m?.[1] ?? m?.[2] ?? 'unbekannt');
+    throw new Error(r.error.message);
+  }
   return r.data;
 }
 
@@ -325,6 +330,33 @@ export function supabaseDb(url: string, serviceKey: string): Db {
       if ('swapTo' in patch) row.swap_to = patch.swapTo ?? null;
       if ('noshowAt' in patch) row.noshow_at = iso(patch.noshowAt);
       check(await sb.from('shift_wishes').update(row).eq('driver_id', driverId).eq('day', day));
+    },
+    async missingTables(names) {
+      const out: string[] = [];
+      for (const n of names) {
+        const r = await sb.from(n).select('*', { head: true, count: 'exact' }).limit(1);
+        if (r.error) {
+          try {
+            check(r);
+          } catch (e) {
+            if (e instanceof SchemaMissing) out.push(n);
+            else throw e;
+          }
+        }
+      }
+      return out;
+    },
+    async patterns(driverId) {
+      let q = sb.from('wish_patterns').select('driver_id, weekday, from_min, to_min').order('weekday');
+      if (driverId) q = q.eq('driver_id', driverId);
+      const r = check(await q) as { driver_id: string; weekday: number; from_min: number; to_min: number }[];
+      return r.map((x): WishPattern => ({ driverId: x.driver_id, weekday: x.weekday, fromMin: x.from_min, toMin: x.to_min }));
+    },
+    async putPattern(p) {
+      check(await sb.from('wish_patterns').upsert({ driver_id: p.driverId, weekday: p.weekday, from_min: p.fromMin, to_min: p.toMin, updated_at: nowIso() }));
+    },
+    async deletePattern(driverId, weekday) {
+      check(await sb.from('wish_patterns').delete().eq('driver_id', driverId).eq('weekday', weekday));
     },
     async limits() {
       const r = check(await sb.from('driver_limits').select('driver_id, monthly_cap_cents')) as { driver_id: string; monthly_cap_cents: number }[];

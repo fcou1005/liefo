@@ -828,10 +828,72 @@ function ShiftWishes() {
           </ul>
         </>
       )}
+      <WeeklyWishes apply={apply} />
       {err && <p className="err small">{err}</p>}
       <p className="muted small">
         Ein Eintrag pro Tag; ein neuer ersetzt den alten. Unverbindlich, bis die Disposition eine Schicht daraus bestätigt: Dann kommt ein Push, und 30 min vor Beginn erinnert die App. Eine bestätigte Schicht kannst du
         mit Grund absagen oder zum Tausch anbieten; einen Tausch gibt die Disposition frei.
+      </p>
+    </details>
+  );
+}
+
+const WEEKDAY_NAMES = ['Montag', 'Dienstag', 'Mittwoch', 'Donnerstag', 'Freitag', 'Samstag', 'Sonntag'];
+
+/** "Jeden Mittwoch 11–15" (D-139): saved once, entered as a wish for each such day up to a week ahead. */
+function WeeklyWishes({ apply }: { apply: (r: DriverPlan | { error: string }) => void }) {
+  const [patterns, setPatterns] = useState<NonNullable<DriverPlan['patterns']> | null>(null);
+  const [weekday, setWeekday] = useState(1);
+  const [from, setFrom] = useState(660);
+  const [to, setTo] = useState(900);
+  const take = (r: DriverPlan | { error: string }) => {
+    if (!('error' in r)) setPatterns(r.patterns ?? []);
+    apply(r);
+  };
+  return (
+    <details className="drv-weekly" onToggle={(e) => (e.currentTarget.open && !patterns ? void remote.patterns().then(take) : undefined)} data-testid="driver-weekly">
+      <summary>Jede Woche gleich{patterns?.length ? ` (${patterns.length})` : ''}</summary>
+      <p className="row-btns">
+        <select value={weekday} onChange={(e) => setWeekday(Number(e.target.value))} aria-label="Wochentag" data-testid="pattern-weekday">
+          {WEEKDAY_NAMES.map((n, i) => (
+            <option key={n} value={i + 1}>
+              {n}
+            </option>
+          ))}
+        </select>
+        <select value={from} onChange={(e) => setFrom(Number(e.target.value))} aria-label="von">
+          {WISH_TIMES.filter((m) => m <= 1380).map((m) => (
+            <option key={m} value={m}>
+              {hhmm(m)}
+            </option>
+          ))}
+        </select>
+        bis
+        <select value={Math.max(to, from + 60)} onChange={(e) => setTo(Number(e.target.value))} aria-label="bis">
+          {WISH_TIMES.filter((m) => m >= from + 60).map((m) => (
+            <option key={m} value={m}>
+              {hhmm(m)}
+            </option>
+          ))}
+        </select>
+        <button className="btn small" onClick={() => void remote.setPattern({ weekday, from_min: from, to_min: Math.max(to, from + 60) }).then(take)} data-testid="pattern-save">
+          Speichern
+        </button>
+      </p>
+      {patterns && patterns.length > 0 && (
+        <ul className="small" data-testid="pattern-list">
+          {patterns.map((p) => (
+            <li key={p.weekday}>
+              Jeden {WEEKDAY_NAMES[p.weekday - 1]} {hhmm(p.from_min)}–{hhmm(p.to_min)}{' '}
+              <button className="btn small" onClick={() => void remote.setPattern({ weekday: p.weekday, clear: true }).then(take)}>
+                Löschen
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      <p className="muted small">
+        Liefo trägt das für jeden solchen Tag bis 7 Tage im Voraus ein, außer du hast für den Tag schon etwas eingetragen. Löschen beendet die Regel; schon eingetragene Tage bleiben und lassen sich oben einzeln löschen.
       </p>
     </details>
   );

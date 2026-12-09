@@ -88,3 +88,66 @@ export function projectedPay(basis: PayBasis, driverId: string, candidate: { day
   const candidateCents = candidate ? Math.round(((candidate.toMin - candidate.fromMin) / 60) * rate) : 0;
   return { month, rateCentsPerH: rate, earnedCents, plannedCents, candidateCents, totalCents: earnedCents + plannedCents + candidateCents };
 }
+
+export interface Proposal {
+  driver_id: string;
+  first_name: string;
+  day: string;
+  fromMin: number;
+  toMin: number;
+  /** Hours with too few confirmed drivers that this shift fills. */
+  hours: number[];
+}
+
+/**
+ * Proposal for a day (D-137): fills the hours with fewer confirmed drivers than needed from the wishes, greedily,
+ * the wish that fills most missing hours first (then the shorter window, then the name). Each window is the wish
+ * cut to the span of the missing hours it covers, at least 1 h. A wish that would pass the driver's earnings limit
+ * (D-133) is left out and named. Called-off and confirmed wishes are not candidates.
+ */
+export function proposePlan(
+  basis: PayBasis & { limits?: Record<string, number> },
+  wishes: (PlanWish & { first_name: string })[],
+  day: string,
+  need: Map<number, number>,
+): { proposals: Proposal[]; overLimit: string[]; gaps: number[] } {
+  const missing = new Map(PLAN_HOURS.map((h) => [h, Math.max(0, (need.get(h) ?? 0) - hourCounts(wishes, day, h).confirmed)]));
+  const open = wishes.filter((w) => w.day === day && !w.cancelled && w.confirmed_from === null);
+  const proposals: Proposal[] = [];
+  const overLimit: string[] = [];
+  const confirmedSoFar: PlanWish[] = [...basis.wishes];
+  for (;;) {
+    let best: (Proposal & { len: number }) | null = null;
+    for (const w of open) {
+      if (proposals.some((p) => p.driver_id === w.driver_id) || overLimit.includes(w.first_name)) continue;
+      const hours = PLAN_HOURS.filter((h) => (missing.get(h) ?? 0) > 0 && covers(w.from_min, w.to_min, h));
+      if (hours.length === 0) continue;
+      let fromMin = Math.max(w.from_min, (hours[0] as number) * 60);
+      let toMin = Math.min(w.to_min, ((hours[hours.length - 1] as number) + 1) * 60);
+      // at least an hour, inside the wish
+      if (toMin - fromMin < 60) toMin = Math.min(w.to_min, fromMin + 60);
+      if (toMin - fromMin < 60) fromMin = Math.max(w.from_min, toMin - 60);
+      const cand = { driver_id: w.driver_id, first_name: w.first_name, day, fromMin, toMin, hours, len: toMin - fromMin };
+      if (
+        !best ||
+        cand.hours.length > best.hours.length ||
+        (cand.hours.length === best.hours.length && (cand.len < best.len || (cand.len === best.len && cand.first_name.localeCompare(best.first_name, 'de') < 0)))
+      )
+        best = cand;
+    }
+    if (!best) break;
+    const cap = basis.limits?.[best.driver_id];
+    if (cap) {
+      const p = projectedPay({ ...basis, wishes: confirmedSoFar }, best.driver_id, { day, fromMin: best.fromMin, toMin: best.toMin });
+      if (p && p.totalCents > cap) {
+        overLimit.push(best.first_name);
+        continue;
+      }
+    }
+    const { len: _len, ...proposal } = best;
+    proposals.push(proposal);
+    confirmedSoFar.push({ day, driver_id: best.driver_id, from_min: best.fromMin, to_min: best.toMin, confirmed_from: best.fromMin, confirmed_to: best.toMin });
+    for (const h of PLAN_HOURS) if (covers(best.fromMin, best.toMin, h) && (missing.get(h) ?? 0) > 0) missing.set(h, (missing.get(h) ?? 0) - 1);
+  }
+  return { proposals, overLimit, gaps: PLAN_HOURS.filter((h) => (missing.get(h) ?? 0) > 0) };
+}

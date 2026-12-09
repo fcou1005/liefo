@@ -1,4 +1,4 @@
--- Shift plan and cash (DECISIONS D-120 to D-135). Replaces the shift_wishes migration of 08.12., which was
+-- Shift plan and cash (DECISIONS D-120 to D-139). Replaces the shift_wishes migration of 08.12., which was
 -- never applied.
 --
 -- shift_wishes: when a driver can work in the next seven days, entered in the driver app (D-120), and the
@@ -7,6 +7,8 @@
 -- confirmed shift off (D-126). swap_offered_at/swap_to: the driver offered it for a swap and who wants it (D-130).
 -- noshow_at: 15 minutes after the confirmed start the driver had not started, the alarm went out (D-131).
 -- driver_limits: a monthly earnings limit per driver, e.g. for a mini job (D-133).
+-- wish_patterns: a standing weekly wish ("every Wednesday 11–15"); the daily job turns it into a wish for the
+-- day that enters the seven-day window, so a single day the driver deleted stays deleted (D-139).
 -- cash_handovers: cash a driver handed to the dispatcher (D-123), per business day (Berlin, changes at 4 am
 -- like the live day, D-72).
 -- Only the Edge Function reads and writes (RLS without policies, as everywhere).
@@ -45,6 +47,16 @@ create table public.cash_handovers (
 alter table public.cash_handovers enable row level security;
 create index cash_handovers_day_idx on public.cash_handovers (day);
 
+create table public.wish_patterns (
+  driver_id text not null,
+  weekday smallint not null check (weekday between 1 and 7),
+  from_min smallint not null check (from_min between 600 and 1440 and from_min % 30 = 0),
+  to_min smallint not null check (to_min between 600 and 1440 and to_min % 30 = 0 and to_min >= from_min + 60),
+  updated_at timestamptz not null default now(),
+  primary key (driver_id, weekday)
+);
+alter table public.wish_patterns enable row level security;
+
 create table public.driver_limits (
   driver_id text primary key,
   monthly_cap_cents integer not null check (monthly_cap_cents between 100 and 10000000),
@@ -53,7 +65,8 @@ create table public.driver_limits (
 alter table public.driver_limits enable row level security;
 
 -- the daily retention job also forgets wishes before yesterday (yesterday's confirmed shifts go into the day
--- report, which may be written later in the morning, D-132) and cash handovers older than 90 days
+-- report, which may be written later in the morning, D-132) and cash handovers older than 90 days, and turns
+-- weekly patterns into a wish for the day seven days ahead (D-139)
 create or replace function public.liefo_retention()
 returns void
 language plpgsql
@@ -70,6 +83,11 @@ begin
   delete from public.driver_sessions where created_at < now() - interval '7 days';
   delete from public.shift_wishes where day < (now() at time zone 'Europe/Berlin')::date - 1;
   delete from public.cash_handovers where created_at < now() - interval '90 days';
+  insert into public.shift_wishes (driver_id, day, from_min, to_min)
+  select p.driver_id, (now() at time zone 'Europe/Berlin')::date + 7, p.from_min, p.to_min
+    from public.wish_patterns p
+   where p.weekday = extract(isodow from (now() at time zone 'Europe/Berlin')::date + 7)
+  on conflict (driver_id, day) do nothing;
   update public.customers
      set data = data || jsonb_build_object(
            'name', 'gelöscht', 'phone', '', 'address', '', 'note', '',

@@ -1020,3 +1020,72 @@ describe('no-show alarm, week plan, cash receipt, earnings limits, plan in the r
     ]);
   });
 });
+
+describe('missing migration, weekly wishes, driver phones (D-136, D-139, D-140)', () => {
+  async function devSetup() {
+    const t = await setup();
+    await t.browserDay({ demandScale: 0 });
+    const drivers = [...(t.db.tables.get('drivers')?.values() ?? [])] as unknown as { id: string; firstName: string }[];
+    const lea = drivers[0]!;
+    const token = `driver-token-${lea.id}-0123456789`;
+    await t.db.createSession({ tokenHash: await sha256Hex(token), driverId: lea.id, topic: `drv-${lea.id}` });
+    const as = async (path: string, body: unknown) =>
+      t.handle(new Request(`${LIEFO}${path}`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Driver-Token': token }, body: JSON.stringify(body) }));
+    return { t, lea, drivers, as };
+  }
+
+  it('says which tables are missing and answers 503 with the migration instead of a 500 (D-136)', async () => {
+    const { t, as } = await devSetup();
+    expect(await (await t.post('/console/schema', {})).json()).toEqual({ missing: [], migration: 'supabase/migrations/20261209000001_shift_plan_cash.sql' });
+    t.db.missing.add('shift_wishes');
+    expect((await (await t.post('/console/schema', {})).json()).missing).toEqual(['shift_wishes']);
+    const r = await t.post('/console/wishes', {});
+    expect(r.status).toBe(503);
+    const e = (await r.json()).error;
+    expect(e.code).toBe('schema_missing');
+    expect(e.message).toContain('20261209000001_shift_plan_cash.sql');
+    expect((await as('/driver/wishes', {})).status).toBe(503);
+  });
+
+  it('turns a weekly wish into wishes for the next seven days, keeps existing days, removes the pattern only (D-139)', async () => {
+    // Tuesday 08.12.: the next Wednesday is the 09.12., the one after (16.12.) is beyond seven days
+    const { t, lea, as } = await devSetup();
+    expect((await as('/driver/pattern', { weekday: 8, from_min: 660, to_min: 900 })).status).toBe(400);
+    expect((await as('/driver/pattern', { weekday: 3, from_min: 660, to_min: 690 })).status).toBe(400);
+    // Friday 11.12. already has a wish of its own
+    await as('/driver/wish', { day: '2026-12-11', from_min: 1080, to_min: 1320 });
+    let r = await (await as('/driver/pattern', { weekday: 3, from_min: 660, to_min: 900 })).json();
+    r = await (await as('/driver/pattern', { weekday: 5, from_min: 660, to_min: 900 })).json();
+    expect(r.patterns).toEqual([
+      { weekday: 3, from_min: 660, to_min: 900 },
+      { weekday: 5, from_min: 660, to_min: 900 },
+    ]);
+    expect(r.wishes.map((w: { day: string; from_min: number }) => [w.day, w.from_min])).toEqual([
+      ['2026-12-09', 660],
+      ['2026-12-11', 1080],
+    ]);
+    const plan = await (await t.post('/console/wishes', {})).json();
+    expect(plan.patterns).toEqual([
+      { driver_id: lea.id, first_name: lea.firstName, weekday: 3, from_min: 660, to_min: 900 },
+      { driver_id: lea.id, first_name: lea.firstName, weekday: 5, from_min: 660, to_min: 900 },
+    ]);
+    r = await (await as('/driver/pattern', { weekday: 3, clear: true })).json();
+    expect(r.patterns).toEqual([{ weekday: 5, from_min: 660, to_min: 900 }]);
+    expect(r.wishes).toHaveLength(2);
+  });
+
+  it('lists the drivers with notifications on and sends a test push to one (D-140)', async () => {
+    const { t, lea, drivers } = await devSetup();
+    expect((await t.post('/console/driver-test-push', { driver_id: lea.id })).status).toBe(404);
+    for (const n of [1, 2]) {
+      const sub = await opsSubscription();
+      sub.endpoint = `https://push.example.test/${lea.id}/${n}`;
+      await t.db.saveSubscription(sub.endpoint, lea.id, sub);
+    }
+    expect(await (await t.post('/console/driver-devices', {})).json()).toEqual({ devices: { [lea.id]: 2 } });
+    t.pushes.length = 0;
+    expect(await (await t.post('/console/driver-test-push', { driver_id: lea.id })).json()).toEqual({ devices: 2, sent: 2, failed: 0 });
+    expect(t.pushes).toHaveLength(2);
+    expect((await t.post('/console/driver-test-push', { driver_id: drivers[1]!.id })).status).toBe(404);
+  });
+});

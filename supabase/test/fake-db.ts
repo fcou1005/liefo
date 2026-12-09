@@ -1,4 +1,4 @@
-import type { CashHandover, ConsoleState, Db, InboxEntry, OpsState, Row, RpcItem, ServerState, ShiftWish, Uptime } from '../functions/liefo/handler.ts';
+import { SchemaMissing, type CashHandover, type ConsoleState, type Db, type InboxEntry, type OpsState, type Row, type RpcItem, type ServerState, type ShiftWish, type Uptime, type WishPattern } from '../functions/liefo/handler.ts';
 import type { DbTable } from '../functions/liefo/util.ts';
 import type { PushSubscriptionJson } from '../functions/liefo/webpush.ts';
 
@@ -271,6 +271,7 @@ export class FakeDb implements Db {
   }
   wishRows = new Map<string, ShiftWish>();
   async wishes(from: string, driverId?: string) {
+    if (this.missing.has('shift_wishes')) throw new SchemaMissing('shift_wishes');
     return [...this.wishRows.values()]
       .filter((w) => w.day >= from && (!driverId || w.driverId === driverId))
       .sort((a, b) => a.day.localeCompare(b.day) || a.fromMin - b.fromMin);
@@ -301,6 +302,21 @@ export class FakeDb implements Db {
   async markReminded(driverId: string, day: string) {
     const w = this.wishRows.get(`${driverId}|${day}`);
     if (w) w.remindedAt = this.clock();
+  }
+  /** Tables to report as missing (D-136); wishes then fail like PostgREST does. */
+  missing = new Set<string>();
+  async missingTables(names: string[]) {
+    return names.filter((n) => this.missing.has(n));
+  }
+  patternRows = new Map<string, WishPattern>();
+  async patterns(driverId?: string) {
+    return [...this.patternRows.values()].filter((p) => !driverId || p.driverId === driverId).sort((a, b) => a.weekday - b.weekday);
+  }
+  async putPattern(p: WishPattern) {
+    this.patternRows.set(`${p.driverId}|${p.weekday}`, { ...p });
+  }
+  async deletePattern(driverId: string, weekday: number) {
+    this.patternRows.delete(`${driverId}|${weekday}`);
   }
   limitRows = new Map<string, number>();
   async limits() {

@@ -383,6 +383,24 @@ class LiveBridge {
     return r.status === 200 ? r.body : { error: errorText(r) };
   }
 
+  /** Tables of the latest migration that are not in the database yet (D-136). */
+  async schema(): Promise<{ missing: string[]; migration: string } | { error: string }> {
+    const r = await this.post<{ missing: string[]; migration: string }>('/console/schema', {});
+    return r.status === 200 ? r.body : { error: errorText(r) };
+  }
+
+  /** Phones with notifications on, by driver id (D-140). */
+  async driverDevices(): Promise<Record<string, number> | { error: string }> {
+    const r = await this.post<{ devices: Record<string, number> }>('/console/driver-devices', {});
+    return r.status === 200 ? (r.body.devices ?? {}) : { error: errorText(r) };
+  }
+
+  /** Test push to every phone of one driver (D-140). */
+  async driverTestPush(driverId: string): Promise<{ devices: number; sent: number; failed: number } | { error: string }> {
+    const r = await this.post<{ devices: number; sent: number; failed: number }>('/console/driver-test-push', { driver_id: driverId });
+    return r.status === 200 ? r.body : { error: errorText(r) };
+  }
+
   async start(
     opts: {
       demandScale?: number;
@@ -977,6 +995,8 @@ export interface ShiftPlan {
   /** Pay per month from the day reports and pay per hour, by driver id (D-133). */
   earnings?: Record<string, { months: Record<string, number>; rate_cents_per_h: number | null }>;
   fleet_rate_cents_per_h?: number | null;
+  /** Weekly wishes ("every Wednesday 11–15", D-139). */
+  patterns?: { driver_id: string; first_name: string; weekday: number; from_min: number; to_min: number }[];
 }
 
 export interface CashDay {

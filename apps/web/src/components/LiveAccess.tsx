@@ -12,6 +12,8 @@ import { euro } from '../ui/format';
 import { Copy } from './Copy';
 import { DayTrend } from './DayTrend';
 import { MonthStatement } from './MonthStatement';
+import { TimesheetPrint } from './TimesheetPrint';
+import { timesheet, timesheetCsv } from '../ui/timesheet';
 import { QrCode, QrToggle } from './Qr';
 
 /** This browser has no working token yet: redeem a code from a registered console (D-70). */
@@ -291,7 +293,7 @@ export function DayReports() {
   const [trend, setTrend] = useState(false);
   const [month, setMonth] = useState('');
   // printed month statement (D-124): rendered into the body, shown only by the print dialog
-  const [print, setPrint] = useState<{ month: string; at: number } | null>(null);
+  const [print, setPrint] = useState<{ month: string; at: number; what?: 'timesheet' } | null>(null);
   useEffect(() => {
     if (print) window.print();
   }, [print]);
@@ -339,7 +341,28 @@ export function DayReports() {
           <span className="muted">aus den Tagesberichten, Tage ohne Bericht fehlen.</span>
         </p>
       )}
-      {list && print && createPortal(<MonthStatement key={print.at} reports={list} month={print.month} generatedAt={print.at} />, document.body)}
+      {list && months.length > 0 && timesheet(list, month).length > 0 && (
+        <p className="row-btns small" data-testid="timesheet">
+          Stundenzettel je Fahrer, {month}:{' '}
+          <button className="btn small" onClick={() => downloadCsv(`liefo-stundenzettel-${month}.csv`, timesheetCsv(timesheet(list, month)))} data-testid="timesheet-csv">
+            CSV
+          </button>{' '}
+          <button className="btn small" onClick={() => setPrint({ month, at: Date.now(), what: 'timesheet' })} data-testid="timesheet-print-btn">
+            Drucken / PDF
+          </button>{' '}
+          <span className="muted">Stunden geplant und gefahren, Verdienst nach Tarif, bar; Grundlage für die Lohnabrechnung.</span>
+        </p>
+      )}
+      {list &&
+        print &&
+        createPortal(
+          print.what === 'timesheet' ? (
+            <TimesheetPrint key={print.at} reports={list} month={print.month} generatedAt={print.at} />
+          ) : (
+            <MonthStatement key={print.at} reports={list} month={print.month} generatedAt={print.at} />
+          ),
+          document.body,
+        )}
       {list && list.length > 1 && <DayTrend reports={list.slice(0, 31)} />}
       {list?.some((r) => r.data.driverRows?.length) && (
         <p>

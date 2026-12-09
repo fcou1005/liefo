@@ -1,6 +1,6 @@
 import { Store, type Shift } from '@liefo/engine';
 import { describe, expect, it } from 'vitest';
-import { cellStatus, confirmedExtra, hourCounts, projectedPay, type PlanWish } from './shiftplan';
+import { cellStatus, confirmedExtra, hourCounts, projectedPay, proposePlan, type PlanWish } from './shiftplan';
 
 const wish = (driver_id: string, from_min: number, to_min: number, more: Partial<PlanWish> = {}): PlanWish => ({
   day: '2026-12-10',
@@ -84,5 +84,51 @@ describe('pay against a monthly limit (D-133)', () => {
     expect(projectedPay(basis, 'can', null)).toMatchObject({ rateCentsPerH: 1200, earnedCents: 0, plannedCents: 4800 });
     expect(projectedPay(basis, 'lea', { day: '2027-01-02', fromMin: 660, toMin: 900 })).toMatchObject({ month: '2027-01', earnedCents: 0, plannedCents: 0, candidateCents: 5600 });
     expect(projectedPay({ today: '2026-12-09', wishes: [] }, 'lea', null)).toBeNull();
+  });
+});
+
+describe('proposal for a day (D-137)', () => {
+  const day = '2026-12-10';
+  const w = (driver_id: string, first_name: string, from_min: number, to_min: number, more: Partial<PlanWish> = {}) => ({ ...wish(driver_id, from_min, to_min, more), first_name, day });
+  const need = new Map([
+    [12, 2],
+    [13, 2],
+    [18, 1],
+    [19, 1],
+  ]);
+
+  it('fills the missing hours, the wish covering most first, cut to the span it fills', () => {
+    const wishes = [
+      w('lea', 'Lea', 660, 1260), // covers 12, 13, 18, 19
+      w('can', 'Can', 660, 900), // covers 12, 13
+      w('ida', 'Ida', 720, 840, { confirmed_from: 720, confirmed_to: 840 }), // already confirmed 12–14
+      w('ben', 'Ben', 1080, 1260, { cancelled: true, confirmed_from: 1080, confirmed_to: 1260 }),
+    ];
+    const r = proposePlan({ today: '2026-12-09', wishes }, wishes, day, need);
+    // Ida covers one of the two at 12 and 13: Lea fills 12, 13, 18, 19 in one window 12–20
+    expect(r.proposals).toEqual([{ driver_id: 'lea', first_name: 'Lea', day, fromMin: 720, toMin: 1200, hours: [12, 13, 18, 19] }]);
+    expect(r.gaps).toEqual([]);
+  });
+
+  it('skips a driver whose limit the shift would pass and leaves the gap open', () => {
+    const wishes = [w('lea', 'Lea', 660, 1260), w('can', 'Can', 690, 900)];
+    const r = proposePlan(
+      { today: '2026-12-09', wishes, limits: { lea: 50000 }, earnings: { lea: { months: { '2026-12': 45000 }, rate_cents_per_h: 1400 } } },
+      wishes,
+      day,
+      need,
+    );
+    expect(r.overLimit).toEqual(['Lea']);
+    // Can 12–14 twice is not possible: one driver once; 12 and 13 still miss one, 18 and 19 one
+    expect(r.proposals.map((p) => [p.first_name, p.fromMin, p.toMin])).toEqual([['Can', 720, 840]]);
+    expect(r.gaps).toEqual([12, 13, 18, 19]);
+  });
+
+  it('makes a window at least one hour long inside the wish', () => {
+    const wishes = [w('can', 'Can', 1050, 1200)];
+    const r = proposePlan({ today: '2026-12-09', wishes }, wishes, day, new Map([[19, 1]]));
+    expect(r.proposals[0]).toMatchObject({ fromMin: 1140, toMin: 1200 });
+    const r2 = proposePlan({ today: '2026-12-09', wishes }, wishes, day, new Map([[17, 1]]));
+    expect(r2.proposals[0]).toMatchObject({ fromMin: 1050, toMin: 1110 });
   });
 });

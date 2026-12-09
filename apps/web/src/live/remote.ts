@@ -382,6 +382,16 @@ class Remote {
     return this.planCall('/driver/swap-take', withdraw ? { day, driver_id: driverId, withdraw } : { day, driver_id: driverId });
   }
 
+  /** Own weekly wishes (D-139) with the plan. */
+  async patterns(): Promise<DriverPlan | { error: string }> {
+    return this.planCall('/driver/patterns', {});
+  }
+
+  /** Sets (or with `clear` removes) the weekly wish for a weekday 1 (Mo) to 7 (So); the next 7 days get it at once. */
+  async setPattern(p: { weekday: number; from_min?: number; to_min?: number; clear?: boolean }): Promise<DriverPlan | { error: string }> {
+    return this.planCall('/driver/pattern', p);
+  }
+
   private async planCall(path: string, body: unknown): Promise<DriverPlan | { error: string }> {
     const s = this.session;
     if (!s) return { error: 'nicht angemeldet' };
@@ -464,6 +474,8 @@ export interface SwapOffer {
 export interface DriverPlan {
   wishes: ShiftWish[];
   offers?: SwapOffer[];
+  /** Weekly wishes, only from /driver/patterns and /driver/pattern (D-139). */
+  patterns?: { weekday: number; from_min: number; to_min: number }[];
 }
 
 /** Cash taken for orders paid on delivery and what the dispatcher received (D-123). */
