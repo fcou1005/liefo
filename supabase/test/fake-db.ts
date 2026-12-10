@@ -349,8 +349,19 @@ export class FakeDb implements Db {
   async putTimesheetAck(a: Omit<TimesheetAck, 'at'>) {
     this.ackRows.set(`${a.driverId}|${a.month}`, { ...a, at: this.clock() });
   }
-  settings: PlanSettings = { maxShiftMin: null, minRestMin: null, autoOpenCancel: false, autoOpenEvening: false, autoSwap: false, autoSplit: false };
+  settings: PlanSettings = { maxShiftMin: null, minRestMin: null, autoOpenCancel: false, autoOpenEvening: false, autoSwap: false, autoSplit: false, needProfile: null };
   templateRows: TemplateRow[] = [];
+  alarmActions = new Map<string, { kind: 'call' | 'open'; payload: Record<string, unknown>; expiresAt: number; usedAt: number | null }>();
+  async addAlarmAction(a: { tokenHash: string; kind: 'call' | 'open'; payload: Record<string, unknown>; expiresAt: number }) {
+    if (this.missing.has('alarm_actions')) throw new SchemaMissing('alarm_actions');
+    this.alarmActions.set(a.tokenHash, { kind: a.kind, payload: a.payload, expiresAt: a.expiresAt, usedAt: null });
+  }
+  async useAlarmAction(tokenHash: string) {
+    const a = this.alarmActions.get(tokenHash);
+    if (!a || a.usedAt != null || a.expiresAt <= this.clock()) return null;
+    a.usedAt = this.clock();
+    return { kind: a.kind, payload: a.payload };
+  }
   async template() {
     if (this.missing.has('plan_template')) throw new SchemaMissing('plan_template');
     return this.templateRows.map((r) => ({ ...r }));

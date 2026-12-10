@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { fromB64url } from '../live/b64';
 import { browserLabel, callFn, errorText } from '../live/http';
 
@@ -14,6 +14,25 @@ export function AlarmPage() {
   });
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
+  // a button on an alarm push (D-173): its one-time link, carried out once and taken out of the address
+  const [act, setAct] = useState<{ ok: boolean; text: string } | null>(null);
+  useEffect(() => {
+    const run = () => {
+      const [path, query] = window.location.hash.slice(1).split('?');
+      const q = new URLSearchParams(query ?? '');
+      const token = q.get('act');
+      if (!token) return;
+      q.delete('act');
+      history.replaceState(null, '', `${location.pathname}${location.search}#${path ?? '/alarm'}${q.toString() ? `?${q.toString()}` : ''}`);
+      setAct({ ok: true, text: 'Wird ausgeführt …' });
+      void callFn<{ message: string }>('/alarm/act', { body: { token } }).then((r) =>
+        setAct(r.status === 200 ? { ok: true, text: r.body.message } : { ok: false, text: (r.body as { error?: { message?: string } } | null)?.error?.message ?? errorText(r) }),
+      );
+    };
+    run();
+    window.addEventListener('hashchange', run);
+    return () => window.removeEventListener('hashchange', run);
+  }, []);
   const supported = typeof navigator !== 'undefined' && 'serviceWorker' in navigator && typeof window !== 'undefined' && 'PushManager' in window;
   const ios = typeof navigator !== 'undefined' && /iPhone|iPad/.test(navigator.userAgent);
   const standalone = typeof window !== 'undefined' && (window.matchMedia?.('(display-mode: standalone)').matches || (navigator as { standalone?: boolean }).standalone === true);
@@ -44,6 +63,11 @@ export function AlarmPage() {
   return (
     <div className="alarm-page" data-testid="alarm-page">
       <h1>Offline-Alarm</h1>
+      {act && (
+        <p className={act.ok ? 'hint ok' : 'err'} data-testid="alarm-act">
+          {act.text}
+        </p>
+      )}
       <p>
         Fällt die Dispatcher-Konsole während der Öffnungszeit (11:00–23:30) länger als 2 Minuten aus, kommt hier eine Push-Nachricht. Sobald sie
         wieder läuft, kommt eine Entwarnung. Ein bewusst beendeter Live-Betrieb löst keinen Alarm aus.

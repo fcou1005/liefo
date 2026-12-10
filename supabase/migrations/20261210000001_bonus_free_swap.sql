@@ -1,5 +1,6 @@
 -- Bonus for open shifts, free today, swaps without approval, rising bonus, the day report without a call, unfilled and
--- split open shifts, the standard week (DECISIONS D-157, D-159 to D-161, D-166 to D-168, D-170).
+-- split open shifts, the standard week, the need by hand, giving back a planned shift, buttons on the alarm phone, the
+-- Sunday preview (DECISIONS D-157, D-159 to D-161, D-166 to D-168, D-170 to D-174).
 --
 -- open_shifts.bonus_cents: what the dispatcher adds on top of the tariff for taking the shift (D-157); it moves to
 -- shift_wishes.bonus_cents when the shift is confirmed and from there into the day report.
@@ -13,6 +14,11 @@
 -- plan_template: the dispatcher's standard week (D-170), one shift per weekday and driver.
 -- liefo_tick: also when the live day is from before today, after 4:05, so the server writes the day report without
 -- waiting for the next call (D-166).
+-- plan_settings.need_profile: drivers per hour and weekday set by hand, used instead of the standard profile while
+-- three day reports are missing (D-171).
+-- shift_wishes.assigned_at: a shift planned without a wish (D-162, D-170), which the driver may give back (D-172).
+-- alarm_actions: one-time links behind the buttons of an alarm push (D-173), only their hash, for 2 hours.
+-- liefo_watch: Sunday 18:00 the preview of the coming days to the alarm phones (D-174).
 -- Only the Edge Function reads and writes (RLS without policies, as everywhere).
 alter table public.open_shifts add column bonus_cents integer not null default 0 check (bonus_cents between 0 and 10000);
 alter table public.shift_wishes add column bonus_cents integer not null default 0 check (bonus_cents between 0 and 10000);
@@ -47,7 +53,24 @@ create table public.plan_template (
 );
 alter table public.plan_template enable row level security;
 
--- the daily retention job also forgets yesterday's "free today"
+-- the need by hand (D-171): {"1": [drivers 11–22 h], …, "7": […]}
+alter table public.plan_settings add column need_profile jsonb;
+
+-- planned without a wish, may be given back (D-172)
+alter table public.shift_wishes add column assigned_at timestamptz;
+
+-- buttons on an alarm push (D-173): one tap, one action, within 2 hours
+create table public.alarm_actions (
+  token_hash text primary key,
+  kind text not null check (kind in ('call', 'open')),
+  payload jsonb not null default '{}'::jsonb,
+  expires_at timestamptz not null,
+  used_at timestamptz,
+  created_at timestamptz not null default now()
+);
+alter table public.alarm_actions enable row level security;
+
+-- the daily retention job also forgets yesterday's "free today" and old alarm buttons
 create or replace function public.liefo_retention()
 returns void
 language plpgsql
@@ -68,6 +91,7 @@ begin
   delete from public.open_shifts where day < (now() at time zone 'Europe/Berlin')::date - 1;
   delete from public.timesheet_acks where created_at < now() - interval '400 days';
   delete from public.driver_free where day < (now() at time zone 'Europe/Berlin')::date;
+  delete from public.alarm_actions where expires_at < now() - interval '1 day';
   insert into public.shift_wishes (driver_id, day, from_min, to_min)
   select p.driver_id, (now() at time zone 'Europe/Berlin')::date + 7, p.from_min, p.to_min
     from public.wish_patterns p
@@ -88,7 +112,8 @@ begin
 end;
 $$;
 
--- liefo-watch as in open_shifts_seen, plus open shifts: rising bonus (D-161), unfilled (D-167), split (D-168)
+-- liefo-watch as in open_shifts_seen, plus open shifts: rising bonus (D-161), unfilled (D-167), split (D-168), and the
+-- Sunday preview (D-174)
 create or replace function public.liefo_watch()
 returns void
 language plpgsql
@@ -121,6 +146,7 @@ declare
   weekplan boolean;
   monthack boolean;
   openshifts boolean;
+  preview boolean;
   tok text;
 begin
   select data, updated_at into st from public.engine_state where id = 'main';
@@ -217,7 +243,9 @@ begin
          or (h >= 10 and h < 22 and o.split_from is null and o.to_min - o.from_min >= 300 and o.created_at < now() - interval '4 hours'
              and (o.day > berlin::date or (o.day = berlin::date and o.from_min > now_min + 60))
              and exists (select 1 from public.plan_settings s where s.id = 1 and s.auto_split))));
-  if not (alarm or weekly or overload or wishrem or shiftrem or cashcheck or noshow or weekplan or monthack or openshifts) then
+  -- Sunday 18:00: the coming days' gaps and what the standard week would fill, to the alarm phones (D-174), once a week
+  preview := live and extract(isodow from berlin) = 7 and h >= 18 and h < 18.25 and phones and coalesce(ops ->> 'weekPreview', '') <> wk;
+  if not (alarm or weekly or overload or wishrem or shiftrem or cashcheck or noshow or weekplan or monthack or openshifts or preview) then
     return;
   end if;
   select decrypted_secret into tok from vault.decrypted_secrets where name = 'liefo_cron';
@@ -295,6 +323,16 @@ begin
     on conflict (id) do update set data = public.engine_state.data || jsonb_build_object('monthAck', to_char(berlin, 'YYYY-MM')), updated_at = now();
     perform net.http_post(
       url := 'https://ypzqwdewnzuebpzjokcz.supabase.co/functions/v1/liefo/cron/month-ack',
+      body := '{}'::jsonb,
+      headers := jsonb_build_object('Content-Type', 'application/json', 'X-Cron-Token', tok),
+      timeout_milliseconds := 15000
+    );
+  end if;
+  if preview then
+    insert into public.engine_state (id, data) values ('ops', jsonb_build_object('weekPreview', wk))
+    on conflict (id) do update set data = public.engine_state.data || jsonb_build_object('weekPreview', wk), updated_at = now();
+    perform net.http_post(
+      url := 'https://ypzqwdewnzuebpzjokcz.supabase.co/functions/v1/liefo/cron/week-preview',
       body := '{}'::jsonb,
       headers := jsonb_build_object('Content-Type', 'application/json', 'X-Cron-Token', tok),
       timeout_milliseconds := 15000

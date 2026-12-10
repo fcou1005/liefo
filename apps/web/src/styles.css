@@ -2041,6 +2041,13 @@ figcaption .muted {
     color: #555;
   }
 }
+/* the need by hand (D-171) */
+.need-cell {
+  width: 3.2em;
+  padding: 2px;
+  text-align: center;
+}
+
 /* one shift of the standard week (D-170) */
 .chip {
   display: inline-block;

@@ -28,8 +28,8 @@ export interface NeedHour {
 
 export interface Need {
   day: string;
-  /** Which reports: the same weekday, or every day of the last four weeks. */
-  basis: 'weekday' | 'all';
+  /** Which reports: the same weekday, or every day of the last four weeks; or set by hand (D-171). */
+  basis: 'weekday' | 'all' | 'manual';
   /** Days the median comes from, newest first. */
   days: string[];
   hours: NeedHour[];
@@ -83,6 +83,29 @@ export function needForDay(reports: ReportLike[], day: string): Need | null {
 }
 
 /** Drivers with a wish (or a confirmed shift, then that window) covering the half past of each hour. */
+/** Drivers per hour 11–22 by ISO weekday ("1" Monday), set by the dispatcher (D-171). */
+export type NeedProfile = Record<string, number[]>;
+
+/** Hours of a profile row: 12 values for 11 to 22 o'clock. */
+export const PROFILE_HOURS = NEED.toHour - NEED.fromHour;
+
+/** The need of `day` from the profile set by hand (D-171), or null when the weekday has none. */
+export function manualNeed(profile: NeedProfile | null | undefined, day: string): Need | null {
+  const row = profile?.[String(new Date(dayMs(day)).getUTCDay() || 7)];
+  if (!Array.isArray(row) || row.length !== PROFILE_HOURS) return null;
+  return {
+    day,
+    basis: 'manual',
+    days: [],
+    hours: row.map((drivers, i) => ({ hour: NEED.fromHour + i, orders: Math.round(drivers * NEED.ordersPerDriverHour * NEED.utilization * 10) / 10, drivers })),
+  };
+}
+
+/** From three day reports on, the reports; before that the need by hand, if set (D-121, D-171). */
+export function needFor(reports: ReportLike[], day: string, profile: NeedProfile | null | undefined): Need | null {
+  return needForDay(reports, day) ?? manualNeed(profile, day);
+}
+
 export function offeredPerHour(windows: { fromMin: number; toMin: number }[], hours: number[]): Map<number, number> {
   const out = new Map<number, number>();
   for (const h of hours) out.set(h, windows.filter((w) => w.fromMin <= h * 60 + 30 && w.toMin > h * 60 + 30).length);

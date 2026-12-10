@@ -879,3 +879,90 @@ test('live tab: standard week, split halves, withdrawn shifts explained (D-167, 
     ],
   ]);
 });
+
+test('live tab: need by hand, hours per driver this month (D-171, D-175)', async ({ page }) => {
+  let settings: Record<string, unknown> = { max_shift_min: null, min_rest_min: null, auto_open_cancel: false, auto_open_evening: false, auto_swap: false, auto_split: false, need_profile: null };
+  const manual = [1, 2, 2, 2, 1, 1, 2, 3, 3, 2, 1, 1];
+  const plan = () => ({
+    today: '2026-12-08',
+    wishes: [
+      { day: '2026-12-09', driver_id: 'drv_lea', first_name: 'Lea', from_min: 660, to_min: 900, confirmed_from: 660, confirmed_to: 900 },
+      { day: '2026-12-10', driver_id: 'drv_can', first_name: 'Can', from_min: 1080, to_min: 1320, confirmed_from: null, confirmed_to: null },
+    ],
+    need: null,
+    week: Array.from({ length: 7 }, (_, i) => {
+      const day = `2026-12-${String(8 + i).padStart(2, '0')}`;
+      // Wednesday 09.12. by hand once saved
+      return { day, need: settings.need_profile && day === '2026-12-09' ? { day, basis: 'manual', days: [], hours: manual.map((d, j) => ({ hour: 11 + j, orders: d * 2.55, drivers: d })) } : null };
+    }),
+    limits: {},
+    earnings: {},
+    fleet_rate_cents_per_h: null,
+    patterns: [],
+    absences: [],
+    prefs: {},
+    open_shifts: [],
+    settings,
+    month_minutes: { drv_lea: { driven_min: 1500, planned_min: 240 }, drv_can: { driven_min: 270, planned_min: 0 } },
+  });
+  const calls = await mockFunction(page, (path, body) => {
+    if (path === '/console/wishes') return plan();
+    if (path === '/console/need-profile') {
+      settings = { ...settings, need_profile: body.profile };
+      return plan();
+    }
+    return undefined;
+  });
+  await page.clock.install({ time: new Date('2026-12-08T15:00:00Z') });
+  await startLive(page);
+  await expect(page.getByTestId('live-status')).toHaveText('live');
+  await page.getByTestId('wishes-load').click();
+
+  // hours per driver this month (D-175): fewest first
+  const mh = page.getByTestId('month-hours');
+  await mh.locator('> summary').click();
+  await expect(mh.getByTestId('month-hours-row').first()).toContainText(/Can\s*4,5 h\s*0 h\s*4,5 h · wenig/);
+  await expect(mh.getByTestId('month-hours-row').nth(1)).toContainText(/Lea\s*25 h\s*4 h\s*29 h/);
+
+  // the need by hand (D-171)
+  const nh = page.getByTestId('need-by-hand');
+  await nh.locator('> summary').click();
+  await expect(nh.locator('> summary')).toHaveText('Bedarf von Hand');
+  for (const [i, v] of manual.entries()) await nh.getByTestId(`need-3-${11 + i}`).fill(String(v));
+  await nh.getByTestId('need-save').click();
+  await expect(page.getByTestId('shift-note')).toHaveText('Bedarf von Hand gespeichert.');
+  await expect(nh.locator('> summary')).toHaveText('Bedarf von Hand (aktiv)');
+  const saved = calls.find((c) => c.path === '/console/need-profile')?.body.profile as Record<string, number[]>;
+  expect(saved['3']).toEqual(manual);
+  expect(Object.keys(saved)).toEqual(['1', '2', '3', '4', '5', '6', '7']);
+  await expect(page.getByTestId('week-grid')).toContainText('✎');
+  await page.screenshot({ path: 'test-results/need-by-hand.png', fullPage: true });
+  await nh.getByTestId('need-remove').click();
+  await expect(page.getByTestId('shift-note')).toHaveText('Bedarf von Hand entfernt; wieder das Standardprofil.');
+  expect(calls.filter((c) => c.path === '/console/need-profile').at(-1)?.body).toMatchObject({ profile: null });
+});
+
+test('alarm page: a button on the alarm push is carried out once (D-173)', async ({ page }) => {
+  const sent: unknown[] = [];
+  await page.route('**/functions/v1/liefo/alarm/act', async (route) => {
+    if (route.request().method() === 'OPTIONS')
+      return route.fulfill({ status: 204, headers: { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': '*' } });
+    sent.push(JSON.parse(route.request().postData() ?? '{}'));
+    const used = sent.length > 1;
+    return route.fulfill({
+      status: used ? 404 : 200,
+      contentType: 'application/json',
+      headers: { 'access-control-allow-origin': '*' },
+      body: JSON.stringify(used ? { error: { code: 'not_found', message: 'Der Knopf ist schon benutzt oder älter als 2 Stunden.' } } : { ok: true, message: '3 Fahrer gefragt, 3 Push zugestellt.' }),
+    });
+  });
+  const token = 'A'.repeat(43);
+  await page.goto(`./#/alarm?act=${token}`);
+  await expect(page.getByTestId('alarm-act')).toHaveText('3 Fahrer gefragt, 3 Push zugestellt.');
+  expect(sent).toEqual([{ token }]);
+  expect(await page.evaluate(() => location.hash)).toBe('#/alarm');
+  await page.evaluate((t) => {
+    location.hash = `#/alarm?act=${t}`;
+  }, token);
+  await expect(page.getByTestId('alarm-act')).toHaveText('Der Knopf ist schon benutzt oder älter als 2 Stunden.');
+});

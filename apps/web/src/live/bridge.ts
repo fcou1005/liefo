@@ -374,6 +374,12 @@ class LiveBridge {
     return { error: e?.message ?? errorText(r), ...(e?.code ? { code: e.code } : {}) };
   }
 
+  /** The need by hand per weekday (D-171), or null to remove it. */
+  async setNeedProfile(profile: Record<string, number[]> | null): Promise<ShiftPlan | { error: string }> {
+    const r = await this.post<ShiftPlan>('/console/need-profile', { profile });
+    return r.status === 200 ? r.body : { error: errorText(r) };
+  }
+
   /** Saves the whole standard week (D-170). */
   async setTemplate(rows: TemplateRowView[]): Promise<ShiftPlan | { error: string }> {
     const r = await this.post<ShiftPlan>('/console/template', { rows: rows.map((x) => ({ weekday: x.weekday, driver_id: x.driver_id, from_min: x.from_min, to_min: x.to_min })) });
@@ -1077,12 +1083,15 @@ export interface PlanSettingsView {
   auto_swap?: boolean;
   /** A long open shift nobody took is split into halves after 4 hours (D-168). */
   auto_split?: boolean;
+  /** Drivers per hour 11–22 by weekday "1" (Monday) to "7", set by hand (D-171). */
+  need_profile?: Record<string, number[]> | null;
 }
 
 /** What tomorrow probably needs per hour, from the day reports (median), or null with fewer than three. */
 export interface NeedView {
   day: string;
-  basis: 'weekday' | 'all';
+  /** From the reports of the same weekday or the last four weeks; or by hand (D-171). */
+  basis: 'weekday' | 'all' | 'manual';
   days: string[];
   hours: { hour: number; orders: number; drivers: number }[];
 }
@@ -1119,6 +1128,8 @@ export interface ShiftPlan {
   /** The standard week (D-170), and its shifts for the coming days by the same rules as last_week. */
   template?: TemplateRowView[];
   template_week?: { day: string; driver_id: string; first_name: string; from_min: number; to_min: number }[];
+  /** Minutes per driver this month: driven from the reports, still to come from confirmed shifts (D-175). */
+  month_minutes?: Record<string, { driven_min: number; planned_min: number }>;
 }
 
 /** One shift of the standard week (D-170); weekday 1 is Monday. */

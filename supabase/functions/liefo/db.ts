@@ -314,7 +314,7 @@ export function supabaseDb(url: string, serviceKey: string): Db {
     },
     async wishes(from, driverId) {
       const cols = 'driver_id, day, from_min, to_min, confirmed_from, confirmed_to, reminded_at, cancelled_at, cancel_reason, swap_offered_at, swap_to, noshow_at';
-      const res = await selectOpt('shift_wishes', cols, ['seen_at', 'bonus_cents'], (c) => {
+      const res = await selectOpt('shift_wishes', cols, ['seen_at', 'bonus_cents', 'assigned_at'], (c) => {
         let q = sb.from('shift_wishes').select(c).gte('day', from).order('day').order('from_min');
         if (driverId) q = q.eq('driver_id', driverId);
         return q as unknown as PromiseLike<Res>;
@@ -334,6 +334,7 @@ export function supabaseDb(url: string, serviceKey: string): Db {
         noshow_at: string | null;
         seen_at?: string | null;
         bonus_cents?: number;
+        assigned_at?: string | null;
       }[];
       return r.map(
         (x): ShiftWish => ({
@@ -351,6 +352,7 @@ export function supabaseDb(url: string, serviceKey: string): Db {
           noshowAt: x.noshow_at ? Date.parse(x.noshow_at) : null,
           seenAt: x.seen_at ? Date.parse(x.seen_at) : null,
           bonusCents: x.bonus_cents ?? 0,
+          assignedAt: x.assigned_at ? Date.parse(x.assigned_at) : null,
         }),
       );
     },
@@ -428,7 +430,7 @@ export function supabaseDb(url: string, serviceKey: string): Db {
     },
     async planSettings() {
       const r = check(
-        await selectOpt('plan_settings', 'max_shift_min, min_rest_min, auto_open_cancel, auto_open_evening', ['auto_swap', 'auto_split'], (c) =>
+        await selectOpt('plan_settings', 'max_shift_min, min_rest_min, auto_open_cancel, auto_open_evening', ['auto_swap', 'auto_split', 'need_profile'], (c) =>
           sb.from('plan_settings').select(c).eq('id', 1).maybeSingle() as unknown as PromiseLike<Res>,
         ),
       ) as {
@@ -438,6 +440,7 @@ export function supabaseDb(url: string, serviceKey: string): Db {
         auto_open_evening: boolean;
         auto_swap?: boolean;
         auto_split?: boolean;
+        need_profile?: Record<string, number[]> | null;
       } | null;
       return {
         maxShiftMin: r?.max_shift_min ?? null,
@@ -446,6 +449,7 @@ export function supabaseDb(url: string, serviceKey: string): Db {
         autoOpenEvening: r?.auto_open_evening ?? false,
         autoSwap: r?.auto_swap ?? false,
         autoSplit: r?.auto_split ?? false,
+        needProfile: r?.need_profile ?? null,
       };
     },
     async setPlanSettings(x) {
@@ -460,12 +464,23 @@ export function supabaseDb(url: string, serviceKey: string): Db {
             auto_open_evening: x.autoOpenEvening,
             auto_swap: x.autoSwap,
             auto_split: x.autoSplit,
+            need_profile: x.needProfile,
             updated_at: nowIso(),
           },
-          ['auto_swap', 'auto_split'],
+          ['auto_swap', 'auto_split', 'need_profile'],
           (row) => sb.from('plan_settings').upsert(row) as unknown as PromiseLike<Res>,
         ),
       );
+    },
+    async addAlarmAction(a) {
+      check(await sb.from('alarm_actions').insert({ token_hash: a.tokenHash, kind: a.kind, payload: a.payload, expires_at: new Date(a.expiresAt).toISOString() }));
+    },
+    async useAlarmAction(tokenHash) {
+      // one tap, one action (D-173): marked used in the same statement that finds it
+      const r = check(
+        await sb.from('alarm_actions').update({ used_at: nowIso() }).eq('token_hash', tokenHash).is('used_at', null).gt('expires_at', nowIso()).select('kind, payload'),
+      ) as { kind: 'call' | 'open'; payload: Record<string, unknown> }[];
+      return r[0] ?? null;
     },
     async template() {
       const r = check(await sb.from('plan_template').select('weekday, driver_id, from_min, to_min').order('weekday').order('from_min')) as {
@@ -519,7 +534,8 @@ export function supabaseDb(url: string, serviceKey: string): Db {
       if ('swapTo' in patch) row.swap_to = patch.swapTo ?? null;
       if ('noshowAt' in patch) row.noshow_at = iso(patch.noshowAt);
       if ('bonusCents' in patch) row.bonus_cents = patch.bonusCents ?? 0;
-      check(await writeOpt('shift_wishes', row, ['bonus_cents'], (x) => sb.from('shift_wishes').update(x).eq('driver_id', driverId).eq('day', day) as unknown as PromiseLike<Res>));
+      if ('assignedAt' in patch) row.assigned_at = iso(patch.assignedAt);
+      check(await writeOpt('shift_wishes', row, ['bonus_cents', 'assigned_at'], (x) => sb.from('shift_wishes').update(x).eq('driver_id', driverId).eq('day', day) as unknown as PromiseLike<Res>));
     },
     async missingTables(names) {
       const out: string[] = [];
@@ -615,9 +631,10 @@ export function supabaseDb(url: string, serviceKey: string): Db {
         noshow_at: null,
         seen_at: null,
         bonus_cents: 0,
+        assigned_at: null,
         updated_at: new Date().toISOString(),
       };
-      check(await writeOpt('shift_wishes', row, ['seen_at', 'bonus_cents'], (x) => sb.from('shift_wishes').upsert(x) as unknown as PromiseLike<Res>));
+      check(await writeOpt('shift_wishes', row, ['seen_at', 'bonus_cents', 'assigned_at'], (x) => sb.from('shift_wishes').upsert(x) as unknown as PromiseLike<Res>));
     },
     async deleteWish(driverId, day) {
       check(await sb.from('shift_wishes').delete().eq('driver_id', driverId).eq('day', day));

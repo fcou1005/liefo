@@ -708,6 +708,10 @@ function nextDays(): { day: string; label: string }[] {
 function ConfirmedShift({ w, label, apply }: { w: ShiftWish & { confirmed_from: number; confirmed_to: number }; label: string; apply: (r: DriverPlan | { error: string }) => void }) {
   const [cancel, setCancel] = useState(false);
   const [reason, setReason] = useState('');
+  // planned by the dispatcher without a wish (D-172): given back up to 12 hours before, without a reason
+  const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Berlin' }).format(Date.now());
+  const minutesAhead = ((Date.parse(`${w.day}T12:00:00Z`) - Date.parse(`${today}T12:00:00Z`)) / 86_400_000) * 1440 + w.confirmed_from - berlinMinutes(Date.now());
+  const canReturn = !!w.assigned && minutesAhead >= 12 * 60;
   return (
     <li className="drv-confirmed" data-testid="confirmed-shift">
       {label}: <b>Schicht {hhmm(w.confirmed_from)}–{hhmm(w.confirmed_to)} bestätigt</b>
@@ -715,7 +719,18 @@ function ConfirmedShift({ w, label, apply }: { w: ShiftWish & { confirmed_from: 
       {w.confirmed_from !== w.from_min || w.confirmed_to !== w.to_min ? ` (Wunsch ${hhmm(w.from_min)}–${hhmm(w.to_min)})` : ''}
       {w.swap_offered && <span className="muted"> · {w.swap_to ? 'ein Kollege will tauschen, wartet auf Freigabe' : 'zum Tausch angeboten'}</span>}
       {w.seen_at ? <span className="muted" data-testid="shift-seen-done"> · ✓ gesehen</span> : null}
+      {w.assigned && (
+        <span className="muted" data-testid="shift-assigned">
+          {' '}
+          · eingeteilt von der Disposition{canReturn ? ', bis 12 h vorher zurückzugeben' : ''}
+        </span>
+      )}
       <span className="row-btns drv-shift-btns">
+        {canReturn && (
+          <button className="btn small" onClick={() => void remote.returnShift(w.day).then(apply)} data-testid="shift-return">
+            Zurückgeben
+          </button>
+        )}
         {!w.seen_at && (
           <button className="btn small btn-primary" onClick={() => void remote.shiftSeen(w.day).then(apply)} data-testid="shift-seen">
             Gesehen

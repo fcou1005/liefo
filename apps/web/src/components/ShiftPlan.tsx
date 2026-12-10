@@ -61,6 +61,7 @@ function WeekGrid({ week, wishes }: { week: { day: string; need: NeedView | null
   const profile = useProfileNeed();
   const today = week[0]?.day;
   const usesProfile = week.some((d) => !d.need);
+  const byHand = week.some((d) => d.need?.basis === 'manual');
   return (
     <>
       <div className="week-wrap">
@@ -82,6 +83,7 @@ function WeekGrid({ week, wishes }: { week: { day: string; need: NeedView | null
                 <th scope="row">
                   {day === today ? 'heute' : dayLabel(day)}
                   {!need && <span title="Standardprofil der Simulation (zu wenige Tagesberichte)">°</span>}
+                  {need?.basis === 'manual' && <span title="Bedarf von Hand (zu wenige Tagesberichte)"> ✎</span>}
                 </th>
                 {HOURS.map((hour) => {
                   const n = need ? (need.hours.find((x) => x.hour === hour)?.drivers ?? 0) : (profile.get(hour) ?? 0);
@@ -110,6 +112,7 @@ function WeekGrid({ week, wishes }: { week: { day: string; need: NeedView | null
           </span>
         ))}
         {usesProfile && <span>° Bedarf aus dem Standardprofil</span>}
+        {byHand && <span>✎ Bedarf von Hand</span>}
       </p>
     </>
   );
@@ -175,9 +178,11 @@ function NeedTable({ need, wishes, day }: { need: NeedView | null; wishes: Shift
         </tbody>
       </table>
       <p className="muted small" data-testid="need-basis">
-        {need
+        {need?.basis === 'manual'
+          ? 'Bedarf von Hand (unter „Bedarf von Hand“): gilt, bis drei Tagesberichte mit Stunden da sind; damit geht auch die 18-Uhr-Erinnerung raus.'
+          : need
           ? `Bedarf: Median je Stunde aus ${need.days.length} Tagesberichten (${need.basis === 'weekday' ? 'gleicher Wochentag' : 'letzte 4 Wochen'}: ${need.days.map((d) => d.slice(8, 10) + '.' + d.slice(5, 7) + '.').join(', ')}), ${FORECAST.defaultOrdersPerDriverHour} Lieferungen je Fahrerstunde, 85 % Auslastung.`
-          : 'Bedarf aus dem Standardprofil der Simulation: Für eine Schätzung aus echten Tagen fehlen noch drei Tagesberichte mit Stunden. Ohne sie geht um 18 Uhr auch keine Erinnerung raus.'}{' '}
+          : 'Bedarf aus dem Standardprofil der Simulation: Für eine Schätzung aus echten Tagen fehlen noch drei Tagesberichte mit Stunden. Ohne sie oder einen Bedarf von Hand geht um 18 Uhr auch keine Erinnerung raus.'}{' '}
         Ein bestätigter Wunsch zählt mit seiner bestätigten Zeit, ein abgesagter gar nicht.
       </p>
     </>
@@ -498,6 +503,16 @@ export function ShiftPlan() {
           }}
         />
       )}
+      {plan && (
+        <NeedByHand
+          plan={plan}
+          onDone={(r, text) => {
+            setPlan(r);
+            setNote(text);
+          }}
+        />
+      )}
+      {plan && <MonthHours plan={plan} />}
       {plan && <PlanLink />}
       {plan && <Patterns plan={plan} />}
       {plan && <Rules plan={plan} onChange={(settings) => setPlan({ ...plan, settings })} />}
@@ -611,6 +626,7 @@ function ProposalBox({ plan, day, onDone, onGap }: { plan: Plan; day: string; on
         week: weekOf(plan),
         rules: rulesOf(plan),
         reliability: plan.reliability,
+        monthMinutes: Object.fromEntries(Object.entries(plan.month_minutes ?? {}).map(([id, m]) => [id, m.driven_min + m.planned_min])),
       },
       plan.wishes,
       day,
@@ -1251,6 +1267,128 @@ function StandardWeek({ plan, onDone }: { plan: Plan; onDone: (r: Plan, note: st
         übernehmen“ setzt die bestätigten Schichten dieser 7 Tage als Standard.
       </p>
       {err && <p className="err small">{err}</p>}
+    </details>
+  );
+}
+
+/**
+ * The need by hand (D-171): drivers per hour and weekday while three day reports are missing; the week grid, the
+ * proposal and the 18:00 reminder use it instead of the standard profile.
+ */
+function NeedByHand({ plan, onDone }: { plan: Plan; onDone: (r: Plan, note: string) => void }) {
+  const b = useBridge();
+  const profile = useProfileNeed();
+  const saved = plan.settings?.need_profile ?? null;
+  const standard = () => Object.fromEntries(WEEKDAYS.map((_, i) => [String(i + 1), HOURS.map((h) => profile.get(h) ?? 0)]));
+  const [rows, setRows] = useState<Record<string, number[]>>(() => saved ?? standard());
+  const [err, setErr] = useState('');
+  const save = async (next: Record<string, number[]> | null, note: string) => {
+    const r = await b.setNeedProfile(next);
+    if ('error' in r) setErr(r.error);
+    else {
+      setErr('');
+      onDone(r, note);
+    }
+  };
+  const set = (day: string, i: number, v: number) => setRows((cur) => ({ ...cur, [day]: (cur[day] ?? HOURS.map(() => 0)).map((x, j) => (j === i ? Math.max(0, Math.min(30, v)) : x)) }));
+  return (
+    <details className="limits" data-testid="need-by-hand">
+      <summary>Bedarf von Hand{saved ? ' (aktiv)' : ''}</summary>
+      <div className="week-wrap">
+        <table className="week-grid small">
+          <caption>Fahrer je Stunde</caption>
+          <thead>
+            <tr>
+              <th />
+              {HOURS.map((h) => (
+                <th key={h} scope="col">
+                  {h}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {WEEKDAYS.map((name, d) => (
+              <tr key={name}>
+                <th scope="row">{name}</th>
+                {HOURS.map((h, i) => (
+                  <td key={h}>
+                    <input
+                      className="need-cell"
+                      type="number"
+                      min={0}
+                      max={30}
+                      value={rows[String(d + 1)]?.[i] ?? 0}
+                      onChange={(e) => set(String(d + 1), i, Number(e.target.value) || 0)}
+                      aria-label={`${name} ${h} Uhr`}
+                      data-testid={`need-${d + 1}-${h}`}
+                    />
+                  </td>
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <p className="row-btns small">
+        <button className="btn small btn-primary" onClick={() => void save(rows, 'Bedarf von Hand gespeichert.')} data-testid="need-save">
+          Speichern
+        </button>
+        <button className="btn small" onClick={() => setRows(standard())} data-testid="need-standard">
+          Standardprofil übernehmen
+        </button>
+        {saved && (
+          <button className="btn small" onClick={() => void save(null, 'Bedarf von Hand entfernt; wieder das Standardprofil.')} data-testid="need-remove">
+            Entfernen
+          </button>
+        )}
+      </p>
+      <p className="muted small">
+        Gilt statt des Standardprofils, bis drei Tagesberichte mit Stunden da sind; dann zählt der Median aus den Berichten. Damit rechnen Wochenraster, Vorschlag, die 18-Uhr-Erinnerung und die
+        Sonntagsvorschau.
+      </p>
+      {err && <p className="err small">{err}</p>}
+    </details>
+  );
+}
+
+/** Hours per driver this month (D-175): driven and still to come, fewest first, to spread the shifts fairly. */
+function MonthHours({ plan }: { plan: Plan }) {
+  const mirrorDrivers = useMirror((m) => m.store.all('drivers').map((d) => [d.id, d.firstName] as const), []);
+  const names = new Map<string, string>([...mirrorDrivers, ...plan.wishes.map((w) => [w.driver_id, w.first_name] as const)]);
+  const rows = Object.entries(plan.month_minutes ?? {})
+    .map(([id, m]) => ({ id, name: names.get(id) ?? id, ...m, total: m.driven_min + m.planned_min }))
+    .sort((a, c) => a.total - c.total || a.name.localeCompare(c.name, 'de'));
+  if (rows.length === 0) return null;
+  const avg = rows.reduce((a, r) => a + r.total, 0) / rows.length;
+  const h = (min: number) => `${String(Math.round(min / 6) / 10).replace('.', ',')} h`;
+  return (
+    <details className="limits" data-testid="month-hours">
+      <summary>Stunden diesen Monat ({rows.length} Fahrer)</summary>
+      <table className="keys small">
+        <thead>
+          <tr>
+            <th>Fahrer</th>
+            <th>gefahren</th>
+            <th>kommt noch</th>
+            <th>zusammen</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((r) => (
+            <tr key={r.id} data-testid="month-hours-row">
+              <td>{r.name}</td>
+              <td>{h(r.driven_min)}</td>
+              <td>{h(r.planned_min)}</td>
+              <td>
+                {h(r.total)}
+                {r.total < avg * 0.5 && <span className="muted"> · wenig</span>}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <p className="muted small">Aus den Tagesberichten und den bestätigten Schichten ab heute. Der Vorschlag nimmt bei gleichen Wochenstunden zuerst, wer im Monat weniger hat.</p>
     </details>
   );
 }

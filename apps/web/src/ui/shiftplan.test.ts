@@ -156,6 +156,15 @@ describe('proposal for a day (D-137)', () => {
     expect(reliabilityText(undefined)).toBeNull();
   });
 
+  it('prefers the driver with fewer hours this month at equal week hours (D-175)', () => {
+    const wishes = [w('ben', 'Ben', 660, 900), w('can', 'Can', 660, 900)];
+    const one = new Map([[12, 1]]);
+    expect(proposePlan({ today: '2026-12-09', wishes, monthMinutes: { ben: 1200, can: 300 } }, wishes, day, one).proposals.map((p) => p.first_name)).toEqual(['Can']);
+    // before reliability: Can missed shifts but has fewer hours
+    const reliability = { can: { shifts: 4, late: 0, missed: 2, cancelled: 0 } };
+    expect(proposePlan({ today: '2026-12-09', wishes, monthMinutes: { ben: 1200, can: 300 }, reliability }, wishes, day, one).proposals.map((p) => p.first_name)).toEqual(['Can']);
+  });
+
   it("checks the dispatcher's limits for shift length and rest, and leaves a driver out of the proposal (D-150)", () => {
     const rules = { maxShiftMin: 480, minRestMin: 660 };
     // Lea works until 24:00 the day before and from 11:00 the day after

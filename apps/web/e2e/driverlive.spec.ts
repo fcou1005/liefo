@@ -497,3 +497,36 @@ test('driver app live: the buttons on a push take the open shift and say "free u
   await expect(page.getByTestId('free-today')).toContainText('Heute noch frei bis 22:00 gemeldet.');
   expect(sent.filter((x) => x.path === '/driver/free').map((x) => x.body)).toEqual([{ until_min: 1320 }]);
 });
+
+test('driver app live: a shift planned without a wish is given back up to 12 hours before (D-172)', async ({ page }) => {
+  const sent: { path: string; body: Record<string, unknown> }[] = [];
+  let wishes: Record<string, unknown>[] = [
+    { day: '2026-12-10', from_min: 660, to_min: 900, confirmed_from: 660, confirmed_to: 900, seen_at: 1, assigned: true },
+    { day: '2026-12-08', from_min: 1080, to_min: 1260, confirmed_from: 1080, confirmed_to: 1260, seen_at: 1, assigned: true },
+  ];
+  await page.route('**/functions/v1/liefo/**', async (route) => {
+    const req = route.request();
+    const path = new URL(req.url()).pathname.replace(/.*\/liefo/, '');
+    if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': '*' } });
+    const body = (req.postData() ? JSON.parse(req.postData() as string) : {}) as Record<string, unknown>;
+    const json = (b: unknown) => route.fulfill({ status: 200, contentType: 'application/json', headers: { 'access-control-allow-origin': '*' }, body: JSON.stringify(b) });
+    if (path === '/driver/login') return json({ token: 'drv-token-e2e', driver_id: 'drv_lea', topic: 'drv-e2e' });
+    if (path === '/driver/state')
+      return json({ now: 50_000, epoch_ms: Date.UTC(2026, 11, 8, 11), console_online: true, tables: { drivers: [driver], vehicles: [{ id: 'veh_lea', type: 'bike', speedFactor: 1, capacity: 2 }] } });
+    if (path === '/driver/cash') return json({ day: '2026-12-08', collected_cents: 0, shift_cents: 0, handed_cents: 0 });
+    sent.push({ path, body });
+    if (path === '/driver/shift-return') wishes = wishes.map((w) => (w.day === body.day ? { ...w, cancelled: true, cancel_reason: 'Einteilung zurückgegeben' } : w));
+    return json({ wishes, offers: [], open_shifts: [] });
+  });
+  await page.clock.install({ time: new Date('2026-12-08T15:00:00Z') });
+  await page.goto('./#/driver?live=1&wish=1');
+  for (const k of '1001') await page.getByRole('button', { name: k, exact: true }).click();
+  // today 18:00 is less than 12 hours ahead: only marked; Thursday can be given back
+  const shifts = page.getByTestId('confirmed-shift');
+  await expect(shifts).toHaveCount(2);
+  await expect(page.getByTestId('shift-return')).toHaveCount(1);
+  await expect(page.getByTestId('shift-assigned').first()).toContainText('eingeteilt von der Disposition');
+  await page.getByTestId('shift-return').click();
+  await expect(page.locator('.drv-cancelled')).toHaveCount(1);
+  expect(sent.filter((x) => x.path === '/driver/shift-return').map((x) => x.body)).toEqual([{ day: '2026-12-10' }]);
+});

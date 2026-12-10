@@ -1,6 +1,6 @@
 import { FORECAST } from '@liefo/engine';
 import { describe, expect, it } from 'vitest';
-import { driversFor, gapText, NEED, needForDay, offeredPerHour } from '../functions/liefo/plan.ts';
+import { driversFor, gapText, manualNeed, NEED, needFor, needForDay, offeredPerHour } from '../functions/liefo/plan.ts';
 
 const report = (day: string, byHour: Record<number, number>) => ({
   day,
@@ -53,5 +53,22 @@ describe('need per hour from the day reports (D-121)', () => {
     expect(offered.get(15)).toBe(0);
     expect(gapText(n, offered)).toBe('12–14 Uhr und 18–19 Uhr');
     expect(gapText(n, offeredPerHour([...windows, ...windows, ...windows, { fromMin: 1080, toMin: 1200 }, { fromMin: 1080, toMin: 1200 }], n.hours.map((h) => h.hour)))).toBe('');
+  });
+});
+
+describe('need by hand (D-171)', () => {
+  const row = [0, 1, 2, 2, 1, 1, 2, 3, 3, 2, 1, 0];
+  it("takes the weekday's row while three reports are missing, the reports from then on", () => {
+    // 09.12.2026 is a Wednesday ("3")
+    const n = manualNeed({ 3: row }, '2026-12-09');
+    expect(n?.basis).toBe('manual');
+    expect(n?.hours.map((h) => h.drivers)).toEqual(row);
+    expect(n?.hours.map((h) => h.hour)).toEqual([11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22]);
+    expect(manualNeed({ 3: row }, '2026-12-10')).toBeNull();
+    expect(manualNeed({ 3: row.slice(1) }, '2026-12-09')).toBeNull();
+    expect(needFor([], '2026-12-09', { 3: row })?.basis).toBe('manual');
+    const reports = [report('2026-12-08', { 12: 6 }), report('2026-12-07', { 12: 6 }), report('2026-12-06', { 12: 6 })];
+    expect(needFor(reports, '2026-12-09', { 3: row })?.basis).toBe('all');
+    expect(needFor([], '2026-12-09', null)).toBeNull();
   });
 });

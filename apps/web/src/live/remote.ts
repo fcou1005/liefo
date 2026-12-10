@@ -373,6 +373,11 @@ class Remote {
     return this.planCall('/driver/shift-cancel', { day, reason });
   }
 
+  /** Gives back a shift the dispatcher planned without a wish, up to 12 hours before (D-172). */
+  async returnShift(day: string): Promise<DriverPlan | { error: string }> {
+    return this.planCall('/driver/shift-return', { day });
+  }
+
   /** Calls several confirmed shifts off at once with one reason, e.g. all in an absence (D-156). */
   async cancelShifts(days: string[], reason: string): Promise<DriverPlan | { error: string }> {
     return this.planCall('/driver/shift-cancel-many', { days, reason });
@@ -514,6 +519,8 @@ export interface ShiftWish {
   seen_at?: number | null;
   /** Extra pay from an open shift (D-157), in cents. */
   bonus_cents?: number;
+  /** Planned by the dispatcher without a wish (D-162, D-170). */
+  assigned?: boolean;
 }
 
 /** A shift a colleague offered for a swap; `mine`: I asked to take it. */

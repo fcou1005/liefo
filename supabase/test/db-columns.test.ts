@@ -66,8 +66,8 @@ describe('columns of a migration not applied yet', () => {
     expect(writes.some((x) => (x.body ?? {}).seen_at === null)).toBe(true);
     expect(await db.addOpenShift({ day: '2026-12-10', fromMin: 660, toMin: 900, needsApproval: false, bonusCents: 500 })).toBe(7);
     expect((await db.openShifts('2026-12-09'))[0]).toMatchObject({ id: 3, bonusCents: 0 });
-    expect(await db.planSettings()).toEqual({ maxShiftMin: 600, minRestMin: null, autoOpenCancel: true, autoOpenEvening: false, autoSwap: false, autoSplit: false });
-    await db.setPlanSettings({ maxShiftMin: 600, minRestMin: null, autoOpenCancel: true, autoOpenEvening: false, autoSwap: true, autoSplit: true });
+    expect(await db.planSettings()).toEqual({ maxShiftMin: 600, minRestMin: null, autoOpenCancel: true, autoOpenEvening: false, autoSwap: false, autoSplit: false, needProfile: null });
+    await db.setPlanSettings({ maxShiftMin: 600, minRestMin: null, autoOpenCancel: true, autoOpenEvening: false, autoSwap: true, autoSplit: true, needProfile: null });
     expect(seen.filter((x) => x.table === 'plan_settings' && x.method !== 'GET').at(-1)?.body).not.toHaveProperty('auto_swap');
     expect(seen.filter((x) => x.table === 'plan_settings' && x.method !== 'GET').at(-1)?.body).not.toHaveProperty('auto_split');
   });

@@ -182,12 +182,13 @@ export interface Proposal {
 /**
  * Proposal for a day (D-137): fills the hours with fewer confirmed drivers than needed from the wishes, greedily,
  * the wish that fills most missing hours first, then the driver with fewer confirmed hours this week (D-144), then
- * the one who missed or called off fewer of his last shifts (D-163), then the shorter window, then the name. Each window is the wish cut to the span of the missing hours it covers, at
+ * the one with fewer hours this month (D-175), then the one who missed or called off fewer of his last shifts (D-163),
+ * then the shorter window, then the name. Each window is the wish cut to the span of the missing hours it covers, at
  * least 1 h. A wish that would pass the driver's earnings limit (D-133), the hours per week he wants (D-144) or
  * the dispatcher's limits for shift length and rest (D-150) is left out and named. Called-off and confirmed wishes are not candidates.
  */
 export function proposePlan(
-  basis: PayBasis & { limits?: Record<string, number>; week?: WeekBasis; rules?: PlanRules; reliability?: Record<string, Reliability> },
+  basis: PayBasis & { limits?: Record<string, number>; week?: WeekBasis; rules?: PlanRules; reliability?: Record<string, Reliability>; monthMinutes?: Record<string, number> },
   wishes: (PlanWish & { first_name: string })[],
   day: string,
   need: Map<number, number>,
@@ -215,6 +216,7 @@ export function proposePlan(
       const order = (b: typeof cand) =>
         b.hours.length - cand.hours.length ||
         cand.weekMin - b.weekMin ||
+        (basis.monthMinutes?.[cand.driver_id] ?? 0) - (basis.monthMinutes?.[b.driver_id] ?? 0) ||
         unreliable(basis.reliability?.[cand.driver_id]) - unreliable(basis.reliability?.[b.driver_id]) ||
         cand.len - b.len ||
         cand.first_name.localeCompare(b.first_name, 'de');
