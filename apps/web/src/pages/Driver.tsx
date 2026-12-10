@@ -973,6 +973,9 @@ function FreeToday({ plan, apply }: { plan: DriverPlan; apply: (r: DriverPlan | 
   );
 }
 
+/** "89 %" of shifts started on time (D-169). */
+const share = (x: { shifts: number; on_time: number } | undefined) => (x && x.shifts ? `${Math.round((x.on_time / x.shifts) * 100)} %` : '–');
+
 const CAL_KEY = 'liefo-calendar';
 
 /**
@@ -1202,6 +1205,15 @@ function MyMonth() {
                   <td>später gestartet / nicht erschienen</td>
                   <td>
                     {sum.lateStarts} / {sum.missed}
+                  </td>
+                </tr>
+              )}
+              {(data?.punctuality?.own.shifts ?? 0) > 0 && (
+                <tr data-testid="month-punctuality">
+                  <td>pünktlich gestartet</td>
+                  <td>
+                    {data?.punctuality?.own.on_time} von {data?.punctuality?.own.shifts} ({share(data?.punctuality?.own)})
+                    {data?.punctuality?.team ? ` · Team ${share(data.punctuality.team)}` : ''}
                   </td>
                 </tr>
               )}

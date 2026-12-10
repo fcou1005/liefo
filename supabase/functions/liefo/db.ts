@@ -70,6 +70,7 @@ export function supabaseDb(url: string, serviceKey: string): Db {
     bonusMaxCents: Number(x.bonus_max_cents ?? 0),
     bonusRaisedAt: x.bonus_raised_at ? Date.parse(String(x.bonus_raised_at)) : null,
     createdAt: x.created_at ? Date.parse(String(x.created_at)) : 0,
+    splitFrom: x.split_from == null ? null : Number(x.split_from),
     takenBy: (x.taken_by as string | null) ?? null,
     takenAt: x.taken_at ? Date.parse(String(x.taken_at)) : null,
     approvedAt: x.approved_at ? Date.parse(String(x.approved_at)) : null,
@@ -367,7 +368,7 @@ export function supabaseDb(url: string, serviceKey: string): Db {
         await selectOpt(
           'open_shifts',
           'id, day, from_min, to_min, needs_approval, taken_by, taken_at, approved_at, closed_at, created_at',
-          ['bonus_cents', 'bonus_step_cents', 'bonus_max_cents', 'bonus_raised_at'],
+          ['bonus_cents', 'bonus_step_cents', 'bonus_max_cents', 'bonus_raised_at', 'split_from'],
           (c) => sb.from('open_shifts').select(c).gte('day', fromDay).is('closed_at', null).order('day').order('from_min') as unknown as PromiseLike<Res>,
         ),
       ) as Record<string, unknown>[];
@@ -385,8 +386,9 @@ export function supabaseDb(url: string, serviceKey: string): Db {
             bonus_cents: o.bonusCents ?? 0,
             bonus_step_cents: o.bonusStepCents ?? 0,
             bonus_max_cents: o.bonusMaxCents ?? 0,
+            ...(o.splitFrom ? { split_from: o.splitFrom } : {}),
           },
-          ['bonus_cents', 'bonus_step_cents', 'bonus_max_cents'],
+          ['bonus_cents', 'bonus_step_cents', 'bonus_max_cents', 'split_from'],
           (row) => sb.from('open_shifts').insert(row).select('id').single() as unknown as PromiseLike<Res>,
         ),
       ) as { id: number };
@@ -426,7 +428,7 @@ export function supabaseDb(url: string, serviceKey: string): Db {
     },
     async planSettings() {
       const r = check(
-        await selectOpt('plan_settings', 'max_shift_min, min_rest_min, auto_open_cancel, auto_open_evening', ['auto_swap'], (c) =>
+        await selectOpt('plan_settings', 'max_shift_min, min_rest_min, auto_open_cancel, auto_open_evening', ['auto_swap', 'auto_split'], (c) =>
           sb.from('plan_settings').select(c).eq('id', 1).maybeSingle() as unknown as PromiseLike<Res>,
         ),
       ) as {
@@ -435,6 +437,7 @@ export function supabaseDb(url: string, serviceKey: string): Db {
         auto_open_cancel: boolean;
         auto_open_evening: boolean;
         auto_swap?: boolean;
+        auto_split?: boolean;
       } | null;
       return {
         maxShiftMin: r?.max_shift_min ?? null,
@@ -442,17 +445,41 @@ export function supabaseDb(url: string, serviceKey: string): Db {
         autoOpenCancel: r?.auto_open_cancel ?? false,
         autoOpenEvening: r?.auto_open_evening ?? false,
         autoSwap: r?.auto_swap ?? false,
+        autoSplit: r?.auto_split ?? false,
       };
     },
     async setPlanSettings(x) {
       check(
         await writeOpt(
           'plan_settings',
-          { id: 1, max_shift_min: x.maxShiftMin, min_rest_min: x.minRestMin, auto_open_cancel: x.autoOpenCancel, auto_open_evening: x.autoOpenEvening, auto_swap: x.autoSwap, updated_at: nowIso() },
-          ['auto_swap'],
+          {
+            id: 1,
+            max_shift_min: x.maxShiftMin,
+            min_rest_min: x.minRestMin,
+            auto_open_cancel: x.autoOpenCancel,
+            auto_open_evening: x.autoOpenEvening,
+            auto_swap: x.autoSwap,
+            auto_split: x.autoSplit,
+            updated_at: nowIso(),
+          },
+          ['auto_swap', 'auto_split'],
           (row) => sb.from('plan_settings').upsert(row) as unknown as PromiseLike<Res>,
         ),
       );
+    },
+    async template() {
+      const r = check(await sb.from('plan_template').select('weekday, driver_id, from_min, to_min').order('weekday').order('from_min')) as {
+        weekday: number;
+        driver_id: string;
+        from_min: number;
+        to_min: number;
+      }[];
+      return r.map((x) => ({ weekday: x.weekday, driverId: x.driver_id, fromMin: x.from_min, toMin: x.to_min }));
+    },
+    async setTemplate(rows) {
+      // the whole standard week each time (D-170): a handful of rows, replaced in two steps
+      check(await sb.from('plan_template').delete().gte('weekday', 1));
+      if (rows.length) check(await sb.from('plan_template').insert(rows.map((x) => ({ weekday: x.weekday, driver_id: x.driverId, from_min: x.fromMin, to_min: x.toMin }))));
     },
     async freeToday(day) {
       const r = check(await sb.from('driver_free').select('driver_id, until_min').eq('day', day)) as { driver_id: string; until_min: number }[];

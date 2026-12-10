@@ -1,4 +1,4 @@
-import { SchemaMissing, type CashHandover, type ConsoleState, type Db, type DriverAbsence, type InboxEntry, type OpenShift, type OpsState, type PlanSettings, type TimesheetAck, type Row, type RpcItem, type ServerState, type ShiftWish, type Uptime, type WishPattern } from '../functions/liefo/handler.ts';
+import { SchemaMissing, type CashHandover, type ConsoleState, type Db, type DriverAbsence, type InboxEntry, type OpenShift, type OpsState, type PlanSettings, type TimesheetAck, type Row, type RpcItem, type ServerState, type ShiftWish, type TemplateRow, type Uptime, type WishPattern } from '../functions/liefo/handler.ts';
 import type { DbTable } from '../functions/liefo/util.ts';
 import type { PushSubscriptionJson } from '../functions/liefo/webpush.ts';
 
@@ -309,7 +309,7 @@ export class FakeDb implements Db {
     if (this.missing.has('open_shifts')) throw new SchemaMissing('open_shifts');
     return this.openRows.filter((o) => o.day >= fromDay && o.closedAt == null).map((o) => ({ ...o }));
   }
-  async addOpenShift(o: { day: string; fromMin: number; toMin: number; needsApproval: boolean; bonusCents?: number; bonusStepCents?: number; bonusMaxCents?: number }) {
+  async addOpenShift(o: { day: string; fromMin: number; toMin: number; needsApproval: boolean; bonusCents?: number; bonusStepCents?: number; bonusMaxCents?: number; splitFrom?: number }) {
     const id = this.openRows.length + 1;
     this.openRows.push({
       id,
@@ -319,6 +319,7 @@ export class FakeDb implements Db {
       bonusMaxCents: o.bonusMaxCents ?? 0,
       bonusRaisedAt: null,
       createdAt: this.clock(),
+      splitFrom: o.splitFrom ?? null,
       takenBy: null,
       takenAt: null,
       approvedAt: null,
@@ -348,7 +349,16 @@ export class FakeDb implements Db {
   async putTimesheetAck(a: Omit<TimesheetAck, 'at'>) {
     this.ackRows.set(`${a.driverId}|${a.month}`, { ...a, at: this.clock() });
   }
-  settings: PlanSettings = { maxShiftMin: null, minRestMin: null, autoOpenCancel: false, autoOpenEvening: false, autoSwap: false };
+  settings: PlanSettings = { maxShiftMin: null, minRestMin: null, autoOpenCancel: false, autoOpenEvening: false, autoSwap: false, autoSplit: false };
+  templateRows: TemplateRow[] = [];
+  async template() {
+    if (this.missing.has('plan_template')) throw new SchemaMissing('plan_template');
+    return this.templateRows.map((r) => ({ ...r }));
+  }
+  async setTemplate(rows: TemplateRow[]) {
+    if (this.missing.has('plan_template')) throw new SchemaMissing('plan_template');
+    this.templateRows = rows.map((r) => ({ ...r }));
+  }
   freeRows = new Map<string, { day: string; untilMin: number }>();
   async freeToday(day: string) {
     if (this.missing.has('driver_free')) throw new SchemaMissing('driver_free');

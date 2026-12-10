@@ -1,7 +1,7 @@
 import { expected, FORECAST } from '@liefo/engine';
 import { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { useBridge, type NeedView, type ShiftPlan as Plan, type ShiftWishRow } from '../live/bridge';
+import { useBridge, type NeedView, type ShiftPlan as Plan, type ShiftWishRow, type TemplateRowView } from '../live/bridge';
 import { useMirror } from '../state/mirror';
 import { berlinDay } from '../ui/day';
 import { euro, parseEuro } from '../ui/format';
@@ -436,8 +436,9 @@ export function ShiftPlan() {
           onGap={(d) => setDraft({ ...d, at: Date.now() })}
         />
       )}
-      {plan && (plan.last_week?.length ?? 0) > 0 && (
+      {plan && ((plan.last_week?.length ?? 0) > 0 || (plan.template_week?.length ?? 0) > 0) && (
         <LastWeek
+          key={(plan.template_week?.length ?? 0) > 0 ? 'with-template' : 'last'}
           plan={plan}
           onDone={(r, text) => {
             setPlan(r);
@@ -487,6 +488,15 @@ export function ShiftPlan() {
         <p className="small" data-testid="shift-note">
           {note}
         </p>
+      )}
+      {plan && (
+        <StandardWeek
+          plan={plan}
+          onDone={(r, text) => {
+            setPlan(r);
+            setNote(text);
+          }}
+        />
       )}
       {plan && <PlanLink />}
       {plan && <Patterns plan={plan} />}
@@ -858,8 +868,13 @@ function OpenShifts({
     }
   };
   // shown at once, saved after (D-151, D-154); a refusal puts the box back
-  const [flags, setFlags] = useState({ auto_open_cancel: !!plan.settings?.auto_open_cancel, auto_open_evening: !!plan.settings?.auto_open_evening, auto_swap: !!plan.settings?.auto_swap });
-  const auto = async (patch: { auto_open_cancel?: boolean; auto_open_evening?: boolean; auto_swap?: boolean }) => {
+  const [flags, setFlags] = useState({
+    auto_open_cancel: !!plan.settings?.auto_open_cancel,
+    auto_open_evening: !!plan.settings?.auto_open_evening,
+    auto_swap: !!plan.settings?.auto_swap,
+    auto_split: !!plan.settings?.auto_split,
+  });
+  const auto = async (patch: { auto_open_cancel?: boolean; auto_open_evening?: boolean; auto_swap?: boolean; auto_split?: boolean }) => {
     const before = flags;
     setFlags({ ...flags, ...patch });
     const r = await b.planSettings(patch);
@@ -937,7 +952,8 @@ function OpenShifts({
       </p>
       <p className="muted small">
         Push an alle Fahrer ohne Schicht an dem Tag (außer abwesend). Ohne Freigabe bekommt sie, wer zuerst „Übernehmen“ tippt; die Alarm-Handys hören davon. Ein steigender Zuschlag wächst zwischen 10 und 22
-        Uhr alle 2 Stunden, solange niemand übernimmt, mit neuem Push.
+        Uhr alle 2 Stunden, solange niemand übernimmt, mit neuem Push. 30 Minuten vor Beginn zieht Liefo eine Ausschreibung zurück, die niemand übernommen hat, und meldet sie den
+        Alarm-Handys.
       </p>
       <p className="small" data-testid="open-auto">
         Automatisch, ohne Freigabe:{' '}
@@ -952,6 +968,10 @@ function OpenShifts({
         <label className="toggle">
           <input type="checkbox" checked={flags.auto_swap} onChange={(e) => void auto({ auto_swap: e.target.checked })} data-testid="auto-swap" /> Tausch freigeben, wenn keine
           Grenze im Weg ist (Verdienstgrenze, Wochenstunden, Schichtlänge, Ruhezeit)
+        </label>{' '}
+        <label className="toggle">
+          <input type="checkbox" checked={flags.auto_split} onChange={(e) => void auto({ auto_split: e.target.checked })} data-testid="auto-split" /> lange Schichten (ab 5 h) nach 4 h
+          ohne Übernahme in zwei Hälften teilen
         </label>
       </p>
       {list.length > 0 && (
@@ -963,6 +983,12 @@ function OpenShifts({
                 <td>
                   {hhmm(o.from_min)}–{hhmm(o.to_min)}
                   {o.bonus_cents ? <b data-testid="open-row-bonus"> +{euro(o.bonus_cents)}</b> : null}
+                  {o.split_from ? (
+                    <span className="muted" data-testid="open-row-half">
+                      {' '}
+                      · Hälfte
+                    </span>
+                  ) : null}
                   {o.bonus_step_cents && (o.bonus_max_cents ?? 0) > (o.bonus_cents ?? 0) ? (
                     <span className="muted" data-testid="open-row-rise">
                       {' '}
@@ -1004,7 +1030,10 @@ function OpenShifts({
  */
 function LastWeek({ plan, onDone }: { plan: Plan; onDone: (r: Plan, note: string) => void }) {
   const b = useBridge();
-  const list = plan.last_week ?? [];
+  // from the standard week (D-170) or as last week; the standard week first when it has shifts for the coming days
+  const [source, setSource] = useState<'template' | 'last'>((plan.template_week?.length ?? 0) > 0 ? 'template' : 'last');
+  const list = (source === 'template' ? plan.template_week : plan.last_week) ?? [];
+  const both = (plan.template_week?.length ?? 0) > 0 && (plan.last_week?.length ?? 0) > 0;
   const key = (x: (typeof list)[number]) => `${x.day}|${x.driver_id}`;
   const [picked, setPicked] = useState<Set<string>>(new Set());
   const [errs, setErrs] = useState<Record<string, { text: string; blocked: boolean }>>({});
@@ -1028,11 +1057,24 @@ function LastWeek({ plan, onDone }: { plan: Plan; onDone: (r: Plan, note: string
     setErrs(next);
     setBusy(false);
     setPicked(new Set());
-    if (last) onDone(last, `Wie letzte Woche: ${done} ${done === 1 ? 'Schicht' : 'Schichten'} eingeteilt, ${pushed} ${pushed === 1 ? 'Push' : 'Pushes'} zugestellt.`);
+    if (last)
+      onDone(last, `${source === 'template' ? 'Wie die Standardwoche' : 'Wie letzte Woche'}: ${done} ${done === 1 ? 'Schicht' : 'Schichten'} eingeteilt, ${pushed} ${pushed === 1 ? 'Push' : 'Pushes'} zugestellt.`);
   };
   return (
     <details className="open-shifts" data-testid="last-week">
-      <summary>Wie letzte Woche ({list.length})</summary>
+      <summary>
+        {source === 'template' ? 'Wie die Standardwoche' : 'Wie letzte Woche'} ({list.length})
+      </summary>
+      {both && (
+        <p className="row-btns small">
+          <label className="toggle">
+            <input type="radio" checked={source === 'template'} onChange={() => (setSource('template'), setPicked(new Set()))} data-testid="source-template" /> Standardwoche
+          </label>
+          <label className="toggle">
+            <input type="radio" checked={source === 'last'} onChange={() => (setSource('last'), setPicked(new Set()))} data-testid="source-last" /> letzte Woche
+          </label>
+        </p>
+      )}
       <table className="keys small">
         <tbody>
           {list.map((x) => (
@@ -1082,9 +1124,133 @@ function LastWeek({ plan, onDone }: { plan: Plan; onDone: (r: Plan, note: string
         </button>
       </p>
       <p className="muted small">
-        Aus den Tagesberichten: dieselbe Schicht wie vor einer Woche, nur für Fahrer ohne Eintrag an dem Tag und nicht abwesend. Einteilen braucht keinen Wunsch; der Fahrer bekommt einen Push und kann absagen
+        {source === 'template' ? 'Aus der Standardwoche' : 'Aus den Tagesberichten: dieselbe Schicht wie vor einer Woche'}, nur für Fahrer ohne Eintrag an dem Tag und nicht abwesend. Einteilen braucht keinen Wunsch; der Fahrer bekommt einen Push und kann absagen
         oder tauschen. Steht eine Verdienstgrenze, die Wochenstunden, Schichtlänge oder Ruhezeit im Weg, fragt Liefo nach.
       </p>
+    </details>
+  );
+}
+
+const isoWeekday = (day: string) => new Date(`${day}T12:00:00Z`).getUTCDay() || 7;
+const halfHours = (from: number, to: number) => Array.from({ length: (to - from) / 30 + 1 }, (_, i) => from + i * 30);
+
+/**
+ * The standard week (D-170): who works when on each weekday, kept once and planned with "Wie die Standardwoche".
+ * Saved as a whole on every change.
+ */
+function StandardWeek({ plan, onDone }: { plan: Plan; onDone: (r: Plan, note: string) => void }) {
+  const b = useBridge();
+  const rows = plan.template ?? [];
+  const mirrorDrivers = useMirror((m) => m.store.all('drivers').map((d) => ({ id: d.id, name: d.firstName })), []);
+  const drivers = [
+    ...new Map(
+      [...mirrorDrivers, ...plan.wishes.map((w) => ({ id: w.driver_id, name: w.first_name })), ...rows.map((r) => ({ id: r.driver_id, name: r.first_name ?? r.driver_id }))].map((d) => [d.id, d]),
+    ).values(),
+  ].sort((a, c) => a.name.localeCompare(c.name, 'de'));
+  const [weekday, setWeekday] = useState(1);
+  const [driver, setDriver] = useState('');
+  const [from, setFrom] = useState(660);
+  const [to, setTo] = useState(900);
+  const [err, setErr] = useState('');
+  const save = async (next: TemplateRowView[], note: string) => {
+    const r = await b.setTemplate(next);
+    if ('error' in r) setErr(r.error);
+    else {
+      setErr('');
+      onDone(r, note);
+    }
+  };
+  const without = (w: number, d: string) => rows.filter((r) => !(r.weekday === w && r.driver_id === d));
+  // this week's confirmed shifts as the standard week, one per weekday and driver
+  const fromWeek = () => {
+    const days = new Set(plan.week?.map((w) => w.day) ?? []);
+    const shifts = plan.wishes.filter((w) => days.has(w.day) && w.confirmed_from != null && w.confirmed_to != null && !w.cancelled);
+    let next = rows;
+    for (const w of shifts) next = [...next.filter((r) => !(r.weekday === isoWeekday(w.day) && r.driver_id === w.driver_id)), { weekday: isoWeekday(w.day), driver_id: w.driver_id, from_min: w.confirmed_from as number, to_min: w.confirmed_to as number }];
+    void save(next, `Standardwoche aus dieser Woche: ${shifts.length} ${shifts.length === 1 ? 'Schicht' : 'Schichten'} übernommen.`);
+  };
+  return (
+    <details className="limits" data-testid="standard-week">
+      <summary>Standardwoche ({rows.length})</summary>
+      <table className="keys small">
+        <tbody>
+          {WEEKDAYS.map((name, i) => {
+            const day = rows.filter((r) => r.weekday === i + 1).sort((a, c) => a.from_min - c.from_min);
+            return (
+              <tr key={name} data-testid="standard-week-day">
+                <th>{name}</th>
+                <td>
+                  {day.length === 0 && <span className="muted">–</span>}
+                  {day.map((r) => (
+                    <span key={r.driver_id} className="chip">
+                      {r.first_name ?? r.driver_id} {hhmm(r.from_min)}–{hhmm(r.to_min)}{' '}
+                      <button
+                        className="btn small"
+                        aria-label={`${r.first_name ?? r.driver_id} am ${name} entfernen`}
+                        onClick={() => void save(without(r.weekday, r.driver_id), `${r.first_name ?? r.driver_id} am ${name} aus der Standardwoche genommen.`)}
+                      >
+                        ×
+                      </button>{' '}
+                    </span>
+                  ))}
+                </td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+      <p className="row-btns small">
+        <select value={weekday} onChange={(e) => setWeekday(Number(e.target.value))} aria-label="Wochentag" data-testid="template-weekday">
+          {WEEKDAYS.map((n, i) => (
+            <option key={n} value={i + 1}>
+              {n}
+            </option>
+          ))}
+        </select>
+        <select value={driver} onChange={(e) => setDriver(e.target.value)} aria-label="Fahrer" data-testid="template-driver">
+          <option value="">Fahrer …</option>
+          {drivers.map((d) => (
+            <option key={d.id} value={d.id}>
+              {d.name}
+            </option>
+          ))}
+        </select>
+        <select value={from} onChange={(e) => (setFrom(Number(e.target.value)), setTo(Math.max(to, Number(e.target.value) + 60)))} aria-label="von" data-testid="template-from">
+          {halfHours(600, 1380).map((m) => (
+            <option key={m} value={m}>
+              {hhmm(m)}
+            </option>
+          ))}
+        </select>
+        <select value={to} onChange={(e) => setTo(Number(e.target.value))} aria-label="bis" data-testid="template-to">
+          {halfHours(from + 60, 1440).map((m) => (
+            <option key={m} value={m}>
+              {hhmm(m)}
+            </option>
+          ))}
+        </select>
+        <button
+          className="btn small"
+          disabled={!driver}
+          onClick={() =>
+            void save(
+              [...without(weekday, driver), { weekday, driver_id: driver, from_min: from, to_min: to }],
+              `${drivers.find((d) => d.id === driver)?.name ?? driver} am ${WEEKDAYS[weekday - 1]} ${hhmm(from)}–${hhmm(to)} in der Standardwoche.`,
+            )
+          }
+          data-testid="template-add"
+        >
+          Hinzufügen
+        </button>{' '}
+        <button className="btn small" onClick={fromWeek} data-testid="template-from-week">
+          Diese Woche übernehmen
+        </button>
+      </p>
+      <p className="muted small">
+        Je Wochentag und Fahrer eine Schicht. „Wie die Standardwoche“ oben bietet sie für die nächsten 7 Tage zum Einteilen an, nur für Fahrer ohne Eintrag an dem Tag und nicht abwesend. „Diese Woche
+        übernehmen“ setzt die bestätigten Schichten dieser 7 Tage als Standard.
+      </p>
+      {err && <p className="err small">{err}</p>}
     </details>
   );
 }

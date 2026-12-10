@@ -408,7 +408,13 @@ test('driver app live: all shifts of an absence off at once, bonus, free today (
     }
     if (path === '/driver/free') free = body.clear ? null : (body.until_min as number);
     if (path === '/driver/month')
-      return json({ month: '2026-12', months: ['2026-12'], days: [{ day: '2026-12-07', row: lea, plan: { driverId: 'drv_lea', name: 'Lea', from: 660, to: 900, cancelled: false, noShow: false, bonusCents: 500 } }], ack: null });
+      return json({
+        month: '2026-12',
+        months: ['2026-12'],
+        days: [{ day: '2026-12-07', row: lea, plan: { driverId: 'drv_lea', name: 'Lea', from: 660, to: 900, cancelled: false, noShow: false, bonusCents: 500 } }],
+        ack: null,
+        punctuality: { own: { shifts: 1, on_time: 1 }, team: { shifts: 11, on_time: 9, drivers: 4 } },
+      });
     return json({ wishes, offers: [], open_shifts: opens, free_until: free });
   });
   await page.clock.install({ time: new Date('2026-12-08T15:00:00Z') });
@@ -448,6 +454,8 @@ test('driver app live: all shifts of an absence off at once, bonus, free today (
   await month.locator('summary').click();
   await expect(month.getByTestId('month-bonus')).toContainText(/\+5,00\s€/);
   await expect(month.getByTestId('month-days')).toContainText(/52,00\s€ \+ 5,00\s€ Zuschlag/);
+  // started on time, against the team (D-169)
+  await expect(month.getByTestId('month-punctuality')).toHaveText('pünktlich gestartet1 von 1 (100 %) · Team 82 %');
 });
 
 test('driver app live: the buttons on a push take the open shift and say "free until" (D-164)', async ({ page }) => {

@@ -5,7 +5,7 @@ import { rpcAnswer, rpcCall, settingsOf, silentDrivers, StatusWatch, type Custom
 import { berlinMidnight, DeltaBuffer, flushDue, isRead, maxIdSeq, phoneTargets, resumable, storeFromRows, type PhoneOffer } from '../live/sync';
 import { handleCall } from '../sim/calls';
 import type { LiveInfo, RestaurantSettings, WebhookResult, WebhookSend } from '../sim/protocol';
-import { buildDayReport } from '../ui/dayReport';
+import { buildDayReport, reportToStore } from '../ui/dayReport';
 import { openOrders } from '../ui/day';
 
 /**
@@ -255,10 +255,11 @@ function freshSession(prev: { live: LiveInfo | null; settings?: Record<Id, Resta
 
 /** Report of a past day, as the browser writes it (D-72). */
 async function archive(d: ServerConsoleDeps, store: Store, live: LiveInfo | null, maxDeliveryMin: number): Promise<void> {
-  if (!live || live.epochMs >= berlinMidnight(d.now()) || store.count('orders') === 0) return;
+  if (!live || live.epochMs >= berlinMidnight(d.now())) return;
   const now = Math.min((d.now() - live.epochMs) / 1000, 2 * 86_400);
   const report = buildDayReport(store, live.epochMs, now, maxDeliveryMin, d.now());
-  await d.api.post('/console/report', { day: report.day, data: report });
+  // a day without orders too, for its confirmed shifts (D-166)
+  await d.api.post('/console/report', { day: report.day, data: reportToStore(report, store.count('orders') > 0) });
 }
 
 /** Takes over today's day (or begins it), then works the queue until nothing is open or the run is over. */

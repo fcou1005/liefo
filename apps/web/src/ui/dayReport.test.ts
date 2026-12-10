@@ -2,7 +2,7 @@ import { Simulation } from '@liefo/engine';
 import { describe, expect, it } from 'vitest';
 import { newRinging } from './alarm';
 import { berlinDay, berlinHour, openOrders } from './day';
-import { buildDayReport, dayReportCsv, driverTrend, planCheck, type DayDriver, type DayReport } from './dayReport';
+import { buildDayReport, dayReportCsv, driverTrend, planCheck, reportToStore, type DayDriver, type DayReport } from './dayReport';
 
 describe('day report (D-72)', () => {
   it("keeps the breaks of a driver's last shift of the day (D-155)", () => {
@@ -157,5 +157,17 @@ describe('confirmed shifts against what was driven (D-132)', () => {
     ]);
     expect(t.find((x) => x.name === 'Lea')).toMatchObject({ plannedHours: 8, lateStarts: 1, missed: 0, days: 2 });
     expect(t.find((x) => x.name === 'Ida')).toMatchObject({ plannedHours: 4, lateStarts: 0, missed: 1, days: 0, hours: 0 });
+  });
+});
+
+describe('report of a day without orders (D-166)', () => {
+  it('keeps the frame without hours, marked empty, so the demand estimate leaves it out', () => {
+    const sim = new Simulation({ seed: 1, demandScale: 0 });
+    const report = buildDayReport(sim.store, Date.UTC(2026, 11, 8, 23), 3600, 50, Date.UTC(2026, 11, 9, 3));
+    expect(report.orders).toBe(0);
+    const stored = reportToStore(report, false);
+    expect(stored).toMatchObject({ day: report.day, orders: 0, empty: true });
+    expect(stored).not.toHaveProperty('hours');
+    expect(reportToStore(report, true)).toBe(report);
   });
 });

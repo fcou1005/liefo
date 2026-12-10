@@ -778,3 +778,104 @@ test('week plan link: the drivers see the week without signing in (D-165)', asyn
   await page.reload();
   await expect(page.getByTestId('week-page')).toContainText('Der Link ist ungültig oder gesperrt');
 });
+
+test('live tab: standard week, split halves, withdrawn shifts explained (D-167, D-168, D-170)', async ({ page }) => {
+  let settings = { max_shift_min: null, min_rest_min: null, auto_open_cancel: false, auto_open_evening: false, auto_swap: false, auto_split: false };
+  let template = [{ weekday: 3, driver_id: 'drv_lea', first_name: 'Lea', from_min: 660, to_min: 900 }];
+  let templateWeek = [{ day: '2026-12-09', driver_id: 'drv_lea', first_name: 'Lea', from_min: 660, to_min: 900 }];
+  const plan = () => ({
+    today: '2026-12-08',
+    wishes: [
+      { day: '2026-12-10', driver_id: 'drv_can', first_name: 'Can', from_min: 1080, to_min: 1320, confirmed_from: 1080, confirmed_to: 1320 },
+      { day: '2026-12-11', driver_id: 'drv_ida', first_name: 'Ida', from_min: 660, to_min: 900, confirmed_from: 660, confirmed_to: 900, cancelled: true },
+    ],
+    need: null,
+    week: Array.from({ length: 7 }, (_, i) => ({ day: `2026-12-${String(8 + i).padStart(2, '0')}`, need: null })),
+    limits: {},
+    earnings: {},
+    fleet_rate_cents_per_h: null,
+    patterns: [],
+    absences: [],
+    prefs: {},
+    open_shifts: [
+      { id: 7, day: '2026-12-12', from_min: 660, to_min: 840, needs_approval: false, taken_by: null, taken_name: null, taken_at: null, bonus_cents: 0, split_from: 5 },
+      { id: 8, day: '2026-12-12', from_min: 840, to_min: 1020, needs_approval: false, taken_by: null, taken_name: null, taken_at: null, bonus_cents: 0, split_from: 5 },
+    ],
+    settings,
+    last_week: [{ day: '2026-12-09', driver_id: 'drv_ben', first_name: 'Ben', from_min: 1080, to_min: 1260 }],
+    template,
+    template_week: templateWeek,
+  });
+  const calls = await mockFunction(page, (path, body) => {
+    if (path === '/console/wishes') return plan();
+    if (path === '/console/plan-settings') {
+      settings = { ...settings, ...(body as object) };
+      return { settings };
+    }
+    if (path === '/console/shift-assign') {
+      templateWeek = templateWeek.filter((x) => x.driver_id !== body.driver_id);
+      return { ...plan(), push: { sent: 1, failed: 0 } };
+    }
+    if (path === '/console/template') {
+      template = (body.rows as typeof template).map((r) => ({ ...r, first_name: ({ drv_lea: 'Lea', drv_can: 'Can', drv_ida: 'Ida' } as Record<string, string>)[r.driver_id] ?? r.driver_id }));
+      return plan();
+    }
+    return undefined;
+  });
+  await page.clock.install({ time: new Date('2026-12-08T15:00:00Z') });
+  await startLive(page);
+  await expect(page.getByTestId('live-status')).toHaveText('live');
+  await page.getByTestId('wishes-load').click();
+
+  // halves of a long open shift (D-168), and the switch for it
+  await expect(page.getByTestId('open-row-half')).toHaveCount(2);
+  await page.getByTestId('auto-split').check();
+  await expect(page.getByTestId('auto-split')).toBeChecked();
+  expect(calls.filter((c) => c.path === '/console/plan-settings').map((c) => c.body)).toEqual([expect.objectContaining({ auto_split: true })]);
+
+  // as the standard week, or as last week (D-170, D-162)
+  const lw = page.getByTestId('last-week');
+  await lw.locator('> summary').click();
+  await expect(lw.locator('> summary')).toHaveText('Wie die Standardwoche (1)');
+  await lw.getByTestId('source-last').check();
+  await expect(lw.locator('> summary')).toHaveText('Wie letzte Woche (1)');
+  await expect(lw.getByTestId('last-week-row')).toContainText('Ben');
+  await lw.getByTestId('source-template').check();
+  await lw.getByRole('button', { name: 'Alle auswählen' }).click();
+  await lw.getByTestId('last-week-assign').click();
+  await expect(page.getByTestId('shift-note')).toHaveText('Wie die Standardwoche: 1 Schicht eingeteilt, 1 Push zugestellt.');
+  expect(calls.filter((c) => c.path === '/console/shift-assign').map((c) => c.body)).toEqual([expect.objectContaining({ driver_id: 'drv_lea', day: '2026-12-09', from_min: 660 })]);
+
+  // keeping the standard week (D-170)
+  const sw = page.getByTestId('standard-week');
+  await sw.locator('> summary').click();
+  await expect(sw.getByTestId('standard-week-day').nth(2)).toContainText('Lea 11:00–15:00');
+  await sw.getByTestId('template-weekday').selectOption('5');
+  await sw.getByTestId('template-driver').selectOption('drv_can');
+  await sw.getByTestId('template-from').selectOption('1080');
+  await sw.getByTestId('template-to').selectOption('1320');
+  await sw.getByTestId('template-add').click();
+  await expect(page.getByTestId('shift-note')).toHaveText('Can am Fr 18:00–22:00 in der Standardwoche.');
+  await expect(sw.getByTestId('standard-week-day').nth(4)).toContainText('Can 18:00–22:00');
+  // this week's confirmed shifts: Can on Thursday; Ida's called off one stays out
+  await sw.getByTestId('template-from-week').click();
+  await expect(page.getByTestId('shift-note')).toHaveText('Standardwoche aus dieser Woche: 1 Schicht übernommen.');
+  await page.screenshot({ path: 'test-results/standard-week.png', fullPage: true });
+  await sw.getByRole('button', { name: 'Lea am Mi entfernen' }).click();
+  const saves = calls.filter((c) => c.path === '/console/template').map((c) => c.body.rows);
+  expect(saves).toEqual([
+    [
+      { weekday: 3, driver_id: 'drv_lea', from_min: 660, to_min: 900 },
+      { weekday: 5, driver_id: 'drv_can', from_min: 1080, to_min: 1320 },
+    ],
+    [
+      { weekday: 3, driver_id: 'drv_lea', from_min: 660, to_min: 900 },
+      { weekday: 5, driver_id: 'drv_can', from_min: 1080, to_min: 1320 },
+      { weekday: 4, driver_id: 'drv_can', from_min: 1080, to_min: 1320 },
+    ],
+    [
+      { weekday: 5, driver_id: 'drv_can', from_min: 1080, to_min: 1320 },
+      { weekday: 4, driver_id: 'drv_can', from_min: 1080, to_min: 1320 },
+    ],
+  ]);
+});

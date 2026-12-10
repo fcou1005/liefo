@@ -110,6 +110,17 @@ export interface DayHour {
 
 const finite = (x: number) => (Number.isFinite(x) ? Math.round(x * 10) / 10 : null);
 
+/**
+ * What is stored for a closed day (D-166): with orders the whole report; without, the report without its hours, so
+ * the demand estimate (D-121) does not count an empty day, marked `empty`. The function keeps such a day only if it
+ * had confirmed shifts, for "geplant gegen gefahren" (D-132).
+ */
+export function reportToStore(report: DayReport, hadOrders: boolean): DayReport | (Omit<DayReport, 'hours'> & { empty: true }) {
+  if (hadOrders) return report;
+  const { hours: _hours, ...rest } = report;
+  return { ...rest, empty: true };
+}
+
 export function buildDayReport(store: Store, epochMs: number, now: SimTime, maxDeliveryMin: number, generatedAtMs = Date.now()): DayReport {
   const restaurants = settlement(store, 0, Infinity);
   const sum = (f: (r: SettlementRow) => number) => restaurants.reduce((a, r) => a + f(r), 0);

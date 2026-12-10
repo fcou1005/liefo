@@ -374,6 +374,12 @@ class LiveBridge {
     return { error: e?.message ?? errorText(r), ...(e?.code ? { code: e.code } : {}) };
   }
 
+  /** Saves the whole standard week (D-170). */
+  async setTemplate(rows: TemplateRowView[]): Promise<ShiftPlan | { error: string }> {
+    const r = await this.post<ShiftPlan>('/console/template', { rows: rows.map((x) => ({ weekday: x.weekday, driver_id: x.driver_id, from_min: x.from_min, to_min: x.to_min })) });
+    return r.status === 200 ? r.body : { error: errorText(r) };
+  }
+
   /** A new read-only link to the week plan, or none (D-165); a new one replaces the old. */
   async planLink(revoke = false): Promise<{ token: string | null } | { error: string }> {
     const r = await this.post<{ token: string | null }>('/console/plan-link', revoke ? { revoke: true } : {});
@@ -553,14 +559,14 @@ class LiveBridge {
     return { result: 'ok' };
   }
 
-  /** Writes the report of a past live day, if it had orders (D-72). */
+  /** Writes the report of a past live day (D-72); without orders only the frame, for its confirmed shifts (D-166). */
   private async archive(store: Store, live: LiveInfo | null): Promise<boolean> {
-    if (!live || live.epochMs >= berlinMidnight(Date.now()) || store.count('orders') === 0) return true;
+    if (!live || live.epochMs >= berlinMidnight(Date.now())) return true;
     const now = Math.min((Date.now() - live.epochMs) / 1000, 2 * 86_400);
     // loaded only when a day closes, so the start page stays small (D-67)
-    const { buildDayReport } = await import('../ui/dayReport');
+    const { buildDayReport, reportToStore } = await import('../ui/dayReport');
     const report = buildDayReport(store, live.epochMs, now, mirror.meta?.config.limits.maxDeliveryMin ?? 50);
-    const r = await this.post('/console/report', { day: report.day, data: report });
+    const r = await this.post('/console/report', { day: report.day, data: reportToStore(report, store.count('orders') > 0) });
     if (r.status !== 200) console.warn('[liefo] day report not stored', errorText(r));
     return r.status === 200;
   }
@@ -1057,6 +1063,8 @@ export interface OpenShiftRow {
   /** Rises by the step every 2 h up to the maximum while nobody takes it (D-161). */
   bonus_step_cents?: number;
   bonus_max_cents?: number;
+  /** The long open shift this is a half of (D-168). */
+  split_from?: number | null;
 }
 
 export interface PlanSettingsView {
@@ -1067,6 +1075,8 @@ export interface PlanSettingsView {
   auto_open_evening?: boolean;
   /** Liefo approves a swap itself when no limit is in the way (D-160). */
   auto_swap?: boolean;
+  /** A long open shift nobody took is split into halves after 4 hours (D-168). */
+  auto_split?: boolean;
 }
 
 /** What tomorrow probably needs per hour, from the day reports (median), or null with fewer than three. */
@@ -1106,6 +1116,18 @@ export interface ShiftPlan {
   reliability?: Record<string, ReliabilityView>;
   /** Shifts of the same weekday a week ago for drivers with nothing on the day yet (D-162). */
   last_week?: { day: string; driver_id: string; first_name: string; from_min: number; to_min: number }[];
+  /** The standard week (D-170), and its shifts for the coming days by the same rules as last_week. */
+  template?: TemplateRowView[];
+  template_week?: { day: string; driver_id: string; first_name: string; from_min: number; to_min: number }[];
+}
+
+/** One shift of the standard week (D-170); weekday 1 is Monday. */
+export interface TemplateRowView {
+  weekday: number;
+  driver_id: string;
+  first_name?: string;
+  from_min: number;
+  to_min: number;
 }
 
 export interface ReliabilityView {

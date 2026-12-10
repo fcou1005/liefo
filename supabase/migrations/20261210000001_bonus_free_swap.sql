@@ -1,11 +1,18 @@
--- Bonus for open shifts, free today, swaps without approval, rising bonus (DECISIONS D-157, D-159 to D-161).
+-- Bonus for open shifts, free today, swaps without approval, rising bonus, the day report without a call, unfilled and
+-- split open shifts, the standard week (DECISIONS D-157, D-159 to D-161, D-166 to D-168, D-170).
 --
 -- open_shifts.bonus_cents: what the dispatcher adds on top of the tariff for taking the shift (D-157); it moves to
 -- shift_wishes.bonus_cents when the shift is confirmed and from there into the day report.
 -- driver_free: a driver says he can still work today until a time (D-159); only today counts.
 -- plan_settings.auto_swap: Liefo approves a swap itself when no limit stands in the way (D-160).
 -- open_shifts.bonus_step_cents / bonus_max_cents / bonus_raised_at: the bonus rises every 2 hours (D-161); liefo-watch
--- calls /cron/bonus-up when one is due.
+-- calls /cron/open-shifts when one is due.
+-- open_shifts.split_from: the half of a long open shift nobody took, split by Liefo (D-168), and
+-- plan_settings.auto_split to allow that; an open shift nobody took 30 minutes before its start is withdrawn with an
+-- alarm (D-167), no column needed.
+-- plan_template: the dispatcher's standard week (D-170), one shift per weekday and driver.
+-- liefo_tick: also when the live day is from before today, after 4:05, so the server writes the day report without
+-- waiting for the next call (D-166).
 -- Only the Edge Function reads and writes (RLS without policies, as everywhere).
 alter table public.open_shifts add column bonus_cents integer not null default 0 check (bonus_cents between 0 and 10000);
 alter table public.shift_wishes add column bonus_cents integer not null default 0 check (bonus_cents between 0 and 10000);
@@ -25,6 +32,20 @@ alter table public.open_shifts
   add column bonus_step_cents integer not null default 0 check (bonus_step_cents between 0 and 2000),
   add column bonus_max_cents integer not null default 0 check (bonus_max_cents between 0 and 10000),
   add column bonus_raised_at timestamptz;
+
+-- the halves of a long open shift (D-168)
+alter table public.open_shifts add column split_from bigint;
+alter table public.plan_settings add column auto_split boolean not null default false;
+
+-- the standard week (D-170): who works when on each weekday, planned with one click
+create table public.plan_template (
+  weekday smallint not null check (weekday between 1 and 7),
+  driver_id text not null,
+  from_min smallint not null check (from_min between 600 and 1410 and from_min % 30 = 0),
+  to_min smallint not null check (to_min between 630 and 1440 and to_min % 30 = 0 and to_min - from_min >= 60),
+  primary key (weekday, driver_id)
+);
+alter table public.plan_template enable row level security;
 
 -- the daily retention job also forgets yesterday's "free today"
 create or replace function public.liefo_retention()
@@ -67,7 +88,7 @@ begin
 end;
 $$;
 
--- liefo-watch as in open_shifts_seen, plus the rising bonus of open shifts (D-161)
+-- liefo-watch as in open_shifts_seen, plus open shifts: rising bonus (D-161), unfilled (D-167), split (D-168)
 create or replace function public.liefo_watch()
 returns void
 language plpgsql
@@ -99,7 +120,7 @@ declare
   noshow boolean;
   weekplan boolean;
   monthack boolean;
-  bonusup boolean;
+  openshifts boolean;
   tok text;
 begin
   select data, updated_at into st from public.engine_state where id = 'main';
@@ -184,13 +205,19 @@ begin
   -- the 1st at 12:00: drivers who drove last month and have not confirmed it (D-152), once a month
   monthack := live and extract(day from berlin) = 1 and h >= 12 and h < 12.25 and coalesce(ops ->> 'monthAck', '') <> to_char(berlin, 'YYYY-MM')
     and exists (select 1 from public.push_subscriptions);
-  -- an open shift nobody took: its bonus goes up every 2 hours to the dispatcher's maximum (D-161), 10 to 22 h
-  bonusup := live and h >= 10 and h < 22 and exists (
+  -- an open shift nobody took: its bonus goes up every 2 hours to the dispatcher's maximum (D-161), 10 to 22 h;
+  -- 30 minutes before its start it is withdrawn with an alarm (D-167); a long one is split after 4 hours (D-168)
+  openshifts := live and exists (
     select 1 from public.open_shifts o
-     where o.closed_at is null and o.taken_by is null and o.bonus_step_cents > 0 and o.bonus_cents < o.bonus_max_cents
-       and coalesce(o.bonus_raised_at, o.created_at) < now() - interval '2 hours'
-       and (o.day > berlin::date or (o.day = berlin::date and o.from_min > now_min + 30)));
-  if not (alarm or weekly or overload or wishrem or shiftrem or cashcheck or noshow or weekplan or monthack or bonusup) then
+     where o.closed_at is null and o.taken_by is null
+       and ((h >= 10 and h < 22 and o.bonus_step_cents > 0 and o.bonus_cents < o.bonus_max_cents
+             and coalesce(o.bonus_raised_at, o.created_at) < now() - interval '2 hours'
+             and (o.day > berlin::date or (o.day = berlin::date and o.from_min > now_min + 30)))
+         or (o.day = berlin::date and o.from_min <= now_min + 30)
+         or (h >= 10 and h < 22 and o.split_from is null and o.to_min - o.from_min >= 300 and o.created_at < now() - interval '4 hours'
+             and (o.day > berlin::date or (o.day = berlin::date and o.from_min > now_min + 60))
+             and exists (select 1 from public.plan_settings s where s.id = 1 and s.auto_split))));
+  if not (alarm or weekly or overload or wishrem or shiftrem or cashcheck or noshow or weekplan or monthack or openshifts) then
     return;
   end if;
   select decrypted_secret into tok from vault.decrypted_secrets where name = 'liefo_cron';
@@ -273,9 +300,9 @@ begin
       timeout_milliseconds := 15000
     );
   end if;
-  if bonusup then
+  if openshifts then
     perform net.http_post(
-      url := 'https://ypzqwdewnzuebpzjokcz.supabase.co/functions/v1/liefo/cron/bonus-up',
+      url := 'https://ypzqwdewnzuebpzjokcz.supabase.co/functions/v1/liefo/cron/open-shifts',
       body := '{}'::jsonb,
       headers := jsonb_build_object('Content-Type', 'application/json', 'X-Cron-Token', tok),
       timeout_milliseconds := 15000
@@ -289,5 +316,69 @@ begin
       timeout_milliseconds := 15000
     );
   end if;
+end;
+$$;
+
+-- liefo-tick as in server_console, plus the new day without a call (D-166)
+create or replace function public.liefo_tick()
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  st record;
+  srv jsonb;
+  holder text;
+  tok text;
+  berlin timestamp := now() at time zone 'Europe/Berlin';
+  m numeric := extract(hour from berlin) * 60 + extract(minute from berlin);
+  night boolean := m >= 30 and m < 630;
+  now_ms bigint := (extract(epoch from now()) * 1000)::bigint;
+  calls boolean;
+  work boolean;
+  today_ms bigint := (extract(epoch from (date_trunc('day', berlin) at time zone 'Europe/Berlin')) * 1000)::bigint;
+  newday boolean;
+begin
+  select data, updated_at into st from public.engine_state where id = 'main';
+  if not found or jsonb_typeof(st.data -> 'live') is distinct from 'object'
+     or coalesce((st.data ->> 'stopped')::boolean, false) then
+    return;
+  end if;
+  select data into srv from public.engine_state where id = 'server';
+  if coalesce((srv ->> 'enabled')::boolean, true) = false or coalesce((srv ->> 'until')::bigint, 0) > now_ms then
+    return;
+  end if;
+  holder := st.data ->> 'consoleId';
+  -- a browser console is working (it reports at least every 20 s)
+  if holder is distinct from 'liefo-server' and st.updated_at > now() - interval '60 seconds' then
+    return;
+  end if;
+  calls := exists (select 1 from public.rpc_queue where response is null and coalesce((payload ->> 'deferred')::boolean, false) = false);
+  -- a browser in its night rest (D-102) keeps the night; only a call that waits for an answer goes to the server
+  if holder is distinct from 'liefo-server' and coalesce((st.data ->> 'restUntil')::bigint, 0) + 120000 > now_ms and not calls then
+    return;
+  end if;
+  -- the live day is from before today: after 4:05 the server closes it with its report and begins today (D-166)
+  newday := m >= 245 and coalesce((st.data -> 'live' ->> 'epochMs')::bigint, today_ms) < today_ms;
+  work := calls
+    or newday
+    or coalesce((srv ->> 'busy')::boolean, false)
+    or (not night and exists (select 1 from public.rpc_queue where response is null))
+    or exists (select 1 from public.orders where status not in ('delivered', 'cancelled', 'rejected', 'failed'))
+    or exists (select 1 from public.webhook_deliveries where status in ('pending', 'retrying'));
+  if not work then
+    return;
+  end if;
+  select decrypted_secret into tok from vault.decrypted_secrets where name = 'liefo_cron';
+  if tok is null then
+    return;
+  end if;
+  perform net.http_post(
+    url := 'https://ypzqwdewnzuebpzjokcz.supabase.co/functions/v1/liefo-tick/cron/tick',
+    body := '{}'::jsonb,
+    headers := jsonb_build_object('Content-Type', 'application/json', 'X-Cron-Token', tok),
+    timeout_milliseconds := 15000
+  );
 end;
 $$;

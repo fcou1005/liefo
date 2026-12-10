@@ -52,7 +52,7 @@ describe('columns of a migration not applied yet', () => {
   }
 
   it('reads and writes without the columns, and tries each only once', async () => {
-    const seen = fakeRest(['shift_wishes.bonus_cents', 'open_shifts.bonus_cents', 'plan_settings.auto_swap']);
+    const seen = fakeRest(['shift_wishes.bonus_cents', 'open_shifts.bonus_cents', 'plan_settings.auto_swap', 'plan_settings.auto_split']);
     const db = supabaseDb('https://example.supabase.co', 'service-key-for-tests');
     const [w] = await db.wishes('2026-12-09');
     expect(w).toMatchObject({ driverId: 'drv_a', confirmedFrom: 660, bonusCents: 0, seenAt: null });
@@ -66,9 +66,10 @@ describe('columns of a migration not applied yet', () => {
     expect(writes.some((x) => (x.body ?? {}).seen_at === null)).toBe(true);
     expect(await db.addOpenShift({ day: '2026-12-10', fromMin: 660, toMin: 900, needsApproval: false, bonusCents: 500 })).toBe(7);
     expect((await db.openShifts('2026-12-09'))[0]).toMatchObject({ id: 3, bonusCents: 0 });
-    expect(await db.planSettings()).toEqual({ maxShiftMin: 600, minRestMin: null, autoOpenCancel: true, autoOpenEvening: false, autoSwap: false });
-    await db.setPlanSettings({ maxShiftMin: 600, minRestMin: null, autoOpenCancel: true, autoOpenEvening: false, autoSwap: true });
+    expect(await db.planSettings()).toEqual({ maxShiftMin: 600, minRestMin: null, autoOpenCancel: true, autoOpenEvening: false, autoSwap: false, autoSplit: false });
+    await db.setPlanSettings({ maxShiftMin: 600, minRestMin: null, autoOpenCancel: true, autoOpenEvening: false, autoSwap: true, autoSplit: true });
     expect(seen.filter((x) => x.table === 'plan_settings' && x.method !== 'GET').at(-1)?.body).not.toHaveProperty('auto_swap');
+    expect(seen.filter((x) => x.table === 'plan_settings' && x.method !== 'GET').at(-1)?.body).not.toHaveProperty('auto_split');
   });
 
   it('keeps the columns once the migration is there', async () => {

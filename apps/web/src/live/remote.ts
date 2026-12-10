@@ -539,6 +539,8 @@ export interface DriverMonth {
   days: { day: string; row: DayDriver | null; plan: DayShiftPlan | null }[];
   /** The driver's own confirmation of the month (D-149). */
   ack?: { status: 'ok' | 'disputed'; reason: string | null; pay_cents: number; driven_min: number; at: number } | null;
+  /** Confirmed shifts started on time, own and the team's from three drivers on (D-169). */
+  punctuality?: { own: { shifts: number; on_time: number }; team: { shifts: number; on_time: number; drivers: number } | null };
 }
 
 export interface DriverPlan {

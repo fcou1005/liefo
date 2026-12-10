@@ -118,6 +118,8 @@ export interface OpenShift {
   bonusMaxCents: number;
   bonusRaisedAt: number | null;
   createdAt: number;
+  /** The long open shift this is a half of (D-168). */
+  splitFrom: number | null;
   takenBy: string | null;
   takenAt: number | null;
   approvedAt: number | null;
@@ -143,6 +145,16 @@ export interface PlanSettings {
   autoOpenEvening: boolean;
   /** Approve a swap by itself when no limit is in the way (D-160). */
   autoSwap: boolean;
+  /** Split a long open shift nobody took into two halves after 4 hours (D-168). */
+  autoSplit: boolean;
+}
+
+/** One shift of the standard week (D-170): ISO weekday, 1 is Monday. */
+export interface TemplateRow {
+  weekday: number;
+  driverId: string;
+  fromMin: number;
+  toMin: number;
 }
 
 /** A table of a migration that is not applied yet (D-136). */
@@ -175,6 +187,9 @@ export const PLAN_SCHEMA: Record<string, string> = {
   'shift_wishes.bonus_cents': FREE_MIGRATION,
   'plan_settings.auto_swap': FREE_MIGRATION,
   'open_shifts.bonus_step_cents': FREE_MIGRATION,
+  'open_shifts.split_from': FREE_MIGRATION,
+  'plan_settings.auto_split': FREE_MIGRATION,
+  plan_template: FREE_MIGRATION,
 };
 export const PLAN_TABLES = Object.keys(PLAN_SCHEMA);
 /** The migration files to run for what is missing, in order; the first one when nothing is. */
@@ -278,9 +293,16 @@ function wishView(w: ShiftWish) {
 }
 
 function settingsView(x: PlanSettings) {
-  return { max_shift_min: x.maxShiftMin, min_rest_min: x.minRestMin, auto_open_cancel: x.autoOpenCancel, auto_open_evening: x.autoOpenEvening, auto_swap: x.autoSwap };
+  return {
+    max_shift_min: x.maxShiftMin,
+    min_rest_min: x.minRestMin,
+    auto_open_cancel: x.autoOpenCancel,
+    auto_open_evening: x.autoOpenEvening,
+    auto_swap: x.autoSwap,
+    auto_split: x.autoSplit,
+  };
 }
-const NO_SETTINGS: PlanSettings = { maxShiftMin: null, minRestMin: null, autoOpenCancel: false, autoOpenEvening: false, autoSwap: false };
+const NO_SETTINGS: PlanSettings = { maxShiftMin: null, minRestMin: null, autoOpenCancel: false, autoOpenEvening: false, autoSwap: false, autoSplit: false };
 const euroText = (cents: number) => `${(cents / 100).toFixed(2).replace('.', ',')} €`;
 
 function ackView(a: TimesheetAck) {
@@ -342,6 +364,9 @@ export const CALL_COOLDOWN_MS = 10 * 60_000;
 const LATE_START_MIN = 5;
 /** An open shift nobody took gets its next bonus step after this long (D-161). */
 export const BONUS_RISE_MS = 2 * 3600_000;
+/** A long open shift (at least 5 hours) nobody took this long is split into halves, when switched on (D-168). */
+export const SPLIT_AFTER_MS = 4 * 3600_000;
+const SPLIT_MIN = 300;
 /** Shift wishes reach this many days ahead (D-120). */
 export const WISH_DAYS = 7;
 
@@ -458,7 +483,16 @@ export interface Db {
   markSeen(driverId: string, day: string): Promise<void>;
   /** Open shifts not closed, from a day on (D-146). */
   openShifts(fromDay: string): Promise<OpenShift[]>;
-  addOpenShift(o: { day: string; fromMin: number; toMin: number; needsApproval: boolean; bonusCents?: number; bonusStepCents?: number; bonusMaxCents?: number }): Promise<number>;
+  addOpenShift(o: {
+    day: string;
+    fromMin: number;
+    toMin: number;
+    needsApproval: boolean;
+    bonusCents?: number;
+    bonusStepCents?: number;
+    bonusMaxCents?: number;
+    splitFrom?: number;
+  }): Promise<number>;
   /** Drivers who said they can still work today, until when (D-159). */
   freeToday(day: string): Promise<{ driverId: string; untilMin: number }[]>;
   setFree(driverId: string, day: string, untilMin: number | null): Promise<void>;
@@ -472,6 +506,9 @@ export interface Db {
   putTimesheetAck(a: Omit<TimesheetAck, 'at'>): Promise<void>;
   planSettings(): Promise<PlanSettings>;
   setPlanSettings(s: PlanSettings): Promise<void>;
+  /** The standard week (D-170). */
+  template(): Promise<TemplateRow[]>;
+  setTemplate(rows: TemplateRow[]): Promise<void>;
   /** The driver whose calendar link has this hash (D-153). */
   calendarDriver(tokenHash: string): Promise<string | null>;
   /** One link per driver; null revokes it. */
@@ -1035,6 +1072,25 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
       );
       return json(200, { ...(await consoleWishes()), push });
     }
+    if (path === '/console/template') {
+      // the standard week (D-170): the whole list each time, one shift per weekday and driver
+      const raw = Array.isArray(body.rows) ? body.rows : null;
+      if (!raw || raw.length > 350) return problem(400, 'validation_failed', 'rows: Liste mit höchstens 350 Schichten');
+      const ok = (m: number) => Number.isInteger(m) && m % 30 === 0 && m >= 600 && m <= 1440;
+      const rows: TemplateRow[] = [];
+      for (const x of raw.map(obj)) {
+        const r = { weekday: Number(x.weekday), driverId: String(x.driver_id ?? ''), fromMin: Number(x.from_min), toMin: Number(x.to_min) };
+        if (!Number.isInteger(r.weekday) || r.weekday < 1 || r.weekday > 7 || !/^[A-Za-z0-9_-]{1,64}$/.test(r.driverId) || !ok(r.fromMin) || !ok(r.toMin) || r.toMin - r.fromMin < 60)
+          return problem(400, 'validation_failed', 'Je Schicht Wochentag 1–7, Fahrer, von/bis in halben Stunden zwischen 10:00 und 24:00, mindestens 1 h');
+        if (rows.some((y) => y.weekday === r.weekday && y.driverId === r.driverId)) return problem(400, 'validation_failed', 'Je Wochentag und Fahrer nur eine Schicht');
+        rows.push(r);
+      }
+      const known = new Set((await db.rows('drivers', 'id', [...new Set(rows.map((r) => r.driverId))])).map((d) => String(d.id)));
+      const unknown = rows.find((r) => !known.has(r.driverId));
+      if (unknown) return problem(404, 'not_found', `Fahrer unbekannt: ${unknown.driverId}`);
+      await db.setTemplate(rows);
+      return json(200, await consoleWishes());
+    }
     if (path === '/console/plan-link') {
       // a read-only link to the week plan for the drivers' group (D-165); a new one replaces the old, only its hash is kept
       const ops = (await db.opsState()) ?? { alerted: false, at: 0 };
@@ -1116,6 +1172,7 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
         autoOpenCancel: flag('auto_open_cancel', cur.autoOpenCancel),
         autoOpenEvening: flag('auto_open_evening', cur.autoOpenEvening),
         autoSwap: flag('auto_swap', cur.autoSwap),
+        autoSplit: flag('auto_split', cur.autoSplit),
       };
       await db.setPlanSettings(next);
       return json(200, { settings: settingsView(next) });
@@ -1270,6 +1327,8 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
             ...(w.bonusCents ? { bonusCents: w.bonusCents } : {}),
           }));
         }
+        // a day without orders (D-166) is kept only for its confirmed shifts
+        if (data.empty === true && !planned.length) return json(200, { ok: true, stored: false });
         await db.putReport(day, availability ? { ...data, availability } : data);
         return json(200, { ok: true });
       }
@@ -1567,6 +1626,7 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
       bonus_cents: o.bonusCents,
       bonus_step_cents: o.bonusStepCents,
       bonus_max_cents: o.bonusMaxCents,
+      split_from: o.splitFrom,
       taken_by: o.takenBy,
       taken_name: o.takenBy ? (takers.get(o.takenBy) ?? o.takenBy) : null,
       taken_at: o.takenAt,
@@ -1576,6 +1636,9 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
     const nowMin = berlinHour(deps.now()) * 60;
     const free = (await db.freeToday(today).catch(() => [])).filter((f) => f.untilMin > nowMin);
     const freeNames = new Map((await db.rows('drivers', 'id', free.map((f) => f.driverId))).map((d) => [String(d.id), String(d.firstName ?? '')]));
+    // the standard week (D-170); without the migration there is none
+    const templateRows = await db.template().catch(() => [] as TemplateRow[]);
+    const templateNames = new Map((await db.rows('drivers', 'id', [...new Set(templateRows.map((t) => t.driverId))])).map((d) => [String(d.id), String(d.firstName ?? '')]));
     const free_today = free.map((f) => ({ driver_id: f.driverId, first_name: freeNames.get(f.driverId) ?? f.driverId, until_min: f.untilMin })).sort((a, b) => a.first_name.localeCompare(b.first_name, 'de'));
     return {
       today,
@@ -1593,6 +1656,8 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
       free_today,
       reliability: reliability(reports, today),
       last_week: lastWeek(reports, week.map((w) => w.day), list, gone, today, nowMin),
+      template: templateRows.map((t) => ({ weekday: t.weekday, driver_id: t.driverId, first_name: templateNames.get(t.driverId) ?? t.driverId, from_min: t.fromMin, to_min: t.toMin })),
+      template_week: templateWeek(templateRows, templateNames, week.map((w) => w.day), list, gone, today, nowMin),
       ...earnings(reports),
     };
   }
@@ -1642,6 +1707,47 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
         if (!x.driverId || x.cancelled || typeof x.from !== 'number' || typeof x.to !== 'number') continue;
         if (taken.has(`${x.driverId}|${day}`) || away(gone, x.driverId, day) || (day === today && x.from <= nowMin)) continue;
         out.push({ day, driver_id: x.driverId, first_name: x.name ?? '', from_min: x.from, to_min: x.to });
+      }
+    }
+    return out;
+  }
+
+  /**
+   * Started on time (at most 5 minutes after the confirmed start) of the month's confirmed shifts, the driver's own
+   * and the team's (D-169); the team only from three drivers on, so nobody's share can be worked out.
+   */
+  function punctuality(reports: { day: string; data: unknown }[], me: string) {
+    const own = { shifts: 0, on_time: 0 };
+    const team = { shifts: 0, on_time: 0 };
+    const drivers = new Set<string>();
+    for (const r of reports) {
+      const d = obj(r.data);
+      const rows = (d.driverRows as { driverId?: string; name?: string; firstStartMin?: number | null }[] | undefined) ?? [];
+      for (const x of (d.shiftPlan as { driverId?: string; name?: string; from?: number; cancelled?: boolean }[] | undefined) ?? []) {
+        if (!x.driverId || x.cancelled || typeof x.from !== 'number') continue;
+        const row = rows.find((y) => y.driverId === x.driverId) ?? rows.find((y) => !y.driverId && y.name === x.name);
+        const onTime = typeof row?.firstStartMin === 'number' && row.firstStartMin <= x.from + LATE_START_MIN ? 1 : 0;
+        drivers.add(x.driverId);
+        team.shifts++;
+        team.on_time += onTime;
+        if (x.driverId === me) {
+          own.shifts++;
+          own.on_time += onTime;
+        }
+      }
+    }
+    return { own, team: drivers.size >= 3 ? { ...team, drivers: drivers.size } : null };
+  }
+
+  /** The standard week (D-170) for the coming days, by the same rules as "wie letzte Woche" (D-162). */
+  function templateWeek(rows: TemplateRow[], names: Map<string, string>, days: string[], wishes: ShiftWish[], gone: DriverAbsence[], today: string, nowMin: number) {
+    const taken = new Set(wishes.map((w) => `${w.driverId}|${w.day}`));
+    const out: { day: string; driver_id: string; first_name: string; from_min: number; to_min: number }[] = [];
+    for (const day of days) {
+      const weekday = new Date(`${day}T12:00:00Z`).getUTCDay() || 7;
+      for (const t of rows.filter((r) => r.weekday === weekday).sort((a, b) => a.fromMin - b.fromMin)) {
+        if (taken.has(`${t.driverId}|${day}`) || away(gone, t.driverId, day) || (day === today && t.fromMin <= nowMin) || !names.has(t.driverId)) continue;
+        out.push({ day, driver_id: t.driverId, first_name: names.get(t.driverId) ?? '', from_min: t.fromMin, to_min: t.toMin });
       }
     }
     return out;
@@ -1765,27 +1871,66 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
   }
 
   /**
-   * The rising bonus (D-161): liefo-watch calls this from 10 to 22 h when an open shift nobody took was last raised
-   * 2 hours ago. Its bonus goes up by the step, at most to the maximum, and the drivers hear of it again.
+   * Open shifts nobody took (liefo-watch calls this when one is due): 30 minutes before its start one is withdrawn
+   * and the alarm phones hear of it (D-167); from 10 to 22 h a long one is split into two halves after 4 hours, when
+   * switched on (D-168), and a rising bonus goes up by its step every 2 hours up to its maximum (D-161).
    */
-  async function cronBonusUp(req: Request): Promise<Response> {
+  async function cronOpenShifts(req: Request): Promise<Response> {
     const secret = await db.getSecret('liefo_cron');
     if (!secret || !safeEqual(req.headers.get('x-cron-token') ?? '', secret)) return problem(401, 'unauthorized', 'Cron-Token fehlt');
     const now = deps.now();
     const today = berlinDate(now);
     const h = berlinHour(now);
-    if (h < 10 || h >= 22) return json(200, { raised: 0, skipped: 'night' });
-    const nowMin = Math.round(berlinHour(now) * 60);
-    const due = (await db.openShifts(today).catch(() => [] as OpenShift[])).filter(
+    const nowMin = Math.round(h * 60);
+    const free = (await db.openShifts(today).catch(() => [] as OpenShift[])).filter((o) => o.takenBy == null);
+    const unfilled = free.filter((o) => o.day === today && o.fromMin <= nowMin + 30);
+    for (const o of unfilled) await db.updateOpenShift(o.id, { closedAt: now });
+    if (unfilled.length) {
+      await alarm({
+        title: unfilled.length === 1 ? 'Liefo: Schicht unbesetzt' : `Liefo: ${unfilled.length} Schichten unbesetzt`,
+        body: `Heute ${unfilled.map((o) => `${hhmm(o.fromMin)}–${hhmm(o.toMin)}`).join(', ')}: niemand hat übernommen, die Ausschreibung ist zurückgezogen. Selbst einteilen oder um Einspringen bitten.`,
+        tag: `liefo-unfilled-${today}-${nowMin}`,
+      });
+    }
+    if (h < 10 || h >= 22) return json(200, { withdrawn: unfilled.length, split: 0, raised: 0, skipped: 'night' });
+    const rest = free.filter((o) => !unfilled.includes(o));
+    let sent = 0;
+    let failed = 0;
+    const settings = await db.planSettings().catch(() => NO_SETTINGS);
+    const toSplit = settings.autoSplit
+      ? rest.filter((o) => o.splitFrom == null && o.toMin - o.fromMin >= SPLIT_MIN && o.createdAt <= now - SPLIT_AFTER_MS && (o.day > today || o.fromMin > nowMin + 60))
+      : [];
+    for (const o of toSplit) {
+      const mid = o.fromMin + Math.round((o.toMin - o.fromMin) / 60) * 30;
+      const keep = { day: o.day, needsApproval: o.needsApproval, bonusCents: o.bonusCents, bonusStepCents: o.bonusStepCents, bonusMaxCents: o.bonusMaxCents, splitFrom: o.id };
+      await db.updateOpenShift(o.id, { closedAt: now });
+      const first = await db.addOpenShift({ ...keep, fromMin: o.fromMin, toMin: mid });
+      const second = await db.addOpenShift({ ...keep, fromMin: mid, toMin: o.toMin });
+      const r = await pushDrivers(
+        await openShiftTargets(o.day),
+        {
+          title: 'Liefo: Schicht geteilt',
+          body: `${dayLabel(o.day)} ${hhmm(o.fromMin)}–${hhmm(o.toMin)} wollte niemand ganz. Jetzt zwei Hälften: ${hhmm(o.fromMin)}–${hhmm(mid)} und ${hhmm(mid)}–${hhmm(o.toMin)}${o.bonusCents ? `, je ${euroText(o.bonusCents)} Zuschlag` : ''}.`,
+          tag: `liefo-open-${o.id}`,
+          url: `${deps.env.appUrl}#/driver?live=1&wish=1`,
+          actions: [
+            { ...takeAction(first, o.needsApproval), title: `${hhmm(o.fromMin)}–${hhmm(mid)}` },
+            { ...takeAction(second, o.needsApproval), action: 'take2', title: `${hhmm(mid)}–${hhmm(o.toMin)}` },
+          ],
+        },
+        6 * 3600,
+      );
+      sent += r.sent;
+      failed += r.failed;
+    }
+    const due = rest.filter(
       (o) =>
-        o.takenBy == null &&
+        !toSplit.includes(o) &&
         o.bonusStepCents > 0 &&
         o.bonusCents < o.bonusMaxCents &&
         (o.bonusRaisedAt ?? o.createdAt) <= now - BONUS_RISE_MS &&
         (o.day > today || o.fromMin > nowMin + 30),
     );
-    let sent = 0;
-    let failed = 0;
     for (const o of due) {
       const bonus = Math.min(o.bonusMaxCents, o.bonusCents + o.bonusStepCents);
       await db.updateOpenShift(o.id, { bonusCents: bonus, bonusRaisedAt: now });
@@ -1803,7 +1948,7 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
       sent += r.sent;
       failed += r.failed;
     }
-    return json(200, { raised: due.length, sent, failed });
+    return json(200, { withdrawn: unfilled.length, split: toSplit.length, raised: due.length, sent, failed });
   }
 
   /** The taker gets the shift with its bonus, the giver is free; both hear of it (D-130, D-157). */
@@ -2565,13 +2710,14 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
         const prev = addDays(`${cur}-01`, -1).slice(0, 7);
         const month = body.month === prev ? prev : cur;
         const pick = (list: unknown) => (Array.isArray(list) ? (list.find((x) => obj(x).driverId === session.driverId) ?? null) : null);
-        const days = (await db.reports(62))
+        const reports = await db.reports(62);
+        const days = reports
           .filter((r) => r.day.startsWith(month))
           .map((r) => ({ day: r.day, row: pick(obj(r.data).driverRows), plan: pick(obj(r.data).shiftPlan) }))
           .filter((x) => x.row || x.plan)
           .sort((a, b) => a.day.localeCompare(b.day));
         const [ack] = await db.timesheetAcks([month], session.driverId).catch(() => [] as TimesheetAck[]);
-        return json(200, { month, months: [prev, cur], days, ack: ack ? ackView(ack) : null });
+        return json(200, { month, months: [prev, cur], days, ack: ack ? ackView(ack) : null, punctuality: punctuality(reports.filter((r) => r.day.startsWith(month)), session.driverId) });
       }
       case '/driver/shift-cancel':
       case '/driver/shift-cancel-many': {
@@ -2948,7 +3094,7 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
       if (path === '/cron/no-show' && req.method === 'POST') return await cronNoShow(req);
       if (path === '/cron/week-plan' && req.method === 'POST') return await cronWeekPlan(req);
       if (path === '/cron/month-ack' && req.method === 'POST') return await cronMonthAck(req);
-      if (path === '/cron/bonus-up' && req.method === 'POST') return await cronBonusUp(req);
+      if ((path === '/cron/open-shifts' || path === '/cron/bonus-up') && req.method === 'POST') return await cronOpenShifts(req);
       const plan = /^\/plan\/([A-Za-z0-9_-]{32,64})$/.exec(path);
       if (plan && req.method === 'GET') return await weekPlanFeed(plan[1] as string);
       const cal = /^\/calendar\/([A-Za-z0-9_-]{32,64})\.ics$/.exec(path);
