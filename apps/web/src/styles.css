@@ -2047,6 +2047,13 @@ figcaption .muted {
   padding: 2px;
   text-align: center;
 }
+/* measured, where it differs from the one by hand (D-180) */
+.need-measured {
+  display: block;
+  font-size: 0.8em;
+  line-height: 1.1;
+  color: var(--muted, #555);
+}
 
 /* one shift of the standard week (D-170) */
 .chip {

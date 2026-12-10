@@ -375,8 +375,14 @@ class LiveBridge {
   }
 
   /** The need by hand per weekday (D-171), or null to remove it. */
-  async setNeedProfile(profile: Record<string, number[]> | null): Promise<ShiftPlan | { error: string }> {
+  async setNeedProfile(profile: NeedProfileView | null): Promise<ShiftPlan | { error: string }> {
     const r = await this.post<ShiftPlan>('/console/need-profile', { profile });
+    return r.status === 200 ? r.body : { error: errorText(r) };
+  }
+
+  /** Approves or turns down a return beyond the free ones of the month (D-179). */
+  async decideReturn(driverId: string, day: string, approve: boolean): Promise<(ShiftPlan & { message: string }) | { error: string }> {
+    const r = await this.post<ShiftPlan & { message: string }>('/console/shift-return-decide', { driver_id: driverId, day, approve });
     return r.status === 200 ? r.body : { error: errorText(r) };
   }
 
@@ -408,8 +414,8 @@ class LiveBridge {
   }
 
   /** Push to every driver off duty with notifications on: "Kannst du einspringen?" (D-117). At most every 10 min. */
-  async callDrivers(): Promise<{ asked: number; sent: number; failed: number; free_only?: boolean } | { error: string }> {
-    const r = await this.post<{ asked: number; sent: number; failed: number; free_only?: boolean }>('/console/call-drivers', {});
+  async callDrivers(): Promise<{ asked: number; sent: number; failed: number; free_only?: boolean; later?: number } | { error: string }> {
+    const r = await this.post<{ asked: number; sent: number; failed: number; free_only?: boolean; later?: number }>('/console/call-drivers', {});
     return r.status === 200 ? r.body : { error: errorText(r) };
   }
 
@@ -1052,6 +1058,9 @@ export interface ShiftWishRow {
   seen_at?: number | null;
   /** Extra pay for a shift taken from the open ones (D-157), in cents. */
   bonus_cents?: number;
+  /** Planned without a wish (D-162); the driver asked to give it back beyond the free returns (D-179). */
+  assigned?: boolean;
+  return_asked?: boolean;
 }
 
 /** A shift offered to all drivers (D-146). */
@@ -1083,9 +1092,12 @@ export interface PlanSettingsView {
   auto_swap?: boolean;
   /** A long open shift nobody took is split into halves after 4 hours (D-168). */
   auto_split?: boolean;
-  /** Drivers per hour 11–22 by weekday "1" (Monday) to "7", set by hand (D-171). */
-  need_profile?: Record<string, number[]> | null;
+  /** Drivers per hour 11–22 by weekday "1" (Monday) to "7", set by hand (D-171); `use: "always"` before the reports (D-180). */
+  need_profile?: NeedProfileView | null;
 }
+
+/** The need by hand (D-171, D-180). */
+export type NeedProfileView = { [weekday: string]: number[] | 'always' | undefined; use?: 'always' };
 
 /** What tomorrow probably needs per hour, from the day reports (median), or null with fewer than three. */
 export interface NeedView {
@@ -1130,6 +1142,9 @@ export interface ShiftPlan {
   template_week?: { day: string; driver_id: string; first_name: string; from_min: number; to_min: number }[];
   /** Minutes per driver this month: driven from the reports, still to come from confirmed shifts (D-175). */
   month_minutes?: Record<string, { driven_min: number; planned_min: number }>;
+  /** The need from the day reports by weekday, and from how many reports (D-180); null with fewer than three. */
+  need_measured?: Record<string, number[]> | null;
+  need_measured_reports?: number;
 }
 
 /** One shift of the standard week (D-170); weekday 1 is Monday. */
@@ -1146,6 +1161,8 @@ export interface ReliabilityView {
   late: number;
   missed: number;
   cancelled: number;
+  /** Planned shifts given back in time (D-179), not counted as shifts. */
+  returned?: number;
 }
 
 /** Checklist for live operation (D-141). */

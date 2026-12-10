@@ -711,7 +711,7 @@ function ConfirmedShift({ w, label, apply }: { w: ShiftWish & { confirmed_from: 
   // planned by the dispatcher without a wish (D-172): given back up to 12 hours before, without a reason
   const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Berlin' }).format(Date.now());
   const minutesAhead = ((Date.parse(`${w.day}T12:00:00Z`) - Date.parse(`${today}T12:00:00Z`)) / 86_400_000) * 1440 + w.confirmed_from - berlinMinutes(Date.now());
-  const canReturn = !!w.assigned && minutesAhead >= 12 * 60;
+  const canReturn = !!w.assigned && !w.return_asked && minutesAhead >= 12 * 60;
   return (
     <li className="drv-confirmed" data-testid="confirmed-shift">
       {label}: <b>Schicht {hhmm(w.confirmed_from)}–{hhmm(w.confirmed_to)} bestätigt</b>
@@ -723,6 +723,12 @@ function ConfirmedShift({ w, label, apply }: { w: ShiftWish & { confirmed_from: 
         <span className="muted" data-testid="shift-assigned">
           {' '}
           · eingeteilt von der Disposition{canReturn ? ', bis 12 h vorher zurückzugeben' : ''}
+        </span>
+      )}
+      {w.return_asked && (
+        <span className="muted" data-testid="shift-return-asked">
+          {' '}
+          · Rückgabe erbeten: schon 2 Rückgaben diesen Monat, die Disposition entscheidet. Bis dahin bleibt es deine Schicht.
         </span>
       )}
       <span className="row-btns drv-shift-btns">

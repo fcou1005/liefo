@@ -1,6 +1,7 @@
 -- Bonus for open shifts, free today, swaps without approval, rising bonus, the day report without a call, unfilled and
 -- split open shifts, the standard week, the need by hand, giving back a planned shift, buttons on the alarm phone, the
--- Sunday preview (DECISIONS D-157, D-159 to D-161, D-166 to D-168, D-170 to D-174).
+-- Sunday preview, the warning 2 hours before, asking in two waves, returns with approval (DECISIONS D-157, D-159 to
+-- D-161, D-166 to D-168, D-170 to D-174, D-176 to D-179).
 --
 -- open_shifts.bonus_cents: what the dispatcher adds on top of the tariff for taking the shift (D-157); it moves to
 -- shift_wishes.bonus_cents when the shift is confirmed and from there into the day report.
@@ -17,8 +18,13 @@
 -- plan_settings.need_profile: drivers per hour and weekday set by hand, used instead of the standard profile while
 -- three day reports are missing (D-171).
 -- shift_wishes.assigned_at: a shift planned without a wish (D-162, D-170), which the driver may give back (D-172).
--- alarm_actions: one-time links behind the buttons of an alarm push (D-173), only their hash, for 2 hours.
--- liefo_watch: Sunday 18:00 the preview of the coming days to the alarm phones (D-174).
+-- alarm_actions: one-time links behind the buttons of an alarm push (D-173), only their hash, for 2 hours; besides
+-- asking drivers and offering the rest of a shift, planning the standard week (D-176), 5 € more for an open shift
+-- (D-177) and approving a return (D-179).
+-- liefo_watch: Sunday 18:00 the preview of the coming days to the alarm phones (D-174); an open shift nobody took 2 hours
+-- before its start (D-177, open_shifts.warned_at marks it); the second wave of a request to step in 5 minutes after
+-- the first (D-178, kept in engine_state ops.callWave).
+-- shift_wishes.return_asked_at: the third return of a month waits for the dispatcher (D-179).
 -- Only the Edge Function reads and writes (RLS without policies, as everywhere).
 alter table public.open_shifts add column bonus_cents integer not null default 0 check (bonus_cents between 0 and 10000);
 alter table public.shift_wishes add column bonus_cents integer not null default 0 check (bonus_cents between 0 and 10000);
@@ -62,13 +68,19 @@ alter table public.shift_wishes add column assigned_at timestamptz;
 -- buttons on an alarm push (D-173): one tap, one action, within 2 hours
 create table public.alarm_actions (
   token_hash text primary key,
-  kind text not null check (kind in ('call', 'open')),
+  kind text not null check (kind in ('call', 'open', 'template', 'bonus', 'return')),
   payload jsonb not null default '{}'::jsonb,
   expires_at timestamptz not null,
   used_at timestamptz,
   created_at timestamptz not null default now()
 );
 alter table public.alarm_actions enable row level security;
+
+-- the warning 2 hours before an open shift nobody took went out (D-177)
+alter table public.open_shifts add column warned_at timestamptz;
+
+-- a return beyond the free ones of the month, waiting for the dispatcher (D-179)
+alter table public.shift_wishes add column return_asked_at timestamptz;
 
 -- the daily retention job also forgets yesterday's "free today" and old alarm buttons
 create or replace function public.liefo_retention()
@@ -112,8 +124,8 @@ begin
 end;
 $$;
 
--- liefo-watch as in open_shifts_seen, plus open shifts: rising bonus (D-161), unfilled (D-167), split (D-168), and the
--- Sunday preview (D-174)
+-- liefo-watch as in open_shifts_seen, plus open shifts: rising bonus (D-161), unfilled (D-167), split (D-168), warned 2
+-- hours before (D-177), the Sunday preview (D-174) and the second wave of a request to step in (D-178)
 create or replace function public.liefo_watch()
 returns void
 language plpgsql
@@ -147,6 +159,7 @@ declare
   monthack boolean;
   openshifts boolean;
   preview boolean;
+  callwave boolean;
   tok text;
 begin
   select data, updated_at into st from public.engine_state where id = 'main';
@@ -240,12 +253,16 @@ begin
              and coalesce(o.bonus_raised_at, o.created_at) < now() - interval '2 hours'
              and (o.day > berlin::date or (o.day = berlin::date and o.from_min > now_min + 30)))
          or (o.day = berlin::date and o.from_min <= now_min + 30)
+         or (o.day = berlin::date and o.warned_at is null and o.from_min <= now_min + 120 and o.created_at < now() - interval '30 minutes')
          or (h >= 10 and h < 22 and o.split_from is null and o.to_min - o.from_min >= 300 and o.created_at < now() - interval '4 hours'
              and (o.day > berlin::date or (o.day = berlin::date and o.from_min > now_min + 60))
              and exists (select 1 from public.plan_settings s where s.id = 1 and s.auto_split))));
   -- Sunday 18:00: the coming days' gaps and what the standard week would fill, to the alarm phones (D-174), once a week
   preview := live and extract(isodow from berlin) = 7 and h >= 18 and h < 18.25 and phones and coalesce(ops ->> 'weekPreview', '') <> wk;
-  if not (alarm or weekly or overload or wishrem or shiftrem or cashcheck or noshow or weekplan or monthack or openshifts or preview) then
+  -- 5 minutes after the drivers with the fewest hours were asked to step in, the others (D-178)
+  callwave := jsonb_typeof(ops -> 'callWave') = 'object' and jsonb_typeof(ops -> 'callWave' -> 'at') = 'number'
+    and (ops -> 'callWave' ->> 'at')::bigint < now_ms - 5 * 60000;
+  if not (alarm or weekly or overload or wishrem or shiftrem or cashcheck or noshow or weekplan or monthack or openshifts or preview or callwave) then
     return;
   end if;
   select decrypted_secret into tok from vault.decrypted_secrets where name = 'liefo_cron';
@@ -333,6 +350,14 @@ begin
     on conflict (id) do update set data = public.engine_state.data || jsonb_build_object('weekPreview', wk), updated_at = now();
     perform net.http_post(
       url := 'https://ypzqwdewnzuebpzjokcz.supabase.co/functions/v1/liefo/cron/week-preview',
+      body := '{}'::jsonb,
+      headers := jsonb_build_object('Content-Type', 'application/json', 'X-Cron-Token', tok),
+      timeout_milliseconds := 15000
+    );
+  end if;
+  if callwave then
+    perform net.http_post(
+      url := 'https://ypzqwdewnzuebpzjokcz.supabase.co/functions/v1/liefo/cron/call-wave',
       body := '{}'::jsonb,
       headers := jsonb_build_object('Content-Type', 'application/json', 'X-Cron-Token', tok),
       timeout_milliseconds := 15000

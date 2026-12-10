@@ -151,6 +151,8 @@ export interface Reliability {
   late: number;
   missed: number;
   cancelled: number;
+  /** Given back in time (D-179): shown, but no shift and no calling off. */
+  returned?: number;
 }
 
 /** Share of shifts missed or called off; 0 with fewer than three shifts, too few to tell. */
@@ -158,14 +160,18 @@ export function unreliable(r: Reliability | undefined): number {
   return r && r.shifts >= 3 ? (r.missed + r.cancelled) / r.shifts : 0;
 }
 
-/** "12 Schichten in 30 Tagen · 2× später · 1× nicht da · 1× abgesagt", or null without shifts (D-163). */
+/**
+ * "12 Schichten in 30 Tagen · 2× später · 1× nicht da · 1× abgesagt · 1× zurückgegeben", or null without shifts
+ * and returns (D-163, D-179).
+ */
 export function reliabilityText(r: Reliability | undefined): string | null {
-  if (!r || r.shifts === 0) return null;
+  if (!r || (r.shifts === 0 && !r.returned)) return null;
   const parts = [`${r.shifts} ${r.shifts === 1 ? 'Schicht' : 'Schichten'} in 30 Tagen`];
   if (r.late) parts.push(`${r.late}× später`);
   if (r.missed) parts.push(`${r.missed}× nicht da`);
   if (r.cancelled) parts.push(`${r.cancelled}× abgesagt`);
-  if (parts.length === 1) parts.push('alle wie geplant');
+  if (parts.length === 1 && r.shifts) parts.push('alle wie geplant');
+  if (r.returned) parts.push(`${r.returned}× zurückgegeben`);
   return parts.join(' · ');
 }
 
@@ -246,4 +252,21 @@ export function proposePlan(
     for (const h of PLAN_HOURS) if (covers(best.fromMin, best.toMin, h) && (missing.get(h) ?? 0) > 0) missing.set(h, (missing.get(h) ?? 0) - 1);
   }
   return { proposals, overLimit, overWeek, overRules, gaps: PLAN_HOURS.filter((h) => (missing.get(h) ?? 0) > 0) };
+}
+
+/** Hours of the week where the need by hand and the measured one differ (D-180), and the driver hours more and less. */
+export function needDiff(own: Record<string, number[]>, measured: Record<string, number[]>): { hours: number; more: number; less: number } {
+  let hours = 0;
+  let more = 0;
+  let less = 0;
+  for (const [day, row] of Object.entries(measured)) {
+    row.forEach((m, i) => {
+      const o = own[day]?.[i] ?? 0;
+      if (m === o) return;
+      hours++;
+      if (m > o) more += m - o;
+      else less += o - m;
+    });
+  }
+  return { hours, more, less };
 }

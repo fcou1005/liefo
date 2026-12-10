@@ -1,4 +1,4 @@
-import { SchemaMissing, type CashHandover, type ConsoleState, type Db, type DriverAbsence, type InboxEntry, type OpenShift, type OpsState, type PlanSettings, type TimesheetAck, type Row, type RpcItem, type ServerState, type ShiftWish, type TemplateRow, type Uptime, type WishPattern } from '../functions/liefo/handler.ts';
+import { SchemaMissing, type AlarmKind, type CashHandover, type ConsoleState, type Db, type DriverAbsence, type InboxEntry, type OpenShift, type OpsState, type PlanSettings, type TimesheetAck, type Row, type RpcItem, type ServerState, type ShiftWish, type TemplateRow, type Uptime, type WishPattern } from '../functions/liefo/handler.ts';
 import type { DbTable } from '../functions/liefo/util.ts';
 import type { PushSubscriptionJson } from '../functions/liefo/webpush.ts';
 
@@ -278,7 +278,7 @@ export class FakeDb implements Db {
   }
   async putWish(w: ShiftWish) {
     // a new wish starts over, as the upsert in db.ts
-    this.wishRows.set(`${w.driverId}|${w.day}`, { confirmedFrom: null, confirmedTo: null, remindedAt: null, cancelledAt: null, cancelReason: null, swapOfferedAt: null, swapTo: null, noshowAt: null, seenAt: null, bonusCents: 0, ...w });
+    this.wishRows.set(`${w.driverId}|${w.day}`, { confirmedFrom: null, confirmedTo: null, remindedAt: null, cancelledAt: null, cancelReason: null, swapOfferedAt: null, swapTo: null, noshowAt: null, seenAt: null, bonusCents: 0, assignedAt: null, returnAskedAt: null, ...w });
   }
   async deleteWish(driverId: string, day: string) {
     this.wishRows.delete(`${driverId}|${day}`);
@@ -289,7 +289,20 @@ export class FakeDb implements Db {
     if (window && (window.fromMin < w.fromMin || window.toMin > w.toMin || window.toMin - window.fromMin < 60)) throw new Error('check constraint');
     this.wishRows.set(`${driverId}|${day}`, { ...w, confirmedFrom: window?.fromMin ?? null, confirmedTo: window?.toMin ?? null, remindedAt: null, swapOfferedAt: null, swapTo: null, seenAt: null });
   }
-  async updateWish(driverId: string, day: string, patch: { cancelledAt?: number | null; cancelReason?: string | null; swapOfferedAt?: number | null; swapTo?: string | null; noshowAt?: number | null; bonusCents?: number }) {
+  async updateWish(
+    driverId: string,
+    day: string,
+    patch: {
+      cancelledAt?: number | null;
+      cancelReason?: string | null;
+      swapOfferedAt?: number | null;
+      swapTo?: string | null;
+      noshowAt?: number | null;
+      bonusCents?: number;
+      assignedAt?: number | null;
+      returnAskedAt?: number | null;
+    },
+  ) {
     const w = this.wishRows.get(`${driverId}|${day}`);
     if (!w) return;
     const next = { ...w, ...patch };
@@ -320,6 +333,7 @@ export class FakeDb implements Db {
       bonusRaisedAt: null,
       createdAt: this.clock(),
       splitFrom: o.splitFrom ?? null,
+      warnedAt: this.missing.has('open_shifts.warned_at') ? undefined : null,
       takenBy: null,
       takenAt: null,
       approvedAt: null,
@@ -336,7 +350,7 @@ export class FakeDb implements Db {
   }
   async updateOpenShift(
     id: number,
-    patch: { takenBy?: string | null; takenAt?: number | null; approvedAt?: number | null; closedAt?: number | null; bonusCents?: number; bonusRaisedAt?: number | null },
+    patch: { takenBy?: string | null; takenAt?: number | null; approvedAt?: number | null; closedAt?: number | null; bonusCents?: number; bonusRaisedAt?: number | null; warnedAt?: number | null },
   ) {
     const o = this.openRows.find((x) => x.id === id);
     if (o) Object.assign(o, patch);
@@ -351,8 +365,8 @@ export class FakeDb implements Db {
   }
   settings: PlanSettings = { maxShiftMin: null, minRestMin: null, autoOpenCancel: false, autoOpenEvening: false, autoSwap: false, autoSplit: false, needProfile: null };
   templateRows: TemplateRow[] = [];
-  alarmActions = new Map<string, { kind: 'call' | 'open'; payload: Record<string, unknown>; expiresAt: number; usedAt: number | null }>();
-  async addAlarmAction(a: { tokenHash: string; kind: 'call' | 'open'; payload: Record<string, unknown>; expiresAt: number }) {
+  alarmActions = new Map<string, { kind: AlarmKind; payload: Record<string, unknown>; expiresAt: number; usedAt: number | null }>();
+  async addAlarmAction(a: { tokenHash: string; kind: AlarmKind; payload: Record<string, unknown>; expiresAt: number }) {
     if (this.missing.has('alarm_actions')) throw new SchemaMissing('alarm_actions');
     this.alarmActions.set(a.tokenHash, { kind: a.kind, payload: a.payload, expiresAt: a.expiresAt, usedAt: null });
   }

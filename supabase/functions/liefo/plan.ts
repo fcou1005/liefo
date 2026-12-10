@@ -82,9 +82,11 @@ export function needForDay(reports: ReportLike[], day: string): Need | null {
   return { day, basis, days: used.map((r) => r.day), hours };
 }
 
-/** Drivers with a wish (or a confirmed shift, then that window) covering the half past of each hour. */
-/** Drivers per hour 11–22 by ISO weekday ("1" Monday), set by the dispatcher (D-171). */
-export type NeedProfile = Record<string, number[]>;
+/**
+ * Drivers per hour 11–22 by ISO weekday ("1" Monday), set by the dispatcher (D-171); with `use: "always"` it counts
+ * even when there are day reports (D-180).
+ */
+export type NeedProfile = { [weekday: string]: number[] | 'always' | undefined; use?: 'always' };
 
 /** Hours of a profile row: 12 values for 11 to 22 o'clock. */
 export const PROFILE_HOURS = NEED.toHour - NEED.fromHour;
@@ -101,10 +103,32 @@ export function manualNeed(profile: NeedProfile | null | undefined, day: string)
   };
 }
 
-/** From three day reports on, the reports; before that the need by hand, if set (D-121, D-171). */
+/**
+ * From three day reports on, the reports; before that the need by hand, if set (D-121, D-171). The need by hand
+ * marked `use: "always"` comes first (D-180).
+ */
 export function needFor(reports: ReportLike[], day: string, profile: NeedProfile | null | undefined): Need | null {
+  if (profile?.use === 'always') return manualNeed(profile, day) ?? needForDay(reports, day);
   return needForDay(reports, day) ?? manualNeed(profile, day);
 }
+
+/**
+ * The need from the day reports as a profile by weekday (D-180), for setting it against the one by hand; `days`
+ * should cover a week. Null without three usable reports.
+ */
+export function measuredProfile(reports: ReportLike[], days: string[]): { profile: NeedProfile; reports: number } | null {
+  const profile: NeedProfile = {};
+  let used = 0;
+  for (const day of days) {
+    const n = needForDay(reports, day);
+    if (!n) continue;
+    profile[String(new Date(dayMs(day)).getUTCDay() || 7)] = n.hours.map((h) => h.drivers);
+    used = Math.max(used, n.days.length);
+  }
+  return used ? { profile, reports: used } : null;
+}
+
+/** Drivers with a wish (or a confirmed shift, then that window) covering the half past of each hour. */
 
 export function offeredPerHour(windows: { fromMin: number; toMin: number }[], hours: number[]): Map<number, number> {
   const out = new Map<number, number>();

@@ -1,5 +1,5 @@
 import { createClient } from 'npm:@supabase/supabase-js@2.119.2';
-import { SchemaMissing, type CashHandover, type ConsoleState, type Db, type InboxEntry, type OpenShift, type OpsState, type Row, type RpcItem, type ServerState, type ShiftWish, type TimesheetAck, type Uptime, type WishPattern } from './handler.ts';
+import { SchemaMissing, type AlarmKind, type CashHandover, type ConsoleState, type Db, type InboxEntry, type OpenShift, type OpsState, type Row, type RpcItem, type ServerState, type ShiftWish, type TimesheetAck, type Uptime, type WishPattern } from './handler.ts';
 import { ENGINE_TABLES, TABLE_MAP, type DbTable } from './util.ts';
 import type { PushSubscriptionJson } from './webpush.ts';
 
@@ -71,6 +71,8 @@ export function supabaseDb(url: string, serviceKey: string): Db {
     bonusRaisedAt: x.bonus_raised_at ? Date.parse(String(x.bonus_raised_at)) : null,
     createdAt: x.created_at ? Date.parse(String(x.created_at)) : 0,
     splitFrom: x.split_from == null ? null : Number(x.split_from),
+    // undefined while the column is not there (D-177): no warning then, since it could not be marked
+    ...('warned_at' in x ? { warnedAt: x.warned_at ? Date.parse(String(x.warned_at)) : null } : {}),
     takenBy: (x.taken_by as string | null) ?? null,
     takenAt: x.taken_at ? Date.parse(String(x.taken_at)) : null,
     approvedAt: x.approved_at ? Date.parse(String(x.approved_at)) : null,
@@ -314,7 +316,7 @@ export function supabaseDb(url: string, serviceKey: string): Db {
     },
     async wishes(from, driverId) {
       const cols = 'driver_id, day, from_min, to_min, confirmed_from, confirmed_to, reminded_at, cancelled_at, cancel_reason, swap_offered_at, swap_to, noshow_at';
-      const res = await selectOpt('shift_wishes', cols, ['seen_at', 'bonus_cents', 'assigned_at'], (c) => {
+      const res = await selectOpt('shift_wishes', cols, ['seen_at', 'bonus_cents', 'assigned_at', 'return_asked_at'], (c) => {
         let q = sb.from('shift_wishes').select(c).gte('day', from).order('day').order('from_min');
         if (driverId) q = q.eq('driver_id', driverId);
         return q as unknown as PromiseLike<Res>;
@@ -335,6 +337,7 @@ export function supabaseDb(url: string, serviceKey: string): Db {
         seen_at?: string | null;
         bonus_cents?: number;
         assigned_at?: string | null;
+        return_asked_at?: string | null;
       }[];
       return r.map(
         (x): ShiftWish => ({
@@ -353,6 +356,7 @@ export function supabaseDb(url: string, serviceKey: string): Db {
           seenAt: x.seen_at ? Date.parse(x.seen_at) : null,
           bonusCents: x.bonus_cents ?? 0,
           assignedAt: x.assigned_at ? Date.parse(x.assigned_at) : null,
+          returnAskedAt: x.return_asked_at ? Date.parse(x.return_asked_at) : null,
         }),
       );
     },
@@ -370,7 +374,7 @@ export function supabaseDb(url: string, serviceKey: string): Db {
         await selectOpt(
           'open_shifts',
           'id, day, from_min, to_min, needs_approval, taken_by, taken_at, approved_at, closed_at, created_at',
-          ['bonus_cents', 'bonus_step_cents', 'bonus_max_cents', 'bonus_raised_at', 'split_from'],
+          ['bonus_cents', 'bonus_step_cents', 'bonus_max_cents', 'bonus_raised_at', 'split_from', 'warned_at'],
           (c) => sb.from('open_shifts').select(c).gte('day', fromDay).is('closed_at', null).order('day').order('from_min') as unknown as PromiseLike<Res>,
         ),
       ) as Record<string, unknown>[];
@@ -411,8 +415,9 @@ export function supabaseDb(url: string, serviceKey: string): Db {
       // the rising bonus (D-161) needs the third migration; without it nothing rises
       if ('bonusCents' in patch) row.bonus_cents = patch.bonusCents ?? 0;
       if ('bonusRaisedAt' in patch) row.bonus_raised_at = iso(patch.bonusRaisedAt);
+      if ('warnedAt' in patch) row.warned_at = iso(patch.warnedAt);
       if (Object.keys(row).length === 0) return;
-      check(await writeOpt('open_shifts', row, ['bonus_cents', 'bonus_raised_at'], (x) => sb.from('open_shifts').update(x).eq('id', id) as unknown as PromiseLike<Res>));
+      check(await writeOpt('open_shifts', row, ['bonus_cents', 'bonus_raised_at', 'warned_at'], (x) => sb.from('open_shifts').update(x).eq('id', id) as unknown as PromiseLike<Res>));
     },
     async timesheetAcks(months, driverId) {
       if (months.length === 0) return [];
@@ -479,7 +484,7 @@ export function supabaseDb(url: string, serviceKey: string): Db {
       // one tap, one action (D-173): marked used in the same statement that finds it
       const r = check(
         await sb.from('alarm_actions').update({ used_at: nowIso() }).eq('token_hash', tokenHash).is('used_at', null).gt('expires_at', nowIso()).select('kind, payload'),
-      ) as { kind: 'call' | 'open'; payload: Record<string, unknown> }[];
+      ) as { kind: AlarmKind; payload: Record<string, unknown> }[];
       return r[0] ?? null;
     },
     async template() {
@@ -535,7 +540,12 @@ export function supabaseDb(url: string, serviceKey: string): Db {
       if ('noshowAt' in patch) row.noshow_at = iso(patch.noshowAt);
       if ('bonusCents' in patch) row.bonus_cents = patch.bonusCents ?? 0;
       if ('assignedAt' in patch) row.assigned_at = iso(patch.assignedAt);
-      check(await writeOpt('shift_wishes', row, ['bonus_cents', 'assigned_at'], (x) => sb.from('shift_wishes').update(x).eq('driver_id', driverId).eq('day', day) as unknown as PromiseLike<Res>));
+      if ('returnAskedAt' in patch) row.return_asked_at = iso(patch.returnAskedAt);
+      check(
+        await writeOpt('shift_wishes', row, ['bonus_cents', 'assigned_at', 'return_asked_at'], (x) =>
+          sb.from('shift_wishes').update(x).eq('driver_id', driverId).eq('day', day) as unknown as PromiseLike<Res>,
+        ),
+      );
     },
     async missingTables(names) {
       const out: string[] = [];
@@ -632,9 +642,10 @@ export function supabaseDb(url: string, serviceKey: string): Db {
         seen_at: null,
         bonus_cents: 0,
         assigned_at: null,
+        return_asked_at: null,
         updated_at: new Date().toISOString(),
       };
-      check(await writeOpt('shift_wishes', row, ['seen_at', 'bonus_cents', 'assigned_at'], (x) => sb.from('shift_wishes').upsert(x) as unknown as PromiseLike<Res>));
+      check(await writeOpt('shift_wishes', row, ['seen_at', 'bonus_cents', 'assigned_at', 'return_asked_at'], (x) => sb.from('shift_wishes').upsert(x) as unknown as PromiseLike<Res>));
     },
     async deleteWish(driverId, day) {
       check(await sb.from('shift_wishes').delete().eq('driver_id', driverId).eq('day', day));

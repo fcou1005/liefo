@@ -521,6 +521,8 @@ export interface ShiftWish {
   bonus_cents?: number;
   /** Planned by the dispatcher without a wish (D-162, D-170). */
   assigned?: boolean;
+  /** Asked to give it back beyond the free returns of the month; the dispatcher decides (D-179). */
+  return_asked?: boolean;
 }
 
 /** A shift a colleague offered for a swap; `mine`: I asked to take it. */

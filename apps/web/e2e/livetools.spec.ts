@@ -942,6 +942,77 @@ test('live tab: need by hand, hours per driver this month (D-171, D-175)', async
   expect(calls.filter((c) => c.path === '/console/need-profile').at(-1)?.body).toMatchObject({ profile: null });
 });
 
+test('live tab: need by hand against the measured one, a return waiting for approval (D-179, D-180)', async ({ page }) => {
+  const manual = [1, 2, 2, 2, 1, 1, 2, 3, 3, 2, 1, 1];
+  const measured = [1, 2, 2, 2, 1, 1, 2, 4, 4, 2, 1, 0];
+  let settings: Record<string, unknown> = { max_shift_min: null, min_rest_min: null, auto_open_cancel: false, auto_open_evening: false, auto_swap: false, auto_split: false, need_profile: Object.fromEntries(['1', '2', '3', '4', '5', '6', '7'].map((d) => [d, manual])) };
+  let asked = true;
+  const plan = () => ({
+    today: '2026-12-08',
+    wishes: [{ day: '2026-12-11', driver_id: 'drv_lea', first_name: 'Lea', from_min: 660, to_min: 900, confirmed_from: 660, confirmed_to: 900, assigned: true, return_asked: asked, cancelled: !asked }],
+    need: null,
+    week: Array.from({ length: 7 }, (_, i) => ({ day: `2026-12-${String(8 + i).padStart(2, '0')}`, need: null })),
+    limits: {},
+    earnings: {},
+    fleet_rate_cents_per_h: null,
+    patterns: [],
+    absences: [],
+    prefs: {},
+    open_shifts: [],
+    settings,
+    reliability: { drv_lea: { shifts: 3, late: 0, missed: 0, cancelled: 0, returned: 2 } },
+    need_measured: Object.fromEntries(['1', '2', '3', '4', '5', '6', '7'].map((d) => [d, measured])),
+    need_measured_reports: 4,
+  });
+  const calls = await mockFunction(page, (path, body) => {
+    if (path === '/console/wishes') return plan();
+    if (path === '/console/need-profile') {
+      settings = { ...settings, need_profile: body.profile };
+      return plan();
+    }
+    if (path === '/console/shift-return-decide') {
+      asked = false;
+      return { ...plan(), message: 'Freigegeben: Fr., 11.12. 11:00–15:00 von Lea ausgeschrieben, 3 Fahrer gefragt.' };
+    }
+    return undefined;
+  });
+  await page.clock.install({ time: new Date('2026-12-08T15:00:00Z') });
+  await startLive(page);
+  await expect(page.getByTestId('live-status')).toHaveText('live');
+  await page.getByTestId('wishes-load').click();
+
+  // the third return of the month waits for the dispatcher (D-179); returns show under the name
+  const row = page.getByTestId('wish-row').first();
+  await expect(row.getByTestId('reliability')).toHaveText('2× zurückgegeben');
+  await expect(row.getByTestId('return-request')).toContainText('möchte zurückgeben');
+
+  // need by hand against the reports (D-180): 18 and 19 h one more, 22 h one less, on every weekday
+  const nh = page.getByTestId('need-by-hand');
+  await nh.locator('> summary').click();
+  await expect(nh.locator('> summary')).toHaveText('Bedarf von Hand (gespeichert, es gelten die Tagesberichte)');
+  await expect(nh.getByTestId('need-diff')).toContainText('in 21 Stunden der Woche anders: gemessen zusammen 14 Fahrerstunden mehr und 7 weniger als von Hand.');
+  await expect(nh.getByTestId('need-m-3-18')).toHaveText('▲4');
+  await expect(nh.getByTestId('need-m-3-22')).toHaveText('▼0');
+  await nh.locator('.week-wrap').evaluate((el) => el.scrollTo({ left: el.scrollWidth }));
+  await nh.screenshot({ path: 'test-results/need-measured.png' });
+  await row.screenshot({ path: 'test-results/return-request.png' });
+  await nh.getByTestId('need-measured').click();
+  await expect(nh.getByTestId('need-3-18')).toHaveValue('4');
+  await expect(nh.getByTestId('need-m-3-18')).toHaveCount(0);
+  await nh.getByTestId('need-3-22').fill('1');
+  await nh.getByTestId('need-always').check();
+  await nh.getByTestId('need-save').click();
+  await expect(page.getByTestId('shift-note')).toHaveText('Bedarf von Hand gespeichert, gilt vor den Tagesberichten.');
+  await expect(nh.locator('> summary')).toHaveText('Bedarf von Hand (aktiv, Vorrang)');
+  const saved = calls.filter((c) => c.path === '/console/need-profile').at(-1)?.body.profile as Record<string, unknown>;
+  expect(saved.use).toBe('always');
+  expect(saved['3']).toEqual([...measured.slice(0, 11), 1]);
+
+  await row.getByTestId('return-approve').click();
+  await expect(page.getByTestId('shift-note')).toHaveText('Freigegeben: Fr., 11.12. 11:00–15:00 von Lea ausgeschrieben, 3 Fahrer gefragt.');
+  expect(calls.filter((c) => c.path === '/console/shift-return-decide').map((c) => c.body)).toMatchObject([{ driver_id: 'drv_lea', day: '2026-12-11', approve: true }]);
+});
+
 test('alarm page: a button on the alarm push is carried out once (D-173)', async ({ page }) => {
   const sent: unknown[] = [];
   await page.route('**/functions/v1/liefo/alarm/act', async (route) => {

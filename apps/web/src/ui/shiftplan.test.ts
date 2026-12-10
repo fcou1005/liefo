@@ -1,6 +1,6 @@
 import { Store, type Shift } from '@liefo/engine';
 import { describe, expect, it } from 'vitest';
-import { cellStatus, confirmedExtra, hourCounts, projectedPay, proposePlan, reliabilityText, ruleProblems, unreliable, weekMinutes, weekStartOf, type PlanWish } from './shiftplan';
+import { cellStatus, confirmedExtra, hourCounts, needDiff, projectedPay, proposePlan, reliabilityText, ruleProblems, unreliable, weekMinutes, weekStartOf, type PlanWish } from './shiftplan';
 
 const wish = (driver_id: string, from_min: number, to_min: number, more: Partial<PlanWish> = {}): PlanWish => ({
   day: '2026-12-10',
@@ -153,6 +153,7 @@ describe('proposal for a day (D-137)', () => {
     expect(unreliable({ shifts: 2, late: 0, missed: 2, cancelled: 0 })).toBe(0);
     expect(reliabilityText(reliability.ben)).toBe('4 Schichten in 30 Tagen · 1× nicht da · 1× abgesagt');
     expect(reliabilityText({ shifts: 1, late: 0, missed: 0, cancelled: 0 })).toBe('1 Schicht in 30 Tagen · alle wie geplant');
+    expect(reliabilityText({ shifts: 2, late: 0, missed: 0, cancelled: 0, returned: 1 })).toBe('2 Schichten in 30 Tagen · alle wie geplant · 1× zurückgegeben');
     expect(reliabilityText(undefined)).toBeNull();
   });
 
@@ -194,5 +195,12 @@ describe('proposal for a day (D-137)', () => {
     expect(r.proposals[0]).toMatchObject({ fromMin: 1140, toMin: 1200 });
     const r2 = proposePlan({ today: '2026-12-09', wishes }, wishes, day, new Map([[17, 1]]));
     expect(r2.proposals[0]).toMatchObject({ fromMin: 1050, toMin: 1110 });
+  });
+});
+
+describe('need by hand against measured (D-180)', () => {
+  it('counts the hours that differ and the driver hours more and less', () => {
+    expect(needDiff({ 1: [1, 2, 3] }, { 1: [1, 4, 2], 2: [1, 0, 0] })).toEqual({ hours: 3, more: 3, less: 1 });
+    expect(needDiff({ 1: [1, 2] }, { 1: [1, 2] })).toEqual({ hours: 0, more: 0, less: 0 });
   });
 });

@@ -530,3 +530,26 @@ test('driver app live: a shift planned without a wish is given back up to 12 hou
   await expect(page.locator('.drv-cancelled')).toHaveCount(1);
   expect(sent.filter((x) => x.path === '/driver/shift-return').map((x) => x.body)).toEqual([{ day: '2026-12-10' }]);
 });
+
+test('driver app live: the third return of a month waits for the dispatcher (D-179)', async ({ page }) => {
+  let wishes: Record<string, unknown>[] = [{ day: '2026-12-10', from_min: 660, to_min: 900, confirmed_from: 660, confirmed_to: 900, seen_at: 1, assigned: true }];
+  await page.route('**/functions/v1/liefo/**', async (route) => {
+    const req = route.request();
+    const path = new URL(req.url()).pathname.replace(/.*\/liefo/, '');
+    if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': '*' } });
+    const json = (b: unknown) => route.fulfill({ status: 200, contentType: 'application/json', headers: { 'access-control-allow-origin': '*' }, body: JSON.stringify(b) });
+    if (path === '/driver/login') return json({ token: 'drv-token-e2e', driver_id: 'drv_lea', topic: 'drv-e2e' });
+    if (path === '/driver/state')
+      return json({ now: 50_000, epoch_ms: Date.UTC(2026, 11, 8, 11), console_online: true, tables: { drivers: [driver], vehicles: [{ id: 'veh_lea', type: 'bike', speedFactor: 1, capacity: 2 }] } });
+    if (path === '/driver/cash') return json({ day: '2026-12-08', collected_cents: 0, shift_cents: 0, handed_cents: 0 });
+    if (path === '/driver/shift-return') wishes = wishes.map((w) => ({ ...w, return_asked: true }));
+    return json({ wishes, offers: [], open_shifts: [] });
+  });
+  await page.clock.install({ time: new Date('2026-12-08T15:00:00Z') });
+  await page.goto('./#/driver?live=1&wish=1');
+  for (const k of '1001') await page.getByRole('button', { name: k, exact: true }).click();
+  await page.getByTestId('shift-return').click();
+  await expect(page.getByTestId('shift-return-asked')).toContainText('die Disposition entscheidet');
+  await expect(page.getByTestId('shift-return')).toHaveCount(0);
+  await expect(page.locator('.drv-cancelled')).toHaveCount(0);
+});

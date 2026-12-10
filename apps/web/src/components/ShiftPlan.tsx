@@ -1,7 +1,7 @@
 import { expected, FORECAST } from '@liefo/engine';
 import { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { useBridge, type NeedView, type ShiftPlan as Plan, type ShiftWishRow, type TemplateRowView } from '../live/bridge';
+import { useBridge, type NeedProfileView, type NeedView, type ShiftPlan as Plan, type ShiftWishRow, type TemplateRowView } from '../live/bridge';
 import { useMirror } from '../state/mirror';
 import { berlinDay } from '../ui/day';
 import { euro, parseEuro } from '../ui/format';
@@ -9,6 +9,7 @@ import { appUrl } from '../live/config';
 import {
   cellStatus,
   hourCounts,
+  needDiff,
   PLAN_HOURS as HOURS,
   projectedPay,
   proposePlan,
@@ -83,7 +84,7 @@ function WeekGrid({ week, wishes }: { week: { day: string; need: NeedView | null
                 <th scope="row">
                   {day === today ? 'heute' : dayLabel(day)}
                   {!need && <span title="Standardprofil der Simulation (zu wenige Tagesberichte)">°</span>}
-                  {need?.basis === 'manual' && <span title="Bedarf von Hand (zu wenige Tagesberichte)"> ✎</span>}
+                  {need?.basis === 'manual' && <span title="Bedarf von Hand"> ✎</span>}
                 </th>
                 {HOURS.map((hour) => {
                   const n = need ? (need.hours.find((x) => x.hour === hour)?.drivers ?? 0) : (profile.get(hour) ?? 0);
@@ -179,7 +180,7 @@ function NeedTable({ need, wishes, day }: { need: NeedView | null; wishes: Shift
       </table>
       <p className="muted small" data-testid="need-basis">
         {need?.basis === 'manual'
-          ? 'Bedarf von Hand (unter „Bedarf von Hand“): gilt, bis drei Tagesberichte mit Stunden da sind; damit geht auch die 18-Uhr-Erinnerung raus.'
+          ? 'Bedarf von Hand (unter „Bedarf von Hand“): gilt, bis drei Tagesberichte mit Stunden da sind, oder immer, wenn dort „Vorrang“ an ist; damit geht auch die 18-Uhr-Erinnerung raus.'
           : need
           ? `Bedarf: Median je Stunde aus ${need.days.length} Tagesberichten (${need.basis === 'weekday' ? 'gleicher Wochentag' : 'letzte 4 Wochen'}: ${need.days.map((d) => d.slice(8, 10) + '.' + d.slice(5, 7) + '.').join(', ')}), ${FORECAST.defaultOrdersPerDriverHour} Lieferungen je Fahrerstunde, 85 % Auslastung.`
           : 'Bedarf aus dem Standardprofil der Simulation: Für eine Schätzung aus echten Tagen fehlen noch drei Tagesberichte mit Stunden. Ohne sie oder einen Bedarf von Hand geht um 18 Uhr auch keine Erinnerung raus.'}{' '}
@@ -230,7 +231,7 @@ function WishRow({ w, plan, onDone }: { w: ShiftWishRow; plan: Plan; onDone: (r:
   // the last 30 days (D-163): only what did not go as planned shows, all of it on hover
   const rel = plan.reliability?.[w.driver_id];
   const relText = reliabilityText(rel);
-  const relIssues = rel && (rel.late || rel.missed || rel.cancelled) ? relText?.split(' · ').slice(1).join(' · ') : null;
+  const relIssues = rel && (rel.late || rel.missed || rel.cancelled || rel.returned) ? relText?.split(' · ').slice(1).filter((x) => x !== 'alle wie geplant').join(' · ') : null;
   const [from, setFrom] = useState(w.from_min);
   const [to, setTo] = useState(w.to_min);
   const [err, setErr] = useState('');
@@ -252,6 +253,15 @@ function WishRow({ w, plan, onDone }: { w: ShiftWishRow; plan: Plan; onDone: (r:
     else {
       setErr('');
       onDone(r, `Abgesagte Schicht ${dayLabel(w.day)} ${hhmm(w.confirmed_from as number)}–${hhmm(w.confirmed_to as number)} ausgeschrieben: ${r.asked} Fahrer gefragt.`);
+    }
+  };
+  // a return beyond the free ones of the month waits for this (D-179)
+  const decideReturn = async (approve: boolean) => {
+    const r = await b.decideReturn(w.driver_id, w.day, approve);
+    if ('error' in r) setErr(r.error);
+    else {
+      setErr('');
+      onDone(r, r.message);
     }
   };
   const swap = async (approve: boolean) => {
@@ -307,7 +317,17 @@ function WishRow({ w, plan, onDone }: { w: ShiftWishRow; plan: Plan; onDone: (r:
               </span>
             )}
             {w.swap_offered && !w.swap_to && <span className="muted">· zum Tausch angeboten </span>}
-            {w.swap_to ? (
+            {w.return_asked ? (
+              <span data-testid="return-request">
+                · <b>möchte zurückgeben</b> (schon 2 Rückgaben diesen Monat){' '}
+                <button className="btn small" onClick={() => void decideReturn(true)} data-testid="return-approve">
+                  Freigeben
+                </button>{' '}
+                <button className="btn small" onClick={() => void decideReturn(false)} data-testid="return-reject">
+                  Ablehnen
+                </button>
+              </span>
+            ) : w.swap_to ? (
               <span data-testid="swap-request">
                 · Tausch: <b>{w.swap_to_name}</b> will übernehmen{' '}
                 <button className="btn small" onClick={() => void swap(true)} data-testid="swap-approve">
@@ -1279,10 +1299,13 @@ function NeedByHand({ plan, onDone }: { plan: Plan; onDone: (r: Plan, note: stri
   const b = useBridge();
   const profile = useProfileNeed();
   const saved = plan.settings?.need_profile ?? null;
+  const measured = plan.need_measured ?? null;
   const standard = () => Object.fromEntries(WEEKDAYS.map((_, i) => [String(i + 1), HOURS.map((h) => profile.get(h) ?? 0)]));
-  const [rows, setRows] = useState<Record<string, number[]>>(() => saved ?? standard());
+  const fromSaved = (p: NeedProfileView) => Object.fromEntries(Object.entries(p).filter((e): e is [string, number[]] => Array.isArray(e[1])));
+  const [rows, setRows] = useState<Record<string, number[]>>(() => (saved ? fromSaved(saved) : standard()));
+  const [always, setAlways] = useState(saved?.use === 'always');
   const [err, setErr] = useState('');
-  const save = async (next: Record<string, number[]> | null, note: string) => {
+  const save = async (next: NeedProfileView | null, note: string) => {
     const r = await b.setNeedProfile(next);
     if ('error' in r) setErr(r.error);
     else {
@@ -1291,9 +1314,18 @@ function NeedByHand({ plan, onDone }: { plan: Plan; onDone: (r: Plan, note: stri
     }
   };
   const set = (day: string, i: number, v: number) => setRows((cur) => ({ ...cur, [day]: (cur[day] ?? HOURS.map(() => 0)).map((x, j) => (j === i ? Math.max(0, Math.min(30, v)) : x)) }));
+  // against the reports (D-180): hours where the two differ, and by how many driver hours in the week
+  const diff = measured ? needDiff(rows, measured) : null;
   return (
     <details className="limits" data-testid="need-by-hand">
-      <summary>Bedarf von Hand{saved ? ' (aktiv)' : ''}</summary>
+      <summary>Bedarf von Hand{saved ? (saved.use === 'always' ? ' (aktiv, Vorrang)' : measured ? ' (gespeichert, es gelten die Tagesberichte)' : ' (aktiv)') : ''}</summary>
+      {measured && diff && (
+        <p className="small" data-testid="need-diff">
+          Gemessen aus {plan.need_measured_reports} Tagesberichten:{' '}
+          {diff.hours === 0 ? 'gleich wie von Hand.' : `in ${diff.hours} Stunden der Woche anders: gemessen zusammen ${diff.more} Fahrerstunden mehr und ${diff.less} weniger als von Hand.`} Kleine Zahl unter dem
+          Feld: gemessen, wo sie abweicht.
+        </p>
+      )}
       <div className="week-wrap">
         <table className="week-grid small">
           <caption>Fahrer je Stunde</caption>
@@ -1311,29 +1343,51 @@ function NeedByHand({ plan, onDone }: { plan: Plan; onDone: (r: Plan, note: stri
             {WEEKDAYS.map((name, d) => (
               <tr key={name}>
                 <th scope="row">{name}</th>
-                {HOURS.map((h, i) => (
-                  <td key={h}>
-                    <input
-                      className="need-cell"
-                      type="number"
-                      min={0}
-                      max={30}
-                      value={rows[String(d + 1)]?.[i] ?? 0}
-                      onChange={(e) => set(String(d + 1), i, Number(e.target.value) || 0)}
-                      aria-label={`${name} ${h} Uhr`}
-                      data-testid={`need-${d + 1}-${h}`}
-                    />
-                  </td>
-                ))}
+                {HOURS.map((h, i) => {
+                  const own = rows[String(d + 1)]?.[i] ?? 0;
+                  const m = measured?.[String(d + 1)]?.[i];
+                  return (
+                    <td key={h}>
+                      <input
+                        className="need-cell"
+                        type="number"
+                        min={0}
+                        max={30}
+                        value={own}
+                        onChange={(e) => set(String(d + 1), i, Number(e.target.value) || 0)}
+                        aria-label={`${name} ${h} Uhr`}
+                        data-testid={`need-${d + 1}-${h}`}
+                      />
+                      {m !== undefined && m !== own && (
+                        <span className="need-measured" title={`gemessen ${m}, von Hand ${own}`} data-testid={`need-m-${d + 1}-${h}`}>
+                          {m > own ? '▲' : '▼'}
+                          {m}
+                        </span>
+                      )}
+                    </td>
+                  );
+                })}
               </tr>
             ))}
           </tbody>
         </table>
       </div>
+      <label className="small">
+        <input type="checkbox" checked={always} onChange={(e) => setAlways(e.target.checked)} data-testid="need-always" /> Vorrang: auch gelten, wenn Tagesberichte da sind
+      </label>
       <p className="row-btns small">
-        <button className="btn small btn-primary" onClick={() => void save(rows, 'Bedarf von Hand gespeichert.')} data-testid="need-save">
+        <button
+          className="btn small btn-primary"
+          onClick={() => void save(always ? { ...rows, use: 'always' } : rows, always ? 'Bedarf von Hand gespeichert, gilt vor den Tagesberichten.' : 'Bedarf von Hand gespeichert.')}
+          data-testid="need-save"
+        >
           Speichern
         </button>
+        {measured && (
+          <button className="btn small" onClick={() => setRows((cur) => ({ ...cur, ...measured }))} data-testid="need-measured">
+            Gemessenen Bedarf übernehmen
+          </button>
+        )}
         <button className="btn small" onClick={() => setRows(standard())} data-testid="need-standard">
           Standardprofil übernehmen
         </button>
@@ -1344,8 +1398,8 @@ function NeedByHand({ plan, onDone }: { plan: Plan; onDone: (r: Plan, note: stri
         )}
       </p>
       <p className="muted small">
-        Gilt statt des Standardprofils, bis drei Tagesberichte mit Stunden da sind; dann zählt der Median aus den Berichten. Damit rechnen Wochenraster, Vorschlag, die 18-Uhr-Erinnerung und die
-        Sonntagsvorschau.
+        Gilt statt des Standardprofils, bis drei Tagesberichte mit Stunden da sind; dann zählt der Median aus den Berichten, außer „Vorrang“ ist an. „Gemessenen Bedarf übernehmen“ füllt die Felder mit den
+        Werten aus den Berichten, zum Nachjustieren (z. B. Feiertag, Aktion) und Speichern mit Vorrang. Damit rechnen Wochenraster, Vorschlag, die 18-Uhr-Erinnerung und die Sonntagsvorschau.
       </p>
       {err && <p className="err small">{err}</p>}
     </details>
