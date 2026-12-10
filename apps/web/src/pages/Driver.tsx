@@ -767,11 +767,46 @@ function ShiftWishes() {
       setErr('');
     }
   };
+  // a button on the push (D-164): "Übernehmen" (take=) or "später frei bis …" (free=), done once the app is open
+  const [action, setAction] = useState('');
+  useEffect(() => {
+    const run = () => {
+      const [path, query] = window.location.hash.slice(1).split('?');
+      const q = new URLSearchParams(query ?? '');
+      const take = q.get('take');
+      const free = q.get('free');
+      if (take === null && free === null) return;
+      q.delete('take');
+      q.delete('free');
+      history.replaceState(null, '', `${location.pathname}${location.search}#${path ?? '/driver'}?${q.toString()}`);
+      if (take !== null && /^\d{1,9}$/.test(take)) {
+        const id = Number(take);
+        void remote.openTake(id).then((r) => {
+          apply(r);
+          setAction('error' in r ? `Nicht übernommen: ${r.error}` : r.open_shifts?.some((o) => o.id === id && o.mine) ? 'Zugesagt, wartet auf Freigabe der Disposition.' : 'Schicht übernommen.');
+        });
+      } else if (free !== null && /^\d{3,4}$/.test(free)) {
+        const until = Number(free);
+        void remote.setFree(until).then((r) => {
+          apply(r);
+          setAction('error' in r ? `Nicht gemeldet: ${r.error}` : `Gemeldet: heute frei bis ${hhmm(until)}.`);
+        });
+      }
+    };
+    run();
+    window.addEventListener('hashchange', run);
+    return () => window.removeEventListener('hashchange', run);
+  }, []);
   const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Berlin' }).format(Date.now());
   const label = (d: string) => (d === today ? 'heute' : (days.find((x) => x.day === d)?.label ?? d));
   return (
     <details className="drv-wishes" open={wishLink()} onToggle={(e) => (e.currentTarget.open && !list ? void remote.wishes().then(apply) : undefined)} data-testid="driver-wishes">
       <summary>Wann kannst du in den nächsten Tagen?</summary>
+      {action && (
+        <p className="drv-cash-hint" data-testid="push-action">
+          {action}
+        </p>
+      )}
       <p className="row-btns">
         <select value={day} onChange={(e) => setDay(e.target.value)} aria-label="Tag" data-testid="wish-day">
           {days.map((d) => (

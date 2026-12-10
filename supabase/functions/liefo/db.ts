@@ -66,6 +66,10 @@ export function supabaseDb(url: string, serviceKey: string): Db {
     toMin: Number(x.to_min),
     needsApproval: x.needs_approval === true,
     bonusCents: Number(x.bonus_cents ?? 0),
+    bonusStepCents: Number(x.bonus_step_cents ?? 0),
+    bonusMaxCents: Number(x.bonus_max_cents ?? 0),
+    bonusRaisedAt: x.bonus_raised_at ? Date.parse(String(x.bonus_raised_at)) : null,
+    createdAt: x.created_at ? Date.parse(String(x.created_at)) : 0,
     takenBy: (x.taken_by as string | null) ?? null,
     takenAt: x.taken_at ? Date.parse(String(x.taken_at)) : null,
     approvedAt: x.approved_at ? Date.parse(String(x.approved_at)) : null,
@@ -362,8 +366,8 @@ export function supabaseDb(url: string, serviceKey: string): Db {
       const r = check(
         await selectOpt(
           'open_shifts',
-          'id, day, from_min, to_min, needs_approval, taken_by, taken_at, approved_at, closed_at',
-          ['bonus_cents'],
+          'id, day, from_min, to_min, needs_approval, taken_by, taken_at, approved_at, closed_at, created_at',
+          ['bonus_cents', 'bonus_step_cents', 'bonus_max_cents', 'bonus_raised_at'],
           (c) => sb.from('open_shifts').select(c).gte('day', fromDay).is('closed_at', null).order('day').order('from_min') as unknown as PromiseLike<Res>,
         ),
       ) as Record<string, unknown>[];
@@ -373,8 +377,16 @@ export function supabaseDb(url: string, serviceKey: string): Db {
       const r = check(
         await writeOpt(
           'open_shifts',
-          { day: o.day, from_min: o.fromMin, to_min: o.toMin, needs_approval: o.needsApproval, bonus_cents: o.bonusCents ?? 0 },
-          ['bonus_cents'],
+          {
+            day: o.day,
+            from_min: o.fromMin,
+            to_min: o.toMin,
+            needs_approval: o.needsApproval,
+            bonus_cents: o.bonusCents ?? 0,
+            bonus_step_cents: o.bonusStepCents ?? 0,
+            bonus_max_cents: o.bonusMaxCents ?? 0,
+          },
+          ['bonus_cents', 'bonus_step_cents', 'bonus_max_cents'],
           (row) => sb.from('open_shifts').insert(row).select('id').single() as unknown as PromiseLike<Res>,
         ),
       ) as { id: number };
@@ -392,7 +404,11 @@ export function supabaseDb(url: string, serviceKey: string): Db {
       if ('takenAt' in patch) row.taken_at = iso(patch.takenAt);
       if ('approvedAt' in patch) row.approved_at = iso(patch.approvedAt);
       if ('closedAt' in patch) row.closed_at = iso(patch.closedAt);
-      check(await sb.from('open_shifts').update(row).eq('id', id));
+      // the rising bonus (D-161) needs the third migration; without it nothing rises
+      if ('bonusCents' in patch) row.bonus_cents = patch.bonusCents ?? 0;
+      if ('bonusRaisedAt' in patch) row.bonus_raised_at = iso(patch.bonusRaisedAt);
+      if (Object.keys(row).length === 0) return;
+      check(await writeOpt('open_shifts', row, ['bonus_cents', 'bonus_raised_at'], (x) => sb.from('open_shifts').update(x).eq('id', id) as unknown as PromiseLike<Res>));
     },
     async timesheetAcks(months, driverId) {
       if (months.length === 0) return [];

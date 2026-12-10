@@ -17,12 +17,14 @@ export interface BoardOpen {
   to_min: number;
   taken_by: string | null;
   taken_name: string | null;
+  /** Extra pay for taking it (D-157). */
+  bonus_cents?: number;
 }
 
 export interface WeekBoard {
   days: string[];
   rows: { driverId: string; name: string; cells: ({ fromMin: number; toMin: number } | null)[]; minutes: number }[];
-  open: { fromMin: number; toMin: number; taken: string | null }[][];
+  open: { fromMin: number; toMin: number; taken: string | null; bonusCents: number }[][];
   perDay: number[];
 }
 
@@ -45,7 +47,7 @@ export function weekBoard(days: string[], wishes: BoardWish[], open: BoardOpen[]
       open
         .filter((o) => o.day === d)
         .sort((a, b) => a.from_min - b.from_min)
-        .map((o) => ({ fromMin: o.from_min, toMin: o.to_min, taken: o.taken_by ? o.taken_name : null })),
+        .map((o) => ({ fromMin: o.from_min, toMin: o.to_min, taken: o.taken_by ? o.taken_name : null, bonusCents: o.bonus_cents ?? 0 })),
     ),
     perDay: days.map((_, i) => rows.filter((r) => r.cells[i]).length),
   };

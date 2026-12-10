@@ -1250,7 +1250,7 @@ describe('open shifts, seen, timesheet confirmation, plan limits (D-146, D-147, 
     // Lea works that day: only Can hears of it
     expect(r).toMatchObject({ asked: 1, push: { sent: 1, failed: 0 } });
     expect(t.pushes).toEqual([`https://push.example.test/${can.id}`]);
-    expect(r.open_shifts).toEqual([{ id: 1, day: '2026-12-09', from_min: 720, to_min: 840, needs_approval: false, bonus_cents: 0, taken_by: null, taken_name: null, taken_at: null }]);
+    expect(r.open_shifts).toEqual([{ id: 1, day: '2026-12-09', from_min: 720, to_min: 840, needs_approval: false, bonus_cents: 0, bonus_step_cents: 0, bonus_max_cents: 0, taken_by: null, taken_name: null, taken_at: null }]);
     expect((await (await as(lea.id)('/driver/wishes', {})).json()).open_shifts).toEqual([]);
     expect((await (await as(can.id)('/driver/wishes', {})).json()).open_shifts).toEqual([{ id: 1, day: '2026-12-09', from_min: 720, to_min: 840, needs_approval: false, bonus_cents: 0, mine: false }]);
     t.pushes.length = 0;
@@ -1551,5 +1551,133 @@ describe('cancel several, bonus, free today, swaps without approval (D-156, D-15
     await t.post('/console/plan-settings', { min_rest_min: 720 });
     await as(ida.id)('/driver/swap-take', { day: '2026-12-12', driver_id: lea.id });
     expect((await (await t.post('/console/wishes', {})).json()).wishes.find((w: { day: string; driver_id: string }) => w.day === '2026-12-12' && w.driver_id === lea.id)).toMatchObject({ swap_to: ida.id });
+  });
+});
+
+describe('rising bonus, last week, reliability, push buttons, week plan link (D-161 to D-165)', () => {
+  async function crew() {
+    const t = await setup();
+    await t.browserDay({ demandScale: 0 });
+    const drivers = [...(t.db.tables.get('drivers')?.values() ?? [])] as unknown as { id: string; firstName: string }[];
+    const tokens = new Map<string, string>();
+    for (const d of drivers.slice(0, 3)) {
+      const token = `driver-token-${d.id}-0123456789`;
+      await t.db.createSession({ tokenHash: await sha256Hex(token), driverId: d.id, topic: `drv-${d.id}` });
+      tokens.set(d.id, token);
+      const sub = await opsSubscription();
+      sub.endpoint = `https://push.example.test/${d.id}`;
+      await t.db.saveSubscription(sub.endpoint, d.id, sub);
+    }
+    const as = (driverId: string) => async (path: string, body: unknown) =>
+      t.handle(new Request(`${LIEFO}${path}`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Driver-Token': tokens.get(driverId) ?? '' }, body: JSON.stringify(body) }));
+    const cron = async (path: string, token = CRON) => t.handle(new Request(`${LIEFO}${path}`, { method: 'POST', headers: { 'X-Cron-Token': token }, body: '{}' }));
+    return { t, lea: drivers[0]!, can: drivers[1]!, ida: drivers[2]!, as, cron };
+  }
+
+  it('raises the bonus of an open shift nobody took every 2 hours up to the maximum, by day (D-161)', async () => {
+    const { t, cron } = await crew();
+    expect((await t.post('/console/open-shift', { day: '2026-12-09', from_min: 1080, to_min: 1260, bonus_cents: 300, bonus_step_cents: 200, bonus_max_cents: 300 })).status).toBe(400);
+    expect((await t.post('/console/open-shift', { day: '2026-12-09', from_min: 1080, to_min: 1260, bonus_step_cents: 2500, bonus_max_cents: 5000 })).status).toBe(400);
+    const r = await (await t.post('/console/open-shift', { day: '2026-12-09', from_min: 1080, to_min: 1260, bonus_cents: 300, bonus_step_cents: 200, bonus_max_cents: 600 })).json();
+    expect(r.open_shifts[0]).toMatchObject({ bonus_cents: 300, bonus_step_cents: 200, bonus_max_cents: 600 });
+    expect((await cron('/cron/bonus-up', 'wrong')).status).toBe(401);
+    // an hour later: not yet
+    t.now.t += 3600_000;
+    expect(await (await cron('/cron/bonus-up')).json()).toMatchObject({ raised: 0 });
+    // two hours after: +2 €, the drivers hear of it again
+    t.now.t += 3600_000;
+    t.pushes.length = 0;
+    expect(await (await cron('/cron/bonus-up')).json()).toMatchObject({ raised: 1, sent: 3 });
+    expect((await (await t.post('/console/wishes', {})).json()).open_shifts[0].bonus_cents).toBe(500);
+    // at most the maximum, then it stays
+    t.now.t += 2 * 3600_000;
+    await cron('/cron/bonus-up');
+    expect((await (await t.post('/console/wishes', {})).json()).open_shifts[0].bonus_cents).toBe(600);
+    t.now.t += 2 * 3600_000;
+    expect(await (await cron('/cron/bonus-up')).json()).toMatchObject({ raised: 0 });
+    // not at night
+    const n = await crew();
+    await n.t.post('/console/open-shift', { day: '2026-12-09', from_min: 1080, to_min: 1260, bonus_step_cents: 100, bonus_max_cents: 500 });
+    n.t.now.t = Date.UTC(2026, 11, 8, 21, 40);
+    expect(await (await n.cron('/cron/bonus-up')).json()).toMatchObject({ raised: 0, skipped: 'night' });
+  });
+
+  it("offers last week's shifts for the coming days and plans one without a wish (D-162)", async () => {
+    const { t, lea, can, ida, as } = await crew();
+    // a week ago (Wednesday 02.12.): Lea 11–15, Can 18–22, Ida called off
+    await t.db.putReport('2026-12-02', {
+      day: '2026-12-02',
+      shiftPlan: [
+        { driverId: lea.id, name: lea.firstName, from: 660, to: 900, cancelled: false, noShow: false },
+        { driverId: can.id, name: can.firstName, from: 1080, to: 1320, cancelled: false, noShow: false },
+        { driverId: ida.id, name: ida.firstName, from: 660, to: 900, cancelled: true, noShow: false },
+      ],
+    });
+    // Can already wants Wednesday 09.12.
+    await as(can.id)('/driver/wish', { day: '2026-12-09', from_min: 1080, to_min: 1260 });
+    const plan = await (await t.post('/console/wishes', {})).json();
+    expect(plan.last_week).toEqual([{ day: '2026-12-09', driver_id: lea.id, first_name: lea.firstName, from_min: 660, to_min: 900 }]);
+    t.pushes.length = 0;
+    const r = await (await t.post('/console/shift-assign', { driver_id: lea.id, day: '2026-12-09', from_min: 660, to_min: 900 })).json();
+    expect(r.wishes.find((w: { driver_id: string }) => w.driver_id === lea.id)).toMatchObject({ day: '2026-12-09', confirmed_from: 660, confirmed_to: 900 });
+    expect(r.last_week).toEqual([]);
+    expect(t.pushes).toEqual([`https://push.example.test/${lea.id}`]);
+    // twice, over a wish, while away, in the way of a limit
+    expect((await t.post('/console/shift-assign', { driver_id: lea.id, day: '2026-12-09', from_min: 660, to_min: 900 })).status).toBe(409);
+    expect(await (await t.post('/console/shift-assign', { driver_id: can.id, day: '2026-12-09', from_min: 660, to_min: 900 })).json()).toMatchObject({ error: { code: 'exists' } });
+    await as(ida.id)('/driver/absence', { from_day: '2026-12-10', to_day: '2026-12-11' });
+    expect(await (await t.post('/console/shift-assign', { driver_id: ida.id, day: '2026-12-10', from_min: 660, to_min: 900 })).json()).toMatchObject({ error: { code: 'absent' } });
+    await t.post('/console/limit', { driver_id: ida.id, cap_cents: 60300 });
+    expect(await (await t.post('/console/shift-assign', { driver_id: ida.id, day: '2026-12-12', from_min: 660, to_min: 900 })).json()).toMatchObject({ error: { code: 'blocked', message: expect.stringContaining('Verdienstgrenze') } });
+    expect((await t.post('/console/shift-assign', { driver_id: ida.id, day: '2026-12-12', from_min: 660, to_min: 900, force: true })).status).toBe(200);
+    expect((await t.post('/console/shift-assign', { driver_id: ida.id, day: '2026-12-08', from_min: 660, to_min: 900 })).status).toBe(400);
+  });
+
+  it('counts late, missed and called-off shifts of the last 30 days per driver (D-163)', async () => {
+    const { t, lea, can, ida } = await crew();
+    await t.db.putReport('2026-12-05', {
+      day: '2026-12-05',
+      driverRows: [
+        { driverId: lea.id, name: lea.firstName, hours: 4, firstStartMin: 672 },
+        { driverId: can.id, name: can.firstName, hours: 4, firstStartMin: 1080 },
+      ],
+      shiftPlan: [
+        { driverId: lea.id, name: lea.firstName, from: 660, to: 900, cancelled: false, noShow: false },
+        { driverId: can.id, name: can.firstName, from: 1080, to: 1320, cancelled: false, noShow: false },
+        { driverId: ida.id, name: ida.firstName, from: 660, to: 900, cancelled: false, noShow: true },
+      ],
+    });
+    await t.db.putReport('2026-12-06', { day: '2026-12-06', shiftPlan: [{ driverId: ida.id, name: ida.firstName, from: 660, to: 900, cancelled: true, noShow: false }] });
+    await t.db.putReport('2026-10-01', { day: '2026-10-01', shiftPlan: [{ driverId: lea.id, name: lea.firstName, from: 660, to: 900, cancelled: true, noShow: false }] });
+    expect((await (await t.post('/console/wishes', {})).json()).reliability).toEqual({
+      [lea.id]: { shifts: 1, late: 1, missed: 0, cancelled: 0 },
+      [can.id]: { shifts: 1, late: 0, missed: 0, cancelled: 0 },
+      [ida.id]: { shifts: 2, late: 0, missed: 1, cancelled: 1 },
+    });
+  });
+
+  it('gives a read-only week plan behind a link, with first names only, until it is revoked (D-165)', async () => {
+    const { t, lea, as } = await crew();
+    await as(lea.id)('/driver/wish', { day: '2026-12-09', from_min: 660, to_min: 900 });
+    await t.post('/console/shift-confirm', { driver_id: lea.id, day: '2026-12-09', from_min: 660, to_min: 900 });
+    await t.post('/console/open-shift', { day: '2026-12-10', from_min: 1080, to_min: 1260, bonus_cents: 500 });
+    const get = (token: string) => t.handle(new Request(`${LIEFO}/plan/${token}`, { method: 'GET' }));
+    expect((await get('x'.repeat(43))).status).toBe(404);
+    const { token } = await (await t.post('/console/plan-link', {})).json();
+    expect(token).toMatch(/^[A-Za-z0-9_-]{32,64}$/);
+    const r = await get(token);
+    expect(r.status).toBe(200);
+    expect(r.headers.get('Cache-Control')).toBe('private, max-age=300');
+    const body = await r.json();
+    expect(body.days).toHaveLength(7);
+    expect(body.wishes).toEqual([{ day: '2026-12-09', driver_id: 'p1', first_name: lea.firstName, confirmed_from: 660, confirmed_to: 900 }]);
+    expect(body.open_shifts).toEqual([{ day: '2026-12-10', from_min: 1080, to_min: 1260, bonus_cents: 500, taken_by: null, taken_name: null }]);
+    expect(JSON.stringify(body)).not.toContain(lea.id);
+    // a new link replaces the old one; revoked, none answers
+    const second = (await (await t.post('/console/plan-link', {})).json()).token;
+    expect((await get(token)).status).toBe(404);
+    expect((await get(second)).status).toBe(200);
+    await t.post('/console/plan-link', { revoke: true });
+    expect((await get(second)).status).toBe(404);
   });
 });

@@ -1,13 +1,74 @@
+import { euro } from '../ui/format';
 import { weekBoard, type BoardOpen, type BoardWish } from '../ui/weekBoard';
 
 const hhmm = (min: number) => `${String(Math.floor(min / 60)).padStart(2, '0')}:${String(min % 60).padStart(2, '0')}`;
-const dayHead = (day: string) => new Intl.DateTimeFormat('de-DE', { weekday: 'short', day: '2-digit', month: '2-digit', timeZone: 'UTC' }).format(Date.parse(`${day}T12:00:00Z`));
+export const dayHead = (day: string) => new Intl.DateTimeFormat('de-DE', { weekday: 'short', day: '2-digit', month: '2-digit', timeZone: 'UTC' }).format(Date.parse(`${day}T12:00:00Z`));
 const hours = (min: number) => `${String(Math.round(min / 6) / 10).replace('.', ',')} h`;
+
+/** Drivers by days with their confirmed shifts, drivers on duty per day and the open shifts (D-158, D-165). */
+export function WeekBoardTable({ days, wishes, open }: { days: string[]; wishes: BoardWish[]; open: BoardOpen[] }) {
+  const b = weekBoard(days, wishes, open);
+  const anyOpen = b.open.some((o) => o.length > 0);
+  return (
+    <table className="wk-grid">
+      <thead>
+        <tr>
+          <th>Fahrer</th>
+          {days.map((d) => (
+            <th key={d}>{dayHead(d)}</th>
+          ))}
+          <th>Woche</th>
+        </tr>
+      </thead>
+      <tbody>
+        {b.rows.map((r) => (
+          <tr key={r.driverId} data-testid="weekplan-row">
+            <th>{r.name}</th>
+            {r.cells.map((c, i) => (
+              <td key={days[i]}>{c ? `${hhmm(c.fromMin)}–${hhmm(c.toMin)}` : ''}</td>
+            ))}
+            <td>{hours(r.minutes)}</td>
+          </tr>
+        ))}
+        {b.rows.length === 0 && (
+          <tr>
+            <td colSpan={days.length + 2}>Noch keine bestätigten Schichten.</td>
+          </tr>
+        )}
+      </tbody>
+      <tfoot>
+        <tr>
+          <th>Fahrer im Dienst</th>
+          {b.perDay.map((n, i) => (
+            <td key={days[i]}>{n}</td>
+          ))}
+          <td />
+        </tr>
+        {anyOpen && (
+          <tr data-testid="weekplan-open">
+            <th>Noch offen</th>
+            {b.open.map((list, i) => (
+              <td key={days[i]}>
+                {list.map((o) => (
+                  <div key={`${o.fromMin}-${o.toMin}`}>
+                    {hhmm(o.fromMin)}–{hhmm(o.toMin)}
+                    {o.bonusCents ? ` +${euro(o.bonusCents)}` : ''}
+                    {o.taken ? ` (${o.taken}?)` : ''}
+                  </div>
+                ))}
+              </td>
+            ))}
+            <td />
+          </tr>
+        )}
+      </tfoot>
+    </table>
+  );
+}
 
 /** The confirmed shifts of the next seven days as a notice, A4 landscape through the print dialog (D-158). */
 export function WeekPlanPrint({ days, wishes, open, generatedAt }: { days: string[]; wishes: BoardWish[]; open: BoardOpen[]; generatedAt: number }) {
-  const b = weekBoard(days, wishes, open);
-  const anyOpen = b.open.some((o) => o.length > 0);
+  const anyOpen = open.some((o) => days.includes(o.day));
   return (
     <div className="statement" data-testid="weekplan-print">
       <section className="st-page wk-page">
@@ -15,58 +76,7 @@ export function WeekPlanPrint({ days, wishes, open, generatedAt }: { days: strin
           <div className="st-brand">Liefo · Schichtplan</div>
           <h1>{days.length ? `${dayHead(days[0] as string)} bis ${dayHead(days[days.length - 1] as string)}` : 'Woche'}</h1>
         </header>
-        <table className="wk-grid">
-          <thead>
-            <tr>
-              <th>Fahrer</th>
-              {days.map((d) => (
-                <th key={d}>{dayHead(d)}</th>
-              ))}
-              <th>Woche</th>
-            </tr>
-          </thead>
-          <tbody>
-            {b.rows.map((r) => (
-              <tr key={r.driverId} data-testid="weekplan-row">
-                <th>{r.name}</th>
-                {r.cells.map((c, i) => (
-                  <td key={days[i]}>{c ? `${hhmm(c.fromMin)}–${hhmm(c.toMin)}` : ''}</td>
-                ))}
-                <td>{hours(r.minutes)}</td>
-              </tr>
-            ))}
-            {b.rows.length === 0 && (
-              <tr>
-                <td colSpan={days.length + 2}>Noch keine bestätigten Schichten.</td>
-              </tr>
-            )}
-          </tbody>
-          <tfoot>
-            <tr>
-              <th>Fahrer im Dienst</th>
-              {b.perDay.map((n, i) => (
-                <td key={days[i]}>{n}</td>
-              ))}
-              <td />
-            </tr>
-            {anyOpen && (
-              <tr data-testid="weekplan-open">
-                <th>Noch offen</th>
-                {b.open.map((list, i) => (
-                  <td key={days[i]}>
-                    {list.map((o) => (
-                      <div key={`${o.fromMin}-${o.toMin}`}>
-                        {hhmm(o.fromMin)}–{hhmm(o.toMin)}
-                        {o.taken ? ` (${o.taken}?)` : ''}
-                      </div>
-                    ))}
-                  </td>
-                ))}
-                <td />
-              </tr>
-            )}
-          </tfoot>
-        </table>
+        <WeekBoardTable days={days} wishes={wishes} open={open} />
         <footer>
           Stand {new Date(generatedAt).toLocaleString('de-DE', { timeZone: 'Europe/Berlin', dateStyle: 'short', timeStyle: 'short' })}. Gilt, was in der Fahrer-App steht; Tausch und Absage nur über
           die App.

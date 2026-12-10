@@ -1,6 +1,6 @@
 import { Store, type Shift } from '@liefo/engine';
 import { describe, expect, it } from 'vitest';
-import { cellStatus, confirmedExtra, hourCounts, projectedPay, proposePlan, ruleProblems, weekMinutes, weekStartOf, type PlanWish } from './shiftplan';
+import { cellStatus, confirmedExtra, hourCounts, projectedPay, proposePlan, reliabilityText, ruleProblems, unreliable, weekMinutes, weekStartOf, type PlanWish } from './shiftplan';
 
 const wish = (driver_id: string, from_min: number, to_min: number, more: Partial<PlanWish> = {}): PlanWish => ({
   day: '2026-12-10',
@@ -140,6 +140,20 @@ describe('proposal for a day (D-137)', () => {
     expect(r.proposals.map((p) => [p.first_name, p.fromMin, p.toMin])).toEqual([['Lea', 720, 780]]);
     expect(weekStartOf('2026-12-13')).toBe('2026-12-07');
     expect(weekStartOf('2026-12-14')).toBe('2026-12-14');
+  });
+
+  it('prefers the driver who missed or called off fewer of his last shifts (D-163)', () => {
+    const wishes = [w('ben', 'Ben', 660, 900), w('can', 'Can', 660, 900)];
+    const one = new Map([[12, 1]]);
+    // by name without numbers; Ben missed 2 of 4, Can 0 of 5
+    expect(proposePlan({ today: '2026-12-09', wishes }, wishes, day, one).proposals.map((p) => p.first_name)).toEqual(['Ben']);
+    const reliability = { ben: { shifts: 4, late: 0, missed: 1, cancelled: 1 }, can: { shifts: 5, late: 2, missed: 0, cancelled: 0 } };
+    expect(proposePlan({ today: '2026-12-09', wishes, reliability }, wishes, day, one).proposals.map((p) => p.first_name)).toEqual(['Can']);
+    // two shifts are too few to tell
+    expect(unreliable({ shifts: 2, late: 0, missed: 2, cancelled: 0 })).toBe(0);
+    expect(reliabilityText(reliability.ben)).toBe('4 Schichten in 30 Tagen · 1× nicht da · 1× abgesagt');
+    expect(reliabilityText({ shifts: 1, late: 0, missed: 0, cancelled: 0 })).toBe('1 Schicht in 30 Tagen · alle wie geplant');
+    expect(reliabilityText(undefined)).toBeNull();
   });
 
   it("checks the dispatcher's limits for shift length and rest, and leaves a driver out of the proposal (D-150)", () => {

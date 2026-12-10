@@ -12,6 +12,7 @@ const RestaurantPage = lazy(() => import('./pages/Restaurant').then((m) => ({ de
 const TrackingPage = lazy(() => import('./pages/Tracking').then((m) => ({ default: m.TrackingPage })));
 const TabletPage = lazy(() => import('./pages/Tablet').then((m) => ({ default: m.TabletPage })));
 const AlarmPage = lazy(() => import('./pages/Alarm').then((m) => ({ default: m.AlarmPage })));
+const WeekPage = lazy(() => import('./pages/Week').then((m) => ({ default: m.WeekPage })));
 
 /** A crash in one page shows its message instead of a blank screen. */
 class PageError extends Component<{ children: ReactNode }, { error: Error | null }> {
@@ -51,6 +52,7 @@ export function App() {
   if (path === '/kpi') return page(<KpiPage />);
   if (path === '/tablet') return page(<TabletPage />);
   if (path === '/alarm') return page(<AlarmPage />);
+  if (path === '/week') return page(<WeekPage />);
   if (path === '/admin/keys') return page(<AdminKeysPage />);
   const r = match('/restaurant/:id', path);
   if (r) return page(<RestaurantPage id={r.id as string} />);

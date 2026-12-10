@@ -652,3 +652,129 @@ test('live tab: bonus for open shifts, free today, swaps without approval, the w
   await page.getByTestId('timesheet-print-btn').click();
   await expect(page.getByTestId('timesheet-print')).toContainText(/Zuschläge für offene Schichten, zusätzlich\s*5,00\s€/);
 });
+
+test('live tab: rising bonus, as last week, reliability, week plan link (D-161 to D-163, D-165)', async ({ page }) => {
+  const settings = { max_shift_min: null, min_rest_min: null, auto_open_cancel: false, auto_open_evening: false, auto_swap: false };
+  let lastWeek = [
+    { day: '2026-12-09', driver_id: 'drv_lea', first_name: 'Lea', from_min: 660, to_min: 900 },
+    { day: '2026-12-10', driver_id: 'drv_ida', first_name: 'Ida', from_min: 660, to_min: 900 },
+  ];
+  const plan = () => ({
+    today: '2026-12-08',
+    wishes: [{ day: '2026-12-09', driver_id: 'drv_can', first_name: 'Can', from_min: 1080, to_min: 1320, confirmed_from: null, confirmed_to: null }],
+    need: null,
+    week: Array.from({ length: 7 }, (_, i) => ({ day: `2026-12-${String(8 + i).padStart(2, '0')}`, need: null })),
+    limits: {},
+    earnings: {},
+    fleet_rate_cents_per_h: null,
+    patterns: [],
+    absences: [],
+    prefs: {},
+    open_shifts: [{ id: 4, day: '2026-12-11', from_min: 1080, to_min: 1260, needs_approval: false, taken_by: null, taken_name: null, taken_at: null, bonus_cents: 300, bonus_step_cents: 200, bonus_max_cents: 1000 }],
+    settings,
+    reliability: { drv_can: { shifts: 5, late: 1, missed: 1, cancelled: 0 }, drv_lea: { shifts: 4, late: 0, missed: 0, cancelled: 0 } },
+    last_week: lastWeek,
+  });
+  let planToken: string | null = null;
+  const calls = await mockFunction(page, (path, body) => {
+    if (path === '/console/wishes') return plan();
+    if (path === '/console/open-shift') return { ...plan(), push: { sent: 2, failed: 0 }, asked: 2 };
+    if (path === '/console/shift-assign') {
+      lastWeek = lastWeek.filter((x) => x.driver_id !== body.driver_id);
+      return { ...plan(), push: { sent: 1, failed: 0 } };
+    }
+    if (path === '/console/plan-link') {
+      planToken = body.revoke ? null : 'T'.repeat(43);
+      return { token: planToken };
+    }
+    return undefined;
+  });
+  // Ida has an earnings limit: the function asks first (D-162)
+  const assigned: Record<string, unknown>[] = [];
+  await page.route('**/functions/v1/liefo/console/shift-assign', async (route) => {
+    if (route.request().method() === 'OPTIONS') return route.fallback();
+    const body = JSON.parse(route.request().postData() ?? '{}') as Record<string, unknown>;
+    assigned.push(body);
+    if (body.driver_id === 'drv_ida' && body.force !== true)
+      return route.fulfill({ status: 409, contentType: 'application/json', headers: { 'access-control-allow-origin': '*' }, body: JSON.stringify({ error: { code: 'blocked', message: 'Ida: Verdienstgrenze eingetragen im Weg' } }) });
+    return route.fallback();
+  });
+  await page.clock.install({ time: new Date('2026-12-08T15:00:00Z') });
+  await startLive(page);
+  await expect(page.getByTestId('live-status')).toHaveText('live');
+  await page.getByTestId('wishes-load').click();
+
+  // reliability next to the name (D-163): only what did not go as planned
+  await expect(page.getByTestId('reliability')).toHaveText('1× später · 1× nicht da');
+
+  // a rising bonus (D-161)
+  await expect(page.getByTestId('open-row-rise')).toHaveText(/steigt bis 10,00\s€/);
+  await expect(page.getByTestId('open-max')).toHaveCount(0);
+  await page.getByTestId('open-bonus').selectOption('300');
+  await page.getByTestId('open-step').selectOption('200');
+  await page.getByTestId('open-max').selectOption('800');
+  await page.getByTestId('open-create').click();
+  await expect(page.getByTestId('shift-note')).toContainText(/mit 3,00\s€ Zuschlag, steigt bis 8,00\s€ ausgeschrieben/);
+  expect(calls.find((c) => c.path === '/console/open-shift')?.body).toMatchObject({ bonus_cents: 300, bonus_step_cents: 200, bonus_max_cents: 800 });
+
+  // as last week (D-162): Lea planned, Ida only after "Trotzdem"
+  const lw = page.getByTestId('last-week');
+  await lw.locator('> summary').click();
+  await expect(lw.locator('> summary')).toHaveText('Wie letzte Woche (2)');
+  await lw.getByRole('button', { name: 'Alle auswählen' }).click();
+  await lw.getByTestId('last-week-assign').click();
+  await expect(lw.getByTestId('last-week-err')).toContainText('Ida: Verdienstgrenze eingetragen im Weg');
+  await expect(page.getByTestId('shift-note')).toHaveText('Wie letzte Woche: 1 Schicht eingeteilt, 1 Push zugestellt.');
+  await page.screenshot({ path: 'test-results/last-week.png', fullPage: true });
+  await lw.getByTestId('last-week-force').click();
+  await expect(page.getByTestId('last-week')).toHaveCount(0);
+  expect(assigned).toEqual([
+    expect.objectContaining({ driver_id: 'drv_lea', day: '2026-12-09', from_min: 660, to_min: 900 }),
+    expect.objectContaining({ driver_id: 'drv_ida', day: '2026-12-10' }),
+    expect.objectContaining({ driver_id: 'drv_ida', day: '2026-12-10', force: true }),
+  ]);
+
+  // the week plan as a link (D-165)
+  const link = page.getByTestId('plan-link');
+  await link.locator('> summary').click();
+  await link.getByTestId('plan-link-make').click();
+  await expect(link.getByTestId('plan-link-url')).toContainText(`#/week?t=${'T'.repeat(43)}`);
+  await expect(link.locator('> summary')).toHaveText('Wochenplan als Link (aktiv)');
+  await link.getByTestId('plan-link-revoke').click();
+  await expect(link.getByTestId('plan-link-make')).toBeVisible();
+  expect(calls.filter((c) => c.path === '/console/plan-link').map((c) => c.body)).toEqual([expect.objectContaining({}), expect.objectContaining({ revoke: true })]);
+});
+
+test('week plan link: the drivers see the week without signing in (D-165)', async ({ page }) => {
+  const token = 'T'.repeat(43);
+  await page.route('**/functions/v1/liefo/plan/**', async (route) => {
+    const ok = route.request().url().endsWith(`/plan/${token}`);
+    return route.fulfill({
+      status: ok ? 200 : 404,
+      contentType: 'application/json',
+      headers: { 'access-control-allow-origin': '*' },
+      body: JSON.stringify(
+        ok
+          ? {
+              generated_at: Date.UTC(2026, 11, 8, 15),
+              days: Array.from({ length: 7 }, (_, i) => `2026-12-${String(8 + i).padStart(2, '0')}`),
+              wishes: [
+                { day: '2026-12-09', driver_id: 'p1', first_name: 'Lea', confirmed_from: 660, confirmed_to: 900 },
+                { day: '2026-12-10', driver_id: 'p2', first_name: 'Can', confirmed_from: 1080, confirmed_to: 1320 },
+              ],
+              open_shifts: [{ day: '2026-12-11', from_min: 1080, to_min: 1260, bonus_cents: 500, taken_by: null, taken_name: null }],
+            }
+          : { error: { code: 'not_found', message: 'Link ungültig oder gesperrt' } },
+      ),
+    });
+  });
+  await page.goto(`./#/week?t=${token}`);
+  await expect(page.getByTestId('week-page').locator('h1')).toHaveText(/Schichtplan Di\.?,? 08\.12\.? bis Mo\.?,? 14\.12\.?/);
+  await expect(page.getByTestId('weekplan-row')).toHaveCount(2);
+  await expect(page.getByTestId('weekplan-row').first()).toContainText('Can');
+  await expect(page.getByTestId('weekplan-open')).toContainText(/18:00–21:00 \+5,00\s€/);
+  await page.screenshot({ path: 'test-results/week-link.png', fullPage: true });
+  await page.goto(`./#/week?t=${'X'.repeat(43)}`);
+  await page.reload();
+  await expect(page.getByTestId('week-page')).toContainText('Der Link ist ungültig oder gesperrt');
+});

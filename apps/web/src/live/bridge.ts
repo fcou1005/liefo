@@ -341,14 +341,42 @@ class LiveBridge {
   }
 
   /** Offers a shift to every driver without one that day (D-146). */
-  async openShift(day: string, fromMin: number, toMin: number, needsApproval: boolean, bonusCents = 0): Promise<(ShiftPlan & { push: { sent: number; failed: number }; asked: number }) | { error: string }> {
+  async openShift(
+    day: string,
+    fromMin: number,
+    toMin: number,
+    needsApproval: boolean,
+    bonusCents = 0,
+    rise?: { stepCents: number; maxCents: number },
+  ): Promise<(ShiftPlan & { push: { sent: number; failed: number }; asked: number }) | { error: string }> {
     const r = await this.post<ShiftPlan & { push: { sent: number; failed: number }; asked: number }>('/console/open-shift', {
       day,
       from_min: fromMin,
       to_min: toMin,
       needs_approval: needsApproval,
       ...(bonusCents ? { bonus_cents: bonusCents } : {}),
+      ...(rise?.stepCents ? { bonus_step_cents: rise.stepCents, bonus_max_cents: rise.maxCents } : {}),
     });
+    return r.status === 200 ? r.body : { error: errorText(r) };
+  }
+
+  /** Plans a shift without a wish, e.g. as last week (D-162); `force` past the limits the function names. */
+  async assignShift(driverId: string, day: string, fromMin: number, toMin: number, force = false): Promise<(ShiftPlan & { push: { sent: number; failed: number } }) | { error: string; code?: string }> {
+    const r = await this.post<ShiftPlan & { push: { sent: number; failed: number } }>('/console/shift-assign', {
+      driver_id: driverId,
+      day,
+      from_min: fromMin,
+      to_min: toMin,
+      ...(force ? { force: true } : {}),
+    });
+    if (r.status === 200) return r.body;
+    const e = (r.body as unknown as { error?: { code?: string; message?: string } } | null)?.error;
+    return { error: e?.message ?? errorText(r), ...(e?.code ? { code: e.code } : {}) };
+  }
+
+  /** A new read-only link to the week plan, or none (D-165); a new one replaces the old. */
+  async planLink(revoke = false): Promise<{ token: string | null } | { error: string }> {
+    const r = await this.post<{ token: string | null }>('/console/plan-link', revoke ? { revoke: true } : {});
     return r.status === 200 ? r.body : { error: errorText(r) };
   }
 
@@ -1026,6 +1054,9 @@ export interface OpenShiftRow {
   taken_at: number | null;
   /** Extra pay for whoever takes it (D-157), in cents. */
   bonus_cents?: number;
+  /** Rises by the step every 2 h up to the maximum while nobody takes it (D-161). */
+  bonus_step_cents?: number;
+  bonus_max_cents?: number;
 }
 
 export interface PlanSettingsView {
@@ -1071,6 +1102,17 @@ export interface ShiftPlan {
   settings?: PlanSettingsView;
   /** Drivers who said they could still come today, until when (D-159). */
   free_today?: { driver_id: string; first_name: string; until_min: number }[];
+  /** Confirmed shifts of the last 30 days per driver from the day reports (D-163). */
+  reliability?: Record<string, ReliabilityView>;
+  /** Shifts of the same weekday a week ago for drivers with nothing on the day yet (D-162). */
+  last_week?: { day: string; driver_id: string; first_name: string; from_min: number; to_min: number }[];
+}
+
+export interface ReliabilityView {
+  shifts: number;
+  late: number;
+  missed: number;
+  cancelled: number;
 }
 
 /** Checklist for live operation (D-141). */

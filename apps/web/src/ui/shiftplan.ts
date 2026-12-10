@@ -145,6 +145,30 @@ export function ruleProblems(wishes: PlanWish[], rules: PlanRules | undefined, d
   return out;
 }
 
+/** A driver's confirmed shifts of the last 30 days from the day reports (D-163). */
+export interface Reliability {
+  shifts: number;
+  late: number;
+  missed: number;
+  cancelled: number;
+}
+
+/** Share of shifts missed or called off; 0 with fewer than three shifts, too few to tell. */
+export function unreliable(r: Reliability | undefined): number {
+  return r && r.shifts >= 3 ? (r.missed + r.cancelled) / r.shifts : 0;
+}
+
+/** "12 Schichten in 30 Tagen · 2× später · 1× nicht da · 1× abgesagt", or null without shifts (D-163). */
+export function reliabilityText(r: Reliability | undefined): string | null {
+  if (!r || r.shifts === 0) return null;
+  const parts = [`${r.shifts} ${r.shifts === 1 ? 'Schicht' : 'Schichten'} in 30 Tagen`];
+  if (r.late) parts.push(`${r.late}× später`);
+  if (r.missed) parts.push(`${r.missed}× nicht da`);
+  if (r.cancelled) parts.push(`${r.cancelled}× abgesagt`);
+  if (parts.length === 1) parts.push('alle wie geplant');
+  return parts.join(' · ');
+}
+
 export interface Proposal {
   driver_id: string;
   first_name: string;
@@ -158,12 +182,12 @@ export interface Proposal {
 /**
  * Proposal for a day (D-137): fills the hours with fewer confirmed drivers than needed from the wishes, greedily,
  * the wish that fills most missing hours first, then the driver with fewer confirmed hours this week (D-144), then
- * the shorter window, then the name. Each window is the wish cut to the span of the missing hours it covers, at
+ * the one who missed or called off fewer of his last shifts (D-163), then the shorter window, then the name. Each window is the wish cut to the span of the missing hours it covers, at
  * least 1 h. A wish that would pass the driver's earnings limit (D-133), the hours per week he wants (D-144) or
  * the dispatcher's limits for shift length and rest (D-150) is left out and named. Called-off and confirmed wishes are not candidates.
  */
 export function proposePlan(
-  basis: PayBasis & { limits?: Record<string, number>; week?: WeekBasis; rules?: PlanRules },
+  basis: PayBasis & { limits?: Record<string, number>; week?: WeekBasis; rules?: PlanRules; reliability?: Record<string, Reliability> },
   wishes: (PlanWish & { first_name: string })[],
   day: string,
   need: Map<number, number>,
@@ -188,7 +212,12 @@ export function proposePlan(
       if (toMin - fromMin < 60) fromMin = Math.max(w.from_min, toMin - 60);
       const cand = { driver_id: w.driver_id, first_name: w.first_name, day, fromMin, toMin, hours, len: toMin - fromMin, weekMin: weekMinutes(confirmedSoFar, basis.week, w.driver_id, day) };
       // negative: cand comes first
-      const order = (b: typeof cand) => b.hours.length - cand.hours.length || cand.weekMin - b.weekMin || cand.len - b.len || cand.first_name.localeCompare(b.first_name, 'de');
+      const order = (b: typeof cand) =>
+        b.hours.length - cand.hours.length ||
+        cand.weekMin - b.weekMin ||
+        unreliable(basis.reliability?.[cand.driver_id]) - unreliable(basis.reliability?.[b.driver_id]) ||
+        cand.len - b.len ||
+        cand.first_name.localeCompare(b.first_name, 'de');
       if (!best || order(best) < 0) best = cand;
     }
     if (!best) break;

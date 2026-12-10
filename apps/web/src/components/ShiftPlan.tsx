@@ -5,7 +5,23 @@ import { useBridge, type NeedView, type ShiftPlan as Plan, type ShiftWishRow } f
 import { useMirror } from '../state/mirror';
 import { berlinDay } from '../ui/day';
 import { euro, parseEuro } from '../ui/format';
-import { cellStatus, hourCounts, PLAN_HOURS as HOURS, projectedPay, proposePlan, ruleProblems, standing, weekMinutes, type CellStatus, type PlanRules, type RuleProblem, type WeekBasis } from '../ui/shiftplan';
+import { appUrl } from '../live/config';
+import {
+  cellStatus,
+  hourCounts,
+  PLAN_HOURS as HOURS,
+  projectedPay,
+  proposePlan,
+  reliabilityText,
+  ruleProblems,
+  standing,
+  weekMinutes,
+  type CellStatus,
+  type PlanRules,
+  type RuleProblem,
+  type WeekBasis,
+} from '../ui/shiftplan';
+import { Copy } from './Copy';
 import { CallDrivers } from './LiveAccess';
 import { WeekPlanPrint } from './WeekPlanPrint';
 
@@ -206,6 +222,10 @@ function ruleText(p: RuleProblem): string {
 
 function WishRow({ w, plan, onDone }: { w: ShiftWishRow; plan: Plan; onDone: (r: Plan & { push?: { sent: number; failed: number } }, note: string) => void }) {
   const b = useBridge();
+  // the last 30 days (D-163): only what did not go as planned shows, all of it on hover
+  const rel = plan.reliability?.[w.driver_id];
+  const relText = reliabilityText(rel);
+  const relIssues = rel && (rel.late || rel.missed || rel.cancelled) ? relText?.split(' · ').slice(1).join(' · ') : null;
   const [from, setFrom] = useState(w.from_min);
   const [to, setTo] = useState(w.to_min);
   const [err, setErr] = useState('');
@@ -240,7 +260,14 @@ function WishRow({ w, plan, onDone }: { w: ShiftWishRow; plan: Plan; onDone: (r:
   return (
     <tr data-testid="wish-row">
       <td>{dayLabel(w.day)}</td>
-      <td>{w.first_name}</td>
+      <td title={relText ?? undefined}>
+        {w.first_name}
+        {relIssues && (
+          <div className="muted small" data-testid="reliability">
+            {relIssues}
+          </div>
+        )}
+      </td>
       <td>
         {hhmm(w.from_min)}–{hhmm(w.to_min)}
       </td>
@@ -409,6 +436,15 @@ export function ShiftPlan() {
           onGap={(d) => setDraft({ ...d, at: Date.now() })}
         />
       )}
+      {plan && (plan.last_week?.length ?? 0) > 0 && (
+        <LastWeek
+          plan={plan}
+          onDone={(r, text) => {
+            setPlan(r);
+            setNote(text);
+          }}
+        />
+      )}
       {plan && (
         <OpenShifts
           plan={plan}
@@ -452,6 +488,7 @@ export function ShiftPlan() {
           {note}
         </p>
       )}
+      {plan && <PlanLink />}
       {plan && <Patterns plan={plan} />}
       {plan && <Rules plan={plan} onChange={(settings) => setPlan({ ...plan, settings })} />}
       {plan && <Limits plan={plan} onChange={(limits) => setPlan({ ...plan, limits })} />}
@@ -555,7 +592,16 @@ function ProposalBox({ plan, day, onDone, onGap }: { plan: Plan; day: string; on
   const make = () => {
     const need = new Map(HOURS.map((h) => [h, plan.need ? (plan.need.hours.find((x) => x.hour === h)?.drivers ?? 0) : (profile.get(h) ?? 0)]));
     const r = proposePlan(
-      { today: plan.today ?? day, wishes: plan.wishes, earnings: plan.earnings, fleet_rate_cents_per_h: plan.fleet_rate_cents_per_h, limits: plan.limits, week: weekOf(plan), rules: rulesOf(plan) },
+      {
+        today: plan.today ?? day,
+        wishes: plan.wishes,
+        earnings: plan.earnings,
+        fleet_rate_cents_per_h: plan.fleet_rate_cents_per_h,
+        limits: plan.limits,
+        week: weekOf(plan),
+        rules: rulesOf(plan),
+        reliability: plan.reliability,
+      },
       plan.wishes,
       day,
       need,
@@ -783,6 +829,11 @@ function OpenShifts({
   const [to, setTo] = useState(840);
   const [approval, setApproval] = useState(false);
   const [bonus, setBonus] = useState(0);
+  // the bonus rises every 2 h while nobody takes it (D-161)
+  const [step, setStep] = useState(0);
+  const [max, setMax] = useState(1000);
+  const maxes = [500, 800, 1000, 1500, 2000, 3000].filter((m) => m > bonus);
+  const maxShown = maxes.includes(max) ? max : (maxes[0] ?? 3000);
   const [err, setErr] = useState('');
   const [open, setOpen] = useState(false);
   useEffect(() => {
@@ -796,11 +847,14 @@ function OpenShifts({
   const slots = Array.from({ length: 29 }, (_, i) => 600 + i * 30);
   const pushed = (r: { push: { sent: number } }) => (r.push.sent ? `${r.push.sent} ${r.push.sent === 1 ? 'Push' : 'Pushes'} zugestellt` : 'kein Push zugestellt');
   const create = async () => {
-    const r = await b.openShift(day, from, Math.max(to, from + 60), approval, bonus);
+    const r = await b.openShift(day, from, Math.max(to, from + 60), approval, bonus, step ? { stepCents: step, maxCents: maxShown } : undefined);
     if ('error' in r) setErr(r.error);
     else {
       setErr('');
-      onDone(r, `Schicht ${dayLabel(day)} ${hhmm(from)}–${hhmm(Math.max(to, from + 60))}${bonus ? ` mit ${euro(bonus)} Zuschlag` : ''} ausgeschrieben: ${r.asked} Fahrer gefragt, ${pushed(r)}.`);
+      onDone(
+        r,
+        `Schicht ${dayLabel(day)} ${hhmm(from)}–${hhmm(Math.max(to, from + 60))}${bonus ? ` mit ${euro(bonus)} Zuschlag` : ''}${step ? `, steigt bis ${euro(maxShown)}` : ''} ausgeschrieben: ${r.asked} Fahrer gefragt, ${pushed(r)}.`,
+      );
     }
   };
   // shown at once, saved after (D-151, D-154); a refusal puts the box back
@@ -858,6 +912,22 @@ function OpenShifts({
             </option>
           ))}
         </select>
+        <select value={step} onChange={(e) => setStep(Number(e.target.value))} aria-label="steigt alle 2 h um" data-testid="open-step">
+          {[0, 100, 200, 300, 500].map((c) => (
+            <option key={c} value={c}>
+              {c ? `steigt alle 2 h um ${euro(c)}` : 'Zuschlag bleibt'}
+            </option>
+          ))}
+        </select>
+        {step > 0 && (
+          <select value={maxShown} onChange={(e) => setMax(Number(e.target.value))} aria-label="höchstens" data-testid="open-max">
+            {maxes.map((c) => (
+              <option key={c} value={c}>
+                bis {euro(c)}
+              </option>
+            ))}
+          </select>
+        )}
         <label className="toggle">
           <input type="checkbox" checked={approval} onChange={(e) => setApproval(e.target.checked)} data-testid="open-approval" /> erst nach Freigabe
         </label>
@@ -865,7 +935,10 @@ function OpenShifts({
           Ausschreiben
         </button>
       </p>
-      <p className="muted small">Push an alle Fahrer ohne Schicht an dem Tag (außer abwesend). Ohne Freigabe bekommt sie, wer zuerst „Übernehmen“ tippt; die Alarm-Handys hören davon.</p>
+      <p className="muted small">
+        Push an alle Fahrer ohne Schicht an dem Tag (außer abwesend). Ohne Freigabe bekommt sie, wer zuerst „Übernehmen“ tippt; die Alarm-Handys hören davon. Ein steigender Zuschlag wächst zwischen 10 und 22
+        Uhr alle 2 Stunden, solange niemand übernimmt, mit neuem Push.
+      </p>
       <p className="small" data-testid="open-auto">
         Automatisch, ohne Freigabe:{' '}
         <label className="toggle">
@@ -890,6 +963,12 @@ function OpenShifts({
                 <td>
                   {hhmm(o.from_min)}–{hhmm(o.to_min)}
                   {o.bonus_cents ? <b data-testid="open-row-bonus"> +{euro(o.bonus_cents)}</b> : null}
+                  {o.bonus_step_cents && (o.bonus_max_cents ?? 0) > (o.bonus_cents ?? 0) ? (
+                    <span className="muted" data-testid="open-row-rise">
+                      {' '}
+                      · steigt bis {euro(o.bonus_max_cents ?? 0)}
+                    </span>
+                  ) : null}
                 </td>
                 <td>
                   {o.taken_by ? (
@@ -914,6 +993,155 @@ function OpenShifts({
           </tbody>
         </table>
       )}
+      {err && <p className="err small">{err}</p>}
+    </details>
+  );
+}
+
+/**
+ * "Wie letzte Woche" (D-162): the shifts of the same weekday a week ago for drivers with nothing on the day yet.
+ * Picked rows are planned without a wish; the driver hears of it and can call off or swap as usual.
+ */
+function LastWeek({ plan, onDone }: { plan: Plan; onDone: (r: Plan, note: string) => void }) {
+  const b = useBridge();
+  const list = plan.last_week ?? [];
+  const key = (x: (typeof list)[number]) => `${x.day}|${x.driver_id}`;
+  const [picked, setPicked] = useState<Set<string>>(new Set());
+  const [errs, setErrs] = useState<Record<string, { text: string; blocked: boolean }>>({});
+  const [busy, setBusy] = useState(false);
+  const assign = async (rows: typeof list, force = false) => {
+    setBusy(true);
+    let last: (Plan & { push: { sent: number } }) | null = null;
+    let done = 0;
+    let pushed = 0;
+    const next = { ...errs };
+    for (const x of rows) {
+      const r = await b.assignShift(x.driver_id, x.day, x.from_min, x.to_min, force);
+      if ('error' in r) next[key(x)] = { text: r.error, blocked: r.code === 'blocked' };
+      else {
+        delete next[key(x)];
+        last = r;
+        done++;
+        pushed += r.push.sent;
+      }
+    }
+    setErrs(next);
+    setBusy(false);
+    setPicked(new Set());
+    if (last) onDone(last, `Wie letzte Woche: ${done} ${done === 1 ? 'Schicht' : 'Schichten'} eingeteilt, ${pushed} ${pushed === 1 ? 'Push' : 'Pushes'} zugestellt.`);
+  };
+  return (
+    <details className="open-shifts" data-testid="last-week">
+      <summary>Wie letzte Woche ({list.length})</summary>
+      <table className="keys small">
+        <tbody>
+          {list.map((x) => (
+            <tr key={key(x)} data-testid="last-week-row">
+              <td>
+                <input
+                  type="checkbox"
+                  checked={picked.has(key(x))}
+                  onChange={(e) =>
+                    setPicked((cur) => {
+                      const n = new Set(cur);
+                      if (e.target.checked) n.add(key(x));
+                      else n.delete(key(x));
+                      return n;
+                    })
+                  }
+                  aria-label={`${x.first_name} ${dayLabel(x.day)} einteilen`}
+                />
+              </td>
+              <td>{dayLabel(x.day)}</td>
+              <td>{x.first_name}</td>
+              <td>
+                {hhmm(x.from_min)}–{hhmm(x.to_min)}
+              </td>
+              <td>
+                {errs[key(x)] && (
+                  <span className="err" data-testid="last-week-err">
+                    {errs[key(x)]?.text}{' '}
+                    {errs[key(x)]?.blocked && (
+                      <button className="btn small" disabled={busy} onClick={() => void assign([x], true)} data-testid="last-week-force">
+                        Trotzdem einteilen
+                      </button>
+                    )}
+                  </span>
+                )}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <p className="row-btns small">
+        <button className="btn small btn-primary" disabled={busy || picked.size === 0} onClick={() => void assign(list.filter((x) => picked.has(key(x))))} data-testid="last-week-assign">
+          Ausgewählte einteilen
+        </button>
+        <button className="btn small" disabled={busy} onClick={() => setPicked(new Set(list.map(key)))}>
+          Alle auswählen
+        </button>
+      </p>
+      <p className="muted small">
+        Aus den Tagesberichten: dieselbe Schicht wie vor einer Woche, nur für Fahrer ohne Eintrag an dem Tag und nicht abwesend. Einteilen braucht keinen Wunsch; der Fahrer bekommt einen Push und kann absagen
+        oder tauschen. Steht eine Verdienstgrenze, die Wochenstunden, Schichtlänge oder Ruhezeit im Weg, fragt Liefo nach.
+      </p>
+    </details>
+  );
+}
+
+const PLAN_LINK_KEY = 'liefo-plan-link';
+
+/** A read-only link to the week plan for the drivers' group (D-165); a new one replaces the old, kept on this browser. */
+function PlanLink() {
+  const b = useBridge();
+  const [token, setToken] = useState<string | null>(() => {
+    try {
+      return localStorage.getItem(PLAN_LINK_KEY);
+    } catch {
+      return null;
+    }
+  });
+  const [err, setErr] = useState('');
+  const set = async (revoke: boolean) => {
+    const r = await b.planLink(revoke);
+    if ('error' in r) {
+      setErr(r.error);
+      return;
+    }
+    setErr('');
+    setToken(r.token);
+    try {
+      if (r.token) localStorage.setItem(PLAN_LINK_KEY, r.token);
+      else localStorage.removeItem(PLAN_LINK_KEY);
+    } catch {
+      // private mode: the link is only shown now
+    }
+  };
+  const url = token ? `${appUrl()}#/week?t=${token}` : '';
+  return (
+    <details className="limits" data-testid="plan-link">
+      <summary>Wochenplan als Link{token ? ' (aktiv)' : ''}</summary>
+      {token ? (
+        <p className="row-btns small">
+          <code data-testid="plan-link-url">{url}</code> <Copy text={url} />{' '}
+          <button className="btn small" onClick={() => void set(false)} data-testid="plan-link-new">
+            Neuer Link
+          </button>{' '}
+          <button className="btn small" onClick={() => void set(true)} data-testid="plan-link-revoke">
+            Link sperren
+          </button>
+        </p>
+      ) : (
+        <p className="row-btns small">
+          <button className="btn small" onClick={() => void set(false)} data-testid="plan-link-make">
+            Link erzeugen
+          </button>
+        </p>
+      )}
+      <p className="muted small">
+        Zum Teilen in der Fahrer-Gruppe: bestätigte Schichten der nächsten 7 Tage mit Vornamen und die offenen Schichten, ohne Anmeldung, nur zum Ansehen. Wer den Link hat, sieht den Plan; ein neuer Link
+        sperrt den alten. Jeder Aufruf kostet einen Function-Aufruf.
+      </p>
       {err && <p className="err small">{err}</p>}
     </details>
   );

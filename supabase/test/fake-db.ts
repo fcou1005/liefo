@@ -309,9 +309,21 @@ export class FakeDb implements Db {
     if (this.missing.has('open_shifts')) throw new SchemaMissing('open_shifts');
     return this.openRows.filter((o) => o.day >= fromDay && o.closedAt == null).map((o) => ({ ...o }));
   }
-  async addOpenShift(o: { day: string; fromMin: number; toMin: number; needsApproval: boolean; bonusCents?: number }) {
+  async addOpenShift(o: { day: string; fromMin: number; toMin: number; needsApproval: boolean; bonusCents?: number; bonusStepCents?: number; bonusMaxCents?: number }) {
     const id = this.openRows.length + 1;
-    this.openRows.push({ id, ...o, bonusCents: o.bonusCents ?? 0, takenBy: null, takenAt: null, approvedAt: null, closedAt: null });
+    this.openRows.push({
+      id,
+      ...o,
+      bonusCents: o.bonusCents ?? 0,
+      bonusStepCents: o.bonusStepCents ?? 0,
+      bonusMaxCents: o.bonusMaxCents ?? 0,
+      bonusRaisedAt: null,
+      createdAt: this.clock(),
+      takenBy: null,
+      takenAt: null,
+      approvedAt: null,
+      closedAt: null,
+    });
     return id;
   }
   async takeOpenShift(id: number, driverId: string) {
@@ -321,7 +333,10 @@ export class FakeDb implements Db {
     o.takenAt = this.clock();
     return true;
   }
-  async updateOpenShift(id: number, patch: { takenBy?: string | null; takenAt?: number | null; approvedAt?: number | null; closedAt?: number | null }) {
+  async updateOpenShift(
+    id: number,
+    patch: { takenBy?: string | null; takenAt?: number | null; approvedAt?: number | null; closedAt?: number | null; bonusCents?: number; bonusRaisedAt?: number | null },
+  ) {
     const o = this.openRows.find((x) => x.id === id);
     if (o) Object.assign(o, patch);
   }

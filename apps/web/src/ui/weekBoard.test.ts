@@ -28,20 +28,20 @@ describe('week board for the wall (D-158)', () => {
     expect(b.perDay).toEqual([1, 1, 1]);
   });
 
-  it('lists open shifts per day, with who asked for one', () => {
+  it('lists open shifts per day, with who asked for one and the bonus', () => {
     const b = weekBoard(
       days,
       [],
       [
-        { day: '2026-12-11', from_min: 1080, to_min: 1260, taken_by: null, taken_name: null },
+        { day: '2026-12-11', from_min: 1080, to_min: 1260, taken_by: null, taken_name: null, bonus_cents: 500 },
         { day: '2026-12-11', from_min: 660, to_min: 840, taken_by: 'd1', taken_name: 'Can' },
       ],
     );
     expect(b.open).toEqual([
       [],
       [
-        { fromMin: 660, toMin: 840, taken: 'Can' },
-        { fromMin: 1080, toMin: 1260, taken: null },
+        { fromMin: 660, toMin: 840, taken: 'Can', bonusCents: 0 },
+        { fromMin: 1080, toMin: 1260, taken: null, bonusCents: 500 },
       ],
       [],
     ]);

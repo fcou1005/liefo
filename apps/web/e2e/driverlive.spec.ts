@@ -449,3 +449,43 @@ test('driver app live: all shifts of an absence off at once, bonus, free today (
   await expect(month.getByTestId('month-bonus')).toContainText(/\+5,00\s€/);
   await expect(month.getByTestId('month-days')).toContainText(/52,00\s€ \+ 5,00\s€ Zuschlag/);
 });
+
+test('driver app live: the buttons on a push take the open shift and say "free until" (D-164)', async ({ page }) => {
+  const sent: { path: string; body: Record<string, unknown> }[] = [];
+  let wishes: Record<string, unknown>[] = [];
+  let opens = [{ id: 5, day: '2026-12-10', from_min: 1080, to_min: 1260, needs_approval: false, mine: false, bonus_cents: 500 }];
+  let free: number | null = null;
+  await page.route('**/functions/v1/liefo/**', async (route) => {
+    const req = route.request();
+    const path = new URL(req.url()).pathname.replace(/.*\/liefo/, '');
+    if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': '*' } });
+    const body = (req.postData() ? JSON.parse(req.postData() as string) : {}) as Record<string, unknown>;
+    const json = (b: unknown) => route.fulfill({ status: 200, contentType: 'application/json', headers: { 'access-control-allow-origin': '*' }, body: JSON.stringify(b) });
+    if (path === '/driver/login') return json({ token: 'drv-token-e2e', driver_id: 'drv_lea', topic: 'drv-e2e' });
+    if (path === '/driver/state')
+      return json({ now: 50_000, epoch_ms: Date.UTC(2026, 11, 8, 11), console_online: true, tables: { drivers: [driver], vehicles: [{ id: 'veh_lea', type: 'bike', speedFactor: 1, capacity: 2 }] } });
+    if (path === '/driver/cash') return json({ day: '2026-12-08', collected_cents: 0, shift_cents: 0, handed_cents: 0 });
+    sent.push({ path, body });
+    if (path === '/driver/open-take') {
+      wishes = [{ day: '2026-12-10', from_min: 1080, to_min: 1260, confirmed_from: 1080, confirmed_to: 1260, seen_at: null, bonus_cents: 500 }];
+      opens = [];
+    }
+    if (path === '/driver/free') free = body.clear ? null : (body.until_min as number);
+    return json({ wishes, offers: [], open_shifts: opens, free_until: free });
+  });
+  await page.clock.install({ time: new Date('2026-12-08T15:00:00Z') });
+  // "Übernehmen" on the push of an open shift opens the app with take=5
+  await page.goto('./#/driver?live=1&wish=1&take=5');
+  for (const k of '1001') await page.getByRole('button', { name: k, exact: true }).click();
+  await expect(page.getByTestId('push-action')).toHaveText('Schicht übernommen.');
+  expect(sent.filter((x) => x.path === '/driver/open-take').map((x) => x.body)).toEqual([{ id: 5 }]);
+  await expect(page.getByTestId('confirmed-shift')).toHaveCount(1);
+  expect(await page.evaluate(() => location.hash)).toBe('#/driver?live=1&wish=1');
+  // "Später, frei bis 22:00" on the push asking to step in, with the app already open
+  await page.evaluate(() => {
+    location.hash = '#/driver?live=1&wish=1&free=1320';
+  });
+  await expect(page.getByTestId('push-action')).toHaveText('Gemeldet: heute frei bis 22:00.');
+  await expect(page.getByTestId('free-today')).toContainText('Heute noch frei bis 22:00 gemeldet.');
+  expect(sent.filter((x) => x.path === '/driver/free').map((x) => x.body)).toEqual([{ until_min: 1320 }]);
+});

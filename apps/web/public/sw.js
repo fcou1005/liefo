@@ -42,20 +42,30 @@ self.addEventListener('push', (event) => {
       icon: 'icons/icon-192.png',
       badge: 'icons/icon-192.png',
       vibrate: [300, 120, 300],
-      data: { url: data.url || `${self.registration.scope}#/driver?live=1` },
+      // buttons on the push (D-164), e.g. "Übernehmen" for an open shift; each opens the app with its own link
+      actions: (Array.isArray(data.actions) ? data.actions : []).slice(0, 2).map((a) => ({ action: String(a.action), title: String(a.title) })),
+      data: {
+        url: data.url || `${self.registration.scope}#/driver?live=1`,
+        actions: Object.fromEntries((Array.isArray(data.actions) ? data.actions : []).map((a) => [String(a.action), String(a.url)])),
+      },
     }),
   );
 });
 
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
-  const url = (event.notification.data && event.notification.data.url) || `${self.registration.scope}#/driver?live=1`;
+  const d = event.notification.data || {};
+  const action = event.action && d.actions ? d.actions[event.action] : null;
+  const url = action || d.url || `${self.registration.scope}#/driver?live=1`;
   event.waitUntil(
     self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((list) => {
-      // focus an open tab of the same page (driver app, tracking, console), else open one
+      // focus an open tab of the same page (driver app, tracking, console), else open one; a button's link is
+      // loaded into that tab, so the app sees what was tapped (D-164)
       const page = (url.split('#')[1] || '/driver').split('?')[0];
       for (const c of list) {
-        if (c.url.startsWith(self.registration.scope) && c.url.includes(page)) return c.focus();
+        if (!c.url.startsWith(self.registration.scope) || !c.url.includes(page)) continue;
+        if (action && 'navigate' in c) return c.navigate(url).then((w) => (w || c).focus()).catch(() => self.clients.openWindow(url));
+        return c.focus();
       }
       return self.clients.openWindow(url);
     }),
