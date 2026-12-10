@@ -322,7 +322,18 @@ export class FakeDb implements Db {
     if (this.missing.has('open_shifts')) throw new SchemaMissing('open_shifts');
     return this.openRows.filter((o) => o.day >= fromDay && o.closedAt == null).map((o) => ({ ...o }));
   }
-  async addOpenShift(o: { day: string; fromMin: number; toMin: number; needsApproval: boolean; bonusCents?: number; bonusStepCents?: number; bonusMaxCents?: number; splitFrom?: number }) {
+  async addOpenShift(o: {
+    day: string;
+    fromMin: number;
+    toMin: number;
+    needsApproval: boolean;
+    bonusCents?: number;
+    bonusStepCents?: number;
+    bonusMaxCents?: number;
+    splitFrom?: number;
+    waveDueAt?: number;
+    waveSkip?: string[];
+  }) {
     const id = this.openRows.length + 1;
     this.openRows.push({
       id,
@@ -334,6 +345,8 @@ export class FakeDb implements Db {
       createdAt: this.clock(),
       splitFrom: o.splitFrom ?? null,
       warnedAt: this.missing.has('open_shifts.warned_at') ? undefined : null,
+      waveDueAt: o.waveDueAt ?? null,
+      waveSkip: o.waveSkip ?? [],
       takenBy: null,
       takenAt: null,
       approvedAt: null,
@@ -350,7 +363,16 @@ export class FakeDb implements Db {
   }
   async updateOpenShift(
     id: number,
-    patch: { takenBy?: string | null; takenAt?: number | null; approvedAt?: number | null; closedAt?: number | null; bonusCents?: number; bonusRaisedAt?: number | null; warnedAt?: number | null },
+    patch: {
+      takenBy?: string | null;
+      takenAt?: number | null;
+      approvedAt?: number | null;
+      closedAt?: number | null;
+      bonusCents?: number;
+      bonusRaisedAt?: number | null;
+      warnedAt?: number | null;
+      waveDueAt?: number | null;
+    },
   ) {
     const o = this.openRows.find((x) => x.id === id);
     if (o) Object.assign(o, patch);
@@ -365,10 +387,23 @@ export class FakeDb implements Db {
   }
   settings: PlanSettings = { maxShiftMin: null, minRestMin: null, autoOpenCancel: false, autoOpenEvening: false, autoSwap: false, autoSplit: false, needProfile: null };
   templateRows: TemplateRow[] = [];
-  alarmActions = new Map<string, { kind: AlarmKind; payload: Record<string, unknown>; expiresAt: number; usedAt: number | null }>();
-  async addAlarmAction(a: { tokenHash: string; kind: AlarmKind; payload: Record<string, unknown>; expiresAt: number }) {
+  alarmActions = new Map<
+    string,
+    { kind: AlarmKind; title: string | null; payload: Record<string, unknown>; expiresAt: number; usedAt: number | null; createdAt: number; result: string | null }
+  >();
+  async addAlarmAction(a: { tokenHash: string; kind: AlarmKind; title?: string; payload: Record<string, unknown>; expiresAt: number }) {
     if (this.missing.has('alarm_actions')) throw new SchemaMissing('alarm_actions');
-    this.alarmActions.set(a.tokenHash, { kind: a.kind, payload: a.payload, expiresAt: a.expiresAt, usedAt: null });
+    this.alarmActions.set(a.tokenHash, { kind: a.kind, title: a.title ?? null, payload: a.payload, expiresAt: a.expiresAt, usedAt: null, createdAt: this.clock(), result: null });
+  }
+  async setAlarmResult(tokenHash: string, result: string) {
+    const a = this.alarmActions.get(tokenHash);
+    if (a) a.result = result;
+  }
+  async alarmLog(sinceMs: number) {
+    return [...this.alarmActions.values()]
+      .filter((a) => a.createdAt >= sinceMs)
+      .sort((a, b) => b.createdAt - a.createdAt)
+      .map((a) => ({ kind: a.kind, title: a.title, createdAt: a.createdAt, usedAt: a.usedAt, expiresAt: a.expiresAt, result: a.result }));
   }
   async useAlarmAction(tokenHash: string) {
     const a = this.alarmActions.get(tokenHash);
@@ -438,13 +473,13 @@ export class FakeDb implements Db {
   async deleteAbsence(driverId: string, fromDay: string) {
     this.absenceRows.delete(`${driverId}|${fromDay}`);
   }
-  prefRows = new Map<string, number>();
+  prefRows = new Map<string, { maxWeekMin: number | null; minWeekMin: number | null }>();
   async prefs() {
-    return [...this.prefRows.entries()].map(([driverId, maxWeekMin]) => ({ driverId, maxWeekMin }));
+    return [...this.prefRows.entries()].map(([driverId, p]) => ({ driverId, ...p }));
   }
-  async setMaxWeek(driverId: string, maxWeekMin: number | null) {
-    if (maxWeekMin === null) this.prefRows.delete(driverId);
-    else this.prefRows.set(driverId, maxWeekMin);
+  async setPrefs(driverId: string, p: { maxWeekMin: number | null; minWeekMin: number | null }) {
+    if (p.maxWeekMin === null && p.minWeekMin === null) this.prefRows.delete(driverId);
+    else this.prefRows.set(driverId, { ...p, minWeekMin: this.missing.has('driver_prefs.min_week_min') ? null : p.minWeekMin });
   }
   limitRows = new Map<string, number>();
   async limits() {

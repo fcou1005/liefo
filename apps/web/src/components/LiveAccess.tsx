@@ -1,7 +1,7 @@
 import { RESTAURANTS, type Id } from '@liefo/engine';
 import { Fragment, useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { useBridge } from '../live/bridge';
+import { useBridge, type AlarmLogRow } from '../live/bridge';
 import { appUrl, FUNCTION_URL } from '../live/config';
 import { integrationSnippets } from '../ui/integration';
 import { useMirror } from '../state/mirror';
@@ -136,6 +136,64 @@ export function OfflineAlarm() {
         </>
       )}
       {msg && <p className="small" data-testid="alarm-console-msg">{msg}</p>}
+      <AlarmButtonLog />
+    </details>
+  );
+}
+
+const ALARM_KINDS: Record<string, string> = {
+  call: 'Um Einspringen bitten',
+  open: 'Rest ausschreiben',
+  template: 'Standardwoche einteilen',
+  gaps: 'Lücken ausschreiben',
+  bonus: 'Zuschlag +5 €',
+  return: 'Rückgabe freigeben',
+};
+
+/**
+ * The buttons of the alarm pushes of the last 7 days (D-185): when one went out, whether and when someone tapped it,
+ * and what came of it, so two alarm phones do not act twice.
+ */
+function AlarmButtonLog() {
+  const b = useBridge();
+  const [log, setLog] = useState<AlarmLogRow[] | null>(null);
+  const [err, setErr] = useState('');
+  const load = async () => {
+    const r = await b.alarmLog();
+    if ('error' in r) setErr(r.error);
+    else {
+      setErr('');
+      setLog(r.log);
+    }
+  };
+  const at = (ms: number) => new Date(ms).toLocaleString('de-DE', { timeZone: 'Europe/Berlin', weekday: 'short', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+  return (
+    <details className="limits" data-testid="alarm-log" onToggle={(e) => (e.currentTarget.open ? void load() : undefined)}>
+      <summary>Knöpfe am Alarm-Handy (7 Tage){log ? ` · ${log.filter((x) => x.used_at).length} benutzt` : ''}</summary>
+      {log && log.length === 0 && <p className="muted small">Noch keine Knöpfe verschickt.</p>}
+      {log && log.length > 0 && (
+        <table className="keys small">
+          <thead>
+            <tr>
+              <th>verschickt</th>
+              <th>Knopf</th>
+              <th>benutzt</th>
+              <th>Ergebnis</th>
+            </tr>
+          </thead>
+          <tbody>
+            {log.map((x, i) => (
+              <tr key={i} data-testid="alarm-log-row">
+                <td>{at(x.created_at)}</td>
+                <td>{x.title ?? ALARM_KINDS[x.kind] ?? x.kind}</td>
+                <td>{x.used_at ? at(x.used_at) : x.expires_at < Date.now() ? <span className="muted">abgelaufen</span> : <span className="muted">offen</span>}</td>
+                <td>{x.result ?? ''}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+      {err && <p className="err small">{err}</p>}
     </details>
   );
 }

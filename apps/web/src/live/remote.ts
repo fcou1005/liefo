@@ -419,8 +419,9 @@ class Remote {
   }
 
   /** The most hours per week, in minutes; null removes it (D-144). */
-  async setPrefs(maxWeekMin: number | null): Promise<DriverAway | { error: string }> {
-    return this.planCall<DriverAway>('/driver/prefs', { max_week_min: maxWeekMin });
+  /** The most (D-144) or the least (D-184) hours per week; only the fields sent change. */
+  async setPrefs(patch: { max_week_min?: number | null; min_week_min?: number | null }): Promise<DriverAway | { error: string }> {
+    return this.planCall<DriverAway>('/driver/prefs', patch);
   }
 
   /** Takes a shift the dispatcher offered (D-146). */
@@ -539,6 +540,8 @@ export interface SwapOffer {
 export interface DriverAway {
   absences: { from_day: string; to_day: string }[];
   max_week_min: number | null;
+  /** The least hours per week the driver wants (D-184). */
+  min_week_min?: number | null;
 }
 
 /** The driver's own rows of the day reports (D-143), shaped like the reports so the timesheet reads them. */
@@ -560,6 +563,7 @@ export interface DriverPlan {
   /** Weekly wishes, only from /driver/patterns and /driver/pattern (D-139), with the weekly cap (D-144). */
   patterns?: { weekday: number; from_min: number; to_min: number }[];
   max_week_min?: number | null;
+  min_week_min?: number | null;
   /** Said to be free today until then (D-159), minutes after midnight. */
   free_until?: number | null;
 }

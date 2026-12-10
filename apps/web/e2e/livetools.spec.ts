@@ -942,6 +942,90 @@ test('live tab: need by hand, hours per driver this month (D-171, D-175)', async
   expect(calls.filter((c) => c.path === '/console/need-profile').at(-1)?.body).toMatchObject({ profile: null });
 });
 
+test('live tab: special days, a second wave for open shifts, the alarm button log (D-182, D-183, D-185)', async ({ page }) => {
+  const thursday = [1, 2, 2, 2, 1, 1, 2, 3, 3, 2, 1, 1];
+  let settings: Record<string, unknown> = { max_shift_min: null, min_rest_min: null, auto_open_cancel: false, auto_open_evening: false, auto_swap: false, auto_split: false, need_profile: { 4: thursday } };
+  const special = (p: Record<string, unknown>) => Object.keys(p).filter((k) => k.includes('-'));
+  const plan = () => ({
+    today: '2026-12-08',
+    wishes: [],
+    need: null,
+    week: Array.from({ length: 7 }, (_, i) => {
+      const day = `2026-12-${String(8 + i).padStart(2, '0')}`;
+      const p = settings.need_profile as Record<string, number[]> | null;
+      const row = p?.[day];
+      return { day, need: row ? { day, basis: 'special', days: [], hours: row.map((drivers, j) => ({ hour: 11 + j, orders: drivers * 2, drivers })) } : null };
+    }),
+    limits: {},
+    earnings: {},
+    fleet_rate_cents_per_h: null,
+    patterns: [],
+    absences: [],
+    prefs: {},
+    open_shifts: [],
+    settings,
+  });
+  const calls = await mockFunction(page, (path, body) => {
+    if (path === '/console/wishes') return plan();
+    if (path === '/console/need-profile') {
+      settings = { ...settings, need_profile: body.profile };
+      return plan();
+    }
+    if (path === '/console/open-shift') return { ...plan(), push: { sent: 3, failed: 0 }, asked: 3, later: 2 };
+    if (path === '/console/alarm-phones') return { phones: ['Handy'] };
+    if (path === '/console/alarm-log')
+      return {
+        log: [
+          { kind: 'bonus', title: 'Zuschlag +5 €', created_at: Date.UTC(2026, 11, 8, 12, 0), used_at: Date.UTC(2026, 11, 8, 12, 4), expires_at: Date.UTC(2026, 11, 8, 14, 0), result: 'Zuschlag jetzt 5,00 €, 3 Fahrer gefragt.' },
+          { kind: 'gaps', title: null, created_at: Date.UTC(2026, 11, 6, 17, 0), used_at: null, expires_at: Date.UTC(2026, 11, 6, 19, 0), result: null },
+        ],
+      };
+    return undefined;
+  });
+  await page.clock.install({ time: new Date('2026-12-08T15:00:00Z') });
+  await startLive(page);
+  await expect(page.getByTestId('live-status')).toHaveText('live');
+  await page.getByTestId('wishes-load').click();
+
+  // a special day (D-182): Thursday 10.12. from Thursday's need times 2, then one hour changed
+  const nh = page.getByTestId('need-by-hand');
+  await nh.locator('> summary').click();
+  await nh.getByTestId('special-date').fill('2026-12-10');
+  await nh.getByTestId('special-factor').selectOption('2');
+  await nh.getByTestId('special-add').click();
+  await expect(page.getByTestId('shift-note')).toHaveText('Sondertag Do., 10.12. angelegt (× 2).');
+  let sent = calls.filter((c) => c.path === '/console/need-profile').at(-1)?.body.profile as Record<string, unknown>;
+  expect(sent).toEqual({ 4: thursday, '2026-12-10': thursday.map((v) => v * 2) });
+  await expect(page.getByTestId('week-grid')).toContainText('★');
+  await expect(page.getByText('★ Sondertag', { exact: true })).toBeVisible();
+  await nh.getByTestId('special-2026-12-10-22').fill('5');
+  await nh.getByTestId('special-save').click();
+  sent = calls.filter((c) => c.path === '/console/need-profile').at(-1)?.body.profile as Record<string, unknown>;
+  expect((sent['2026-12-10'] as number[])[11]).toBe(5);
+  expect(sent['4']).toEqual(thursday);
+  await nh.locator('.week-wrap').last().evaluate((el) => el.scrollTo({ left: 0 }));
+  await nh.getByTestId('special-days').screenshot({ path: 'test-results/special-days.png' });
+  await nh.getByTestId('special-remove-2026-12-10').click();
+  sent = calls.filter((c) => c.path === '/console/need-profile').at(-1)?.body.profile as Record<string, unknown>;
+  expect(special(sent)).toEqual([]);
+
+  // an open shift in two waves (D-183)
+  await page.getByText('Schicht ausschreiben', { exact: true }).click();
+  await page.getByTestId('open-create').click();
+  await expect(page.getByTestId('shift-note')).toContainText('3 Fahrer gefragt (die mit den wenigsten Stunden im Monat; die anderen 2 in 30 min)');
+
+  // what came of the alarm buttons (D-185)
+  await page.getByTestId('offline-alarm').locator('> summary').click();
+  const log = page.getByTestId('alarm-log');
+  await log.locator('> summary').click();
+  await expect(log.getByTestId('alarm-log-row')).toHaveCount(2);
+  await expect(log.getByTestId('alarm-log-row').first()).toContainText('Zuschlag jetzt 5,00 €, 3 Fahrer gefragt.');
+  await expect(log.getByTestId('alarm-log-row').nth(1)).toContainText('Lücken ausschreiben');
+  await expect(log.getByTestId('alarm-log-row').nth(1)).toContainText('abgelaufen');
+  await expect(log.locator('> summary')).toHaveText('Knöpfe am Alarm-Handy (7 Tage) · 1 benutzt');
+  await log.screenshot({ path: 'test-results/alarm-log.png' });
+});
+
 test('live tab: need by hand against the measured one, a return waiting for approval (D-179, D-180)', async ({ page }) => {
   const manual = [1, 2, 2, 2, 1, 1, 2, 3, 3, 2, 1, 1];
   const measured = [1, 2, 2, 2, 1, 1, 2, 4, 4, 2, 1, 0];

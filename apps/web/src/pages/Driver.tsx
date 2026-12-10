@@ -1314,6 +1314,8 @@ const WEEKDAY_NAMES = ['Montag', 'Dienstag', 'Mittwoch', 'Donnerstag', 'Freitag'
 function WeeklyWishes({ apply }: { apply: (r: DriverPlan | { error: string }) => void }) {
   const [patterns, setPatterns] = useState<NonNullable<DriverPlan['patterns']> | null>(null);
   const [maxWeek, setMaxWeek] = useState<number | null>(null);
+  const [minWeek, setMinWeek] = useState<number | null>(null);
+  const [prefErr, setPrefErr] = useState('');
   const [weekday, setWeekday] = useState(1);
   const [from, setFrom] = useState(660);
   const [to, setTo] = useState(900);
@@ -1321,13 +1323,19 @@ function WeeklyWishes({ apply }: { apply: (r: DriverPlan | { error: string }) =>
     if (!('error' in r)) {
       setPatterns(r.patterns ?? []);
       setMaxWeek(r.max_week_min ?? null);
+      setMinWeek(r.min_week_min ?? null);
     }
     apply(r);
   };
-  const saveMax = (hours: number | null) =>
-    void remote.setPrefs(hours === null ? null : hours * 60).then((r) => {
-      if ('error' in r) apply(r);
-      else setMaxWeek(r.max_week_min);
+  // the most (D-144) and the least (D-184) hours a week; a refusal shows next to the fields
+  const savePref = (field: 'max_week_min' | 'min_week_min', hours: number | null) =>
+    void remote.setPrefs({ [field]: hours === null ? null : hours * 60 }).then((r) => {
+      if ('error' in r) setPrefErr(r.error);
+      else {
+        setPrefErr('');
+        setMaxWeek(r.max_week_min);
+        setMinWeek(r.min_week_min ?? null);
+      }
     });
   return (
     <details className="drv-weekly" onToggle={(e) => (e.currentTarget.open && !patterns ? void remote.patterns().then(take) : undefined)} data-testid="driver-weekly">
@@ -1377,7 +1385,12 @@ function WeeklyWishes({ apply }: { apply: (r: DriverPlan | { error: string }) =>
       {patterns && (
         <p className="small">
           Höchstens{' '}
-          <select value={maxWeek === null ? '' : String(maxWeek / 60)} onChange={(e) => saveMax(e.target.value ? Number(e.target.value) : null)} aria-label="Stunden pro Woche" data-testid="max-week">
+          <select
+            value={maxWeek === null ? '' : String(maxWeek / 60)}
+            onChange={(e) => savePref('max_week_min', e.target.value ? Number(e.target.value) : null)}
+            aria-label="Stunden pro Woche"
+            data-testid="max-week"
+          >
             <option value="">beliebig viele</option>
             {[4, 6, 8, 10, 12, 15, 20, 25, 30, 35, 40, 45, 50].map((h) => (
               <option key={h} value={h}>
@@ -1385,9 +1398,24 @@ function WeeklyWishes({ apply }: { apply: (r: DriverPlan | { error: string }) =>
               </option>
             ))}
           </select>{' '}
-          Stunden pro Woche. Die Disposition sieht das beim Einteilen.
+          Stunden pro Woche, gern mindestens{' '}
+          <select
+            value={minWeek === null ? '' : String(minWeek / 60)}
+            onChange={(e) => savePref('min_week_min', e.target.value ? Number(e.target.value) : null)}
+            aria-label="mindestens Stunden pro Woche"
+            data-testid="min-week"
+          >
+            <option value="">egal</option>
+            {[4, 6, 8, 10, 12, 15, 20, 25, 30, 35, 40].map((h) => (
+              <option key={h} value={h}>
+                {h}
+              </option>
+            ))}
+          </select>
+          . Die Disposition sieht das beim Einteilen; unter deinem Mindestwert schlägt Liefo dich zuerst vor.
         </p>
       )}
+      {prefErr && <p className="err small">{prefErr}</p>}
     </details>
   );
 }

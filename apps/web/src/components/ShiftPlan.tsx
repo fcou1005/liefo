@@ -63,6 +63,7 @@ function WeekGrid({ week, wishes }: { week: { day: string; need: NeedView | null
   const today = week[0]?.day;
   const usesProfile = week.some((d) => !d.need);
   const byHand = week.some((d) => d.need?.basis === 'manual');
+  const special = week.some((d) => d.need?.basis === 'special');
   return (
     <>
       <div className="week-wrap">
@@ -85,6 +86,7 @@ function WeekGrid({ week, wishes }: { week: { day: string; need: NeedView | null
                   {day === today ? 'heute' : dayLabel(day)}
                   {!need && <span title="Standardprofil der Simulation (zu wenige Tagesberichte)">°</span>}
                   {need?.basis === 'manual' && <span title="Bedarf von Hand"> ✎</span>}
+                  {need?.basis === 'special' && <span title="Sondertag (Bedarf für diesen Tag)"> ★</span>}
                 </th>
                 {HOURS.map((hour) => {
                   const n = need ? (need.hours.find((x) => x.hour === hour)?.drivers ?? 0) : (profile.get(hour) ?? 0);
@@ -114,6 +116,7 @@ function WeekGrid({ week, wishes }: { week: { day: string; need: NeedView | null
         ))}
         {usesProfile && <span>° Bedarf aus dem Standardprofil</span>}
         {byHand && <span>✎ Bedarf von Hand</span>}
+        {special && <span>★ Sondertag</span>}
       </p>
     </>
   );
@@ -179,7 +182,9 @@ function NeedTable({ need, wishes, day }: { need: NeedView | null; wishes: Shift
         </tbody>
       </table>
       <p className="muted small" data-testid="need-basis">
-        {need?.basis === 'manual'
+        {need?.basis === 'special'
+          ? 'Sondertag (unter „Bedarf von Hand“): dieser Bedarf gilt für genau diesen Tag, vor allem anderen.'
+          : need?.basis === 'manual'
           ? 'Bedarf von Hand (unter „Bedarf von Hand“): gilt, bis drei Tagesberichte mit Stunden da sind, oder immer, wenn dort „Vorrang“ an ist; damit geht auch die 18-Uhr-Erinnerung raus.'
           : need
           ? `Bedarf: Median je Stunde aus ${need.days.length} Tagesberichten (${need.basis === 'weekday' ? 'gleicher Wochentag' : 'letzte 4 Wochen'}: ${need.days.map((d) => d.slice(8, 10) + '.' + d.slice(5, 7) + '.').join(', ')}), ${FORECAST.defaultOrdersPerDriverHour} Lieferungen je Fahrerstunde, 85 % Auslastung.`
@@ -202,7 +207,8 @@ function limitWarning(plan: Plan, w: ShiftWishRow, window: { fromMin: number; to
   return `${w.first_name} käme im ${monthName(p.month)} auf ≈ ${euro(p.totalCents)} (Grenze ${euro(cap)}): ${euro(p.earnedCents)} laut Tagesberichten, ${euro(p.plannedCents + p.candidateCents)} geplant mit dieser Schicht, ${euro(p.rateCentsPerH)}/h.`;
 }
 
-const weekOf = (plan: Plan): WeekBasis | undefined => (plan.week_start ? { start: plan.week_start, past: plan.past_week_minutes ?? {}, max: plan.prefs ?? {} } : undefined);
+const weekOf = (plan: Plan): WeekBasis | undefined =>
+  plan.week_start ? { start: plan.week_start, past: plan.past_week_minutes ?? {}, max: plan.prefs ?? {}, min: plan.min_prefs ?? {} } : undefined;
 const hrs = (min: number) => `${String(Math.round(min / 6) / 10).replace('.', ',')} h`;
 
 /** The driver's own weekly cap (D-144): warns when this shift would pass it. */
@@ -717,6 +723,9 @@ function ProposalBox({ plan, day, onDone, onGap }: { plan: Plan; day: string; on
                     </td>
                     <td className="muted">
                       füllt {hoursText(p.hours)} · Woche bisher {hrs(weekMinutes(plan.wishes, weekOf(plan), p.driver_id, p.day))}
+                      {plan.min_prefs?.[p.driver_id] && weekMinutes(plan.wishes, weekOf(plan), p.driver_id, p.day) < plan.min_prefs[p.driver_id]! && (
+                        <span data-testid="below-min"> · will mindestens {hrs(plan.min_prefs[p.driver_id]!)}</span>
+                      )}
                     </td>
                   </tr>
                 ))}
@@ -899,7 +908,9 @@ function OpenShifts({
       setErr('');
       onDone(
         r,
-        `Schicht ${dayLabel(day)} ${hhmm(from)}–${hhmm(Math.max(to, from + 60))}${bonus ? ` mit ${euro(bonus)} Zuschlag` : ''}${step ? `, steigt bis ${euro(maxShown)}` : ''} ausgeschrieben: ${r.asked} Fahrer gefragt, ${pushed(r)}.`,
+        `Schicht ${dayLabel(day)} ${hhmm(from)}–${hhmm(Math.max(to, from + 60))}${bonus ? ` mit ${euro(bonus)} Zuschlag` : ''}${step ? `, steigt bis ${euro(maxShown)}` : ''} ausgeschrieben: ${r.asked} Fahrer gefragt${
+          r.later ? ` (die mit den wenigsten Stunden im Monat; die anderen ${r.later} in 30 min)` : ''
+        }, ${pushed(r)}.`,
       );
     }
   };
@@ -1301,8 +1312,13 @@ function NeedByHand({ plan, onDone }: { plan: Plan; onDone: (r: Plan, note: stri
   const saved = plan.settings?.need_profile ?? null;
   const measured = plan.need_measured ?? null;
   const standard = () => Object.fromEntries(WEEKDAYS.map((_, i) => [String(i + 1), HOURS.map((h) => profile.get(h) ?? 0)]));
-  const fromSaved = (p: NeedProfileView) => Object.fromEntries(Object.entries(p).filter((e): e is [string, number[]] => Array.isArray(e[1])));
-  const [rows, setRows] = useState<Record<string, number[]>>(() => (saved ? fromSaved(saved) : standard()));
+  // weekdays "1"–"7", and single dates as special days (D-182)
+  const pick = (p: NeedProfileView | null, test: (k: string) => boolean) =>
+    Object.fromEntries(Object.entries(p ?? {}).filter((e): e is [string, number[]] => test(e[0]) && Array.isArray(e[1])));
+  const isWeekday = (k: string) => /^[1-7]$/.test(k);
+  const isDate = (k: string) => /^\d{4}-\d{2}-\d{2}$/.test(k);
+  const savedDays = pick(saved, isDate);
+  const [rows, setRows] = useState<Record<string, number[]>>(() => (saved && Object.keys(pick(saved, isWeekday)).length ? pick(saved, isWeekday) : standard()));
   const [always, setAlways] = useState(saved?.use === 'always');
   const [err, setErr] = useState('');
   const save = async (next: NeedProfileView | null, note: string) => {
@@ -1378,7 +1394,12 @@ function NeedByHand({ plan, onDone }: { plan: Plan; onDone: (r: Plan, note: stri
       <p className="row-btns small">
         <button
           className="btn small btn-primary"
-          onClick={() => void save(always ? { ...rows, use: 'always' } : rows, always ? 'Bedarf von Hand gespeichert, gilt vor den Tagesberichten.' : 'Bedarf von Hand gespeichert.')}
+          onClick={() =>
+            void save(
+              always ? { ...rows, ...savedDays, use: 'always' } : { ...rows, ...savedDays },
+              always ? 'Bedarf von Hand gespeichert, gilt vor den Tagesberichten.' : 'Bedarf von Hand gespeichert.',
+            )
+          }
           data-testid="need-save"
         >
           Speichern
@@ -1391,8 +1412,12 @@ function NeedByHand({ plan, onDone }: { plan: Plan; onDone: (r: Plan, note: stri
         <button className="btn small" onClick={() => setRows(standard())} data-testid="need-standard">
           Standardprofil übernehmen
         </button>
-        {saved && (
-          <button className="btn small" onClick={() => void save(null, 'Bedarf von Hand entfernt; wieder das Standardprofil.')} data-testid="need-remove">
+        {saved && Object.keys(pick(saved, isWeekday)).length > 0 && (
+          <button
+            className="btn small"
+            onClick={() => void save(Object.keys(savedDays).length ? savedDays : null, 'Bedarf von Hand entfernt; wieder das Standardprofil.')}
+            data-testid="need-remove"
+          >
             Entfernen
           </button>
         )}
@@ -1401,8 +1426,119 @@ function NeedByHand({ plan, onDone }: { plan: Plan; onDone: (r: Plan, note: stri
         Gilt statt des Standardprofils, bis drei Tagesberichte mit Stunden da sind; dann zählt der Median aus den Berichten, außer „Vorrang“ ist an. „Gemessenen Bedarf übernehmen“ füllt die Felder mit den
         Werten aus den Berichten, zum Nachjustieren (z. B. Feiertag, Aktion) und Speichern mit Vorrang. Damit rechnen Wochenraster, Vorschlag, die 18-Uhr-Erinnerung und die Sonntagsvorschau.
       </p>
+      <SpecialDays
+        today={plan.today ?? ''}
+        saved={savedDays}
+        base={(wd) => measured?.[wd] ?? rows[wd] ?? HOURS.map((h) => profile.get(h) ?? 0)}
+        save={(days, note) => {
+          const keep = { ...pick(saved, isWeekday), ...days };
+          return save(Object.keys(keep).length ? (saved?.use === 'always' ? { ...keep, use: 'always' } : keep) : null, note);
+        }}
+      />
       {err && <p className="err small">{err}</p>}
     </details>
+  );
+}
+
+/**
+ * Special days (D-182): the need of one date, before everything else, e.g. New Year's Eve or a promotion; made from
+ * that weekday's need (measured, else by hand, else the standard profile) times a factor, then adjusted.
+ */
+function SpecialDays({
+  today,
+  saved,
+  base,
+  save,
+}: {
+  today: string;
+  saved: Record<string, number[]>;
+  base: (weekday: string) => number[];
+  save: (days: Record<string, number[]>, note: string) => Promise<void>;
+}) {
+  const [days, setDays] = useState<Record<string, number[]>>(saved);
+  const [date, setDate] = useState('');
+  const [factor, setFactor] = useState(1.5);
+  const sorted = Object.keys(days).sort();
+  const add = () => {
+    if (!date || date < today) return;
+    const wd = String(new Date(`${date}T12:00:00Z`).getUTCDay() || 7);
+    const next = { ...days, [date]: base(wd).map((v) => Math.min(30, Math.round(v * factor))) };
+    setDays(next);
+    void save(next, `Sondertag ${dayLabel(date)} angelegt (× ${String(factor).replace('.', ',')}).`);
+  };
+  const remove = (d: string) => {
+    const { [d]: _gone, ...next } = days;
+    setDays(next);
+    void save(next, `Sondertag ${dayLabel(d)} entfernt.`);
+  };
+  const set = (d: string, i: number, v: number) => setDays((cur) => ({ ...cur, [d]: (cur[d] ?? []).map((x, j) => (j === i ? Math.max(0, Math.min(30, v)) : x)) }));
+  return (
+    <div data-testid="special-days">
+      <p className="small">
+        <b>Sondertage</b> (gelten für genau diesen Tag, vor allem anderen):{' '}
+        <input type="date" min={today} value={date} onChange={(e) => setDate(e.target.value)} aria-label="Sondertag" data-testid="special-date" />{' '}
+        <select value={factor} onChange={(e) => setFactor(Number(e.target.value))} aria-label="Faktor" data-testid="special-factor">
+          {[1, 1.25, 1.5, 2].map((f) => (
+            <option key={f} value={f}>
+              × {String(f).replace('.', ',')}
+            </option>
+          ))}
+        </select>{' '}
+        <button className="btn small" onClick={add} disabled={!date || date < today} data-testid="special-add">
+          Anlegen
+        </button>
+      </p>
+      {sorted.length > 0 && (
+        <div className="week-wrap">
+          <table className="week-grid small">
+            <thead>
+              <tr>
+                <th />
+                {HOURS.map((h) => (
+                  <th key={h} scope="col">
+                    {h}
+                  </th>
+                ))}
+                <th />
+              </tr>
+            </thead>
+            <tbody>
+              {sorted.map((d) => (
+                <tr key={d} data-testid="special-row">
+                  <th scope="row">★ {dayLabel(d)}</th>
+                  {HOURS.map((h, i) => (
+                    <td key={h}>
+                      <input
+                        className="need-cell"
+                        type="number"
+                        min={0}
+                        max={30}
+                        value={days[d]?.[i] ?? 0}
+                        onChange={(e) => set(d, i, Number(e.target.value) || 0)}
+                        aria-label={`${dayLabel(d)} ${h} Uhr`}
+                        data-testid={`special-${d}-${h}`}
+                      />
+                    </td>
+                  ))}
+                  <td>
+                    <button className="btn small" onClick={() => remove(d)} data-testid={`special-remove-${d}`}>
+                      Entfernen
+                    </button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      {sorted.length > 0 && (
+        <p className="row-btns small">
+          <button className="btn small" onClick={() => void save(days, 'Sondertage gespeichert.')} data-testid="special-save">
+            Sondertage speichern
+          </button>
+        </p>
+      )}
+    </div>
   );
 }
 

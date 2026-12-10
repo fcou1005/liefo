@@ -210,6 +210,7 @@ test('driver app live: days away, hours per week, own month (D-142 to D-144)', a
   const sent: { path: string; body: Record<string, unknown> }[] = [];
   let absences: { from_day: string; to_day: string }[] = [];
   let maxWeek: number | null = null;
+  let minWeek: number | null = null;
   const lea = { driverId: 'drv_lea', name: 'Lea', hours: 3.8, delivered: 9, perHour: 2.4, km: 31, emptyKmShare: 0.3, avgDeliveryMin: 31, onTimeShare: 0.9, complaints: 0, tipsCents: 300, payCents: 5200, firstStartMin: 672 };
   await page.route('**/functions/v1/liefo/**', async (route) => {
     const req = route.request();
@@ -228,8 +229,9 @@ test('driver app live: days away, hours per week, own month (D-142 to D-144)', a
     }
     if (path === '/driver/absences') return json({ absences, max_week_min: maxWeek });
     if (path === '/driver/prefs') {
-      maxWeek = body.max_week_min as number | null;
-      return json({ absences, max_week_min: maxWeek });
+      if ('max_week_min' in body) maxWeek = body.max_week_min as number | null;
+      if ('min_week_min' in body) minWeek = body.min_week_min as number | null;
+      return json({ absences, max_week_min: maxWeek, min_week_min: minWeek });
     }
     if (path === '/driver/patterns') return json({ patterns: [], absences, max_week_min: maxWeek, wishes: [], offers: [] });
     if (path === '/driver/month')
@@ -264,6 +266,10 @@ test('driver app live: days away, hours per week, own month (D-142 to D-144)', a
   await weekly.getByTestId('max-week').selectOption('20');
   await expect.poll(() => sent.find((x) => x.path === '/driver/prefs')?.body).toEqual({ max_week_min: 1200 });
   await expect(weekly.getByTestId('max-week')).toHaveValue('20');
+  // the least hours a week (D-184), sent alone
+  await weekly.getByTestId('min-week').selectOption('12');
+  await expect.poll(() => sent.filter((x) => x.path === '/driver/prefs').at(-1)?.body).toEqual({ min_week_min: 720 });
+  await expect(weekly.getByTestId('min-week')).toHaveValue('12');
 
   // own month (D-143)
   const month = page.getByTestId('driver-month');

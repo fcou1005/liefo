@@ -140,6 +140,10 @@ describe('proposal for a day (D-137)', () => {
     expect(r.proposals.map((p) => [p.first_name, p.fromMin, p.toMin])).toEqual([['Lea', 720, 780]]);
     expect(weekStartOf('2026-12-13')).toBe('2026-12-07');
     expect(weekStartOf('2026-12-14')).toBe('2026-12-14');
+    // Lea wants at least 12 h a week and has 8: she comes first, ahead of Can with fewer hours (D-184)
+    expect(proposePlan({ today: '2026-12-09', wishes, week: { ...week, min: { lea: 720 } } }, wishes, day, one).proposals.map((p) => p.first_name)).toEqual(['Lea']);
+    // reached: no head start
+    expect(proposePlan({ today: '2026-12-09', wishes, week: { ...week, min: { lea: 480 } } }, wishes, day, one).proposals.map((p) => p.first_name)).toEqual(['Can']);
   });
 
   it('prefers the driver who missed or called off fewer of his last shifts (D-163)', () => {

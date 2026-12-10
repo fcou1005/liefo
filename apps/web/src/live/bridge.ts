@@ -348,8 +348,8 @@ class LiveBridge {
     needsApproval: boolean,
     bonusCents = 0,
     rise?: { stepCents: number; maxCents: number },
-  ): Promise<(ShiftPlan & { push: { sent: number; failed: number }; asked: number }) | { error: string }> {
-    const r = await this.post<ShiftPlan & { push: { sent: number; failed: number }; asked: number }>('/console/open-shift', {
+  ): Promise<(ShiftPlan & { push: { sent: number; failed: number }; asked: number; later?: number }) | { error: string }> {
+    const r = await this.post<ShiftPlan & { push: { sent: number; failed: number }; asked: number; later?: number }>('/console/open-shift', {
       day,
       from_min: fromMin,
       to_min: toMin,
@@ -377,6 +377,12 @@ class LiveBridge {
   /** The need by hand per weekday (D-171), or null to remove it. */
   async setNeedProfile(profile: NeedProfileView | null): Promise<ShiftPlan | { error: string }> {
     const r = await this.post<ShiftPlan>('/console/need-profile', { profile });
+    return r.status === 200 ? r.body : { error: errorText(r) };
+  }
+
+  /** The buttons of the alarm pushes of the last 7 days (D-185). */
+  async alarmLog(): Promise<{ log: AlarmLogRow[] } | { error: string }> {
+    const r = await this.post<{ log: AlarmLogRow[] }>('/console/alarm-log', {});
     return r.status === 200 ? r.body : { error: errorText(r) };
   }
 
@@ -1103,7 +1109,7 @@ export type NeedProfileView = { [weekday: string]: number[] | 'always' | undefin
 export interface NeedView {
   day: string;
   /** From the reports of the same weekday or the last four weeks; or by hand (D-171). */
-  basis: 'weekday' | 'all' | 'manual';
+  basis: 'weekday' | 'all' | 'manual' | 'special';
   days: string[];
   hours: { hour: number; orders: number; drivers: number }[];
 }
@@ -1145,6 +1151,18 @@ export interface ShiftPlan {
   /** The need from the day reports by weekday, and from how many reports (D-180); null with fewer than three. */
   need_measured?: Record<string, number[]> | null;
   need_measured_reports?: number;
+  /** The least minutes per week a driver wants (D-184). */
+  min_prefs?: Record<string, number>;
+}
+
+/** A button of an alarm push and what came of it (D-185). */
+export interface AlarmLogRow {
+  kind: string;
+  title: string | null;
+  created_at: number;
+  used_at: number | null;
+  expires_at: number;
+  result: string | null;
 }
 
 /** One shift of the standard week (D-170); weekday 1 is Monday. */

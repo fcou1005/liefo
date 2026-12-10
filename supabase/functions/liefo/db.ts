@@ -73,6 +73,8 @@ export function supabaseDb(url: string, serviceKey: string): Db {
     splitFrom: x.split_from == null ? null : Number(x.split_from),
     // undefined while the column is not there (D-177): no warning then, since it could not be marked
     ...('warned_at' in x ? { warnedAt: x.warned_at ? Date.parse(String(x.warned_at)) : null } : {}),
+    waveDueAt: x.wave_due_at ? Date.parse(String(x.wave_due_at)) : null,
+    waveSkip: Array.isArray(x.wave_skip) ? (x.wave_skip as unknown[]).map(String) : [],
     takenBy: (x.taken_by as string | null) ?? null,
     takenAt: x.taken_at ? Date.parse(String(x.taken_at)) : null,
     approvedAt: x.approved_at ? Date.parse(String(x.approved_at)) : null,
@@ -374,7 +376,7 @@ export function supabaseDb(url: string, serviceKey: string): Db {
         await selectOpt(
           'open_shifts',
           'id, day, from_min, to_min, needs_approval, taken_by, taken_at, approved_at, closed_at, created_at',
-          ['bonus_cents', 'bonus_step_cents', 'bonus_max_cents', 'bonus_raised_at', 'split_from', 'warned_at'],
+          ['bonus_cents', 'bonus_step_cents', 'bonus_max_cents', 'bonus_raised_at', 'split_from', 'warned_at', 'wave_due_at', 'wave_skip'],
           (c) => sb.from('open_shifts').select(c).gte('day', fromDay).is('closed_at', null).order('day').order('from_min') as unknown as PromiseLike<Res>,
         ),
       ) as Record<string, unknown>[];
@@ -393,8 +395,9 @@ export function supabaseDb(url: string, serviceKey: string): Db {
             bonus_step_cents: o.bonusStepCents ?? 0,
             bonus_max_cents: o.bonusMaxCents ?? 0,
             ...(o.splitFrom ? { split_from: o.splitFrom } : {}),
+            ...(o.waveDueAt ? { wave_due_at: new Date(o.waveDueAt).toISOString(), wave_skip: o.waveSkip ?? [] } : {}),
           },
-          ['bonus_cents', 'bonus_step_cents', 'bonus_max_cents', 'split_from'],
+          ['bonus_cents', 'bonus_step_cents', 'bonus_max_cents', 'split_from', 'wave_due_at', 'wave_skip'],
           (row) => sb.from('open_shifts').insert(row).select('id').single() as unknown as PromiseLike<Res>,
         ),
       ) as { id: number };
@@ -416,8 +419,11 @@ export function supabaseDb(url: string, serviceKey: string): Db {
       if ('bonusCents' in patch) row.bonus_cents = patch.bonusCents ?? 0;
       if ('bonusRaisedAt' in patch) row.bonus_raised_at = iso(patch.bonusRaisedAt);
       if ('warnedAt' in patch) row.warned_at = iso(patch.warnedAt);
+      if ('waveDueAt' in patch) row.wave_due_at = iso(patch.waveDueAt);
       if (Object.keys(row).length === 0) return;
-      check(await writeOpt('open_shifts', row, ['bonus_cents', 'bonus_raised_at', 'warned_at'], (x) => sb.from('open_shifts').update(x).eq('id', id) as unknown as PromiseLike<Res>));
+      check(
+        await writeOpt('open_shifts', row, ['bonus_cents', 'bonus_raised_at', 'warned_at', 'wave_due_at'], (x) => sb.from('open_shifts').update(x).eq('id', id) as unknown as PromiseLike<Res>),
+      );
     },
     async timesheetAcks(months, driverId) {
       if (months.length === 0) return [];
@@ -478,7 +484,28 @@ export function supabaseDb(url: string, serviceKey: string): Db {
       );
     },
     async addAlarmAction(a) {
-      check(await sb.from('alarm_actions').insert({ token_hash: a.tokenHash, kind: a.kind, payload: a.payload, expires_at: new Date(a.expiresAt).toISOString() }));
+      check(await sb.from('alarm_actions').insert({ token_hash: a.tokenHash, kind: a.kind, title: a.title ?? null, payload: a.payload, expires_at: new Date(a.expiresAt).toISOString() }));
+    },
+    async setAlarmResult(tokenHash, result) {
+      check(await sb.from('alarm_actions').update({ result: result.slice(0, 500) }).eq('token_hash', tokenHash));
+    },
+    async alarmLog(sinceMs) {
+      const r = check(
+        await sb
+          .from('alarm_actions')
+          .select('kind, title, created_at, used_at, expires_at, result')
+          .gte('created_at', new Date(sinceMs).toISOString())
+          .order('created_at', { ascending: false })
+          .limit(50),
+      ) as { kind: AlarmKind; title: string | null; created_at: string; used_at: string | null; expires_at: string; result: string | null }[];
+      return r.map((x) => ({
+        kind: x.kind,
+        title: x.title,
+        createdAt: Date.parse(x.created_at),
+        usedAt: x.used_at ? Date.parse(x.used_at) : null,
+        expiresAt: Date.parse(x.expires_at),
+        result: x.result,
+      }));
     },
     async useAlarmAction(tokenHash) {
       // one tap, one action (D-173): marked used in the same statement that finds it
@@ -593,12 +620,20 @@ export function supabaseDb(url: string, serviceKey: string): Db {
       check(await sb.from('driver_absences').delete().eq('driver_id', driverId).eq('from_day', fromDay));
     },
     async prefs() {
-      const r = check(await sb.from('driver_prefs').select('driver_id, max_week_min')) as { driver_id: string; max_week_min: number | null }[];
-      return r.map((x) => ({ driverId: x.driver_id, maxWeekMin: x.max_week_min }));
+      const r = check(
+        await selectOpt('driver_prefs', 'driver_id, max_week_min', ['min_week_min'], (c) => sb.from('driver_prefs').select(c) as unknown as PromiseLike<Res>),
+      ) as { driver_id: string; max_week_min: number | null; min_week_min?: number | null }[];
+      return r.map((x) => ({ driverId: x.driver_id, maxWeekMin: x.max_week_min, minWeekMin: x.min_week_min ?? null }));
     },
-    async setMaxWeek(driverId, maxWeekMin) {
-      if (maxWeekMin === null) check(await sb.from('driver_prefs').delete().eq('driver_id', driverId));
-      else check(await sb.from('driver_prefs').upsert({ driver_id: driverId, max_week_min: maxWeekMin, updated_at: nowIso() }));
+    async setPrefs(driverId, p) {
+      // nothing left: the row goes (D-144); the least hours need the third migration (D-184)
+      if (p.maxWeekMin === null && p.minWeekMin === null) check(await sb.from('driver_prefs').delete().eq('driver_id', driverId));
+      else
+        check(
+          await writeOpt('driver_prefs', { driver_id: driverId, max_week_min: p.maxWeekMin, min_week_min: p.minWeekMin, updated_at: nowIso() }, ['min_week_min'], (x) =>
+            sb.from('driver_prefs').upsert(x) as unknown as PromiseLike<Res>,
+          ),
+        );
     },
     async limits() {
       const r = check(await sb.from('driver_limits').select('driver_id, monthly_cap_cents')) as { driver_id: string; monthly_cap_cents: number }[];

@@ -97,6 +97,8 @@ export interface WeekBasis {
   past: Record<string, number>;
   /** The most minutes per week a driver wants, per driver id. */
   max: Record<string, number>;
+  /** The least minutes per week a driver wants (D-184): below it, the proposal takes him first. */
+  min?: Record<string, number>;
 }
 
 const dayPlus = (day: string, n: number) => new Date(Date.parse(`${day}T12:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10);
@@ -218,8 +220,13 @@ export function proposePlan(
       if (toMin - fromMin < 60) toMin = Math.min(w.to_min, fromMin + 60);
       if (toMin - fromMin < 60) fromMin = Math.max(w.from_min, toMin - 60);
       const cand = { driver_id: w.driver_id, first_name: w.first_name, day, fromMin, toMin, hours, len: toMin - fromMin, weekMin: weekMinutes(confirmedSoFar, basis.week, w.driver_id, day) };
-      // negative: cand comes first
+      // negative: cand comes first; below the least hours he wants first (D-184)
+      const below = (c: typeof cand) => {
+        const m = basis.week?.min?.[c.driver_id];
+        return m && c.weekMin < m ? 0 : 1;
+      };
       const order = (b: typeof cand) =>
+        below(cand) - below(b) ||
         b.hours.length - cand.hours.length ||
         cand.weekMin - b.weekMin ||
         (basis.monthMinutes?.[cand.driver_id] ?? 0) - (basis.monthMinutes?.[b.driver_id] ?? 0) ||

@@ -29,7 +29,7 @@ export interface NeedHour {
 export interface Need {
   day: string;
   /** Which reports: the same weekday, or every day of the last four weeks; or set by hand (D-171). */
-  basis: 'weekday' | 'all' | 'manual';
+  basis: 'weekday' | 'all' | 'manual' | 'special';
   /** Days the median comes from, newest first. */
   days: string[];
   hours: NeedHour[];
@@ -84,7 +84,8 @@ export function needForDay(reports: ReportLike[], day: string): Need | null {
 
 /**
  * Drivers per hour 11–22 by ISO weekday ("1" Monday), set by the dispatcher (D-171); with `use: "always"` it counts
- * even when there are day reports (D-180).
+ * even when there are day reports (D-180). A date ("2026-12-31") holds the need of that one day, before everything
+ * else (D-182).
  */
 export type NeedProfile = { [weekday: string]: number[] | 'always' | undefined; use?: 'always' };
 
@@ -93,21 +94,31 @@ export const PROFILE_HOURS = NEED.toHour - NEED.fromHour;
 
 /** The need of `day` from the profile set by hand (D-171), or null when the weekday has none. */
 export function manualNeed(profile: NeedProfile | null | undefined, day: string): Need | null {
-  const row = profile?.[String(new Date(dayMs(day)).getUTCDay() || 7)];
+  return rowNeed(profile?.[String(new Date(dayMs(day)).getUTCDay() || 7)], day, 'manual');
+}
+
+/** The need of one date set by hand (D-182), or null. */
+export function specialNeed(profile: NeedProfile | null | undefined, day: string): Need | null {
+  return rowNeed(profile?.[day], day, 'special');
+}
+
+function rowNeed(row: unknown, day: string, basis: 'manual' | 'special'): Need | null {
   if (!Array.isArray(row) || row.length !== PROFILE_HOURS) return null;
   return {
     day,
-    basis: 'manual',
+    basis,
     days: [],
-    hours: row.map((drivers, i) => ({ hour: NEED.fromHour + i, orders: Math.round(drivers * NEED.ordersPerDriverHour * NEED.utilization * 10) / 10, drivers })),
+    hours: (row as number[]).map((drivers, i) => ({ hour: NEED.fromHour + i, orders: Math.round(drivers * NEED.ordersPerDriverHour * NEED.utilization * 10) / 10, drivers })),
   };
 }
 
 /**
- * From three day reports on, the reports; before that the need by hand, if set (D-121, D-171). The need by hand
- * marked `use: "always"` comes first (D-180).
+ * A date set by hand first (D-182); then from three day reports on the reports, before that the need by hand by
+ * weekday, if set (D-121, D-171). The need by hand marked `use: "always"` comes before the reports (D-180).
  */
 export function needFor(reports: ReportLike[], day: string, profile: NeedProfile | null | undefined): Need | null {
+  const special = specialNeed(profile, day);
+  if (special) return special;
   if (profile?.use === 'always') return manualNeed(profile, day) ?? needForDay(reports, day);
   return needForDay(reports, day) ?? manualNeed(profile, day);
 }
