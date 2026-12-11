@@ -274,7 +274,13 @@ export class FakeDb implements Db {
     if (this.missing.has('shift_wishes')) throw new SchemaMissing('shift_wishes');
     return [...this.wishRows.values()]
       .filter((w) => w.day >= from && (!driverId || w.driverId === driverId))
-      .sort((a, b) => a.day.localeCompare(b.day) || a.fromMin - b.fromMin);
+      .sort((a, b) => a.day.localeCompare(b.day) || a.fromMin - b.fromMin)
+      .map((w) => {
+        // as db.ts: undefined while the column is missing (D-194)
+        if (!this.missing.has('shift_wishes.seen_reminded_at')) return { ...w, seenRemindedAt: w.seenRemindedAt ?? null };
+        const { seenRemindedAt: _gone, ...rest } = w;
+        return rest;
+      });
   }
   async putWish(w: ShiftWish) {
     // a new wish starts over, as the upsert in db.ts
@@ -287,7 +293,17 @@ export class FakeDb implements Db {
     const w = this.wishRows.get(`${driverId}|${day}`);
     if (!w) return;
     if (window && (window.fromMin < w.fromMin || window.toMin > w.toMin || window.toMin - window.fromMin < 60)) throw new Error('check constraint');
-    this.wishRows.set(`${driverId}|${day}`, { ...w, confirmedFrom: window?.fromMin ?? null, confirmedTo: window?.toMin ?? null, remindedAt: null, swapOfferedAt: null, swapTo: null, seenAt: null });
+    this.wishRows.set(`${driverId}|${day}`, {
+      ...w,
+      confirmedFrom: window?.fromMin ?? null,
+      confirmedTo: window?.toMin ?? null,
+      confirmedAt: window ? this.clock() : null,
+      remindedAt: null,
+      swapOfferedAt: null,
+      swapTo: null,
+      seenAt: null,
+      seenRemindedAt: null,
+    });
   }
   async updateWish(
     driverId: string,
@@ -481,6 +497,10 @@ export class FakeDb implements Db {
   }
   async setPlanSettings(x: PlanSettings) {
     this.settings = { ...x };
+  }
+  async markSeenReminded(driverId: string, day: string) {
+    const w = this.wishRows.get(`${driverId}|${day}`);
+    if (w) w.seenRemindedAt = this.clock();
   }
   async markReminded(driverId: string, day: string) {
     const w = this.wishRows.get(`${driverId}|${day}`);

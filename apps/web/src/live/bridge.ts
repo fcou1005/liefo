@@ -369,6 +369,12 @@ class LiveBridge {
     return r.status === 200 ? r.body : { error: errorText(r) };
   }
 
+  /** Asks the drivers without a wish who can work on a special day (D-191); once in 12 hours per day. */
+  async specialAsk(day: string): Promise<{ asked: number; push: { sent: number; failed: number } } | { error: string }> {
+    const r = await this.post<{ asked: number; push: { sent: number; failed: number } }>('/console/special-ask', { day });
+    return r.status === 200 ? r.body : { error: errorText(r) };
+  }
+
   /** Plans a shift without a wish, e.g. as last week (D-162); `force` past the limits the function names. */
   async assignShift(driverId: string, day: string, fromMin: number, toMin: number, force = false): Promise<(ShiftPlan & { push: { sent: number; failed: number } }) | { error: string; code?: string }> {
     const r = await this.post<ShiftPlan & { push: { sent: number; failed: number } }>('/console/shift-assign', {
@@ -1069,8 +1075,9 @@ export interface ShiftWishRow {
   swap_to_name?: string | null;
   /** Not started 15 min after the confirmed start (D-131). */
   no_show?: boolean;
-  /** When the driver tapped "Gesehen" (D-147), ms. */
+  /** When the driver tapped "Gesehen" (D-147), ms; when Liefo reminded him after 12 hours without (D-194). */
   seen_at?: number | null;
+  seen_reminded_at?: number | null;
   /** Extra pay for a shift taken from the open ones (D-157), in cents. */
   bonus_cents?: number;
   /** Planned without a wish (D-162); the driver asked to give it back beyond the free returns (D-179). */
@@ -1112,6 +1119,10 @@ export interface PlanSettingsView {
   auto_swap?: boolean;
   /** A long open shift nobody took is split into halves after 4 hours (D-168). */
   auto_split?: boolean;
+  /** Bonus of shifts Liefo offers by itself on a special day (D-192), whole euros in cents. */
+  special_bonus_cents?: number;
+  /** Shifts Liefo offers by itself go to one driver after the other (D-193). */
+  auto_ask?: boolean;
   /** Drivers per hour 11–22 by weekday "1" (Monday) to "7", set by hand (D-171); `use: "always"` before the reports (D-180). */
   need_profile?: NeedProfileView | null;
 }

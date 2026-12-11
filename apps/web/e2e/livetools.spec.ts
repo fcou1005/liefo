@@ -1202,3 +1202,78 @@ test('alarm page: a button on the alarm push is carried out once (D-173)', async
   }, token);
   await expect(page.getByTestId('alarm-act')).toHaveText('Der Knopf ist schon benutzt oder älter als 2 Stunden.');
 });
+
+test('live tab: asking who can on a special day, its bonus, asking by itself, a shift not looked at (D-191 to D-194)', async ({ page }) => {
+  const evening = [1, 1, 1, 1, 1, 1, 2, 4, 4, 3, 2, 1];
+  let settings: Record<string, unknown> = {
+    max_shift_min: null,
+    min_rest_min: null,
+    auto_open_cancel: true,
+    auto_open_evening: false,
+    auto_swap: false,
+    auto_split: false,
+    need_profile: { '2026-12-09': evening, '2026-12-24': evening },
+    special_bonus_cents: 1000,
+    auto_ask: false,
+  };
+  const plan = () => ({
+    today: '2026-12-08',
+    wishes: [
+      { day: '2026-12-10', driver_id: 'drv_lea', first_name: 'Lea', from_min: 660, to_min: 900, confirmed_from: 660, confirmed_to: 900, seen_at: null, seen_reminded_at: Date.UTC(2026, 11, 8, 8, 10) },
+      { day: '2026-12-24', driver_id: 'drv_can', first_name: 'Can', from_min: 1020, to_min: 1320, confirmed_from: null, confirmed_to: null },
+    ],
+    need: null,
+    week: Array.from({ length: 7 }, (_, i) => ({ day: `2026-12-${String(8 + i).padStart(2, '0')}`, need: null })),
+    limits: {},
+    earnings: {},
+    fleet_rate_cents_per_h: null,
+    patterns: [],
+    absences: [],
+    prefs: {},
+    open_shifts: [],
+    settings,
+  });
+  const calls = await mockFunction(page, (path, body) => {
+    if (path === '/console/wishes') return plan();
+    if (path === '/console/plan-settings') {
+      const { consoleId: _c, ...patch } = body;
+      settings = { ...settings, ...patch };
+      return { settings };
+    }
+    if (path === '/console/special-ask') return { asked: 3, push: { sent: 3, failed: 0 } };
+    if (path === '/console/alarm-phones') return { phones: ['Handy'] };
+    return undefined;
+  });
+  await page.clock.install({ time: new Date('2026-12-08T15:00:00Z') });
+  await startLive(page);
+  await expect(page.getByTestId('live-status')).toHaveText('live');
+  await page.getByTestId('wishes-load').click();
+
+  // confirmed yesterday, not looked at, reminded this morning (D-194)
+  await expect(page.getByTestId('shift-seen-state')).toHaveText('· noch nicht gesehen · erinnert Di., 09:10');
+
+  // a special day starts with its bonus, another day without (D-192); asking by itself (D-193)
+  const os = page.getByTestId('open-shifts');
+  await os.locator('> summary').click();
+  await expect(os.getByTestId('open-day').locator('option[value="2026-12-09"]')).toHaveText('★ Mi., 09.12.');
+  await expect(os.getByTestId('open-day')).toHaveValue('2026-12-09');
+  await expect(os.getByTestId('open-bonus')).toHaveValue('1000');
+  await os.getByTestId('open-day').selectOption('2026-12-10');
+  await expect(os.getByTestId('open-bonus')).toHaveValue('0');
+  await os.getByTestId('auto-ask').check();
+  await os.getByTestId('auto-special-bonus').selectOption('1500');
+  expect(calls.filter((c) => c.path === '/console/plan-settings').map((c) => c.body)).toMatchObject([{ auto_ask: true }, { special_bonus_cents: 1500 }]);
+  await os.getByTestId('open-day').selectOption('2026-12-09');
+  await expect(os.getByTestId('open-bonus')).toHaveValue('1500');
+  await os.getByTestId('open-auto').screenshot({ path: 'test-results/special-bonus.png' });
+
+  // asking who can on the special days (D-191): the wishes so far, then a push to the rest
+  const nh = page.getByTestId('need-by-hand');
+  await nh.locator('> summary').click();
+  await expect(nh.getByTestId('special-wishes-2026-12-24')).toHaveText('(1 Wunsch)');
+  await expect(nh.getByTestId('special-wishes-2026-12-09')).toHaveText('(0 Wünsche)');
+  await nh.getByTestId('special-ask-2026-12-24').click();
+  await expect(page.getByTestId('shift-note')).toHaveText('Do., 24.12.: 3 Fahrer ohne Wunsch gefragt, wer kann; 3 Pushes zugestellt.');
+  expect(calls.filter((c) => c.path === '/console/special-ask').map((c) => c.body)).toMatchObject([{ day: '2026-12-24' }]);
+  await nh.getByTestId('special-ask').screenshot({ path: 'test-results/special-ask.png' });
+});

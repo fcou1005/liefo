@@ -21,6 +21,7 @@ import { remote, useRemote, type DriverCash, type DriverMonth, type DriverPlan, 
 import type { DayReport } from '../ui/dayReport';
 import { timesheet } from '../ui/timesheet';
 import { shiftsIcs } from '../ui/ics';
+import { holidayName } from '../ui/holidays';
 import { Copy } from '../components/Copy';
 import { FUNCTION_URL } from '../live/config';
 import { photoDHash, preparePhoto, putLocalPhoto, sha256OfBlob } from '../photos';
@@ -797,6 +798,9 @@ function ShiftWishes() {
       const take = q.get('take');
       const free = q.get('free');
       const decline = q.get('decline');
+      // the push asking who can work on a special day (D-191) picks that day
+      const asked = q.get('day');
+      if (asked && /^\d{4}-\d{2}-\d{2}$/.test(asked)) setDay(asked);
       if (take === null && free === null && decline === null) return;
       q.delete('take');
       q.delete('free');
@@ -827,7 +831,11 @@ function ShiftWishes() {
     return () => window.removeEventListener('hashchange', run);
   }, []);
   const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Berlin' }).format(Date.now());
-  const label = (d: string) => (d === today ? 'heute' : (days.find((x) => x.day === d)?.label ?? d));
+  // special days further ahead are open too (D-191), with the holiday's name
+  const special = new Set(plan?.special_days ?? []);
+  const dateLabel = (d: string) => new Date(`${d}T12:00:00Z`).toLocaleDateString('de-DE', { weekday: 'short', day: '2-digit', month: '2-digit', timeZone: 'Europe/Berlin' });
+  const later = [...special].filter((d) => !days.some((x) => x.day === d)).sort();
+  const label = (d: string) => (d === today ? 'heute' : (days.find((x) => x.day === d)?.label ?? dateLabel(d)));
   return (
     <details className="drv-wishes" open={wishLink()} onToggle={(e) => (e.currentTarget.open && !list ? void remote.wishes().then(apply) : undefined)} data-testid="driver-wishes">
       <summary>Wann kannst du in den nächsten Tagen?</summary>
@@ -840,7 +848,12 @@ function ShiftWishes() {
         <select value={day} onChange={(e) => setDay(e.target.value)} aria-label="Tag" data-testid="wish-day">
           {days.map((d) => (
             <option key={d.day} value={d.day}>
-              {d.label}
+              {special.has(d.day) ? `★ ${d.label}` : d.label}
+            </option>
+          ))}
+          {later.map((d) => (
+            <option key={d} value={d}>
+              ★ {dateLabel(d)} {holidayName(d) ?? 'Sondertag'}
             </option>
           ))}
         </select>

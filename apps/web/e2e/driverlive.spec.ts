@@ -601,3 +601,32 @@ test('driver app live: my week, a shift offered to me first, "Nein danke" (D-187
   });
   await expect(page.getByTestId('push-action')).toHaveText('Abgelehnt, Liefo fragt den Nächsten.');
 });
+
+test('driver app live: a special day weeks ahead, picked from the push (D-191)', async ({ page }) => {
+  const sent: Record<string, unknown>[] = [];
+  await page.route('**/functions/v1/liefo/**', async (route) => {
+    const req = route.request();
+    const path = new URL(req.url()).pathname.replace(/.*\/liefo/, '');
+    if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': '*' } });
+    const json = (b: unknown) => route.fulfill({ status: 200, contentType: 'application/json', headers: { 'access-control-allow-origin': '*' }, body: JSON.stringify(b) });
+    if (path === '/driver/login') return json({ token: 'drv-token-e2e', driver_id: 'drv_lea', topic: 'drv-e2e' });
+    if (path === '/driver/state')
+      return json({ now: 50_000, epoch_ms: Date.UTC(2026, 11, 8, 11), console_online: true, tables: { drivers: [driver], vehicles: [{ id: 'veh_lea', type: 'bike', speedFactor: 1, capacity: 2 }] } });
+    if (path === '/driver/cash') return json({ day: '2026-12-08', collected_cents: 0, shift_cents: 0, handed_cents: 0 });
+    if (path === '/driver/wish') sent.push(req.postDataJSON() as Record<string, unknown>);
+    const wishes = sent.length ? [{ day: '2026-12-24', from_min: 660, to_min: 900, confirmed_from: null, confirmed_to: null }] : [];
+    return json({ wishes, offers: [], open_shifts: [], special_days: ['2026-12-09', '2026-12-24', '2026-12-31'] });
+  });
+  await page.clock.install({ time: new Date('2026-12-08T15:00:00Z') });
+  await page.goto('./#/driver?live=1&wish=1&day=2026-12-24');
+  for (const k of '1001') await page.getByRole('button', { name: k, exact: true }).click();
+  const sel = page.getByTestId('wish-day');
+  await expect(sel.locator('option[value="2026-12-24"]')).toHaveText('★ Do., 24.12. Heiligabend');
+  await expect(sel.locator('option[value="2026-12-31"]')).toHaveText('★ Do., 31.12. Silvester');
+  await expect(sel.locator('option[value="2026-12-09"]')).toHaveText('★ morgen, Mi., 09.12.');
+  await expect(sel).toHaveValue('2026-12-24');
+  await page.getByTestId('wish-save').click();
+  await expect(page.getByTestId('wish-list')).toContainText('Do., 24.12.: 11:00–15:00');
+  expect(sent).toMatchObject([{ day: '2026-12-24', from_min: 660, to_min: 900 }]);
+  await page.getByTestId('driver-wishes').screenshot({ path: 'test-results/driver-special.png' });
+});

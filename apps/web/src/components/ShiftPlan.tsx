@@ -1,7 +1,7 @@
 import { expected, FORECAST } from '@liefo/engine';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { upcomingHolidays } from '../ui/holidays';
+import { addDaysIso, upcomingHolidays } from '../ui/holidays';
 import { useBridge, type NeedProfileView, type NeedView, type ShiftPlan as Plan, type ShiftWishRow, type TemplateRowView } from '../live/bridge';
 import { useMirror } from '../state/mirror';
 import { berlinDay } from '../ui/day';
@@ -317,6 +317,7 @@ function WishRow({ w, plan, onDone }: { w: ShiftWishRow; plan: Plan; onDone: (r:
             {w.bonus_cents ? <span data-testid="shift-bonus">+{euro(w.bonus_cents)} Zuschlag </span> : null}
             <span className="muted" data-testid="shift-seen-state">
               {w.seen_at ? `· gesehen ${timeBerlin(w.seen_at)} ` : '· noch nicht gesehen '}
+              {!w.seen_at && w.seen_reminded_at ? `· erinnert ${timeBerlin(w.seen_reminded_at)} ` : ''}
             </span>
             {w.no_show && (
               <span className="err" data-testid="shift-noshow">
@@ -886,6 +887,21 @@ function OpenShifts({
   const [approval, setApproval] = useState(false);
   const [ask, setAsk] = useState(false);
   const [bonus, setBonus] = useState(0);
+  // a special day starts with the special-day bonus (D-192); back to none when another day is picked
+  const specialBonus = plan.settings?.special_bonus_cents ?? 0;
+  const isSpecial = (d: string) => Array.isArray(plan.settings?.need_profile?.[d]);
+  const prefilled = useRef(false);
+  useEffect(() => {
+    if (isSpecial(day) && specialBonus) {
+      setBonus(specialBonus);
+      prefilled.current = true;
+    } else if (prefilled.current) {
+      setBonus(0);
+      prefilled.current = false;
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [day, specialBonus]);
+  const bonuses = [...new Set([0, 200, 300, 500, 800, 1000, 1500, 2000, specialBonus])].sort((x, y) => x - y);
   // the bonus rises every 2 h while nobody takes it (D-161)
   const [step, setStep] = useState(0);
   const [max, setMax] = useState(1000);
@@ -933,8 +949,10 @@ function OpenShifts({
     auto_open_evening: !!plan.settings?.auto_open_evening,
     auto_swap: !!plan.settings?.auto_swap,
     auto_split: !!plan.settings?.auto_split,
+    auto_ask: !!plan.settings?.auto_ask,
+    special_bonus_cents: plan.settings?.special_bonus_cents ?? 0,
   });
-  const auto = async (patch: { auto_open_cancel?: boolean; auto_open_evening?: boolean; auto_swap?: boolean; auto_split?: boolean }) => {
+  const auto = async (patch: { auto_open_cancel?: boolean; auto_open_evening?: boolean; auto_swap?: boolean; auto_split?: boolean; auto_ask?: boolean; special_bonus_cents?: number }) => {
     const before = flags;
     setFlags({ ...flags, ...patch });
     const r = await b.planSettings(patch);
@@ -961,6 +979,7 @@ function OpenShifts({
         <select value={day} onChange={(e) => setDay(e.target.value)} aria-label="Tag" data-testid="open-day">
           {days.map((d) => (
             <option key={d} value={d}>
+              {isSpecial(d) ? '★ ' : ''}
               {dayLabel(d)}
             </option>
           ))}
@@ -981,7 +1000,7 @@ function OpenShifts({
           ))}
         </select>
         <select value={bonus} onChange={(e) => setBonus(Number(e.target.value))} aria-label="Zuschlag" data-testid="open-bonus">
-          {[0, 200, 300, 500, 800, 1000, 1500, 2000].map((c) => (
+          {bonuses.map((c) => (
             <option key={c} value={c}>
               {c ? `+${euro(c)} Zuschlag` : 'ohne Zuschlag'}
             </option>
@@ -1036,6 +1055,19 @@ function OpenShifts({
         <label className="toggle">
           <input type="checkbox" checked={flags.auto_split} onChange={(e) => void auto({ auto_split: e.target.checked })} data-testid="auto-split" /> lange Schichten (ab 5 h) nach 4 h
           ohne Übernahme in zwei Hälften teilen
+        </label>{' '}
+        <label className="toggle" title="Bei einer Absage und um 18 Uhr: höchstens 5 Fahrer einzeln, je 20 Minuten, wer heute frei gemeldet ist und die wenigsten Stunden hat zuerst; weniger als 2 h vor Beginn an alle">
+          <input type="checkbox" checked={flags.auto_ask} onChange={(e) => void auto({ auto_ask: e.target.checked })} data-testid="auto-ask" /> dabei nacheinander fragen statt an alle
+        </label>{' '}
+        <label className="toggle">
+          an Sondertagen{' '}
+          <select value={flags.special_bonus_cents} onChange={(e) => void auto({ special_bonus_cents: Number(e.target.value) })} aria-label="Zuschlag an Sondertagen" data-testid="auto-special-bonus">
+            {[0, 300, 500, 800, 1000, 1500, 2000].map((c) => (
+              <option key={c} value={c}>
+                {c ? `+${euro(c)} Zuschlag` : 'ohne Zuschlag'}
+              </option>
+            ))}
+          </select>
         </label>
       </p>
       {list.length > 0 && (
@@ -1464,6 +1496,15 @@ function NeedByHand({ plan, onDone }: { plan: Plan; onDone: (r: Plan, note: stri
       <SpecialDays
         today={plan.today ?? ''}
         saved={savedDays}
+        wishes={(d) => plan.wishes.filter((w) => w.day === d && !w.cancelled).length}
+        ask={async (d) => {
+          const r = await b.specialAsk(d);
+          if ('error' in r) setErr(r.error);
+          else {
+            setErr('');
+            onDone(plan, `${dayLabel(d)}: ${r.asked} Fahrer ohne Wunsch gefragt, wer kann; ${r.push.sent} ${r.push.sent === 1 ? 'Push' : 'Pushes'} zugestellt.`);
+          }
+        }}
         base={(wd) => measured?.[wd] ?? rows[wd] ?? HOURS.map((h) => profile.get(h) ?? 0)}
         save={(days, note) => {
           const keep = { ...pick(saved, isWeekday), ...days };
@@ -1482,11 +1523,16 @@ function NeedByHand({ plan, onDone }: { plan: Plan; onDone: (r: Plan, note: stri
 function SpecialDays({
   today,
   saved,
+  wishes,
+  ask,
   base,
   save,
 }: {
   today: string;
   saved: Record<string, number[]>;
+  /** Wishes for the day, and asking the drivers who can (D-191). */
+  wishes: (day: string) => number;
+  ask: (day: string) => Promise<void>;
   base: (weekday: string) => number[];
   save: (days: Record<string, number[]>, note: string) => Promise<void>;
 }) {
@@ -1494,6 +1540,8 @@ function SpecialDays({
   const [date, setDate] = useState('');
   const [factor, setFactor] = useState(1.5);
   const sorted = Object.keys(days).sort();
+  // saved days from tomorrow on, as far as drivers may enter wishes for them (D-191)
+  const askable = sorted.filter((d) => saved[d] && d > today && d <= addDaysIso(today, 60));
   const add = (d = date, name = '') => {
     if (!d || d < today) return;
     const wd = String(new Date(`${d}T12:00:00Z`).getUTCDay() || 7);
@@ -1584,6 +1632,21 @@ function SpecialDays({
             </tbody>
           </table>
         </div>
+      )}
+      {askable.length > 0 && (
+        <p className="small" data-testid="special-ask">
+          Wer kann? Push an alle Fahrer ohne Wunsch an dem Tag, eintragen geht bis 60 Tage voraus:{' '}
+          {askable.map((d) => (
+            <span key={d}>
+              <button className="btn small" onClick={() => void ask(d)} title="Außer abwesend; höchstens alle 12 Stunden je Tag" data-testid={`special-ask-${d}`}>
+                ★ {dayLabel(d)} fragen
+              </button>{' '}
+              <span className="muted" data-testid={`special-wishes-${d}`}>
+                ({wishes(d)} {wishes(d) === 1 ? 'Wunsch' : 'Wünsche'})
+              </span>{' '}
+            </span>
+          ))}
+        </p>
       )}
       {sorted.length > 0 && (
         <p className="row-btns small">

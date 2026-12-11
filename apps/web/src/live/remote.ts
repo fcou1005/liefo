@@ -585,6 +585,8 @@ export interface DriverPlan {
   min_week_min?: number | null;
   /** Said to be free today until then (D-159), minutes after midnight. */
   free_until?: number | null;
+  /** Special days within 60 days, open for wishes beyond the week (D-191). */
+  special_days?: string[];
 }
 
 /** Cash taken for orders paid on delivery and what the dispatcher received (D-123). */

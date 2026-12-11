@@ -61,3 +61,11 @@ export function upcomingHolidays(today: string, days = 60): Holiday[] {
   const last = plus(today, days);
   return [...holidaysBW(y), ...holidaysBW(y + 1)].filter((h) => h.day >= today && h.day <= last);
 }
+
+/** A day `n` days after `day`, YYYY-MM-DD. */
+export { plus as addDaysIso };
+
+/** The name of the holiday or busy evening on a day, if it is one (D-191). */
+export function holidayName(day: string): string | null {
+  return holidaysBW(Number(day.slice(0, 4))).find((h) => h.day === day)?.name ?? null;
+}

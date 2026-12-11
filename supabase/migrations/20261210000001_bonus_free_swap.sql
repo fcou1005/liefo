@@ -2,8 +2,9 @@
 -- split open shifts, the standard week, the need by hand, giving back a planned shift, buttons on the alarm phone, the
 -- Sunday preview, the warning 2 hours before, asking in two waves, returns with approval, filling gaps from the
 -- preview, open shifts in two waves, the least hours per week, the button log, asking one driver after the other, a
--- button link per alarm phone (DECISIONS D-157, D-159 to D-161, D-166 to D-168, D-170 to D-174, D-176 to D-179, D-181,
--- D-183 to D-185, D-187, D-190).
+-- button link per alarm phone, the bonus on special days, asking one after the other by itself, the reminder of a shift
+-- not looked at (DECISIONS D-157, D-159 to D-161, D-166 to D-168, D-170 to D-174, D-176 to D-179, D-181, D-183 to D-185,
+-- D-187, D-190, D-192 to D-194).
 --
 -- open_shifts.bonus_cents: what the dispatcher adds on top of the tariff for taking the shift (D-157); it moves to
 -- shift_wishes.bonus_cents when the shift is confirmed and from there into the day report.
@@ -34,6 +35,10 @@
 -- driver_prefs.min_week_min: the least hours a week a driver wants (D-184).
 -- open_shifts.ask_driver / ask_until / ask_queue: an open shift offered to one driver after the other, 20 minutes
 -- each (D-187); liefo-watch calls /cron/open-shifts when a turn ran out.
+-- plan_settings.special_bonus_cents: the bonus of shifts Liefo offers by itself on a special day (D-192), whole euros.
+-- plan_settings.auto_ask: shifts Liefo offers by itself go to one driver after the other (D-193).
+-- shift_wishes.seen_reminded_at: a confirmed shift not looked at for 12 hours gets one reminder (D-194); liefo-watch
+-- calls /cron/shift-reminders for it, 9 to 21 h.
 -- Only the Edge Function reads and writes (RLS without policies, as everywhere).
 alter table public.open_shifts add column bonus_cents integer not null default 0 check (bonus_cents between 0 and 10000);
 alter table public.shift_wishes add column bonus_cents integer not null default 0 check (bonus_cents between 0 and 10000);
@@ -110,6 +115,14 @@ alter table public.open_shifts
   add column ask_driver text,
   add column ask_until timestamptz,
   add column ask_queue text[] not null default '{}';
+
+-- special days and asking by itself (D-192, D-193)
+alter table public.plan_settings
+  add column special_bonus_cents integer not null default 0 check (special_bonus_cents between 0 and 2000 and special_bonus_cents % 100 = 0),
+  add column auto_ask boolean not null default false;
+
+-- one reminder for a confirmed shift not looked at (D-194)
+alter table public.shift_wishes add column seen_reminded_at timestamptz;
 
 -- the daily retention job also forgets yesterday's "free today" and old alarm buttons
 create or replace function public.liefo_retention()
@@ -255,11 +268,17 @@ begin
   -- without confirmed drivers (D-145), once a day
   wishrem := live and h >= 18 and h < 18.25 and coalesce(ops ->> 'wishReminder', '') <> day
     and (phones or exists (select 1 from public.push_subscriptions));
-  -- 30 minutes before a confirmed shift: a reminder to the driver (D-122)
-  shiftrem := live and exists (
+  -- 30 minutes before a confirmed shift: a reminder to the driver (D-122); 9 to 21 h, a confirmed shift not looked at
+  -- for 12 hours (D-194)
+  shiftrem := live and (exists (
     select 1 from public.shift_wishes w
      where w.day = berlin::date and w.confirmed_from is not null and w.reminded_at is null and w.cancelled_at is null
-       and w.confirmed_from between now_min and now_min + 30);
+       and w.confirmed_from between now_min and now_min + 30)
+    or (h >= 9 and h < 21 and exists (
+    select 1 from public.shift_wishes w
+     where w.day >= berlin::date and w.confirmed_from is not null and w.cancelled_at is null and w.seen_at is null
+       and w.seen_reminded_at is null and w.confirmed_at < now() - interval '12 hours'
+       and (w.day > berlin::date or w.confirmed_from > now_min))));
   -- 23:45: cash for orders paid on delivery that nobody handed over yet (D-127), once a day
   cashcheck := live and h >= 23.75 and phones and coalesce(ops ->> 'cashCheck', '') <> day
     and exists (select 1 from public.orders o where o.status = 'delivered' and o.data ->> 'paid' = 'false');

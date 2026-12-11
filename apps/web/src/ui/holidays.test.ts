@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { easterSunday, holidaysBW, upcomingHolidays } from './holidays';
+import { addDaysIso, easterSunday, holidayName, holidaysBW, upcomingHolidays } from './holidays';
 
 describe('holidays in Baden-Württemberg (D-186)', () => {
   it('works out Easter and the holidays that hang on it', () => {
@@ -25,5 +25,12 @@ describe('holidays in Baden-Württemberg (D-186)', () => {
       ['2027-01-01', 'Neujahr', false],
       ['2027-01-06', 'Heilige Drei Könige', false],
     ]);
+  });
+
+  it('names the holiday of a day for the driver app and counts days over the turn of the year (D-191)', () => {
+    expect(holidayName('2026-12-24')).toBe('Heiligabend');
+    expect(holidayName('2027-05-27')).toBe('Fronleichnam');
+    expect(holidayName('2026-12-23')).toBeNull();
+    expect(addDaysIso('2026-12-11', 60)).toBe('2027-02-09');
   });
 });
