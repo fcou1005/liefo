@@ -1,4 +1,4 @@
-import { SchemaMissing, type AlarmKind, type CashHandover, type ConsoleState, type Db, type DriverAbsence, type InboxEntry, type OpenShift, type OpsState, type PlanSettings, type TimesheetAck, type Row, type RpcItem, type ServerState, type ShiftWish, type TemplateRow, type Uptime, type WishPattern } from '../functions/liefo/handler.ts';
+import { alarmGroups, SchemaMissing, type AlarmKind, type CashHandover, type ConsoleState, type Db, type DriverAbsence, type InboxEntry, type OpenShift, type OpsState, type PlanSettings, type TimesheetAck, type Row, type RpcItem, type ServerState, type ShiftWish, type TemplateRow, type Uptime, type WishPattern } from '../functions/liefo/handler.ts';
 import type { DbTable } from '../functions/liefo/util.ts';
 import type { PushSubscriptionJson } from '../functions/liefo/webpush.ts';
 
@@ -333,6 +333,9 @@ export class FakeDb implements Db {
     splitFrom?: number;
     waveDueAt?: number;
     waveSkip?: string[];
+    askDriver?: string;
+    askUntil?: number;
+    askQueue?: string[];
   }) {
     const id = this.openRows.length + 1;
     this.openRows.push({
@@ -347,6 +350,9 @@ export class FakeDb implements Db {
       warnedAt: this.missing.has('open_shifts.warned_at') ? undefined : null,
       waveDueAt: o.waveDueAt ?? null,
       waveSkip: o.waveSkip ?? [],
+      askDriver: o.askDriver ?? null,
+      askUntil: o.askUntil ?? null,
+      askQueue: o.askQueue ?? [],
       takenBy: null,
       takenAt: null,
       approvedAt: null,
@@ -372,6 +378,10 @@ export class FakeDb implements Db {
       bonusRaisedAt?: number | null;
       warnedAt?: number | null;
       waveDueAt?: number | null;
+      waveSkip?: string[];
+      askDriver?: string | null;
+      askUntil?: number | null;
+      askQueue?: string[];
     },
   ) {
     const o = this.openRows.find((x) => x.id === id);
@@ -389,26 +399,54 @@ export class FakeDb implements Db {
   templateRows: TemplateRow[] = [];
   alarmActions = new Map<
     string,
-    { kind: AlarmKind; title: string | null; payload: Record<string, unknown>; expiresAt: number; usedAt: number | null; createdAt: number; result: string | null }
+    {
+      kind: AlarmKind;
+      title: string | null;
+      payload: Record<string, unknown>;
+      expiresAt: number;
+      usedAt: number | null;
+      createdAt: number;
+      result: string | null;
+      grp: string | null;
+      phone: string | null;
+      usedBy: string | null;
+    }
   >();
-  async addAlarmAction(a: { tokenHash: string; kind: AlarmKind; title?: string; payload: Record<string, unknown>; expiresAt: number }) {
+  async addAlarmAction(a: { tokenHash: string; kind: AlarmKind; title?: string; payload: Record<string, unknown>; expiresAt: number; grp?: string; phone?: string }) {
     if (this.missing.has('alarm_actions')) throw new SchemaMissing('alarm_actions');
-    this.alarmActions.set(a.tokenHash, { kind: a.kind, title: a.title ?? null, payload: a.payload, expiresAt: a.expiresAt, usedAt: null, createdAt: this.clock(), result: null });
+    this.alarmActions.set(a.tokenHash, {
+      kind: a.kind,
+      title: a.title ?? null,
+      payload: a.payload,
+      expiresAt: a.expiresAt,
+      usedAt: null,
+      createdAt: this.clock(),
+      result: null,
+      grp: a.grp ?? null,
+      phone: a.phone ?? null,
+      usedBy: null,
+    });
   }
   async setAlarmResult(tokenHash: string, result: string) {
     const a = this.alarmActions.get(tokenHash);
     if (a) a.result = result;
   }
   async alarmLog(sinceMs: number) {
-    return [...this.alarmActions.values()]
-      .filter((a) => a.createdAt >= sinceMs)
-      .sort((a, b) => b.createdAt - a.createdAt)
-      .map((a) => ({ kind: a.kind, title: a.title, createdAt: a.createdAt, usedAt: a.usedAt, expiresAt: a.expiresAt, result: a.result }));
+    return alarmGroups(
+      [...this.alarmActions.entries()]
+        .filter(([, a]) => a.createdAt >= sinceMs)
+        .map(([hash, a]) => ({ key: a.grp ?? hash, kind: a.kind, title: a.title, createdAt: a.createdAt, usedAt: a.usedAt, expiresAt: a.expiresAt, result: a.result, usedBy: a.usedBy })),
+    );
   }
   async useAlarmAction(tokenHash: string) {
     const a = this.alarmActions.get(tokenHash);
     if (!a || a.usedAt != null || a.expiresAt <= this.clock()) return null;
-    a.usedAt = this.clock();
+    // the button on every phone (D-190)
+    for (const x of this.alarmActions.values())
+      if (x === a || (a.grp && x.grp === a.grp)) {
+        x.usedAt = this.clock();
+        x.usedBy = a.phone;
+      }
     return { kind: a.kind, payload: a.payload };
   }
   async template() {

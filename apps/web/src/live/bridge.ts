@@ -348,15 +348,24 @@ class LiveBridge {
     needsApproval: boolean,
     bonusCents = 0,
     rise?: { stepCents: number; maxCents: number },
-  ): Promise<(ShiftPlan & { push: { sent: number; failed: number }; asked: number; later?: number }) | { error: string }> {
-    const r = await this.post<ShiftPlan & { push: { sent: number; failed: number }; asked: number; later?: number }>('/console/open-shift', {
+    ask = false,
+  ): Promise<(ShiftPlan & { push: { sent: number; failed: number }; asked: number; later?: number; ask?: { first_name: string; left: number } }) | { error: string }> {
+    const r = await this.post<ShiftPlan & { push: { sent: number; failed: number }; asked: number; later?: number; ask?: { first_name: string; left: number } }>('/console/open-shift', {
       day,
       from_min: fromMin,
       to_min: toMin,
       needs_approval: needsApproval,
       ...(bonusCents ? { bonus_cents: bonusCents } : {}),
       ...(rise?.stepCents ? { bonus_step_cents: rise.stepCents, bonus_max_cents: rise.maxCents } : {}),
+      // one driver after the other (D-187)
+      ...(ask ? { ask: true } : {}),
     });
+    return r.status === 200 ? r.body : { error: errorText(r) };
+  }
+
+  /** An open shift to everyone who has not heard of it yet, now (D-188). */
+  async openShiftAll(id: number): Promise<(ShiftPlan & { asked: number }) | { error: string }> {
+    const r = await this.post<ShiftPlan & { asked: number }>('/console/open-shift-all', { id });
     return r.status === 200 ? r.body : { error: errorText(r) };
   }
 
@@ -1086,6 +1095,11 @@ export interface OpenShiftRow {
   bonus_max_cents?: number;
   /** The long open shift this is a half of (D-168). */
   split_from?: number | null;
+  /** When the others hear of it (D-183), or the one driver asked now, until when, how many after him (D-187). */
+  wave_due_at?: number | null;
+  ask_name?: string | null;
+  ask_until?: number | null;
+  ask_left?: number;
 }
 
 export interface PlanSettingsView {
@@ -1163,6 +1177,9 @@ export interface AlarmLogRow {
   used_at: number | null;
   expires_at: number;
   result: string | null;
+  /** The phone that tapped it, and on how many phones the button was (D-190). */
+  used_by?: string | null;
+  phones?: number;
 }
 
 /** One shift of the standard week (D-170); weekday 1 is Monday. */

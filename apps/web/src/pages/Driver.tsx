@@ -796,15 +796,23 @@ function ShiftWishes() {
       const q = new URLSearchParams(query ?? '');
       const take = q.get('take');
       const free = q.get('free');
-      if (take === null && free === null) return;
+      const decline = q.get('decline');
+      if (take === null && free === null && decline === null) return;
       q.delete('take');
       q.delete('free');
+      q.delete('decline');
       history.replaceState(null, '', `${location.pathname}${location.search}#${path ?? '/driver'}?${q.toString()}`);
       if (take !== null && /^\d{1,9}$/.test(take)) {
         const id = Number(take);
         void remote.openTake(id).then((r) => {
           apply(r);
           setAction('error' in r ? `Nicht übernommen: ${r.error}` : r.open_shifts?.some((o) => o.id === id && o.mine) ? 'Zugesagt, wartet auf Freigabe der Disposition.' : 'Schicht übernommen.');
+        });
+      } else if (decline !== null && /^\d{1,9}$/.test(decline)) {
+        // "Nein danke" on the push of a shift offered to this driver alone (D-187)
+        void remote.openDecline(Number(decline)).then((r) => {
+          apply(r);
+          setAction('error' in r ? `Nicht abgesagt: ${r.error}` : 'Abgelehnt, Liefo fragt den Nächsten.');
         });
       } else if (free !== null && /^\d{3,4}$/.test(free)) {
         const until = Number(free);
@@ -893,26 +901,49 @@ function ShiftWishes() {
       )}
       {plan && <FreeToday plan={plan} apply={apply} />}
       {list && <CalendarSubscribe />}
+      {plan?.week && <MyWeek week={plan.week} />}
       {plan?.open_shifts && plan.open_shifts.length > 0 && (
         <>
           <p className="small">
             <b>Von der Disposition ausgeschrieben</b>
           </p>
           <ul className="small" data-testid="open-shifts">
-            {plan.open_shifts.map((o) => (
-              <li key={o.id}>
-                {label(o.day)} {hhmm(o.from_min)}–{hhmm(o.to_min)}
-                {o.bonus_cents ? <b data-testid="open-bonus"> +{euro(o.bonus_cents)} Zuschlag</b> : null}
-                {o.needs_approval ? ' (mit Freigabe)' : ''}{' '}
-                {o.mine ? (
-                  <span className="muted">· zugesagt, wartet auf Freigabe der Disposition</span>
-                ) : (
-                  <button className="btn small btn-primary" onClick={() => void remote.openTake(o.id).then(apply)} data-testid="open-take">
-                    Übernehmen
-                  </button>
-                )}
-              </li>
-            ))}
+            {/* offered to him alone first, then what fits his week (D-187, D-189) */}
+            {[...plan.open_shifts]
+              .sort((a, b) => Number(!!b.asked_until) - Number(!!a.asked_until) || Number(b.fits !== false) - Number(a.fits !== false) || a.day.localeCompare(b.day) || a.from_min - b.from_min)
+              .map((o) => (
+                <li key={o.id} data-testid="open-shift">
+                  {o.asked_until ? (
+                    <b data-testid="open-asked">Die Disposition fragt dich zuerst, bis {new Date(o.asked_until).toLocaleTimeString('de-DE', { timeZone: 'Europe/Berlin', hour: '2-digit', minute: '2-digit' })}: </b>
+                  ) : null}
+                  {label(o.day)} {hhmm(o.from_min)}–{hhmm(o.to_min)}
+                  {o.bonus_cents ? <b data-testid="open-bonus"> +{euro(o.bonus_cents)} Zuschlag</b> : null}
+                  {o.needs_approval ? ' (mit Freigabe)' : ''}
+                  {o.fits === false && plan.week?.max_week_min ? (
+                    <span className="muted" data-testid="open-over">
+                      {' '}
+                      · über deinen {plan.week.max_week_min / 60} h pro Woche
+                    </span>
+                  ) : null}{' '}
+                  {o.mine ? (
+                    <span className="muted">· zugesagt, wartet auf Freigabe der Disposition</span>
+                  ) : (
+                    <>
+                      <button className="btn small btn-primary" onClick={() => void remote.openTake(o.id).then(apply)} data-testid="open-take">
+                        Übernehmen
+                      </button>
+                      {o.asked_until ? (
+                        <>
+                          {' '}
+                          <button className="btn small" onClick={() => void remote.openDecline(o.id).then(apply)} data-testid="open-decline">
+                            Nein danke
+                          </button>
+                        </>
+                      ) : null}
+                    </>
+                  )}
+                </li>
+              ))}
           </ul>
         </>
       )}
@@ -1574,5 +1605,35 @@ function ShiftPay({ driver }: { driver: Driver }) {
       {p.orders} {p.orders === 1 ? 'Auftrag' : 'Aufträge'} in dieser Schicht · {p.km.toFixed(1).replace('.', ',')} km · Verdienst <b>{euro(p.totalCents)}</b>
       {p.tipsCents > 0 ? ` (davon ${euro(p.tipsCents)} Trinkgeld)` : ''} <span title="Demo-Tarif: 3,50 € je Auftrag, 0,30 € je km">ⓘ</span>
     </p>
+  );
+}
+
+/**
+ * This week at a glance (D-189): hours driven and confirmed against the least and most the driver wants (D-144,
+ * D-184); nothing to show without either.
+ */
+function MyWeek({ week }: { week: NonNullable<DriverPlan['week']> }) {
+  const h = (min: number) => `${Math.round((min / 60) * 10) / 10}`.replace('.', ',');
+  const { minutes, min_week_min: min, max_week_min: max } = week;
+  if (min == null && max == null) return null;
+  const top = Math.max(max ?? 0, min ?? 0, minutes, 60);
+  const note =
+    max != null && minutes >= max
+      ? 'deine Höchststunden sind erreicht'
+      : min != null && minutes < min
+        ? `noch ${h(min - minutes)} h bis zu deinem Mindestwert; passende Schichten stehen oben`
+        : 'im Rahmen deiner Wünsche';
+  return (
+    <div className="small" data-testid="my-week">
+      <p>
+        <b>Meine Woche:</b> {h(minutes)} h{min != null ? ` · gern mindestens ${h(min)} h` : ''}
+        {max != null ? ` · höchstens ${h(max)} h` : ''} – {note}.
+      </p>
+      <div className="week-bar" aria-hidden="true">
+        <span className="week-bar-fill" style={{ width: `${Math.min(100, (minutes / top) * 100)}%` }} />
+        {min != null && <span className="week-bar-mark" style={{ left: `${(min / top) * 100}%` }} title="mindestens" />}
+        {max != null && <span className="week-bar-mark week-bar-max" style={{ left: `${Math.min(100, (max / top) * 100)}%` }} title="höchstens" />}
+      </div>
+    </div>
   );
 }

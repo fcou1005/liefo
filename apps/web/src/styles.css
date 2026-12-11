@@ -2258,3 +2258,27 @@ details.setup {
 .setup-list li.todo span {
   color: #c62828;
 }
+/* the driver's week against the least and most hours he wants (D-189) */
+.week-bar {
+  position: relative;
+  height: 8px;
+  border-radius: 4px;
+  background: var(--line, #ddd);
+  margin: 2px 0 8px;
+}
+.week-bar-fill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  border-radius: 4px;
+  background: var(--accent, #2a7);
+}
+.week-bar-mark {
+  position: absolute;
+  top: -3px;
+  width: 2px;
+  height: 14px;
+  background: var(--text, #222);
+}
+.week-bar-max {
+  background: var(--danger, #c33);
+}

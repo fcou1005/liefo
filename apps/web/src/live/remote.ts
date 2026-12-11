@@ -429,6 +429,11 @@ class Remote {
     return this.planCall('/driver/open-take', { id });
   }
 
+  /** "Nein danke" to a shift offered to this driver alone (D-187). */
+  async openDecline(id: number): Promise<DriverPlan | { error: string }> {
+    return this.planCall('/driver/open-decline', { id });
+  }
+
   /** A new read-only link for a calendar subscription, or none (D-153). */
   async calendar(revoke = false): Promise<{ token: string | null } | { error: string }> {
     return this.planCall<{ token: string | null }>('/driver/calendar', revoke ? { revoke: true } : {});
@@ -559,7 +564,21 @@ export interface DriverPlan {
   wishes: ShiftWish[];
   offers?: SwapOffer[];
   /** Shifts the dispatcher offers to all (D-146); `mine` waits for approval. */
-  open_shifts?: { id: number; day: string; from_min: number; to_min: number; needs_approval: boolean; mine: boolean; bonus_cents?: number }[];
+  open_shifts?: {
+    id: number;
+    day: string;
+    from_min: number;
+    to_min: number;
+    needs_approval: boolean;
+    mine: boolean;
+    bonus_cents?: number;
+    /** Offered to this driver alone until then (D-187). */
+    asked_until?: number | null;
+    /** Within the most hours he wants in that week (D-189). */
+    fits?: boolean;
+  }[];
+  /** This week's hours, driven and confirmed, with the least and most he wants (D-189). */
+  week?: { start: string; minutes: number; min_week_min: number | null; max_week_min: number | null };
   /** Weekly wishes, only from /driver/patterns and /driver/pattern (D-139), with the weekly cap (D-144). */
   patterns?: { weekday: number; from_min: number; to_min: number }[];
   max_week_min?: number | null;

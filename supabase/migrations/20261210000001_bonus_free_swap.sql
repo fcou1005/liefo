@@ -1,8 +1,9 @@
 -- Bonus for open shifts, free today, swaps without approval, rising bonus, the day report without a call, unfilled and
 -- split open shifts, the standard week, the need by hand, giving back a planned shift, buttons on the alarm phone, the
 -- Sunday preview, the warning 2 hours before, asking in two waves, returns with approval, filling gaps from the
--- preview, open shifts in two waves, the least hours per week, the button log (DECISIONS D-157, D-159 to D-161, D-166 to
--- D-168, D-170 to D-174, D-176 to D-179, D-181, D-183 to D-185).
+-- preview, open shifts in two waves, the least hours per week, the button log, asking one driver after the other, a
+-- button link per alarm phone (DECISIONS D-157, D-159 to D-161, D-166 to D-168, D-170 to D-174, D-176 to D-179, D-181,
+-- D-183 to D-185, D-187, D-190).
 --
 -- open_shifts.bonus_cents: what the dispatcher adds on top of the tariff for taking the shift (D-157); it moves to
 -- shift_wishes.bonus_cents when the shift is confirmed and from there into the day report.
@@ -22,7 +23,8 @@
 -- alarm_actions: one-time links behind the buttons of an alarm push (D-173), only their hash, for 2 hours; besides
 -- asking drivers and offering the rest of a shift, planning the standard week (D-176), 5 € more for an open shift
 -- (D-177), approving a return (D-179) and offering the week's gaps (D-181); with the button's title and what came of
--- it for the log in the console (D-185).
+-- it for the log in the console (D-185); every phone gets its own link, tied to the others by grp, so one tap uses the
+-- button on all phones and used_by names the phone (D-190).
 -- liefo_watch: Sunday 18:00 the preview of the coming days to the alarm phones (D-174); an open shift nobody took 2 hours
 -- before its start (D-177, open_shifts.warned_at marks it); the second wave of a request to step in 5 minutes after
 -- the first (D-178, kept in engine_state ops.callWave).
@@ -30,6 +32,8 @@
 -- open_shifts.wave_due_at / wave_skip: an open shift reaches the drivers with the fewest hours first and the others 30
 -- minutes later (D-183); liefo-watch calls /cron/open-shifts when that is due.
 -- driver_prefs.min_week_min: the least hours a week a driver wants (D-184).
+-- open_shifts.ask_driver / ask_until / ask_queue: an open shift offered to one driver after the other, 20 minutes
+-- each (D-187); liefo-watch calls /cron/open-shifts when a turn ran out.
 -- Only the Edge Function reads and writes (RLS without policies, as everywhere).
 alter table public.open_shifts add column bonus_cents integer not null default 0 check (bonus_cents between 0 and 10000);
 alter table public.shift_wishes add column bonus_cents integer not null default 0 check (bonus_cents between 0 and 10000);
@@ -77,11 +81,15 @@ create table public.alarm_actions (
   title text,
   payload jsonb not null default '{}'::jsonb,
   result text,
+  grp text,
+  phone text,
+  used_by text,
   expires_at timestamptz not null,
   used_at timestamptz,
   created_at timestamptz not null default now()
 );
 alter table public.alarm_actions enable row level security;
+create index alarm_actions_grp on public.alarm_actions (grp);
 
 -- the warning 2 hours before an open shift nobody took went out (D-177)
 alter table public.open_shifts add column warned_at timestamptz;
@@ -96,6 +104,12 @@ alter table public.open_shifts
 
 -- the least hours a week a driver wants (D-184)
 alter table public.driver_prefs add column min_week_min smallint check (min_week_min between 60 and 4200 and min_week_min % 60 = 0);
+
+-- one driver after the other (D-187): who has it now, until when, who is next
+alter table public.open_shifts
+  add column ask_driver text,
+  add column ask_until timestamptz,
+  add column ask_queue text[] not null default '{}';
 
 -- the daily retention job also forgets yesterday's "free today" and old alarm buttons
 create or replace function public.liefo_retention()
@@ -140,8 +154,8 @@ end;
 $$;
 
 -- liefo-watch as in open_shifts_seen, plus open shifts: rising bonus (D-161), unfilled (D-167), split (D-168), warned 2
--- hours before (D-177), its second wave (D-183), the Sunday preview (D-174) and the second wave of a request to step in
--- (D-178)
+-- hours before (D-177), its second wave (D-183), the next driver asked (D-187), the Sunday preview (D-174) and the second
+-- wave of a request to step in (D-178)
 create or replace function public.liefo_watch()
 returns void
 language plpgsql
@@ -271,6 +285,7 @@ begin
          or (o.day = berlin::date and o.from_min <= now_min + 30)
          or (o.day = berlin::date and o.warned_at is null and o.from_min <= now_min + 120 and o.created_at < now() - interval '30 minutes')
          or (o.wave_due_at is not null and o.wave_due_at < now())
+         or (o.ask_driver is not null and o.ask_until < now())
          or (h >= 10 and h < 22 and o.split_from is null and o.to_min - o.from_min >= 300 and o.created_at < now() - interval '4 hours'
              and (o.day > berlin::date or (o.day = berlin::date and o.from_min > now_min + 60))
              and exists (select 1 from public.plan_settings s where s.id = 1 and s.auto_split))));

@@ -186,7 +186,11 @@ function AlarmButtonLog() {
               <tr key={i} data-testid="alarm-log-row">
                 <td>{at(x.created_at)}</td>
                 <td>{x.title ?? ALARM_KINDS[x.kind] ?? x.kind}</td>
-                <td>{x.used_at ? at(x.used_at) : x.expires_at < Date.now() ? <span className="muted">abgelaufen</span> : <span className="muted">offen</span>}</td>
+                <td>
+                  {x.used_at ? at(x.used_at) : x.expires_at < Date.now() ? <span className="muted">abgelaufen</span> : <span className="muted">offen</span>}
+                  {x.used_by ? <span data-testid="alarm-log-by"> · {x.used_by}</span> : null}
+                  {(x.phones ?? 1) > 1 ? <span className="muted"> ({x.phones} Handys)</span> : null}
+                </td>
                 <td>{x.result ?? ''}</td>
               </tr>
             ))}

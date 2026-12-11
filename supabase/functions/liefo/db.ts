@@ -1,5 +1,5 @@
 import { createClient } from 'npm:@supabase/supabase-js@2.119.2';
-import { SchemaMissing, type AlarmKind, type CashHandover, type ConsoleState, type Db, type InboxEntry, type OpenShift, type OpsState, type Row, type RpcItem, type ServerState, type ShiftWish, type TimesheetAck, type Uptime, type WishPattern } from './handler.ts';
+import { alarmGroups, SchemaMissing, type AlarmKind, type CashHandover, type ConsoleState, type Db, type InboxEntry, type OpenShift, type OpsState, type Row, type RpcItem, type ServerState, type ShiftWish, type TimesheetAck, type Uptime, type WishPattern } from './handler.ts';
 import { ENGINE_TABLES, TABLE_MAP, type DbTable } from './util.ts';
 import type { PushSubscriptionJson } from './webpush.ts';
 
@@ -75,6 +75,9 @@ export function supabaseDb(url: string, serviceKey: string): Db {
     ...('warned_at' in x ? { warnedAt: x.warned_at ? Date.parse(String(x.warned_at)) : null } : {}),
     waveDueAt: x.wave_due_at ? Date.parse(String(x.wave_due_at)) : null,
     waveSkip: Array.isArray(x.wave_skip) ? (x.wave_skip as unknown[]).map(String) : [],
+    askDriver: x.ask_driver ? String(x.ask_driver) : null,
+    askUntil: x.ask_until ? Date.parse(String(x.ask_until)) : null,
+    askQueue: Array.isArray(x.ask_queue) ? (x.ask_queue as unknown[]).map(String) : [],
     takenBy: (x.taken_by as string | null) ?? null,
     takenAt: x.taken_at ? Date.parse(String(x.taken_at)) : null,
     approvedAt: x.approved_at ? Date.parse(String(x.approved_at)) : null,
@@ -376,7 +379,7 @@ export function supabaseDb(url: string, serviceKey: string): Db {
         await selectOpt(
           'open_shifts',
           'id, day, from_min, to_min, needs_approval, taken_by, taken_at, approved_at, closed_at, created_at',
-          ['bonus_cents', 'bonus_step_cents', 'bonus_max_cents', 'bonus_raised_at', 'split_from', 'warned_at', 'wave_due_at', 'wave_skip'],
+          ['bonus_cents', 'bonus_step_cents', 'bonus_max_cents', 'bonus_raised_at', 'split_from', 'warned_at', 'wave_due_at', 'wave_skip', 'ask_driver', 'ask_until', 'ask_queue'],
           (c) => sb.from('open_shifts').select(c).gte('day', fromDay).is('closed_at', null).order('day').order('from_min') as unknown as PromiseLike<Res>,
         ),
       ) as Record<string, unknown>[];
@@ -395,9 +398,11 @@ export function supabaseDb(url: string, serviceKey: string): Db {
             bonus_step_cents: o.bonusStepCents ?? 0,
             bonus_max_cents: o.bonusMaxCents ?? 0,
             ...(o.splitFrom ? { split_from: o.splitFrom } : {}),
-            ...(o.waveDueAt ? { wave_due_at: new Date(o.waveDueAt).toISOString(), wave_skip: o.waveSkip ?? [] } : {}),
+            ...(o.waveDueAt ? { wave_due_at: new Date(o.waveDueAt).toISOString() } : {}),
+            ...(o.waveSkip?.length ? { wave_skip: o.waveSkip } : {}),
+            ...(o.askDriver ? { ask_driver: o.askDriver, ask_until: new Date(o.askUntil ?? Date.now()).toISOString(), ask_queue: o.askQueue ?? [] } : {}),
           },
-          ['bonus_cents', 'bonus_step_cents', 'bonus_max_cents', 'split_from', 'wave_due_at', 'wave_skip'],
+          ['bonus_cents', 'bonus_step_cents', 'bonus_max_cents', 'split_from', 'wave_due_at', 'wave_skip', 'ask_driver', 'ask_until', 'ask_queue'],
           (row) => sb.from('open_shifts').insert(row).select('id').single() as unknown as PromiseLike<Res>,
         ),
       ) as { id: number };
@@ -420,9 +425,15 @@ export function supabaseDb(url: string, serviceKey: string): Db {
       if ('bonusRaisedAt' in patch) row.bonus_raised_at = iso(patch.bonusRaisedAt);
       if ('warnedAt' in patch) row.warned_at = iso(patch.warnedAt);
       if ('waveDueAt' in patch) row.wave_due_at = iso(patch.waveDueAt);
+      if ('waveSkip' in patch) row.wave_skip = patch.waveSkip ?? [];
+      if ('askDriver' in patch) row.ask_driver = patch.askDriver ?? null;
+      if ('askUntil' in patch) row.ask_until = iso(patch.askUntil);
+      if ('askQueue' in patch) row.ask_queue = patch.askQueue ?? [];
       if (Object.keys(row).length === 0) return;
       check(
-        await writeOpt('open_shifts', row, ['bonus_cents', 'bonus_raised_at', 'warned_at', 'wave_due_at'], (x) => sb.from('open_shifts').update(x).eq('id', id) as unknown as PromiseLike<Res>),
+        await writeOpt('open_shifts', row, ['bonus_cents', 'bonus_raised_at', 'warned_at', 'wave_due_at', 'wave_skip', 'ask_driver', 'ask_until', 'ask_queue'], (x) =>
+          sb.from('open_shifts').update(x).eq('id', id) as unknown as PromiseLike<Res>,
+        ),
       );
     },
     async timesheetAcks(months, driverId) {
@@ -484,7 +495,17 @@ export function supabaseDb(url: string, serviceKey: string): Db {
       );
     },
     async addAlarmAction(a) {
-      check(await sb.from('alarm_actions').insert({ token_hash: a.tokenHash, kind: a.kind, title: a.title ?? null, payload: a.payload, expires_at: new Date(a.expiresAt).toISOString() }));
+      check(
+        await sb.from('alarm_actions').insert({
+          token_hash: a.tokenHash,
+          kind: a.kind,
+          title: a.title ?? null,
+          payload: a.payload,
+          expires_at: new Date(a.expiresAt).toISOString(),
+          grp: a.grp ?? null,
+          phone: a.phone ?? null,
+        }),
+      );
     },
     async setAlarmResult(tokenHash, result) {
       check(await sb.from('alarm_actions').update({ result: result.slice(0, 500) }).eq('token_hash', tokenHash));
@@ -493,26 +514,45 @@ export function supabaseDb(url: string, serviceKey: string): Db {
       const r = check(
         await sb
           .from('alarm_actions')
-          .select('kind, title, created_at, used_at, expires_at, result')
+          .select('token_hash, kind, title, created_at, used_at, expires_at, result, grp, used_by')
           .gte('created_at', new Date(sinceMs).toISOString())
           .order('created_at', { ascending: false })
-          .limit(50),
-      ) as { kind: AlarmKind; title: string | null; created_at: string; used_at: string | null; expires_at: string; result: string | null }[];
-      return r.map((x) => ({
-        kind: x.kind,
-        title: x.title,
-        createdAt: Date.parse(x.created_at),
-        usedAt: x.used_at ? Date.parse(x.used_at) : null,
-        expiresAt: Date.parse(x.expires_at),
-        result: x.result,
-      }));
+          .limit(200),
+      ) as {
+        token_hash: string;
+        kind: AlarmKind;
+        title: string | null;
+        created_at: string;
+        used_at: string | null;
+        expires_at: string;
+        result: string | null;
+        grp: string | null;
+        used_by: string | null;
+      }[];
+      return alarmGroups(
+        r.map((x) => ({
+          key: x.grp ?? x.token_hash,
+          kind: x.kind,
+          title: x.title,
+          createdAt: Date.parse(x.created_at),
+          usedAt: x.used_at ? Date.parse(x.used_at) : null,
+          expiresAt: Date.parse(x.expires_at),
+          result: x.result,
+          usedBy: x.used_by,
+        })),
+      ).slice(0, 50);
     },
     async useAlarmAction(tokenHash) {
-      // one tap, one action (D-173): marked used in the same statement that finds it
-      const r = check(
-        await sb.from('alarm_actions').update({ used_at: nowIso() }).eq('token_hash', tokenHash).is('used_at', null).gt('expires_at', nowIso()).select('kind, payload'),
-      ) as { kind: AlarmKind; payload: Record<string, unknown> }[];
-      return r[0] ?? null;
+      // one tap, one action (D-173): the link must be unused and fresh; then the button is marked used on every phone
+      // (D-190) in one statement, and only who marked it gets to act
+      const [a] = check(
+        await sb.from('alarm_actions').select('kind, payload, grp, phone').eq('token_hash', tokenHash).is('used_at', null).gt('expires_at', nowIso()).limit(1),
+      ) as { kind: AlarmKind; payload: Record<string, unknown>; grp: string | null; phone: string | null }[];
+      if (!a) return null;
+      const mark = { used_at: nowIso(), used_by: a.phone };
+      const q = a.grp ? sb.from('alarm_actions').update(mark).eq('grp', a.grp) : sb.from('alarm_actions').update(mark).eq('token_hash', tokenHash);
+      const won = check(await q.is('used_at', null).select('token_hash')) as { token_hash: string }[];
+      return won.some((x) => x.token_hash === tokenHash) ? { kind: a.kind, payload: a.payload } : null;
     },
     async template() {
       const r = check(await sb.from('plan_template').select('weekday, driver_id, from_min, to_min').order('weekday').order('from_min')) as {

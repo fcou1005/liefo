@@ -942,6 +942,87 @@ test('live tab: need by hand, hours per driver this month (D-171, D-175)', async
   expect(calls.filter((c) => c.path === '/console/need-profile').at(-1)?.body).toMatchObject({ profile: null });
 });
 
+test('live tab: holidays as special days, asking one by one, to all now, the phone in the log (D-186, D-187, D-188, D-190)', async ({ page }) => {
+  const thursday = [1, 2, 2, 2, 1, 1, 2, 3, 3, 2, 1, 1];
+  let settings: Record<string, unknown> = { max_shift_min: null, min_rest_min: null, auto_open_cancel: false, auto_open_evening: false, auto_swap: false, auto_split: false, need_profile: { 4: thursday } };
+  let turns = true;
+  const plan = () => ({
+    today: '2026-12-08',
+    wishes: [],
+    need: null,
+    week: Array.from({ length: 7 }, (_, i) => ({ day: `2026-12-${String(8 + i).padStart(2, '0')}`, need: null })),
+    limits: {},
+    earnings: {},
+    fleet_rate_cents_per_h: null,
+    patterns: [],
+    absences: [],
+    prefs: {},
+    open_shifts: [
+      { id: 1, day: '2026-12-10', from_min: 660, to_min: 900, needs_approval: false, taken_by: null, taken_name: null, taken_at: null, ...(turns ? { ask_name: 'Mia', ask_until: Date.UTC(2026, 11, 8, 15, 20), ask_left: 3 } : {}) },
+      { id: 2, day: '2026-12-11', from_min: 1080, to_min: 1320, needs_approval: false, taken_by: null, taken_name: null, taken_at: null, wave_due_at: Date.UTC(2026, 11, 8, 15, 30) },
+    ],
+    settings,
+  });
+  const calls = await mockFunction(page, (path, body) => {
+    if (path === '/console/wishes') return plan();
+    if (path === '/console/need-profile') {
+      settings = { ...settings, need_profile: body.profile };
+      return plan();
+    }
+    if (path === '/console/open-shift') return { ...plan(), push: { sent: 1, failed: 0 }, asked: 1, ask: { first_name: 'Mia', left: 3 } };
+    if (path === '/console/open-shift-all') {
+      turns = false;
+      return { ...plan(), asked: 2 };
+    }
+    if (path === '/console/alarm-phones') return { phones: ['Handy', 'Tablet Küche'] };
+    if (path === '/console/alarm-log')
+      return {
+        log: [
+          { kind: 'gaps', title: 'Lücken ausschreiben', created_at: Date.UTC(2026, 11, 6, 17, 0), used_at: Date.UTC(2026, 11, 6, 17, 3), expires_at: Date.UTC(2026, 11, 6, 19, 0), result: '2 Schichten ausgeschrieben.', used_by: 'Tablet Küche', phones: 2 },
+        ],
+      };
+    return undefined;
+  });
+  await page.clock.install({ time: new Date('2026-12-08T15:00:00Z') });
+  await startLive(page);
+  await expect(page.getByTestId('live-status')).toHaveText('live');
+  await page.getByTestId('wishes-load').click();
+
+  // the next holidays as special days, one click each (D-186): Heiligabend from Thursday's need × 1,5
+  const nh = page.getByTestId('need-by-hand');
+  await nh.locator('> summary').click();
+  await expect(nh.getByTestId('special-holidays')).toContainText('+ Do., 24.12. Heiligabend');
+  await expect(nh.getByTestId('special-holidays')).toContainText('Neujahr');
+  await nh.getByTestId('special-holiday-2026-12-24').click();
+  await expect(page.getByTestId('shift-note')).toHaveText('Sondertag Do., 24.12. (Heiligabend) angelegt (× 1,5).');
+  const sent = calls.filter((c) => c.path === '/console/need-profile').at(-1)?.body.profile as Record<string, unknown>;
+  expect(sent['2026-12-24']).toEqual(thursday.map((v) => Math.min(30, Math.round(v * 1.5))));
+  await expect(nh.getByTestId('special-holiday-2026-12-24')).toHaveCount(0);
+  await nh.getByTestId('special-holidays').screenshot({ path: 'test-results/holidays.png' });
+
+  // one driver after the other (D-187); the turn and the second wave in the list, "Jetzt an alle" (D-188)
+  // with open shifts listed the section is open already
+  await page.getByTestId('open-ask').check();
+  await page.getByTestId('open-create').click();
+  await expect(page.getByTestId('shift-note')).toContainText('zuerst Mia gefragt (20 min), danach 3 weitere nacheinander, dann alle');
+  expect(calls.filter((c) => c.path === '/console/open-shift').at(-1)?.body).toMatchObject({ ask: true });
+  const rows = page.getByTestId('open-row');
+  await expect(rows.first().getByTestId('open-row-ask')).toHaveText('· fragt gerade Mia bis 16:20, danach 3 weitere');
+  await expect(rows.nth(1).getByTestId('open-row-wave')).toHaveText('· die anderen um 16:30');
+  await page.getByTestId('open-auto').evaluate((el) => el.scrollIntoView());
+  await rows.first().screenshot({ path: 'test-results/open-ask.png' });
+  await rows.first().getByTestId('open-all').click();
+  await expect(page.getByTestId('shift-note')).toHaveText('Jetzt an alle: 2 weitere Fahrer gefragt.');
+  expect(calls.filter((c) => c.path === '/console/open-shift-all').map((c) => c.body)).toMatchObject([{ id: 1 }]);
+  await expect(rows.first().getByTestId('open-all')).toHaveCount(0);
+
+  // which phone tapped (D-190)
+  await page.getByTestId('offline-alarm').locator('> summary').click();
+  const log = page.getByTestId('alarm-log');
+  await log.locator('> summary').click();
+  await expect(log.getByTestId('alarm-log-row').first()).toContainText('· Tablet Küche (2 Handys)');
+});
+
 test('live tab: special days, a second wave for open shifts, the alarm button log (D-182, D-183, D-185)', async ({ page }) => {
   const thursday = [1, 2, 2, 2, 1, 1, 2, 3, 3, 2, 1, 1];
   let settings: Record<string, unknown> = { max_shift_min: null, min_rest_min: null, auto_open_cancel: false, auto_open_evening: false, auto_swap: false, auto_split: false, need_profile: { 4: thursday } };

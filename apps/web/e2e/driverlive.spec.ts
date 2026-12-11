@@ -559,3 +559,45 @@ test('driver app live: the third return of a month waits for the dispatcher (D-1
   await expect(page.getByTestId('shift-return')).toHaveCount(0);
   await expect(page.locator('.drv-cancelled')).toHaveCount(0);
 });
+
+test('driver app live: my week, a shift offered to me first, "Nein danke" (D-187, D-189)', async ({ page }) => {
+  const sent: { path: string; body: Record<string, unknown> }[] = [];
+  let asked = true;
+  const opens = () => [
+    { id: 1, day: '2026-12-11', from_min: 660, to_min: 900, needs_approval: false, mine: false, fits: true },
+    ...(asked ? [{ id: 2, day: '2026-12-12', from_min: 1080, to_min: 1320, needs_approval: false, mine: false, fits: true, asked_until: Date.UTC(2026, 11, 8, 15, 20) }] : []),
+    { id: 3, day: '2026-12-10', from_min: 660, to_min: 1320, needs_approval: false, mine: false, fits: false },
+  ];
+  await page.route('**/functions/v1/liefo/**', async (route) => {
+    const req = route.request();
+    const path = new URL(req.url()).pathname.replace(/.*\/liefo/, '');
+    if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': '*' } });
+    const json = (b: unknown) => route.fulfill({ status: 200, contentType: 'application/json', headers: { 'access-control-allow-origin': '*' }, body: JSON.stringify(b) });
+    if (path === '/driver/login') return json({ token: 'drv-token-e2e', driver_id: 'drv_lea', topic: 'drv-e2e' });
+    if (path === '/driver/state')
+      return json({ now: 50_000, epoch_ms: Date.UTC(2026, 11, 8, 11), console_online: true, tables: { drivers: [driver], vehicles: [{ id: 'veh_lea', type: 'bike', speedFactor: 1, capacity: 2 }] } });
+    if (path === '/driver/cash') return json({ day: '2026-12-08', collected_cents: 0, shift_cents: 0, handed_cents: 0 });
+    if (path.startsWith('/driver/open')) sent.push({ path, body: req.postDataJSON() as Record<string, unknown> });
+    if (path === '/driver/open-decline') asked = false;
+    return json({ wishes: [], offers: [], open_shifts: opens(), week: { start: '2026-12-07', minutes: 480, min_week_min: 720, max_week_min: 1200 } });
+  });
+  await page.clock.install({ time: new Date('2026-12-08T15:00:00Z') });
+  await page.goto('./#/driver?live=1&wish=1');
+  for (const k of '1001') await page.getByRole('button', { name: k, exact: true }).click();
+  await expect(page.getByTestId('my-week')).toContainText('Meine Woche: 8 h · gern mindestens 12 h · höchstens 20 h – noch 4 h bis zu deinem Mindestwert');
+  // offered to him alone first, then what fits his week, the one over his hours last
+  const items = page.getByTestId('open-shift');
+  await expect(items).toHaveCount(3);
+  await expect(items.first()).toContainText('Die Disposition fragt dich zuerst, bis 16:20');
+  await expect(items.last().getByTestId('open-over')).toHaveText('· über deinen 20 h pro Woche');
+  await page.getByTestId('open-shifts').screenshot({ path: 'test-results/driver-week.png' });
+  await items.first().getByTestId('open-decline').click();
+  await expect(items).toHaveCount(2);
+  expect(sent.map((x) => [x.path, x.body.id])).toEqual([['/driver/open-decline', 2]]);
+  // the same from the push button
+  asked = true;
+  await page.evaluate(() => {
+    location.hash = '#/driver?live=1&wish=1&decline=2';
+  });
+  await expect(page.getByTestId('push-action')).toHaveText('Abgelehnt, Liefo fragt den Nächsten.');
+});

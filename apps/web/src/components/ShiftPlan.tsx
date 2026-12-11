@@ -1,6 +1,7 @@
 import { expected, FORECAST } from '@liefo/engine';
 import { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { upcomingHolidays } from '../ui/holidays';
 import { useBridge, type NeedProfileView, type NeedView, type ShiftPlan as Plan, type ShiftWishRow, type TemplateRowView } from '../live/bridge';
 import { useMirror } from '../state/mirror';
 import { berlinDay } from '../ui/day';
@@ -883,6 +884,7 @@ function OpenShifts({
   const [from, setFrom] = useState(720);
   const [to, setTo] = useState(840);
   const [approval, setApproval] = useState(false);
+  const [ask, setAsk] = useState(false);
   const [bonus, setBonus] = useState(0);
   // the bonus rises every 2 h while nobody takes it (D-161)
   const [step, setStep] = useState(0);
@@ -902,18 +904,29 @@ function OpenShifts({
   const slots = Array.from({ length: 29 }, (_, i) => 600 + i * 30);
   const pushed = (r: { push: { sent: number } }) => (r.push.sent ? `${r.push.sent} ${r.push.sent === 1 ? 'Push' : 'Pushes'} zugestellt` : 'kein Push zugestellt');
   const create = async () => {
-    const r = await b.openShift(day, from, Math.max(to, from + 60), approval, bonus, step ? { stepCents: step, maxCents: maxShown } : undefined);
+    const r = await b.openShift(day, from, Math.max(to, from + 60), approval, bonus, step ? { stepCents: step, maxCents: maxShown } : undefined, ask);
     if ('error' in r) setErr(r.error);
     else {
       setErr('');
+      const what = `Schicht ${dayLabel(day)} ${hhmm(from)}–${hhmm(Math.max(to, from + 60))}${bonus ? ` mit ${euro(bonus)} Zuschlag` : ''}${step ? `, steigt bis ${euro(maxShown)}` : ''}`;
       onDone(
         r,
-        `Schicht ${dayLabel(day)} ${hhmm(from)}–${hhmm(Math.max(to, from + 60))}${bonus ? ` mit ${euro(bonus)} Zuschlag` : ''}${step ? `, steigt bis ${euro(maxShown)}` : ''} ausgeschrieben: ${r.asked} Fahrer gefragt${
-          r.later ? ` (die mit den wenigsten Stunden im Monat; die anderen ${r.later} in 30 min)` : ''
-        }, ${pushed(r)}.`,
+        r.ask
+          ? `${what}: zuerst ${r.ask.first_name} gefragt (20 min), danach ${r.ask.left ? `${r.ask.left} weitere nacheinander, ` : ''}dann alle; ${pushed(r)}.`
+          : `${what} ausgeschrieben: ${r.asked} Fahrer gefragt${r.later ? ` (die mit den wenigsten Stunden im Monat; die anderen ${r.later} in 30 min)` : ''}, ${pushed(r)}.`,
       );
     }
   };
+  // waves and turns aside, to everyone now (D-188)
+  const toAll = async (id: number) => {
+    const r = await b.openShiftAll(id);
+    if ('error' in r) setErr(r.error);
+    else {
+      setErr('');
+      onDone(r, `Jetzt an alle: ${r.asked} weitere Fahrer gefragt.`);
+    }
+  };
+  const clock = (ms: number) => new Date(ms).toLocaleTimeString('de-DE', { timeZone: 'Europe/Berlin', hour: '2-digit', minute: '2-digit' });
   // shown at once, saved after (D-151, D-154); a refusal puts the box back
   const [flags, setFlags] = useState({
     auto_open_cancel: !!plan.settings?.auto_open_cancel,
@@ -993,6 +1006,9 @@ function OpenShifts({
         <label className="toggle">
           <input type="checkbox" checked={approval} onChange={(e) => setApproval(e.target.checked)} data-testid="open-approval" /> erst nach Freigabe
         </label>
+        <label className="toggle" title="Ab 2 Stunden vor Beginn: höchstens 5 Fahrer nacheinander, je 20 Minuten, wer die wenigsten Stunden im Monat hat zuerst; danach alle">
+          <input type="checkbox" checked={ask} onChange={(e) => setAsk(e.target.checked)} data-testid="open-ask" /> nacheinander fragen
+        </label>
         <button className="btn small btn-primary" onClick={() => void create()} data-testid="open-create">
           Ausschreiben
         </button>
@@ -1000,7 +1016,8 @@ function OpenShifts({
       <p className="muted small">
         Push an alle Fahrer ohne Schicht an dem Tag (außer abwesend). Ohne Freigabe bekommt sie, wer zuerst „Übernehmen“ tippt; die Alarm-Handys hören davon. Ein steigender Zuschlag wächst zwischen 10 und 22
         Uhr alle 2 Stunden, solange niemand übernimmt, mit neuem Push. 30 Minuten vor Beginn zieht Liefo eine Ausschreibung zurück, die niemand übernommen hat, und meldet sie den
-        Alarm-Handys.
+        Alarm-Handys. Mehr als 3 Stunden voraus bekommt zuerst die Hälfte mit den wenigsten Stunden im Monat den Push, die anderen 30 Minuten später; „nacheinander fragen“ bietet
+        sie bis zu 5 Fahrern einzeln an, je 20 Minuten, dann allen. „Jetzt an alle“ schickt sofort an den Rest.
       </p>
       <p className="small" data-testid="open-auto">
         Automatisch, ohne Freigabe:{' '}
@@ -1056,6 +1073,24 @@ function OpenShifts({
                     </>
                   ) : (
                     <span className="muted">{o.needs_approval ? 'offen, mit Freigabe' : 'offen'}</span>
+                  )}
+                  {!o.taken_by && o.ask_name && (
+                    <span className="muted" data-testid="open-row-ask">
+                      {' '}
+                      · fragt gerade {o.ask_name} bis {o.ask_until ? clock(o.ask_until) : '…'}
+                      {o.ask_left ? `, danach ${o.ask_left} weitere` : ''}
+                    </span>
+                  )}
+                  {!o.taken_by && !o.ask_name && o.wave_due_at && (
+                    <span className="muted" data-testid="open-row-wave">
+                      {' '}
+                      · die anderen um {clock(o.wave_due_at)}
+                    </span>
+                  )}{' '}
+                  {!o.taken_by && (o.ask_name || o.wave_due_at) && (
+                    <button className="btn small" onClick={() => void toAll(o.id)} data-testid="open-all">
+                      Jetzt an alle
+                    </button>
                   )}{' '}
                   <button className="btn small" onClick={() => void decide(o.id, 'close', `Schicht ${dayLabel(o.day)} ${hhmm(o.from_min)}–${hhmm(o.to_min)} zurückgezogen.`)} data-testid="open-close">
                     Zurückziehen
@@ -1459,13 +1494,15 @@ function SpecialDays({
   const [date, setDate] = useState('');
   const [factor, setFactor] = useState(1.5);
   const sorted = Object.keys(days).sort();
-  const add = () => {
-    if (!date || date < today) return;
-    const wd = String(new Date(`${date}T12:00:00Z`).getUTCDay() || 7);
-    const next = { ...days, [date]: base(wd).map((v) => Math.min(30, Math.round(v * factor))) };
+  const add = (d = date, name = '') => {
+    if (!d || d < today) return;
+    const wd = String(new Date(`${d}T12:00:00Z`).getUTCDay() || 7);
+    const next = { ...days, [d]: base(wd).map((v) => Math.min(30, Math.round(v * factor))) };
     setDays(next);
-    void save(next, `Sondertag ${dayLabel(date)} angelegt (× ${String(factor).replace('.', ',')}).`);
+    void save(next, `Sondertag ${dayLabel(d)}${name ? ` (${name})` : ''} angelegt (× ${String(factor).replace('.', ',')}).`);
   };
+  // the next holidays and busy evenings not set yet, one click each (D-186)
+  const holidays = today ? upcomingHolidays(today, 60).filter((h) => !days[h.day]) : [];
   const remove = (d: string) => {
     const { [d]: _gone, ...next } = days;
     setDays(next);
@@ -1484,10 +1521,27 @@ function SpecialDays({
             </option>
           ))}
         </select>{' '}
-        <button className="btn small" onClick={add} disabled={!date || date < today} data-testid="special-add">
+        <button className="btn small" onClick={() => add()} disabled={!date || date < today} data-testid="special-add">
           Anlegen
         </button>
       </p>
+      {holidays.length > 0 && (
+        <p className="small" data-testid="special-holidays">
+          Demnächst:{' '}
+          {holidays.map((h) => (
+            <button
+              key={h.day}
+              className="btn small"
+              onClick={() => add(h.day, h.name)}
+              title={h.busy ? 'Kein Feiertag, aber oft ein starker Abend' : 'Gesetzlicher Feiertag in Baden-Württemberg'}
+              data-testid={`special-holiday-${h.day}`}
+            >
+              + {dayLabel(h.day)} {h.name}
+            </button>
+          ))}{' '}
+          <span className="muted">(mit dem gewählten Faktor)</span>
+        </p>
+      )}
       {sorted.length > 0 && (
         <div className="week-wrap">
           <table className="week-grid small">
