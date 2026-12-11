@@ -349,7 +349,7 @@ class LiveBridge {
     bonusCents = 0,
     rise?: { stepCents: number; maxCents: number },
     ask = false,
-  ): Promise<(ShiftPlan & { push: { sent: number; failed: number }; asked: number; later?: number; ask?: { first_name: string; left: number } }) | { error: string }> {
+  ): Promise<(ShiftPlan & { push: { sent: number; failed: number; capped?: number }; asked: number; later?: number; ask?: { first_name: string; left: number } }) | { error: string }> {
     const r = await this.post<ShiftPlan & { push: { sent: number; failed: number }; asked: number; later?: number; ask?: { first_name: string; left: number } }>('/console/open-shift', {
       day,
       from_min: fromMin,
@@ -1133,6 +1133,8 @@ export interface PlanSettingsView {
   special_auto_ask?: boolean;
   /** A bonus per special day instead of `special_bonus_cents` (D-198), cents by day. */
   special_bonus_days?: Record<string, number>;
+  /** At most this many requests by push per driver and day (D-202); null: no limit. */
+  ask_push_limit?: number | null;
   /** Drivers per hour 11–22 by weekday "1" (Monday) to "7", set by hand (D-171); `use: "always"` before the reports (D-180). */
   need_profile?: NeedProfileView | null;
 }

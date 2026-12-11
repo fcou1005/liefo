@@ -460,7 +460,7 @@ export function supabaseDb(url: string, serviceKey: string): Db {
     },
     async planSettings() {
       const r = check(
-        await selectOpt('plan_settings', 'max_shift_min, min_rest_min, auto_open_cancel, auto_open_evening', ['auto_swap', 'auto_split', 'need_profile', 'special_bonus_cents', 'auto_ask', 'special_auto_ask', 'special_bonus_days'], (c) =>
+        await selectOpt('plan_settings', 'max_shift_min, min_rest_min, auto_open_cancel, auto_open_evening', ['auto_swap', 'auto_split', 'need_profile', 'special_bonus_cents', 'auto_ask', 'special_auto_ask', 'special_bonus_days', 'ask_push_limit'], (c) =>
           sb.from('plan_settings').select(c).eq('id', 1).maybeSingle() as unknown as PromiseLike<Res>,
         ),
       ) as {
@@ -475,6 +475,7 @@ export function supabaseDb(url: string, serviceKey: string): Db {
         auto_ask?: boolean;
         special_auto_ask?: boolean;
         special_bonus_days?: Record<string, number> | null;
+        ask_push_limit?: number | null;
       } | null;
       return {
         maxShiftMin: r?.max_shift_min ?? null,
@@ -489,6 +490,8 @@ export function supabaseDb(url: string, serviceKey: string): Db {
         specialAutoAsk: r?.special_auto_ask ?? false,
         // undefined while the column is missing (D-198): no bonus per day can be saved then
         ...(r && 'special_bonus_days' in r ? { specialBonusDays: r.special_bonus_days ?? {} } : {}),
+        // likewise the limit of requests per driver and day (D-202); without a row the column default
+        ...(r && 'ask_push_limit' in r ? { askPushLimit: r.ask_push_limit ?? null } : {}),
       };
     },
     async setPlanSettings(x) {
@@ -509,9 +512,10 @@ export function supabaseDb(url: string, serviceKey: string): Db {
             special_auto_ask: x.specialAutoAsk ?? false,
             // left out when unknown, so the bonuses per day stay as they are (D-198)
             ...(x.specialBonusDays !== undefined ? { special_bonus_days: x.specialBonusDays } : {}),
+            ...(x.askPushLimit !== undefined ? { ask_push_limit: x.askPushLimit } : {}),
             updated_at: nowIso(),
           },
-          ['auto_swap', 'auto_split', 'need_profile', 'special_bonus_cents', 'auto_ask', 'special_auto_ask', 'special_bonus_days'],
+          ['auto_swap', 'auto_split', 'need_profile', 'special_bonus_cents', 'auto_ask', 'special_auto_ask', 'special_bonus_days', 'ask_push_limit'],
           (row) => sb.from('plan_settings').upsert(row) as unknown as PromiseLike<Res>,
         ),
       );
@@ -719,6 +723,15 @@ export function supabaseDb(url: string, serviceKey: string): Db {
     },
     async logAskAnswer(driverId, openShiftId, answer) {
       check(await sb.from('ask_answers').insert({ driver_id: driverId, open_shift_id: openShiftId, answer }));
+    },
+    async logAskPushes(driverIds) {
+      if (driverIds.length) check(await sb.from('ask_pushes').insert(driverIds.map((d) => ({ driver_id: d }))));
+    },
+    async askPushCounts(sinceMs) {
+      const r = check(await sb.from('ask_pushes').select('driver_id').gte('at', new Date(sinceMs).toISOString())) as { driver_id: string }[];
+      const out: Record<string, number> = {};
+      for (const x of r) out[x.driver_id] = (out[x.driver_id] ?? 0) + 1;
+      return out;
     },
     async askAnswers(sinceMs) {
       const r = check(await sb.from('ask_answers').select('driver_id, answer, at').gte('at', new Date(sinceMs).toISOString())) as { driver_id: string; answer: AskAnswer; at: string }[];

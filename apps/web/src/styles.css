@@ -2298,3 +2298,20 @@ details.setup {
 .special-list .ok {
   color: #2f7d32;
 }
+
+/* coming special days in the driver app (D-203) */
+.drv-special {
+  margin: 8px 16px;
+  padding: 8px 12px;
+  border: 1px solid #f0c36d;
+  border-radius: 8px;
+  background: #fff8e6;
+}
+.drv-special ul {
+  margin: 4px 0 0;
+  padding-left: 0;
+  list-style: none;
+}
+.drv-special li {
+  margin: 4px 0;
+}

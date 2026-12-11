@@ -630,3 +630,41 @@ test('driver app live: a special day weeks ahead, picked from the push (D-191)',
   expect(sent).toMatchObject([{ day: '2026-12-24', from_min: 660, to_min: 900 }]);
   await page.getByTestId('driver-wishes').screenshot({ path: 'test-results/driver-special.png' });
 });
+
+test('driver app live: the coming special days with their bonus, one tap to enter a wish (D-203)', async ({ page }) => {
+  const sent: Record<string, unknown>[] = [];
+  await page.route('**/functions/v1/liefo/**', async (route) => {
+    const req = route.request();
+    const path = new URL(req.url()).pathname.replace(/.*\/liefo/, '');
+    if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': '*' } });
+    const json = (b: unknown) => route.fulfill({ status: 200, contentType: 'application/json', headers: { 'access-control-allow-origin': '*' }, body: JSON.stringify(b) });
+    if (path === '/driver/login') return json({ token: 'drv-token-e2e', driver_id: 'drv_lea', topic: 'drv-e2e' });
+    if (path === '/driver/state')
+      return json({ now: 50_000, epoch_ms: Date.UTC(2026, 11, 8, 11), console_online: true, tables: { drivers: [driver], vehicles: [{ id: 'veh_lea', type: 'bike', speedFactor: 1, capacity: 2 }] } });
+    if (path === '/driver/cash') return json({ day: '2026-12-08', collected_cents: 0, shift_cents: 0, handed_cents: 0 });
+    if (path === '/driver/wish') sent.push(req.postDataJSON() as Record<string, unknown>);
+    const wishes = [
+      { day: '2026-12-09', from_min: 1080, to_min: 1260, confirmed_from: null, confirmed_to: null },
+      ...(sent.length ? [{ day: '2026-12-24', from_min: 660, to_min: 900, confirmed_from: null, confirmed_to: null }] : []),
+    ];
+    return json({ wishes, offers: [], open_shifts: [], special_days: ['2026-12-09', '2026-12-24', '2026-12-25', '2026-12-31'], special_bonus: { '2026-12-24': 1500, '2026-12-31': 2000 } });
+  });
+  await page.clock.install({ time: new Date('2026-12-08T15:00:00Z') });
+  await page.goto('./#/driver?live=1');
+  for (const k of '1001') await page.getByRole('button', { name: k, exact: true }).click();
+  // without opening anything; 09.12. already has her wish
+  const card = page.getByTestId('driver-special');
+  await expect(card.locator('li')).toHaveText([
+    '★ Do., 24.12. Heiligabend · +15,00 € Zuschlag auf ausgeschriebene Schichten eintragen',
+    '★ Fr., 25.12. 1. Weihnachtstag eintragen',
+    '★ Do., 31.12. Silvester · +20,00 € Zuschlag auf ausgeschriebene Schichten eintragen',
+  ]);
+  await card.screenshot({ path: 'test-results/driver-special-card.png' });
+  await page.getByTestId('special-pick-2026-12-24').click();
+  await expect(page.getByTestId('driver-wishes')).toHaveAttribute('open', '');
+  await expect(page.getByTestId('wish-day')).toHaveValue('2026-12-24');
+  await page.getByTestId('wish-save').click();
+  expect(sent).toMatchObject([{ day: '2026-12-24' }]);
+  // entered: off the card
+  await expect(card.locator('li')).toHaveCount(2);
+});

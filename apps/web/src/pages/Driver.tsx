@@ -777,6 +777,7 @@ function ConfirmedShift({ w, label, apply }: { w: ShiftWish & { confirmed_from: 
 function ShiftWishes() {
   const days = nextDays();
   const [plan, setPlan] = useState<DriverPlan | null>(null);
+  const box = useRef<HTMLDetailsElement>(null);
   const list = plan?.wishes ?? null;
   const [day, setDay] = useState(days[0]?.day ?? '');
   const [from, setFrom] = useState(660);
@@ -836,8 +837,38 @@ function ShiftWishes() {
   const dateLabel = (d: string) => new Date(`${d}T12:00:00Z`).toLocaleDateString('de-DE', { weekday: 'short', day: '2-digit', month: '2-digit', timeZone: 'Europe/Berlin' });
   const later = [...special].filter((d) => !days.some((x) => x.day === d)).sort();
   const label = (d: string) => (d === today ? 'heute' : (days.find((x) => x.day === d)?.label ?? dateLabel(d)));
+  // loaded with the app, so the coming special days show without opening anything (D-203)
+  useEffect(() => {
+    if (!list) void remote.wishes().then(apply);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  const coming = [...special].filter((d) => d > today && !(list ?? []).some((w) => w.day === d && !w.cancelled)).sort().slice(0, 3);
+  const pick = (d: string) => {
+    setDay(d);
+    if (box.current) {
+      box.current.open = true;
+      box.current.scrollIntoView({ block: 'start', behavior: 'smooth' });
+    }
+  };
   return (
-    <details className="drv-wishes" open={wishLink()} onToggle={(e) => (e.currentTarget.open && !list ? void remote.wishes().then(apply) : undefined)} data-testid="driver-wishes">
+    <>
+    {coming.length > 0 && (
+      <div className="drv-special" data-testid="driver-special">
+        <b>Kommende Sondertage</b> <span className="muted small">– die Disposition plant sie besonders, eintragen geht bis 60 Tage voraus</span>
+        <ul>
+          {coming.map((d) => (
+            <li key={d}>
+              ★ {dateLabel(d)} {holidayName(d) ?? 'Sondertag'}
+              {plan?.special_bonus?.[d] ? <span className="muted"> · +{euro(plan.special_bonus[d] as number)} Zuschlag auf ausgeschriebene Schichten</span> : null}{' '}
+              <button className="btn small" onClick={() => pick(d)} data-testid={`special-pick-${d}`}>
+                eintragen
+              </button>
+            </li>
+          ))}
+        </ul>
+      </div>
+    )}
+    <details ref={box} className="drv-wishes" open={wishLink()} onToggle={(e) => (e.currentTarget.open && !list ? void remote.wishes().then(apply) : undefined)} data-testid="driver-wishes">
       <summary>Wann kannst du in den nächsten Tagen?</summary>
       {action && (
         <p className="drv-cash-hint" data-testid="push-action">
@@ -994,6 +1025,7 @@ function ShiftWishes() {
         mit Grund absagen oder zum Tausch anbieten; einen Tausch gibt die Disposition frei, oder Liefo selbst, wenn sie das eingestellt hat.
       </p>
     </details>
+    </>
   );
 }
 

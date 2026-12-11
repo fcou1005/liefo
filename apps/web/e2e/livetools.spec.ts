@@ -1365,3 +1365,45 @@ test('live tab: special days at a glance, a bonus per day, asking by itself, ans
   await expect(mh.getByTestId('month-hours-answers')).toHaveText(['2× · 1 übernommen · 1 nein', '4× · 1 übernommen · 3 ohne Antwort · wird zuletzt gefragt']);
   await mh.screenshot({ path: 'test-results/answers.png' });
 });
+
+test('live tab: a limit of requests per driver and day (D-202)', async ({ page }) => {
+  let settings: Record<string, unknown> = { max_shift_min: null, min_rest_min: null, auto_open_cancel: false, auto_open_evening: false, auto_swap: false, auto_split: false, need_profile: null, ask_push_limit: 4 };
+  const plan = () => ({
+    today: '2026-12-08',
+    wishes: [],
+    need: null,
+    week: Array.from({ length: 7 }, (_, i) => ({ day: `2026-12-${String(8 + i).padStart(2, '0')}`, need: null })),
+    limits: {},
+    earnings: {},
+    fleet_rate_cents_per_h: null,
+    patterns: [],
+    absences: [],
+    prefs: {},
+    open_shifts: [],
+    settings,
+  });
+  const calls = await mockFunction(page, (path, body) => {
+    if (path === '/console/wishes') return plan();
+    if (path === '/console/plan-settings') {
+      const { consoleId: _c, ...patch } = body;
+      settings = { ...settings, ...patch };
+      return { settings };
+    }
+    if (path === '/console/open-shift') return { ...plan(), asked: 3, push: { sent: 1, failed: 0, capped: 2 } };
+    return undefined;
+  });
+  await page.clock.install({ time: new Date('2026-12-08T15:00:00Z') });
+  await startLive(page);
+  await expect(page.getByTestId('live-status')).toHaveText('live');
+  await page.getByTestId('wishes-load').click();
+  const os = page.getByTestId('open-shifts');
+  await os.locator('> summary').click();
+  await expect(os.getByTestId('auto-push-limit')).toHaveValue('4');
+  await os.getByTestId('auto-push-limit').selectOption('3');
+  await os.getByTestId('auto-push-limit').selectOption('');
+  expect(calls.filter((c) => c.path === '/console/plan-settings').map((c) => c.body)).toMatchObject([{ ask_push_limit: 3 }, { ask_push_limit: null }]);
+  await os.getByTestId('auto-push-limit').selectOption('4');
+  await os.getByTestId('open-auto').screenshot({ path: 'test-results/push-limit.png' });
+  await os.getByTestId('open-create').click();
+  await expect(page.getByTestId('shift-note')).toContainText('1 Push zugestellt, 2 über ihrer Tagesgrenze nicht benachrichtigt.');
+});

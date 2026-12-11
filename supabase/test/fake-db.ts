@@ -509,6 +509,17 @@ export class FakeDb implements Db {
     if (this.missing.has('ask_answers')) throw new SchemaMissing('ask_answers');
     this.askRows.push({ driverId, openShiftId, answer, at: this.clock() });
   }
+  pushRows: { driverId: string; at: number }[] = [];
+  async logAskPushes(driverIds: string[]) {
+    if (this.missing.has('ask_pushes')) throw new SchemaMissing('ask_pushes');
+    for (const driverId of driverIds) this.pushRows.push({ driverId, at: this.clock() });
+  }
+  async askPushCounts(sinceMs: number) {
+    if (this.missing.has('ask_pushes')) throw new SchemaMissing('ask_pushes');
+    const out: Record<string, number> = {};
+    for (const x of this.pushRows.filter((r) => r.at >= sinceMs)) out[x.driverId] = (out[x.driverId] ?? 0) + 1;
+    return out;
+  }
   async askAnswers(sinceMs: number) {
     if (this.missing.has('ask_answers')) throw new SchemaMissing('ask_answers');
     return this.askRows.filter((x) => x.at >= sinceMs).map(({ driverId, answer, at }) => ({ driverId, answer, at }));

@@ -921,7 +921,8 @@ function OpenShifts({
   }, [draft]);
   const list = plan.open_shifts ?? [];
   const slots = Array.from({ length: 29 }, (_, i) => 600 + i * 30);
-  const pushed = (r: { push: { sent: number } }) => (r.push.sent ? `${r.push.sent} ${r.push.sent === 1 ? 'Push' : 'Pushes'} zugestellt` : 'kein Push zugestellt');
+  const pushed = (r: { push: { sent: number; capped?: number } }) =>
+    `${r.push.sent ? `${r.push.sent} ${r.push.sent === 1 ? 'Push' : 'Pushes'} zugestellt` : 'kein Push zugestellt'}${r.push.capped ? `, ${r.push.capped} über ihrer Tagesgrenze nicht benachrichtigt` : ''}`;
   const create = async () => {
     const r = await b.openShift(day, from, Math.max(to, from + 60), approval, bonus, step ? { stepCents: step, maxCents: maxShown } : undefined, ask);
     if ('error' in r) setErr(r.error);
@@ -954,8 +955,9 @@ function OpenShifts({
     auto_split: !!plan.settings?.auto_split,
     auto_ask: !!plan.settings?.auto_ask,
     special_bonus_cents: plan.settings?.special_bonus_cents ?? 0,
+    ask_push_limit: plan.settings?.ask_push_limit ?? null,
   });
-  const auto = async (patch: { auto_open_cancel?: boolean; auto_open_evening?: boolean; auto_swap?: boolean; auto_split?: boolean; auto_ask?: boolean; special_bonus_cents?: number }) => {
+  const auto = async (patch: { auto_open_cancel?: boolean; auto_open_evening?: boolean; auto_swap?: boolean; auto_split?: boolean; auto_ask?: boolean; special_bonus_cents?: number; ask_push_limit?: number | null }) => {
     const before = flags;
     setFlags({ ...flags, ...patch });
     const r = await b.planSettings(patch);
@@ -1071,6 +1073,23 @@ function OpenShifts({
               </option>
             ))}
           </select>
+        </label>{' '}
+        <label className="toggle" title="Angebote, Einspring-Bitten und Fragen per Push; eigene Schichten, Erinnerungen und Quittungen zählen nicht. Wer darüber ist, wird beim Nacheinander-Fragen übersprungen.">
+          je Fahrer höchstens{' '}
+          <select
+            value={flags.ask_push_limit === null ? '' : String(flags.ask_push_limit)}
+            onChange={(e) => void auto({ ask_push_limit: e.target.value === '' ? null : Number(e.target.value) })}
+            aria-label="Anfragen pro Fahrer und Tag"
+            data-testid="auto-push-limit"
+          >
+            <option value="">beliebig viele</option>
+            {[2, 3, 4, 5, 6, 8, 10].map((n) => (
+              <option key={n} value={n}>
+                {n}
+              </option>
+            ))}
+          </select>{' '}
+          Anfragen am Tag
         </label>
       </p>
       {list.length > 0 && (

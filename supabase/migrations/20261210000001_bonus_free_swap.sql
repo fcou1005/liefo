@@ -4,8 +4,9 @@
 -- preview, open shifts in two waves, the least hours per week, the button log, asking one driver after the other, a
 -- button link per alarm phone, the bonus on special days, asking one after the other by itself, the reminder of a shift
 -- not looked at, asking about special days by itself, a bonus per special day, the alarm about a shift still not looked
--- at, the answers when asked alone (DECISIONS D-157, D-159 to D-161, D-166 to D-168, D-170 to D-174, D-176 to D-179,
--- D-181, D-183 to D-185, D-187, D-190, D-192 to D-194, D-196, D-198 to D-200).
+-- at, the answers when asked alone, the limit of requests per driver and day, "Nochmal erinnern" (DECISIONS D-157,
+-- D-159 to D-161, D-166 to D-168, D-170 to D-174, D-176 to D-179, D-181, D-183 to D-185, D-187, D-190, D-192 to D-194,
+-- D-196, D-198 to D-200, D-202, D-204).
 --
 -- open_shifts.bonus_cents: what the dispatcher adds on top of the tariff for taking the shift (D-157); it moves to
 -- shift_wishes.bonus_cents when the shift is confirmed and from there into the day report.
@@ -46,6 +47,9 @@
 -- phones hear of it once with the button "Neu ausschreiben" (D-199, alarm_actions kind unseen); liefo-watch calls
 -- /cron/shift-reminders for it, 7 to 22 h.
 -- ask_answers: what a driver asked alone for an open shift did (D-200), kept 60 days; who rarely answers is asked last.
+-- plan_settings.ask_push_limit and ask_pushes: at most this many requests by push per driver and day (D-202), 4 unless
+-- set, null for no limit; one row per driver and request, kept 2 days. alarm_actions kind remind: "Nochmal erinnern"
+-- (D-204).
 -- Only the Edge Function reads and writes (RLS without policies, as everywhere).
 alter table public.open_shifts add column bonus_cents integer not null default 0 check (bonus_cents between 0 and 10000);
 alter table public.shift_wishes add column bonus_cents integer not null default 0 check (bonus_cents between 0 and 10000);
@@ -89,7 +93,7 @@ alter table public.shift_wishes add column assigned_at timestamptz;
 -- buttons on an alarm push (D-173): one tap, one action, within 2 hours
 create table public.alarm_actions (
   token_hash text primary key,
-  kind text not null check (kind in ('call', 'open', 'template', 'bonus', 'return', 'gaps', 'unseen')),
+  kind text not null check (kind in ('call', 'open', 'template', 'bonus', 'return', 'gaps', 'unseen', 'remind')),
   title text,
   payload jsonb not null default '{}'::jsonb,
   result text,
@@ -150,7 +154,18 @@ create table public.ask_answers (
 alter table public.ask_answers enable row level security;
 create index ask_answers_at on public.ask_answers (at);
 
--- the daily retention job also forgets yesterday's "free today", old alarm buttons and answers older than 60 days
+-- at most this many requests by push per driver and day (D-202)
+alter table public.plan_settings add column ask_push_limit integer default 4 check (ask_push_limit is null or ask_push_limit between 1 and 20);
+create table public.ask_pushes (
+  id bigint generated always as identity primary key,
+  driver_id text not null,
+  at timestamptz not null default now()
+);
+alter table public.ask_pushes enable row level security;
+create index ask_pushes_at on public.ask_pushes (at);
+
+-- the daily retention job also forgets yesterday's "free today", old alarm buttons, answers older than 60 days and
+-- requests by push older than 2 days
 create or replace function public.liefo_retention()
 returns void
 language plpgsql
@@ -173,6 +188,7 @@ begin
   delete from public.driver_free where day < (now() at time zone 'Europe/Berlin')::date;
   delete from public.alarm_actions where expires_at < now() - interval '1 day';
   delete from public.ask_answers where at < now() - interval '60 days';
+  delete from public.ask_pushes where at < now() - interval '2 days';
   insert into public.shift_wishes (driver_id, day, from_min, to_min)
   select p.driver_id, (now() at time zone 'Europe/Berlin')::date + 7, p.from_min, p.to_min
     from public.wish_patterns p
