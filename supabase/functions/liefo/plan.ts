@@ -203,3 +203,55 @@ export function specialReview(reports: ReportLike[], profile: NeedProfile | null
   }
   return out;
 }
+
+/** One shift of the proposal made on the server (D-213). */
+export interface DayProposal {
+  driverId: string;
+  fromMin: number;
+  toMin: number;
+  /** Hours with too few confirmed drivers this shift fills. */
+  hours: number[];
+}
+
+/**
+ * The proposal for one day without the console (D-213), as the console's (D-137): the open wishes fill the hours with
+ * fewer confirmed drivers than needed, greedily, the wish that fills most missing hours first, then the driver
+ * ranked first (fewest hours this month), then the shorter window. Each window is the wish cut to the span of the
+ * missing hours it covers, at least 1 h inside the wish. Drivers in `skip` (a rule in the way) are left out.
+ */
+export function proposeDay(
+  need: { hour: number; drivers: number }[],
+  wishes: { driverId: string; fromMin: number; toMin: number; confirmedFrom?: number | null; confirmedTo?: number | null; cancelledAt?: number | null }[],
+  rank: Record<string, number>,
+  skip: Set<string> = new Set(),
+): { proposals: DayProposal[]; gaps: number[] } {
+  const covers = (from: number, to: number, h: number) => from <= h * 60 + 30 && to > h * 60 + 30;
+  const live = wishes.filter((w) => w.cancelledAt == null);
+  const missing = new Map(
+    need.map((n) => [n.hour, Math.max(0, n.drivers - live.filter((w) => w.confirmedFrom != null && covers(w.confirmedFrom, w.confirmedTo as number, n.hour)).length)]),
+  );
+  const open = live.filter((w) => w.confirmedFrom == null && !skip.has(w.driverId));
+  const proposals: DayProposal[] = [];
+  for (;;) {
+    let best: DayProposal | null = null;
+    for (const w of open) {
+      if (proposals.some((p) => p.driverId === w.driverId)) continue;
+      const hours = need.map((n) => n.hour).filter((h) => (missing.get(h) ?? 0) > 0 && covers(w.fromMin, w.toMin, h));
+      if (!hours.length) continue;
+      let fromMin = Math.max(w.fromMin, (hours[0] as number) * 60);
+      let toMin = Math.min(w.toMin, ((hours[hours.length - 1] as number) + 1) * 60);
+      if (toMin - fromMin < 60) toMin = Math.min(w.toMin, fromMin + 60);
+      if (toMin - fromMin < 60) fromMin = Math.max(w.fromMin, toMin - 60);
+      const cand = { driverId: w.driverId, fromMin, toMin, hours };
+      const r = (id: string) => rank[id] ?? Number.MAX_SAFE_INTEGER;
+      // positive: the candidate comes first
+      const order = (b: DayProposal) =>
+        cand.hours.length - b.hours.length || r(b.driverId) - r(cand.driverId) || b.toMin - b.fromMin - (cand.toMin - cand.fromMin) || (b.driverId > cand.driverId ? 1 : -1);
+      if (!best || order(best) > 0) best = cand;
+    }
+    if (!best) break;
+    proposals.push(best);
+    for (const h of best.hours) missing.set(h, (missing.get(h) ?? 0) - 1);
+  }
+  return { proposals, gaps: need.map((n) => n.hour).filter((h) => (missing.get(h) ?? 0) > 0) };
+}

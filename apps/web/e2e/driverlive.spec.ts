@@ -704,3 +704,27 @@ test('driver app live: no requests in the evening and on chosen days (D-207)', a
   expect(prefs.map(({ token: _t, ...x }) => x)).toMatchObject([{ quiet_from_min: 1260 }, { quiet_days: [7] }, { quiet_days: [6, 7] }, { quiet_days: [7] }]);
   await weekly.getByTestId('driver-quiet').screenshot({ path: 'test-results/driver-quiet.png' });
 });
+
+test('driver app live: the requests of today, the limit and the quiet time (D-215)', async ({ page }) => {
+  let asks = { today: 3, limit: 4, quiet_from_min: 1260 as number | null, quiet_today: false };
+  await page.route('**/functions/v1/liefo/**', async (route) => {
+    const req = route.request();
+    const path = new URL(req.url()).pathname.replace(/.*\/liefo/, '');
+    if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': '*' } });
+    const json = (b: unknown) => route.fulfill({ status: 200, contentType: 'application/json', headers: { 'access-control-allow-origin': '*' }, body: JSON.stringify(b) });
+    if (path === '/driver/login') return json({ token: 'drv-token-e2e', driver_id: 'drv_lea', topic: 'drv-e2e' });
+    if (path === '/driver/state')
+      return json({ now: 50_000, epoch_ms: Date.UTC(2026, 11, 8, 11), console_online: true, tables: { drivers: [driver], vehicles: [{ id: 'veh_lea', type: 'bike', speedFactor: 1, capacity: 2 }] } });
+    if (path === '/driver/cash') return json({ day: '2026-12-08', collected_cents: 0, shift_cents: 0, handed_cents: 0 });
+    if (path === '/driver/wish') asks = { ...asks, today: 4 };
+    return json({ wishes: [{ day: '2026-12-10', from_min: 660, to_min: 900, confirmed_from: null, confirmed_to: null }], offers: [], open_shifts: [], asks });
+  });
+  await page.clock.install({ time: new Date('2026-12-08T15:00:00Z') });
+  await page.goto('./#/driver?live=1&wish=1');
+  for (const k of '1001') await page.getByRole('button', { name: k, exact: true }).click();
+  const line = page.getByTestId('driver-asks');
+  await expect(line).toHaveText('Heute 3 von höchstens 4 Anfragen · Ruhe ab 21:00');
+  await page.getByTestId('driver-wishes').screenshot({ path: 'test-results/driver-asks.png' });
+  await page.getByTestId('wish-save').click();
+  await expect(line).toHaveText('Heute 4 von höchstens 4 Anfragen · für heute keine weiteren · Ruhe ab 21:00');
+});

@@ -1135,6 +1135,8 @@ export interface PlanSettingsView {
   special_bonus_days?: Record<string, number>;
   /** At most this many requests by push per driver and day (D-202); null: no limit. */
   ask_push_limit?: number | null;
+  /** Notices that can wait reach the alarm phones only from 9 to 20 h (D-212). */
+  alarm_calm?: boolean;
   /** Drivers per hour 11–22 by weekday "1" (Monday) to "7", set by hand (D-171); `use: "always"` before the reports (D-180). */
   need_profile?: NeedProfileView | null;
 }

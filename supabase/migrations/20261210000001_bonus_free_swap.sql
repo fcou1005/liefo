@@ -5,8 +5,9 @@
 -- button link per alarm phone, the bonus on special days, asking one after the other by itself, the reminder of a shift
 -- not looked at, asking about special days by itself, a bonus per special day, the alarm about a shift still not looked
 -- at, the answers when asked alone, the limit of requests per driver and day, "Nochmal erinnern", the drivers' quiet
--- times (DECISIONS D-157, D-159 to D-161, D-166 to D-168, D-170 to D-174, D-176 to D-179, D-181, D-183 to D-185,
--- D-187, D-190, D-192 to D-194, D-196, D-198 to D-200, D-202, D-204, D-207).
+-- times, requests after the quiet time, notices that wait for the day, the proposal by button (DECISIONS D-157,
+-- D-159 to D-161, D-166 to D-168, D-170 to D-174, D-176 to D-179, D-181, D-183 to D-185, D-187, D-190, D-192 to D-194,
+-- D-196, D-198 to D-200, D-202, D-204, D-207, D-211 to D-213).
 --
 -- open_shifts.bonus_cents: what the dispatcher adds on top of the tariff for taking the shift (D-157); it moves to
 -- shift_wishes.bonus_cents when the shift is confirmed and from there into the day report.
@@ -51,6 +52,11 @@
 -- set, null for no limit; one row per driver and request, kept 2 days. alarm_actions kind remind: "Nochmal erinnern"
 -- (D-204).
 -- driver_prefs.quiet_from_min and quiet_days: no requests from that time until 8:00 and on those ISO weekdays (D-207).
+-- open_shifts.quiet_skip / quiet_due_at: the drivers an open shift left out in their quiet time and when the first of
+-- them is out of it, between 8 and 22 h (D-211); liefo-watch calls /cron/open-shifts when that is due.
+-- plan_settings.alarm_calm: notices that can wait reach the alarm phones only from 9 to 20 h (D-212), on unless
+-- switched off; they wait in engine_state ops.calmQueue and liefo-watch calls /cron/calm-flush from 9 h on.
+-- alarm_actions kind propose: "Vorschlag bestätigen" on the alarm about open wishes for a special day (D-213).
 -- Only the Edge Function reads and writes (RLS without policies, as everywhere).
 alter table public.open_shifts add column bonus_cents integer not null default 0 check (bonus_cents between 0 and 10000);
 alter table public.shift_wishes add column bonus_cents integer not null default 0 check (bonus_cents between 0 and 10000);
@@ -94,7 +100,7 @@ alter table public.shift_wishes add column assigned_at timestamptz;
 -- buttons on an alarm push (D-173): one tap, one action, within 2 hours
 create table public.alarm_actions (
   token_hash text primary key,
-  kind text not null check (kind in ('call', 'open', 'template', 'bonus', 'return', 'gaps', 'unseen', 'remind')),
+  kind text not null check (kind in ('call', 'open', 'template', 'bonus', 'return', 'gaps', 'unseen', 'remind', 'propose')),
   title text,
   payload jsonb not null default '{}'::jsonb,
   result text,
@@ -161,6 +167,11 @@ alter table public.plan_settings add column ask_push_limit integer default 4 che
 alter table public.driver_prefs
   add column quiet_from_min integer check (quiet_from_min is null or (quiet_from_min between 1080 and 1380 and quiet_from_min % 30 = 0)),
   add column quiet_days smallint[] not null default '{}' check (quiet_days <@ array[1, 2, 3, 4, 5, 6, 7]::smallint[] and cardinality(quiet_days) <= 6);
+-- requests held back in the quiet time, sent later (D-211); notices that wait for the day (D-212)
+alter table public.open_shifts
+  add column quiet_skip text[] not null default '{}',
+  add column quiet_due_at timestamptz;
+alter table public.plan_settings add column alarm_calm boolean not null default true;
 create table public.ask_pushes (
   id bigint generated always as identity primary key,
   driver_id text not null,
@@ -215,8 +226,9 @@ end;
 $$;
 
 -- liefo-watch as in open_shifts_seen, plus open shifts: rising bonus (D-161), unfilled (D-167), split (D-168), warned 2
--- hours before (D-177), its second wave (D-183), the next driver asked (D-187), the Sunday preview (D-174) and the second
--- wave of a request to step in (D-178)
+-- hours before (D-177), its second wave (D-183), the next driver asked (D-187), the drivers out of their quiet time
+-- (D-211), the Sunday preview (D-174), the second wave of a request to step in (D-178) and the notices that waited for
+-- the day (D-212)
 create or replace function public.liefo_watch()
 returns void
 language plpgsql
@@ -251,6 +263,7 @@ declare
   openshifts boolean;
   preview boolean;
   callwave boolean;
+  calmflush boolean;
   tok text;
 begin
   select data, updated_at into st from public.engine_state where id = 'main';
@@ -358,6 +371,7 @@ begin
          or (o.day = berlin::date and o.warned_at is null and o.from_min <= now_min + 120 and o.created_at < now() - interval '30 minutes')
          or (o.wave_due_at is not null and o.wave_due_at < now())
          or (o.ask_driver is not null and o.ask_until < now())
+         or (o.quiet_due_at is not null and o.quiet_due_at < now())
          or (h >= 10 and h < 22 and o.split_from is null and o.to_min - o.from_min >= 300 and o.created_at < now() - interval '4 hours'
              and (o.day > berlin::date or (o.day = berlin::date and o.from_min > now_min + 60))
              and exists (select 1 from public.plan_settings s where s.id = 1 and s.auto_split))));
@@ -366,7 +380,9 @@ begin
   -- 5 minutes after the drivers with the fewest hours were asked to step in, the others (D-178)
   callwave := jsonb_typeof(ops -> 'callWave') = 'object' and jsonb_typeof(ops -> 'callWave' -> 'at') = 'number'
     and (ops -> 'callWave' ->> 'at')::bigint < now_ms - 5 * 60000;
-  if not (alarm or weekly or overload or wishrem or shiftrem or cashcheck or noshow or weekplan or monthack or openshifts or preview or callwave) then
+  -- 9 to 20 h: the notices that waited (D-212)
+  calmflush := h >= 9 and h < 20 and phones and jsonb_typeof(ops -> 'calmQueue') = 'array' and jsonb_array_length(ops -> 'calmQueue') > 0;
+  if not (alarm or weekly or overload or wishrem or shiftrem or cashcheck or noshow or weekplan or monthack or openshifts or preview or callwave or calmflush) then
     return;
   end if;
   select decrypted_secret into tok from vault.decrypted_secrets where name = 'liefo_cron';
@@ -462,6 +478,14 @@ begin
   if callwave then
     perform net.http_post(
       url := 'https://ypzqwdewnzuebpzjokcz.supabase.co/functions/v1/liefo/cron/call-wave',
+      body := '{}'::jsonb,
+      headers := jsonb_build_object('Content-Type', 'application/json', 'X-Cron-Token', tok),
+      timeout_milliseconds := 15000
+    );
+  end if;
+  if calmflush then
+    perform net.http_post(
+      url := 'https://ypzqwdewnzuebpzjokcz.supabase.co/functions/v1/liefo/cron/calm-flush',
       body := '{}'::jsonb,
       headers := jsonb_build_object('Content-Type', 'application/json', 'X-Cron-Token', tok),
       timeout_milliseconds := 15000

@@ -78,6 +78,9 @@ export function supabaseDb(url: string, serviceKey: string): Db {
     askDriver: x.ask_driver ? String(x.ask_driver) : null,
     askUntil: x.ask_until ? Date.parse(String(x.ask_until)) : null,
     askQueue: Array.isArray(x.ask_queue) ? (x.ask_queue as unknown[]).map(String) : [],
+    // left out in their quiet time, to hear of it later (D-211)
+    quietSkip: Array.isArray(x.quiet_skip) ? (x.quiet_skip as unknown[]).map(String) : [],
+    quietDueAt: x.quiet_due_at ? Date.parse(String(x.quiet_due_at)) : null,
     takenBy: (x.taken_by as string | null) ?? null,
     takenAt: x.taken_at ? Date.parse(String(x.taken_at)) : null,
     approvedAt: x.approved_at ? Date.parse(String(x.approved_at)) : null,
@@ -387,7 +390,7 @@ export function supabaseDb(url: string, serviceKey: string): Db {
         await selectOpt(
           'open_shifts',
           'id, day, from_min, to_min, needs_approval, taken_by, taken_at, approved_at, closed_at, created_at',
-          ['bonus_cents', 'bonus_step_cents', 'bonus_max_cents', 'bonus_raised_at', 'split_from', 'warned_at', 'wave_due_at', 'wave_skip', 'ask_driver', 'ask_until', 'ask_queue'],
+          ['bonus_cents', 'bonus_step_cents', 'bonus_max_cents', 'bonus_raised_at', 'split_from', 'warned_at', 'wave_due_at', 'wave_skip', 'ask_driver', 'ask_until', 'ask_queue', 'quiet_skip', 'quiet_due_at'],
           (c) => sb.from('open_shifts').select(c).gte('day', fromDay).is('closed_at', null).order('day').order('from_min') as unknown as PromiseLike<Res>,
         ),
       ) as Record<string, unknown>[];
@@ -437,9 +440,11 @@ export function supabaseDb(url: string, serviceKey: string): Db {
       if ('askDriver' in patch) row.ask_driver = patch.askDriver ?? null;
       if ('askUntil' in patch) row.ask_until = iso(patch.askUntil);
       if ('askQueue' in patch) row.ask_queue = patch.askQueue ?? [];
+      if ('quietSkip' in patch) row.quiet_skip = patch.quietSkip ?? [];
+      if ('quietDueAt' in patch) row.quiet_due_at = iso(patch.quietDueAt);
       if (Object.keys(row).length === 0) return;
       check(
-        await writeOpt('open_shifts', row, ['bonus_cents', 'bonus_raised_at', 'warned_at', 'wave_due_at', 'wave_skip', 'ask_driver', 'ask_until', 'ask_queue'], (x) =>
+        await writeOpt('open_shifts', row, ['bonus_cents', 'bonus_raised_at', 'warned_at', 'wave_due_at', 'wave_skip', 'ask_driver', 'ask_until', 'ask_queue', 'quiet_skip', 'quiet_due_at'], (x) =>
           sb.from('open_shifts').update(x).eq('id', id) as unknown as PromiseLike<Res>,
         ),
       );
@@ -460,7 +465,7 @@ export function supabaseDb(url: string, serviceKey: string): Db {
     },
     async planSettings() {
       const r = check(
-        await selectOpt('plan_settings', 'max_shift_min, min_rest_min, auto_open_cancel, auto_open_evening', ['auto_swap', 'auto_split', 'need_profile', 'special_bonus_cents', 'auto_ask', 'special_auto_ask', 'special_bonus_days', 'ask_push_limit'], (c) =>
+        await selectOpt('plan_settings', 'max_shift_min, min_rest_min, auto_open_cancel, auto_open_evening', ['auto_swap', 'auto_split', 'need_profile', 'special_bonus_cents', 'auto_ask', 'special_auto_ask', 'special_bonus_days', 'ask_push_limit', 'alarm_calm'], (c) =>
           sb.from('plan_settings').select(c).eq('id', 1).maybeSingle() as unknown as PromiseLike<Res>,
         ),
       ) as {
@@ -476,6 +481,7 @@ export function supabaseDb(url: string, serviceKey: string): Db {
         special_auto_ask?: boolean;
         special_bonus_days?: Record<string, number> | null;
         ask_push_limit?: number | null;
+        alarm_calm?: boolean;
       } | null;
       return {
         maxShiftMin: r?.max_shift_min ?? null,
@@ -492,6 +498,8 @@ export function supabaseDb(url: string, serviceKey: string): Db {
         ...(r && 'special_bonus_days' in r ? { specialBonusDays: r.special_bonus_days ?? {} } : {}),
         // likewise the limit of requests per driver and day (D-202); without a row the column default
         ...(r && 'ask_push_limit' in r ? { askPushLimit: r.ask_push_limit ?? null } : {}),
+        // and whether notices wait for the day (D-212)
+        ...(r && 'alarm_calm' in r ? { alarmCalm: r.alarm_calm === true } : {}),
       };
     },
     async setPlanSettings(x) {
@@ -513,9 +521,10 @@ export function supabaseDb(url: string, serviceKey: string): Db {
             // left out when unknown, so the bonuses per day stay as they are (D-198)
             ...(x.specialBonusDays !== undefined ? { special_bonus_days: x.specialBonusDays } : {}),
             ...(x.askPushLimit !== undefined ? { ask_push_limit: x.askPushLimit } : {}),
+            ...(x.alarmCalm !== undefined ? { alarm_calm: x.alarmCalm } : {}),
             updated_at: nowIso(),
           },
-          ['auto_swap', 'auto_split', 'need_profile', 'special_bonus_cents', 'auto_ask', 'special_auto_ask', 'special_bonus_days', 'ask_push_limit'],
+          ['auto_swap', 'auto_split', 'need_profile', 'special_bonus_cents', 'auto_ask', 'special_auto_ask', 'special_bonus_days', 'ask_push_limit', 'alarm_calm'],
           (row) => sb.from('plan_settings').upsert(row) as unknown as PromiseLike<Res>,
         ),
       );

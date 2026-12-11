@@ -1479,3 +1479,78 @@ test('live tab: a proposal for a special day, open wishes, the look back, reques
   ]);
   await expect(nh.getByTestId('special-propose-2026-12-24')).toHaveCount(0);
 });
+
+test('live tab: the factor from the look back, notices without hurry only 9 to 20 h (D-212, D-214)', async ({ page }) => {
+  const thursday = [1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 1, 1];
+  let settings: Record<string, unknown> = {
+    max_shift_min: null,
+    min_rest_min: null,
+    auto_open_cancel: false,
+    auto_open_evening: false,
+    auto_swap: false,
+    auto_split: false,
+    need_profile: { 4: thursday, '2026-12-03': thursday.map((v) => v * 2) },
+    special_bonus_cents: 0,
+    special_bonus_days: {},
+    ask_push_limit: 4,
+    alarm_calm: true,
+  };
+  const plan = () => ({
+    today: '2026-12-08',
+    wishes: [],
+    need: null,
+    week: Array.from({ length: 7 }, (_, i) => ({ day: `2026-12-${String(8 + i).padStart(2, '0')}`, need: null })),
+    limits: {},
+    earnings: {},
+    fleet_rate_cents_per_h: null,
+    patterns: [],
+    absences: [],
+    prefs: {},
+    open_shifts: [],
+    special_review: [
+      { day: '2026-11-26', planned: 20, needed: 20, base: 16, factor_used: 1.25, factor_next: 1.25 },
+      { day: '2026-12-03', planned: 32, needed: 28, base: 16, factor_used: 2, factor_next: 1.75 },
+    ],
+    settings,
+  });
+  const calls = await mockFunction(page, (path, body) => {
+    if (path === '/console/wishes') return plan();
+    if (path === '/console/plan-settings') {
+      const { consoleId: _c, ...patch } = body;
+      settings = { ...settings, ...patch };
+      return { settings };
+    }
+    if (path === '/console/need-profile') {
+      settings = { ...settings, need_profile: body.profile };
+      return plan();
+    }
+    return undefined;
+  });
+  await page.clock.install({ time: new Date('2026-12-08T15:00:00Z') });
+  await startLive(page);
+  await expect(page.getByTestId('live-status')).toHaveText('live');
+  await page.getByTestId('wishes-load').click();
+
+  // the newest look back suggests × 1,75 (D-214): preselected, even though it is not one of the usual factors
+  const nh = page.getByTestId('need-by-hand');
+  await nh.locator('> summary').click();
+  const factor = nh.getByTestId('special-factor');
+  await expect(factor).toHaveValue('1.75');
+  await expect(factor.locator('option:checked')).toHaveText('× 1,75 (Rückblick Do., 03.12.)');
+  await nh.getByTestId('special-date').fill('2026-12-17');
+  await nh.getByTestId('special-add').click();
+  await expect(page.getByTestId('shift-note')).toHaveText('Sondertag Do., 17.12. angelegt (× 1,75).');
+  const sent = calls.filter((c) => c.path === '/console/need-profile').at(-1)?.body.profile as Record<string, number[]>;
+  expect(sent['2026-12-17']).toEqual(thursday.map((v) => Math.round(v * 1.75)));
+  await nh.getByTestId('special-days').locator('p').first().screenshot({ path: 'test-results/special-factor.png' });
+
+  // notices without hurry (D-212)
+  const os = page.getByTestId('open-shifts');
+  await os.locator('> summary').click();
+  await expect(os.getByTestId('auto-alarm-calm')).toBeChecked();
+  await os.getByTestId('auto-alarm-calm').uncheck();
+  await expect(os.getByTestId('auto-alarm-calm')).not.toBeChecked();
+  expect(calls.filter((c) => c.path === '/console/plan-settings').map((c) => c.body)).toMatchObject([{ alarm_calm: false }]);
+  await os.getByTestId('auto-alarm-calm').check();
+  await os.getByTestId('open-auto').screenshot({ path: 'test-results/alarm-calm.png' });
+});

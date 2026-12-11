@@ -371,6 +371,8 @@ export class FakeDb implements Db {
       askDriver: o.askDriver ?? null,
       askUntil: o.askUntil ?? null,
       askQueue: o.askQueue ?? [],
+      quietSkip: [],
+      quietDueAt: null,
       takenBy: null,
       takenAt: null,
       approvedAt: null,
@@ -400,6 +402,8 @@ export class FakeDb implements Db {
       askDriver?: string | null;
       askUntil?: number | null;
       askQueue?: string[];
+      quietSkip?: string[];
+      quietDueAt?: number | null;
     },
   ) {
     const o = this.openRows.find((x) => x.id === id);
@@ -498,6 +502,7 @@ export class FakeDb implements Db {
     // as db.ts: the bonuses per day undefined while the column is missing (D-198)
     const out: PlanSettings = { ...this.settings, specialBonusDays: { ...(this.settings.specialBonusDays ?? {}) } };
     if (this.missing.has('plan_settings.special_bonus_days')) delete out.specialBonusDays;
+    if (this.missing.has('plan_settings.alarm_calm')) delete out.alarmCalm;
     return out;
   }
   async setPlanSettings(x: PlanSettings) {

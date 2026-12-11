@@ -21,7 +21,7 @@ import {
   type DbTable,
 } from './util.ts';
 import { isPushSubscription, sendWebPush, type PushSubscriptionJson, type VapidKeys } from './webpush.ts';
-import { gapText, measuredProfile, needFor, offeredPerHour, PROFILE_HOURS, specialReview, type NeedProfile } from './plan.ts';
+import { gapText, measuredProfile, needFor, offeredPerHour, PROFILE_HOURS, proposeDay, specialReview, type NeedProfile } from './plan.ts';
 import { todaySummary } from './today.ts';
 import { cashOpenText, weekSummary, weekText } from './weekly.ts';
 import { berlinToUtc, feedIcs } from './ics.ts';
@@ -95,6 +95,8 @@ export interface OpsState {
   specialGapAlarm?: Record<string, number>;
   /** When they heard of wishes for a special day 4 or 5 days ahead still not confirmed (D-209), by day. */
   specialOpenAlarm?: Record<string, number>;
+  /** Alarms that waited for the day (D-212), oldest first. */
+  calmQueue?: { title: string; body: string; tag: string; at: number; buttons?: { title: string; kind: AlarmKind; payload?: Record<string, unknown> }[] }[];
 }
 
 /** A driver's offer to work on a day (D-120): minutes after midnight, Berlin. */
@@ -156,6 +158,9 @@ export interface OpenShift {
   askDriver?: string | null;
   askUntil?: number | null;
   askQueue?: string[];
+  /** Drivers left out in their quiet time and when the first of them is out of it (D-211). */
+  quietSkip?: string[];
+  quietDueAt?: number | null;
   takenBy: string | null;
   takenAt: number | null;
   approvedAt: number | null;
@@ -195,6 +200,8 @@ export interface PlanSettings {
   specialBonusDays?: Record<string, number>;
   /** At most this many requests by push per driver and day (D-202); null: no limit, undefined: column missing. */
   askPushLimit?: number | null;
+  /** Alarms that can wait reach the alarm phones only from 9 to 20 h (D-212); undefined: column missing. */
+  alarmCalm?: boolean;
 }
 
 /**
@@ -211,6 +218,12 @@ export interface DriverPrefs {
 
 /** No requests before this minute of the day while a driver's quiet time is set (D-207). */
 export const QUIET_UNTIL_MIN = 8 * 60;
+/** A request held back in the quiet time is sent later between 8 and 22 h (D-211), never at night. */
+export const CATCH_UP_UNTIL_MIN = 22 * 60;
+/** Alarms that can wait (D-212) reach the alarm phones from 9 to 20 h; at most this many wait. */
+export const CALM_FROM_H = 9;
+export const CALM_TO_H = 20;
+export const CALM_MAX = 20;
 
 /** Is a driver in his quiet time at this Berlin minute and ISO weekday (D-207)? */
 export function inQuiet(p: { quietFromMin?: number | null; quietDays?: number[] } | undefined, minute: number, weekday: number): boolean {
@@ -394,6 +407,7 @@ function settingsView(x: PlanSettings) {
     special_auto_ask: x.specialAutoAsk ?? false,
     special_bonus_days: x.specialBonusDays ?? {},
     ask_push_limit: x.askPushLimit ?? null,
+    alarm_calm: x.alarmCalm ?? false,
   };
 }
 const NO_SETTINGS: PlanSettings = { maxShiftMin: null, minRestMin: null, autoOpenCancel: false, autoOpenEvening: false, autoSwap: false, autoSplit: false, needProfile: null };
@@ -507,8 +521,8 @@ export const CALL_COOLDOWN_MS = 10 * 60_000;
 export const RETURN_BEFORE_MS = 12 * 3600_000;
 /** The buttons of an alarm push work this long (D-173). */
 const ALARM_ACTION_MS = 2 * 3600_000;
-/** What a button on an alarm push does (D-173, D-176, D-177, D-179, D-181, D-199, D-204). */
-export type AlarmKind = 'call' | 'open' | 'template' | 'bonus' | 'return' | 'gaps' | 'unseen' | 'remind';
+/** What a button on an alarm push does (D-173, D-176, D-177, D-179, D-181, D-199, D-204, D-213). */
+export type AlarmKind = 'call' | 'open' | 'template' | 'bonus' | 'return' | 'gaps' | 'unseen' | 'remind' | 'propose';
 /** The reason a given back shift carries (D-172). */
 export const RETURN_REASON = 'Einteilung zurückgegeben';
 /** Returns per driver and month without the dispatcher's approval (D-179). */
@@ -701,6 +715,8 @@ export interface Db {
   updateOpenShift(
     id: number,
     patch: {
+      quietSkip?: string[];
+      quietDueAt?: number | null;
       takenBy?: string | null;
       takenAt?: number | null;
       approvedAt?: number | null;
@@ -1439,6 +1455,7 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
       await db.updateOpenShift(o.id, { waveDueAt: null, askDriver: null, askUntil: null, askQueue: [] });
       const rest = (await openShiftTargets(o.day)).filter((t) => !skip.has(t.driverId));
       const push = await pushDrivers(rest, openPush(o), 6 * 3600, { ask: true });
+      await noteQuiet(o, push.quietIds);
       return json(200, { ...(await consoleWishes()), push, asked: new Set(rest.map((t) => t.driverId)).size });
     }
     if (path === '/console/open-shift-close' || path === '/console/open-shift-approve') {
@@ -1502,7 +1519,9 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
         specialBonusDays: cur.specialBonusDays,
         // unknown and not sent: left out, so a new row gets the column's default
         ...('ask_push_limit' in body || cur.askPushLimit !== undefined ? { askPushLimit: limit } : {}),
+        ...(typeof body.alarm_calm === 'boolean' ? { alarmCalm: body.alarm_calm } : cur.alarmCalm !== undefined ? { alarmCalm: cur.alarmCalm } : {}),
       };
+      if (typeof body.alarm_calm === 'boolean' && (await db.missingTables(['plan_settings.alarm_calm']).catch(() => [])).length) throw new SchemaMissing('plan_settings.alarm_calm');
       if (typeof body.special_auto_ask === 'boolean' && (await db.missingTables(['plan_settings.special_auto_ask']).catch(() => [])).length)
         throw new SchemaMissing('plan_settings.special_auto_ask');
       await db.setPlanSettings(next);
@@ -2172,19 +2191,23 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
     text: { title: string; body: string; tag: string; url: string; actions?: { action: string; title: string; url: string }[] },
     ttlSec: number,
     opts: { ask?: boolean } = {},
-  ): Promise<{ sent: number; failed: number; capped?: number; quiet?: number }> {
+  ): Promise<{ sent: number; failed: number; capped?: number; quiet?: number; quietIds?: string[] }> {
     // a request (an offer, a call, a question) counts against the driver's daily limit (D-202) and waits out his quiet
     // time (D-207); his own shifts do not
     let capped = 0;
     let quiet = 0;
+    const all = subs;
+    let heldQuiet = new Set<string>();
     if (opts.ask && subs.length) {
       const held = await heldBack(subs.map((x) => x.driverId));
+      heldQuiet = new Set([...held.quiet].filter((x) => !held.over.has(x)));
       capped = new Set(subs.filter((x) => held.over.has(x.driverId)).map((x) => x.driverId)).size;
       quiet = new Set(subs.filter((x) => held.quiet.has(x.driverId) && !held.over.has(x.driverId)).map((x) => x.driverId)).size;
       subs = subs.filter((x) => !held.over.has(x.driverId) && !held.quiet.has(x.driverId));
       if (subs.length) await db.logAskPushes([...new Set(subs.map((x) => x.driverId))]).catch(() => undefined);
     }
-    const extra = { ...(capped ? { capped } : {}), ...(quiet ? { quiet } : {}) };
+    const quietIds = quiet ? [...new Set(all.filter((x) => heldQuiet.has(x.driverId)).map((x) => x.driverId))] : [];
+    const extra = { ...(capped ? { capped } : {}), ...(quiet ? { quiet, quietIds } : {}) };
     if (subs.length === 0) return { sent: 0, failed: 0, ...extra };
     const keys = await vapid();
     if (!keys) return { sent: 0, failed: subs.length, ...extra };
@@ -2220,6 +2243,36 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
     const minute = Math.floor((now - berlinToUtc(today, 0)) / 60_000);
     const weekday = isoWeekday(today);
     return new Set(ids.filter((id) => inQuiet(prefs.find((p) => p.driverId === id), minute, weekday)));
+  }
+
+  /**
+   * The first half hour from now on, between 8 and 22 h, in which at least one of these drivers is out of his quiet
+   * time (D-211); null: none in 8 days.
+   */
+  async function nextUnquiet(ids: string[]): Promise<number | null> {
+    if (!ids.length) return null;
+    const prefs = await db.prefs().catch(() => [] as DriverPrefs[]);
+    const mine = ids.map((id) => prefs.find((p) => p.driverId === id));
+    const start = Math.ceil(deps.now() / 1_800_000) * 1_800_000;
+    for (let t = start; t < start + 8 * 86_400_000; t += 1_800_000) {
+      const day = berlinDate(t);
+      const minute = Math.round((t - berlinToUtc(day, 0)) / 60_000);
+      if (minute >= QUIET_UNTIL_MIN && minute < CATCH_UP_UNTIL_MIN && mine.some((p) => !inQuiet(p, minute, isoWeekday(day)))) return t;
+    }
+    return null;
+  }
+
+  /**
+   * Drivers an open shift could not reach in their quiet time (D-211): kept on the shift, to hear of it once they are
+   * out of it, as long as it is open and does not start before.
+   */
+  async function noteQuiet(o: OpenShift | { id: number; day: string; fromMin: number; quietSkip?: string[] }, ids: string[] | undefined) {
+    if (!ids?.length) return;
+    const skip = [...new Set([...(o.quietSkip ?? []), ...ids])];
+    const due = await nextUnquiet(skip);
+    await db
+      .updateOpenShift(o.id, { quietSkip: skip, quietDueAt: due != null && due < berlinToUtc(o.day, o.fromMin) - 30 * 60_000 ? due : null })
+      .catch(() => undefined);
   }
 
   /** Who gets no request now: over the daily limit (D-202) or in the quiet time (D-207). */
@@ -2271,6 +2324,24 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
       special_days: await specialDays(today),
       // the bonus Liefo pays on each of them when it offers a shift by itself (D-192, D-198, D-203)
       special_bonus: await specialBonuses(today),
+      // requests by push today against the limit (D-215); left out without the table
+      ...(await driverAsks(driverId)),
+    };
+  }
+
+  /** How many requests by push the driver got today, the daily limit (D-202) and his quiet time today (D-207, D-215). */
+  async function driverAsks(driverId: string): Promise<{ asks?: { today: number; limit: number | null; quiet_from_min: number | null; quiet_today: boolean } }> {
+    const today = berlinDate(deps.now());
+    const counts = await db.askPushCounts(berlinToUtc(today, 0)).catch(() => null);
+    if (!counts) return {};
+    const p = (await db.prefs().catch(() => [] as DriverPrefs[])).find((x) => x.driverId === driverId);
+    return {
+      asks: {
+        today: counts[driverId] ?? 0,
+        limit: (await db.planSettings().catch(() => NO_SETTINGS)).askPushLimit ?? null,
+        quiet_from_min: p?.quietFromMin ?? null,
+        quiet_today: p?.quietDays?.includes(isoWeekday(today)) ?? false,
+      },
     };
   }
 
@@ -2359,6 +2430,7 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
       6 * 3600,
       { ask: true },
     );
+    await noteQuiet({ id, day, fromMin }, push.quietIds);
     return { id, asked: first.size, push, ...(later ? { later } : {}) };
   }
 
@@ -2518,6 +2590,7 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
           tag: `liefo-special-gap-${x.day}`,
         },
         [{ title: 'Lücken ausschreiben', kind: 'gaps', payload: { days: [x.day] } }],
+        { calm: true },
       );
     return out;
   }
@@ -2542,11 +2615,16 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
     await db.putOpsState({ ...ops, specialOpenAlarm: { ...keep, ...Object.fromEntries(out.map((x) => [x.day, deps.now()])) } });
     const names = new Map((await db.rows('drivers', 'id', [...new Set(out.flatMap((x) => x.ids))])).map((d) => [String(d.id), String(d.firstName ?? '')]));
     for (const x of out)
-      await alarm({
-        title: 'Liefo: Wünsche für einen Sondertag offen',
-        body: `★ ${dayLabel(x.day)}: ${x.open} ${x.open === 1 ? 'Wunsch' : 'Wünsche'} noch nicht bestätigt (${x.ids.map((id) => names.get(id) || id).join(', ')}). Im Schichtplan unter „Sondertage“ gibt es einen Vorschlag.`,
-        tag: `liefo-special-open-${x.day}`,
-      });
+      await alarm(
+        {
+          title: 'Liefo: Wünsche für einen Sondertag offen',
+          body: `★ ${dayLabel(x.day)}: ${x.open} ${x.open === 1 ? 'Wunsch' : 'Wünsche'} noch nicht bestätigt (${x.ids.map((id) => names.get(id) || id).join(', ')}). Der Knopf bestätigt den Vorschlag aus dem Schichtplan, unter „Sondertage“ lässt er sich vorher ansehen.`,
+          tag: `liefo-special-open-${x.day}`,
+        },
+        // confirmed without the console (D-213)
+        [{ title: 'Vorschlag bestätigen', kind: 'propose', payload: { day: x.day } }],
+        { calm: true },
+      );
     return out.map(({ day, open }) => ({ day, open }));
   }
 
@@ -2590,7 +2668,8 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
     }
     await db.updateOpenShift(o.id, { askDriver: null, askUntil: null, askQueue: [] });
     const rest = targets.filter((t) => !skip.has(t.driverId));
-    await pushDrivers(rest, openPush(o), 6 * 3600, { ask: true });
+    const r = await pushDrivers(rest, openPush(o), 6 * 3600, { ask: true });
+    await noteQuiet(o, r.quietIds);
     return { next: null, asked: new Set(rest.map((t) => t.driverId)).size };
   }
 
@@ -2820,7 +2899,24 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
     for (const o of waved) {
       await db.updateOpenShift(o.id, { waveDueAt: null });
       const skip = new Set(o.waveSkip ?? []);
-      await pushDrivers((await openShiftTargets(o.day)).filter((t) => !skip.has(t.driverId)), openPush(o), 6 * 3600, { ask: true });
+      const r = await pushDrivers((await openShiftTargets(o.day)).filter((t) => !skip.has(t.driverId)), openPush(o), 6 * 3600, { ask: true });
+      await noteQuiet(o, r.quietIds);
+    }
+    // out of their quiet time (D-211): the drivers it could not reach, while it is still open
+    const calmed = free.filter((o) => !unfilled.includes(o) && o.quietDueAt != null && o.quietDueAt <= now && (o.quietSkip ?? []).length);
+    let caughtUp = 0;
+    for (const o of calmed) {
+      const skip = o.quietSkip ?? [];
+      const still = await quietNow(skip);
+      const targets = (await openShiftTargets(o.day)).filter((t) => skip.includes(t.driverId) && !still.has(t.driverId));
+      if (targets.length) await pushDrivers(targets, openPush(o), 6 * 3600, { ask: true });
+      caughtUp += new Set(targets.map((t) => t.driverId)).size;
+      const left = skip.filter((id) => still.has(id));
+      const due = await nextUnquiet(left);
+      await db.updateOpenShift(o.id, {
+        quietSkip: left,
+        quietDueAt: due != null && due < berlinToUtc(o.day, o.fromMin) - 30 * 60_000 ? due : null,
+      });
     }
     // asked one by one (D-187): the time of the driver asked ran out, the next one
     const asks = free.filter((o) => !unfilled.includes(o) && o.askDriver && o.askUntil != null && o.askUntil <= now);
@@ -2829,7 +2925,8 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
       await db.logAskAnswer(o.askDriver as string, o.id, 'timeout').catch(() => undefined);
       await advanceAsk(o);
     }
-    if (h < 10 || h >= 22) return json(200, { withdrawn: unfilled.length, warned: warn.length, waved: waved.length, asked_next: asks.length, split: 0, raised: 0, skipped: 'night' });
+    if (h < 10 || h >= 22)
+      return json(200, { withdrawn: unfilled.length, warned: warn.length, waved: waved.length, caught_up: caughtUp, asked_next: asks.length, split: 0, raised: 0, skipped: 'night' });
     const rest = free.filter((o) => !unfilled.includes(o));
     let sent = 0;
     let failed = 0;
@@ -2874,7 +2971,7 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
       sent += r.sent;
       failed += r.failed;
     }
-    return json(200, { withdrawn: unfilled.length, warned: warn.length, waved: waved.length, asked_next: asks.length, split: toSplit.length, raised: due.length, sent, failed });
+    return json(200, { withdrawn: unfilled.length, warned: warn.length, waved: waved.length, caught_up: caughtUp, asked_next: asks.length, split: toSplit.length, raised: due.length, sent, failed });
   }
 
   /** A new bonus for an open shift (D-161, D-177); the drivers it is for hear of it under the same tag. */
@@ -3028,6 +3125,11 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
       const r = await openWeekGaps(days);
       if (!r.opened.length) return { message: 'Keine Lücke mehr, die nicht bestätigte Schichten oder offene Wünsche decken.' };
       return { message: `${r.opened.length} ${r.opened.length === 1 ? 'Schicht' : 'Schichten'} ausgeschrieben: ${r.opened.join(', ')}.` };
+    }
+    if (a.kind === 'propose') {
+      const r = await confirmProposal(String(p.day ?? ''));
+      if ('error' in r) return { code: r.error, message: r.message };
+      return { message: r.message };
     }
     if (a.kind === 'bonus') {
       const r = await addBonus(Number(p.id));
@@ -3275,6 +3377,92 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
   }
 
   /**
+   * The notices that waited for the day (D-212), from liefo-watch from 9 h on: the newest three each as they were, with
+   * fresh buttons, the others in one push with their titles.
+   */
+  async function cronCalmFlush(req: Request): Promise<Response> {
+    const secret = await db.getSecret('liefo_cron');
+    if (!secret || !safeEqual(req.headers.get('x-cron-token') ?? '', secret)) return problem(401, 'unauthorized', 'Cron-Token fehlt');
+    if (!calmHours(deps.now())) return json(200, { sent: 0, failed: 0, waiting: true });
+    const ops = (await db.opsState()) ?? { alerted: false, at: 0 };
+    const queue = ops.calmQueue ?? [];
+    if (!queue.length) return json(200, { sent: 0, failed: 0, notices: 0 });
+    // emptied first: a second call while this one runs sends nothing twice
+    await db.putOpsState({ ...ops, calmQueue: [] });
+    const each = queue.slice(-3);
+    const rest = queue.slice(0, -3);
+    let sent = 0;
+    let failed = 0;
+    if (rest.length) {
+      const r = await alarm({
+        title: `Liefo: ${rest.length} ${rest.length === 1 ? 'Hinweis' : 'Hinweise'} aus der Nacht`,
+        body: rest.map((x) => `${hhmmBerlin(x.at)} ${x.title.replace(/^Liefo: /, '')}`).join(' · '),
+        tag: `liefo-calm-${berlinDate(deps.now())}`,
+      });
+      sent += r.sent;
+      failed += r.failed;
+    }
+    for (const x of each) {
+      const r = await alarm({ title: x.title, body: `${x.body} (${hhmmBerlin(x.at)})`, tag: x.tag }, x.buttons ?? []);
+      sent += r.sent;
+      failed += r.failed;
+    }
+    return json(200, { sent, failed, notices: queue.length });
+  }
+
+  /**
+   * A special day's proposal confirmed from the alarm button (D-213): the open wishes that fill its gaps, cut to them,
+   * as in the console (D-137); a wish with a rule in its way (D-160) is left out and named. Each driver hears of it.
+   */
+  async function confirmProposal(day: string): Promise<{ message: string } | { error: string; message: string }> {
+    const today = berlinDate(deps.now());
+    if (!isDay(day) || day < today) return { error: 'not_found', message: 'Der Tag ist vorbei.' };
+    const need = needFor(await db.reports(60), day, (await db.planSettings().catch(() => NO_SETTINGS)).needProfile);
+    if (!need) return { error: 'no_need', message: `${dayLabel(day)}: kein Bedarf bekannt, bitte im Schichtplan einteilen.` };
+    const wishes = (await db.wishes(day)).filter((w) => w.day === day);
+    const ids = [...new Set(wishes.map((w) => w.driverId))];
+    const rank = Object.fromEntries((await fewestHoursOrder(ids)).map((id, i) => [id, i]));
+    const names = new Map((await db.rows('drivers', 'id', ids)).map((d) => [String(d.id), String(d.firstName ?? '')]));
+    const skip = new Map<string, string[]>();
+    // a driver with a rule in the way is left out and the proposal made again without him
+    let plan = proposeDay(need.hours, wishes, rank);
+    let clean = false;
+    for (let round = 0; round <= ids.length && !clean; round++) {
+      clean = true;
+      for (const p of plan.proposals) {
+        const b = await swapBlockers(p.driverId, day, p.fromMin, p.toMin);
+        if (b.length) {
+          skip.set(p.driverId, b);
+          clean = false;
+        }
+      }
+      if (!clean) plan = proposeDay(need.hours, wishes, rank, new Set(skip.keys()));
+    }
+    const ok = clean ? plan.proposals : [];
+    for (const p of ok) {
+      await db.confirmWish(p.driverId, day, { fromMin: p.fromMin, toMin: p.toMin });
+      await pushDrivers(
+        await db.subscriptionsFor([p.driverId]),
+        {
+          title: 'Liefo: Schicht bestätigt',
+          body: `${dayLabel(day)} ${hhmm(p.fromMin)}–${hhmm(p.toMin)}. Danke! Am Tag kommt 30 min vorher eine Erinnerung.`,
+          tag: `liefo-shift-${day}`,
+          url: `${deps.env.appUrl}#/driver?live=1&wish=1`,
+        },
+        6 * 3600,
+      );
+    }
+    const left = [...skip].map(([id, b]) => `${names.get(id) || id} (${b.join(', ')})`);
+    const gaps = hourRuns(plan.gaps).map(([a, b]) => `${a}–${b} Uhr`);
+    if (!ok.length && !left.length) return { message: `${dayLabel(day)}: kein offener Wunsch füllt eine Lücke.${gaps.length ? ` Offen: ${gaps.join(', ')}.` : ''}` };
+    return {
+      message: `${dayLabel(day)}: ${ok.length} ${ok.length === 1 ? 'Schicht' : 'Schichten'} bestätigt${ok.length ? ` (${ok.map((p) => `${names.get(p.driverId) || p.driverId} ${hhmm(p.fromMin)}–${hhmm(p.toMin)}`).join(', ')})` : ''}.${
+        left.length ? ` Nicht eingeteilt: ${left.join('; ')}.` : ''
+      }${gaps.length ? ` Noch offen: ${gaps.join(', ')}.` : ''}`,
+    };
+  }
+
+  /**
    * The second wave of a request to step in (D-178), from liefo-watch 5 minutes after the first: the others who are
    * still off duty and not away, unless one of the first started a shift meanwhile.
    */
@@ -3301,7 +3489,16 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
   async function alarm(
     text: { title: string; body: string; tag: string },
     buttons: { title: string; kind: AlarmKind; payload?: Record<string, unknown> }[] = [],
-  ): Promise<{ sent: number; failed: number }> {
+    opts: { calm?: boolean } = {},
+  ): Promise<{ sent: number; failed: number; waits?: true }> {
+    // a notice that can wait (D-212), outside 9 to 20 h and with the setting on: kept until 9, the buttons made then
+    if (opts.calm && !calmHours(deps.now()) && (await db.planSettings().catch(() => NO_SETTINGS)).alarmCalm === true) {
+      const ops = (await db.opsState()) ?? { alerted: false, at: 0 };
+      const queue = (ops.calmQueue ?? []).filter((x) => x.tag !== text.tag);
+      queue.push({ ...text, at: deps.now(), ...(buttons.length ? { buttons } : {}) });
+      await db.putOpsState({ ...ops, calmQueue: queue.slice(-CALM_MAX) });
+      return { sent: 0, failed: 0, waits: true };
+    }
     const phones = await db.opsSubscriptions();
     if (phones.length === 0) return { sent: 0, failed: 0 };
     const keys = await vapid();
@@ -3364,6 +3561,12 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
   /** The "free until" a push button offers (D-164): 22:00, after 21:30 midnight. */
   function freeUntil(nowMin: number): number {
     return nowMin < 1290 ? 1320 : 1440;
+  }
+
+  /** Is it the time of day for notices that can wait (D-212)? */
+  function calmHours(ms: number): boolean {
+    const h = berlinHour(ms);
+    return h >= CALM_FROM_H && h < CALM_TO_H;
   }
 
   /** Hour of the day in Europe/Berlin with minutes as a fraction. */
@@ -3561,6 +3764,8 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
             { title: 'Nochmal erinnern', kind: 'remind', payload: { driver_id: w.driverId, day: w.day } },
             { title: 'Neu ausschreiben', kind: 'unseen', payload: { driver_id: w.driverId, day: w.day } },
           ],
+          // a shift of today does not wait (D-212)
+          { calm: w.day > today },
         );
       }
     }
@@ -3679,7 +3884,7 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
     if (!secret || !safeEqual(req.headers.get('x-cron-token') ?? '', secret)) return problem(401, 'unauthorized', 'Cron-Token fehlt');
     const summary = weekSummary(await db.reports(31), berlinDate(deps.now()));
     const text = weekText(summary);
-    const r = await alarm({ ...text, tag: 'liefo-weekly' });
+    const r = await alarm({ ...text, tag: 'liefo-weekly' }, [], { calm: true });
     return json(200, { ...r, summary });
   }
 
@@ -3907,13 +4112,15 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
         const [me] = await db.rows('drivers', 'id', [session.driverId]);
         const who = String(me?.firstName ?? session.driverId);
         const when = `${dayLabel(o.day)} ${hhmm(o.fromMin)}–${hhmm(o.toMin)}`;
-        if (o.needsApproval) await alarm({ title: 'Liefo: Freigabe für eine offene Schicht', body: `${who} will ${when} übernehmen. Freigeben im Schichtplan.`, tag: `liefo-open-${id}` });
+        // a shift of a later day can wait for the morning (D-212)
+        const calm = { calm: o.day > berlinDate(now) };
+        if (o.needsApproval) await alarm({ title: 'Liefo: Freigabe für eine offene Schicht', body: `${who} will ${when} übernehmen. Freigeben im Schichtplan.`, tag: `liefo-open-${id}` }, [], calm);
         else {
           await db.putWish({ driverId: session.driverId, day: o.day, fromMin: o.fromMin, toMin: o.toMin });
           await db.confirmWish(session.driverId, o.day, { fromMin: o.fromMin, toMin: o.toMin });
           if (o.bonusCents) await db.updateWish(session.driverId, o.day, { bonusCents: o.bonusCents });
           await db.updateOpenShift(id, { approvedAt: now, closedAt: now });
-          await alarm({ title: 'Liefo: Offene Schicht vergeben', body: `${who} übernimmt ${when}.`, tag: `liefo-open-${id}` });
+          await alarm({ title: 'Liefo: Offene Schicht vergeben', body: `${who} übernimmt ${when}.`, tag: `liefo-open-${id}` }, [], calm);
         }
         return json(200, await driverWishes(session.driverId));
       }
@@ -3960,7 +4167,7 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
         await db.putTimesheetAck(ack);
         if (status === 'disputed') {
           const [me] = await db.rows('drivers', 'id', [session.driverId]);
-          await alarm({ title: 'Liefo: Einwand zum Stundenzettel', body: `${String(me?.firstName ?? session.driverId)} (${month}): ${reason}`, tag: `liefo-ack-${session.driverId}-${month}` });
+          await alarm({ title: 'Liefo: Einwand zum Stundenzettel', body: `${String(me?.firstName ?? session.driverId)} (${month}): ${reason}`, tag: `liefo-ack-${session.driverId}-${month}` }, [], { calm: true });
         }
         return json(200, { ack: ackView({ ...ack, at: deps.now() }) });
       }
@@ -4037,15 +4244,20 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
               tag: `liefo-return-${session.driverId}-${day}`,
             },
             [{ title: 'Rückgabe freigeben', kind: 'return', payload: { driver_id: session.driverId, day } }],
+            { calm: day > berlinDate(deps.now()) },
           );
           return json(200, await driverWishes(session.driverId));
         }
         const open = await giveBack(session.driverId, w);
-        await alarm({
-          title: 'Liefo: Einteilung zurückgegeben',
-          body: `${name} gibt ${when} zurück. ${open ? `Ausgeschrieben, ${open.asked} Fahrer gefragt.` : 'Bitte neu besetzen.'}`,
-          tag: `liefo-return-${day}`,
-        });
+        await alarm(
+          {
+            title: 'Liefo: Einteilung zurückgegeben',
+            body: `${name} gibt ${when} zurück. ${open ? `Ausgeschrieben, ${open.asked} Fahrer gefragt.` : 'Bitte neu besetzen.'}`,
+            tag: `liefo-return-${day}`,
+          },
+          [],
+          { calm: open != null && day > berlinDate(deps.now()) },
+        );
         return json(200, await driverWishes(session.driverId));
       }
       case '/driver/free': {
@@ -4108,17 +4320,19 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
           const blockers = await swapBlockers(session.driverId, day, offer.confirmedFrom, offer.confirmedTo);
           if (blockers.length === 0) {
             await approveSwap(from, session.driverId, offer);
-            await alarm({ title: 'Liefo: Tausch automatisch freigegeben', body: `${what}.`, tag: `liefo-swap-${day}-${from}` });
+            await alarm({ title: 'Liefo: Tausch automatisch freigegeben', body: `${what}.`, tag: `liefo-swap-${day}-${from}` }, [], { calm: day > berlinDate(deps.now()) });
             return json(200, await driverWishes(session.driverId));
           }
-          await alarm({ title: 'Liefo: Tausch wartet auf Freigabe', body: `${what}. Nicht automatisch: ${blockers.join(', ')}. Im Schichtplan freigeben.`, tag: `liefo-swap-${day}-${from}` });
+          await alarm({ title: 'Liefo: Tausch wartet auf Freigabe', body: `${what}. Nicht automatisch: ${blockers.join(', ')}. Im Schichtplan freigeben.`, tag: `liefo-swap-${day}-${from}` }, [], {
+            calm: day > berlinDate(deps.now()),
+          });
           return json(200, await driverWishes(session.driverId));
         }
         await alarm({
           title: 'Liefo: Tausch wartet auf Freigabe',
           body: `${names.get(session.driverId) ?? 'Ein Fahrer'} will die Schicht von ${names.get(from) ?? 'einem Kollegen'} übernehmen: ${dayLabel(day)} ${hhmm(offer.confirmedFrom)}–${hhmm(offer.confirmedTo)}. Im Schichtplan freigeben.`,
           tag: `liefo-swap-${day}-${from}`,
-        });
+        }, [], { calm: day > berlinDate(deps.now()) });
         return json(200, await driverWishes(session.driverId));
       }
       case '/driver/wish': {
@@ -4398,6 +4612,7 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
       if ((path === '/cron/open-shifts' || path === '/cron/bonus-up') && req.method === 'POST') return await cronOpenShifts(req);
       if (path === '/cron/week-preview' && req.method === 'POST') return await cronWeekPreview(req);
       if (path === '/cron/call-wave' && req.method === 'POST') return await cronCallWave(req);
+      if (path === '/cron/calm-flush' && req.method === 'POST') return await cronCalmFlush(req);
       const plan = /^\/plan\/([A-Za-z0-9_-]{32,64})$/.exec(path);
       if (plan && req.method === 'GET') return await weekPlanFeed(plan[1] as string);
       const cal = /^\/calendar\/([A-Za-z0-9_-]{32,64})\.ics$/.exec(path);

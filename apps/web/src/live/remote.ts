@@ -593,6 +593,8 @@ export interface DriverPlan {
   /** Special days within 60 days, open for wishes beyond the week (D-191), and their bonus (D-203), cents by day. */
   special_days?: string[];
   special_bonus?: Record<string, number>;
+  /** Requests by push today, the daily limit and the quiet time today (D-215); missing before the migration. */
+  asks?: { today: number; limit: number | null; quiet_from_min: number | null; quiet_today: boolean };
 }
 
 /** Cash taken for orders paid on delivery and what the dispatcher received (D-123). */

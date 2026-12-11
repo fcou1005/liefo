@@ -983,8 +983,18 @@ function OpenShifts({
     auto_ask: !!plan.settings?.auto_ask,
     special_bonus_cents: plan.settings?.special_bonus_cents ?? 0,
     ask_push_limit: plan.settings?.ask_push_limit ?? null,
+    alarm_calm: !!plan.settings?.alarm_calm,
   });
-  const auto = async (patch: { auto_open_cancel?: boolean; auto_open_evening?: boolean; auto_swap?: boolean; auto_split?: boolean; auto_ask?: boolean; special_bonus_cents?: number; ask_push_limit?: number | null }) => {
+  const auto = async (patch: {
+    auto_open_cancel?: boolean;
+    auto_open_evening?: boolean;
+    auto_swap?: boolean;
+    auto_split?: boolean;
+    auto_ask?: boolean;
+    special_bonus_cents?: number;
+    ask_push_limit?: number | null;
+    alarm_calm?: boolean;
+  }) => {
     const before = flags;
     setFlags({ ...flags, ...patch });
     const r = await b.planSettings(patch);
@@ -1117,6 +1127,13 @@ function OpenShifts({
             ))}
           </select>{' '}
           Anfragen am Tag
+        </label>{' '}
+        <label
+          className="toggle"
+          title="Tausch, Übernahmen, Rückgaben für spätere Tage, Einwände, Sondertage: zwischen 20 und 9 Uhr gesammelt und um 9 Uhr geschickt. Unbesetzt, nicht erschienen, Ausfall der Konsole kommen sofort."
+        >
+          <input type="checkbox" checked={flags.alarm_calm} onChange={(e) => void auto({ alarm_calm: e.target.checked })} data-testid="auto-alarm-calm" /> Hinweise ohne Eile ans
+          Alarm-Handy nur 9–20 Uhr
         </label>
       </p>
       {list.length > 0 && (
@@ -1650,6 +1667,13 @@ function SpecialDays({
   useEffect(() => setAuto(autoAsk), [autoAsk]);
   const [date, setDate] = useState('');
   const [factor, setFactor] = useState(1.5);
+  // the factor the newest look back suggests (D-214), until the dispatcher picks one
+  const suggested = review.filter((r) => r.factor_next !== null).sort((a, b) => b.day.localeCompare(a.day))[0];
+  const [picked, setPicked] = useState(false);
+  useEffect(() => {
+    if (!picked && suggested?.factor_next != null) setFactor(suggested.factor_next);
+  }, [picked, suggested?.factor_next]);
+  const factors = [...new Set([1, 1.25, 1.5, 2, ...(suggested?.factor_next != null ? [suggested.factor_next] : [])])].sort((a, b) => a - b);
   const sorted = Object.keys(days).sort();
   // saved days from today on, as far as drivers may enter wishes for them (D-191); asking from tomorrow on
   const listed = sorted.filter((d) => saved[d] && d >= today && d <= addDaysIso(today, 60));
@@ -1673,10 +1697,19 @@ function SpecialDays({
       <p className="small">
         <b>Sondertage</b> (gelten für genau diesen Tag, vor allem anderen):{' '}
         <input type="date" min={today} value={date} onChange={(e) => setDate(e.target.value)} aria-label="Sondertag" data-testid="special-date" />{' '}
-        <select value={factor} onChange={(e) => setFactor(Number(e.target.value))} aria-label="Faktor" data-testid="special-factor">
-          {[1, 1.25, 1.5, 2].map((f) => (
+        <select
+          value={factor}
+          onChange={(e) => {
+            setPicked(true);
+            setFactor(Number(e.target.value));
+          }}
+          aria-label="Faktor"
+          data-testid="special-factor"
+        >
+          {factors.map((f) => (
             <option key={f} value={f}>
-              × {String(f).replace('.', ',')}
+              × {factorText(f)}
+              {suggested && f === suggested.factor_next ? ` (Rückblick ${dayLabel(suggested.day)})` : ''}
             </option>
           ))}
         </select>{' '}

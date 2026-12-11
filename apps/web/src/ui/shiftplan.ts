@@ -296,3 +296,17 @@ export function needDiff(own: Record<string, number[]>, measured: Record<string,
   }
   return { hours, more, less };
 }
+
+/**
+ * The driver's requests today (D-215): "Heute 3 von höchstens 4 Anfragen · Ruhe ab 21:00", with the day off from
+ * requests or the limit reached said plainly.
+ */
+export function asksText(a: { today: number; limit: number | null; quiet_from_min: number | null; quiet_today: boolean }): string {
+  const t = (m: number) => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
+  const n = `Heute ${a.today}${a.limit ? ` von höchstens ${a.limit}` : ''} ${a.today === 1 && !a.limit ? 'Anfrage' : 'Anfragen'}`;
+  if (a.quiet_today) return `${n} · heute ist dein Tag ohne Anfragen`;
+  const parts = [n];
+  if (a.limit && a.today >= a.limit) parts.push('für heute keine weiteren');
+  if (a.quiet_from_min != null) parts.push(`Ruhe ab ${t(a.quiet_from_min)}`);
+  return parts.join(' · ');
+}

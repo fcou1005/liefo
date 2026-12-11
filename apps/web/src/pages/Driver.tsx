@@ -22,6 +22,7 @@ import type { DayReport } from '../ui/dayReport';
 import { timesheet } from '../ui/timesheet';
 import { shiftsIcs } from '../ui/ics';
 import { holidayName } from '../ui/holidays';
+import { asksText } from '../ui/shiftplan';
 import { Copy } from '../components/Copy';
 import { FUNCTION_URL } from '../live/config';
 import { photoDHash, preparePhoto, putLocalPhoto, sha256OfBlob } from '../photos';
@@ -946,6 +947,11 @@ function ShiftWishes() {
       {plan && <FreeToday plan={plan} apply={apply} />}
       {list && <CalendarSubscribe />}
       {plan?.week && <MyWeek week={plan.week} />}
+      {plan?.asks && (
+        <p className="muted small" data-testid="driver-asks">
+          {asksText(plan.asks)}
+        </p>
+      )}
       {plan?.open_shifts && plan.open_shifts.length > 0 && (
         <>
           <p className="small">

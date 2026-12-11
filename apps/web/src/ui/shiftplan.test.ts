@@ -1,6 +1,6 @@
 import { Store, type Shift } from '@liefo/engine';
 import { describe, expect, it } from 'vitest';
-import { cellStatus, confirmedExtra, hourCounts, needDiff, projectedPay, proposePlan, quietAnswers, reliabilityText, ruleProblems, specialGapText, unreliable, weekMinutes, weekStartOf, type PlanWish } from './shiftplan';
+import { asksText, cellStatus, confirmedExtra, hourCounts, needDiff, projectedPay, proposePlan, quietAnswers, reliabilityText, ruleProblems, specialGapText, unreliable, weekMinutes, weekStartOf, type PlanWish } from './shiftplan';
 
 const wish = (driver_id: string, from_min: number, to_min: number, more: Partial<PlanWish> = {}): PlanWish => ({
   day: '2026-12-10',
@@ -224,5 +224,15 @@ describe('special days and answers (D-197, D-200)', () => {
     expect(quietAnswers({ asked: 2, timeout: 2 })).toBe(false);
     expect(quietAnswers({ asked: 4, timeout: 2 })).toBe(true);
     expect(quietAnswers({ asked: 5, timeout: 2 })).toBe(false);
+  });
+});
+
+describe('the driver\'s requests today (D-215)', () => {
+  it('names the count, the limit, the quiet time and a day without requests', () => {
+    expect(asksText({ today: 1, limit: null, quiet_from_min: null, quiet_today: false })).toBe('Heute 1 Anfrage');
+    expect(asksText({ today: 3, limit: null, quiet_from_min: 1260, quiet_today: false })).toBe('Heute 3 Anfragen · Ruhe ab 21:00');
+    expect(asksText({ today: 1, limit: 4, quiet_from_min: null, quiet_today: false })).toBe('Heute 1 von höchstens 4 Anfragen');
+    expect(asksText({ today: 4, limit: 4, quiet_from_min: 1290, quiet_today: false })).toBe('Heute 4 von höchstens 4 Anfragen · für heute keine weiteren · Ruhe ab 21:30');
+    expect(asksText({ today: 0, limit: 4, quiet_from_min: 1260, quiet_today: true })).toBe('Heute 0 von höchstens 4 Anfragen · heute ist dein Tag ohne Anfragen');
   });
 });

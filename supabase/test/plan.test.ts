@@ -1,6 +1,6 @@
 import { FORECAST } from '@liefo/engine';
 import { describe, expect, it } from 'vitest';
-import { driversFor, gapText, manualNeed, NEED, needFor, needForDay, offeredPerHour, specialReview } from '../functions/liefo/plan.ts';
+import { driversFor, gapText, manualNeed, NEED, needFor, needForDay, offeredPerHour, proposeDay, specialReview } from '../functions/liefo/plan.ts';
 
 const report = (day: string, byHour: Record<number, number>) => ({
   day,
@@ -85,5 +85,36 @@ describe('look back on special days (D-210)', () => {
     expect(specialReview(reports, { '2026-12-24': [2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2] }, '2026-12-28')).toEqual([
       { day: '2026-12-24', planned: 24, needed: 24, base: null, factorUsed: null, factorNext: null },
     ]);
+  });
+});
+
+describe('the proposal for a day on the server (D-213)', () => {
+  const need = [17, 18, 19, 20].map((hour, i) => ({ hour, drivers: [1, 2, 2, 1][i] as number }));
+  const wish = (driverId: string, fromMin: number, toMin: number, confirmed = false) => ({
+    driverId,
+    fromMin,
+    toMin,
+    confirmedFrom: confirmed ? fromMin : null,
+    confirmedTo: confirmed ? toMin : null,
+    cancelledAt: null,
+  });
+
+  it('fills the most missing hours first, cut to them, then the driver ranked first', () => {
+    expect(proposeDay(need, [wish('a', 1020, 1260), wish('b', 1080, 1320), wish('c', 720, 960)], { a: 1, b: 0 })).toEqual({
+      proposals: [
+        { driverId: 'a', fromMin: 1020, toMin: 1260, hours: [17, 18, 19, 20] },
+        { driverId: 'b', fromMin: 1080, toMin: 1200, hours: [18, 19] },
+      ],
+      gaps: [],
+    });
+    // the same hours: the one ranked first
+    expect(proposeDay([{ hour: 18, drivers: 1 }], [wish('a', 1080, 1200), wish('b', 1080, 1200)], { a: 1, b: 0 }).proposals.map((p) => p.driverId)).toEqual(['b']);
+  });
+
+  it('counts confirmed shifts, leaves out the skipped and keeps at least an hour', () => {
+    const r = proposeDay(need, [wish('a', 1020, 1260, true), wish('b', 1080, 1320)], {}, new Set());
+    expect(r).toEqual({ proposals: [{ driverId: 'b', fromMin: 1080, toMin: 1200, hours: [18, 19] }], gaps: [] });
+    expect(proposeDay(need, [wish('a', 1020, 1260)], {}, new Set(['a']))).toEqual({ proposals: [], gaps: [17, 18, 19, 20] });
+    expect(proposeDay([{ hour: 20, drivers: 1 }], [wish('a', 1200, 1320)], {}).proposals).toEqual([{ driverId: 'a', fromMin: 1200, toMin: 1260, hours: [20] }]);
   });
 });
