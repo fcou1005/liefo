@@ -28,5 +28,6 @@ test('the console rests from 0:30 without calls and wakes at 10:30', async ({ pa
   await page.clock.fastForward('06:00:00');
   await page.clock.runFor(31_000);
   await expect.poll(() => calls.slice(before).map((c) => c.path)).toContain('/console/claim');
-  expect(calls.slice(before)[0]?.path).toBe('/console/claim');
+  // the live panel's /health check follows every status change and may come first
+  expect(calls.slice(before).filter((c) => c.path !== '/health')[0]?.path).toBe('/console/claim');
 });
