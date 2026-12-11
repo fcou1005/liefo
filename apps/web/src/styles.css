@@ -2282,3 +2282,19 @@ details.setup {
 .week-bar-max {
   background: var(--danger, #c33);
 }
+
+/* special days overview (D-196 to D-198) */
+.special-list {
+  list-style: none;
+  padding: 0;
+  margin: 4px 0 8px;
+}
+.special-list li {
+  padding: 3px 0;
+}
+.special-list .warn {
+  color: #b0281c;
+}
+.special-list .ok {
+  color: #2f7d32;
+}

@@ -38,6 +38,25 @@ export function hourCounts(wishes: PlanWish[], day: string, hour: number): { off
   return { offered, confirmed };
 }
 
+/**
+ * Hours of a special day where open wishes and shifts stay below its need (D-197), as the function writes them:
+ * "12–14 Uhr und 18–21 Uhr"; empty when covered. `need` holds 11 to 22 Uhr.
+ */
+export function specialGapText(need: number[], wishes: PlanWish[], day: string): string {
+  const ranges: [number, number][] = [];
+  PLAN_HOURS.forEach((h, i) => {
+    if ((need[i] ?? 0) <= hourCounts(wishes, day, h).offered) return;
+    const last = ranges[ranges.length - 1];
+    if (last && last[1] === h) last[1] = h + 1;
+    else ranges.push([h, h + 1]);
+  });
+  const parts = ranges.map(([a, b]) => `${a}–${b} Uhr`);
+  return parts.length <= 1 ? (parts[0] ?? '') : `${parts.slice(0, -1).join(', ')} und ${parts[parts.length - 1]}`;
+}
+
+/** Asked alone at least 3 times in 30 days and no answer in half of it: asked last (D-200, as the function counts). */
+export const quietAnswers = (a: { asked: number; timeout: number } | undefined) => !!a && a.asked >= 3 && a.timeout * 2 >= a.asked;
+
 export type CellStatus = 'none' | 'good' | 'warning' | 'critical';
 
 /** Week grid (D-128): covered by confirmed shifts, by wishes only, or not at all. */

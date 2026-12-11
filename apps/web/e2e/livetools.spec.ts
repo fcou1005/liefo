@@ -1270,10 +1270,98 @@ test('live tab: asking who can on a special day, its bonus, asking by itself, a 
   // asking who can on the special days (D-191): the wishes so far, then a push to the rest
   const nh = page.getByTestId('need-by-hand');
   await nh.locator('> summary').click();
-  await expect(nh.getByTestId('special-wishes-2026-12-24')).toHaveText('(1 Wunsch)');
-  await expect(nh.getByTestId('special-wishes-2026-12-09')).toHaveText('(0 Wünsche)');
+  await expect(nh.getByTestId('special-wishes-2026-12-24')).toHaveText('1 Wunsch');
+  await expect(nh.getByTestId('special-wishes-2026-12-09')).toHaveText('0 Wünsche');
   await nh.getByTestId('special-ask-2026-12-24').click();
   await expect(page.getByTestId('shift-note')).toHaveText('Do., 24.12.: 3 Fahrer ohne Wunsch gefragt, wer kann; 3 Pushes zugestellt.');
   expect(calls.filter((c) => c.path === '/console/special-ask').map((c) => c.body)).toMatchObject([{ day: '2026-12-24' }]);
   await nh.getByTestId('special-ask').screenshot({ path: 'test-results/special-ask.png' });
+});
+
+test('live tab: special days at a glance, a bonus per day, asking by itself, answers when asked alone (D-196 to D-200)', async ({ page }) => {
+  const short = [0, 0, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0];
+  const evening = [0, 0, 0, 0, 0, 0, 1, 2, 2, 1, 0, 0];
+  let settings: Record<string, unknown> = {
+    max_shift_min: null,
+    min_rest_min: null,
+    auto_open_cancel: true,
+    auto_open_evening: false,
+    auto_swap: false,
+    auto_split: false,
+    need_profile: { '2026-12-09': short, '2026-12-24': evening },
+    special_bonus_cents: 1000,
+    special_bonus_days: { '2026-12-09': 2000 },
+    auto_ask: false,
+    special_auto_ask: false,
+  };
+  const plan = () => ({
+    today: '2026-12-08',
+    wishes: [
+      { day: '2026-12-09', driver_id: 'drv_lea', first_name: 'Lea', from_min: 1080, to_min: 1200, confirmed_from: null, confirmed_to: null },
+      { day: '2026-12-24', driver_id: 'drv_can', first_name: 'Can', from_min: 1020, to_min: 1260, confirmed_from: null, confirmed_to: null },
+    ],
+    need: null,
+    week: Array.from({ length: 7 }, (_, i) => ({ day: `2026-12-${String(8 + i).padStart(2, '0')}`, need: null })),
+    limits: {},
+    earnings: {},
+    fleet_rate_cents_per_h: null,
+    patterns: [],
+    absences: [],
+    prefs: {},
+    open_shifts: [],
+    month_minutes: { drv_lea: { driven_min: 600, planned_min: 120 }, drv_can: { driven_min: 300, planned_min: 240 } },
+    answers: { drv_lea: { asked: 4, took: 1, declined: 0, timeout: 3 }, drv_can: { asked: 2, took: 1, declined: 1, timeout: 0 } },
+    settings,
+  });
+  const calls = await mockFunction(page, (path, body) => {
+    if (path === '/console/wishes') return plan();
+    if (path === '/console/plan-settings' || path === '/console/special-bonus') {
+      const { consoleId: _c, ...patch } = body;
+      if (path === '/console/special-bonus') {
+        const days = { ...(settings.special_bonus_days as Record<string, number>) };
+        if (patch.cents === null) delete days[String(patch.day)];
+        else days[String(patch.day)] = Number(patch.cents);
+        settings = { ...settings, special_bonus_days: days };
+      } else settings = { ...settings, ...patch };
+      return { settings };
+    }
+    if (path === '/console/alarm-phones') return { phones: ['Handy'] };
+    return undefined;
+  });
+  await page.clock.install({ time: new Date('2026-12-08T15:00:00Z') });
+  await startLive(page);
+  await expect(page.getByTestId('live-status')).toHaveText('live');
+  await page.getByTestId('wishes-load').click();
+
+  // the open-shift form starts with the day's own bonus (D-198)
+  const os = page.getByTestId('open-shifts');
+  await os.locator('> summary').click();
+  await expect(os.getByTestId('open-day')).toHaveValue('2026-12-09');
+  await expect(os.getByTestId('open-bonus')).toHaveValue('2000');
+
+  // the special days at a glance: wishes, what is missing (D-197), bonus per day (D-198), asking by itself (D-196)
+  const nh = page.getByTestId('need-by-hand');
+  await nh.locator('> summary').click();
+  await expect(nh.getByTestId('special-gap-2026-12-09')).toHaveText('gedeckt');
+  await expect(nh.getByTestId('special-gap-2026-12-24')).toHaveText('fehlt 18–20 Uhr');
+  await expect(nh.getByTestId('special-bonus-2026-12-09')).toHaveValue('2000');
+  await expect(nh.getByTestId('special-bonus-2026-12-24')).toHaveValue('');
+  await nh.getByTestId('special-bonus-2026-12-24').selectOption('1500');
+  await expect(page.getByTestId('shift-note')).toHaveText('Zuschlag am Do., 24.12.: 15,00 €.');
+  await nh.getByTestId('special-bonus-2026-12-09').selectOption('');
+  await expect(page.getByTestId('shift-note')).toHaveText('Zuschlag am Mi., 09.12.: wie alle Sondertage (10,00 €).');
+  await nh.getByTestId('special-auto-ask').check();
+  await expect(page.getByTestId('shift-note')).toHaveText('Sondertage werden um 18 Uhr selbst abgefragt, wenn Wünsche fehlen.');
+  expect(calls.filter((c) => c.path === '/console/special-bonus').map((c) => c.body)).toMatchObject([
+    { day: '2026-12-24', cents: 1500 },
+    { day: '2026-12-09', cents: null },
+  ]);
+  expect(calls.filter((c) => c.path === '/console/plan-settings').map((c) => c.body)).toMatchObject([{ special_auto_ask: true }]);
+  await nh.getByTestId('special-ask').screenshot({ path: 'test-results/special-glance.png' });
+
+  // answers when asked alone (D-200)
+  const mh = page.getByTestId('month-hours');
+  await mh.locator('> summary').click();
+  await expect(mh.getByTestId('month-hours-answers')).toHaveText(['2× · 1 übernommen · 1 nein', '4× · 1 übernommen · 3 ohne Antwort · wird zuletzt gefragt']);
+  await mh.screenshot({ path: 'test-results/answers.png' });
 });

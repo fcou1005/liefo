@@ -1,5 +1,5 @@
 import { createClient } from 'npm:@supabase/supabase-js@2.119.2';
-import { alarmGroups, SchemaMissing, type AlarmKind, type CashHandover, type ConsoleState, type Db, type InboxEntry, type OpenShift, type OpsState, type Row, type RpcItem, type ServerState, type ShiftWish, type TimesheetAck, type Uptime, type WishPattern } from './handler.ts';
+import { alarmGroups, SchemaMissing, type AlarmKind, type AskAnswer, type CashHandover, type ConsoleState, type Db, type InboxEntry, type OpenShift, type OpsState, type Row, type RpcItem, type ServerState, type ShiftWish, type TimesheetAck, type Uptime, type WishPattern } from './handler.ts';
 import { ENGINE_TABLES, TABLE_MAP, type DbTable } from './util.ts';
 import type { PushSubscriptionJson } from './webpush.ts';
 
@@ -321,7 +321,7 @@ export function supabaseDb(url: string, serviceKey: string): Db {
     },
     async wishes(from, driverId) {
       const cols = 'driver_id, day, from_min, to_min, confirmed_from, confirmed_to, confirmed_at, reminded_at, cancelled_at, cancel_reason, swap_offered_at, swap_to, noshow_at';
-      const res = await selectOpt('shift_wishes', cols, ['seen_at', 'bonus_cents', 'assigned_at', 'return_asked_at', 'seen_reminded_at'], (c) => {
+      const res = await selectOpt('shift_wishes', cols, ['seen_at', 'bonus_cents', 'assigned_at', 'return_asked_at', 'seen_reminded_at', 'unseen_alarm_at'], (c) => {
         let q = sb.from('shift_wishes').select(c).gte('day', from).order('day').order('from_min');
         if (driverId) q = q.eq('driver_id', driverId);
         return q as unknown as PromiseLike<Res>;
@@ -345,6 +345,7 @@ export function supabaseDb(url: string, serviceKey: string): Db {
         assigned_at?: string | null;
         return_asked_at?: string | null;
         seen_reminded_at?: string | null;
+        unseen_alarm_at?: string | null;
       }[];
       return r.map(
         (x): ShiftWish => ({
@@ -367,6 +368,8 @@ export function supabaseDb(url: string, serviceKey: string): Db {
           confirmedAt: x.confirmed_at ? Date.parse(x.confirmed_at) : null,
           // undefined while the column is not there (D-194): no reminder then, as it could not be marked
           ...('seen_reminded_at' in x ? { seenRemindedAt: x.seen_reminded_at ? Date.parse(x.seen_reminded_at) : null } : {}),
+          // likewise the alarm to the dispatcher (D-199)
+          ...('unseen_alarm_at' in x ? { unseenAlarmAt: x.unseen_alarm_at ? Date.parse(x.unseen_alarm_at) : null } : {}),
         }),
       );
     },
@@ -457,7 +460,7 @@ export function supabaseDb(url: string, serviceKey: string): Db {
     },
     async planSettings() {
       const r = check(
-        await selectOpt('plan_settings', 'max_shift_min, min_rest_min, auto_open_cancel, auto_open_evening', ['auto_swap', 'auto_split', 'need_profile', 'special_bonus_cents', 'auto_ask'], (c) =>
+        await selectOpt('plan_settings', 'max_shift_min, min_rest_min, auto_open_cancel, auto_open_evening', ['auto_swap', 'auto_split', 'need_profile', 'special_bonus_cents', 'auto_ask', 'special_auto_ask', 'special_bonus_days'], (c) =>
           sb.from('plan_settings').select(c).eq('id', 1).maybeSingle() as unknown as PromiseLike<Res>,
         ),
       ) as {
@@ -470,6 +473,8 @@ export function supabaseDb(url: string, serviceKey: string): Db {
         need_profile?: Record<string, number[]> | null;
         special_bonus_cents?: number;
         auto_ask?: boolean;
+        special_auto_ask?: boolean;
+        special_bonus_days?: Record<string, number> | null;
       } | null;
       return {
         maxShiftMin: r?.max_shift_min ?? null,
@@ -481,6 +486,9 @@ export function supabaseDb(url: string, serviceKey: string): Db {
         needProfile: r?.need_profile ?? null,
         specialBonusCents: r?.special_bonus_cents ?? 0,
         autoAsk: r?.auto_ask ?? false,
+        specialAutoAsk: r?.special_auto_ask ?? false,
+        // undefined while the column is missing (D-198): no bonus per day can be saved then
+        ...(r && 'special_bonus_days' in r ? { specialBonusDays: r.special_bonus_days ?? {} } : {}),
       };
     },
     async setPlanSettings(x) {
@@ -498,9 +506,12 @@ export function supabaseDb(url: string, serviceKey: string): Db {
             need_profile: x.needProfile,
             special_bonus_cents: x.specialBonusCents ?? 0,
             auto_ask: x.autoAsk ?? false,
+            special_auto_ask: x.specialAutoAsk ?? false,
+            // left out when unknown, so the bonuses per day stay as they are (D-198)
+            ...(x.specialBonusDays !== undefined ? { special_bonus_days: x.specialBonusDays } : {}),
             updated_at: nowIso(),
           },
-          ['auto_swap', 'auto_split', 'need_profile', 'special_bonus_cents', 'auto_ask'],
+          ['auto_swap', 'auto_split', 'need_profile', 'special_bonus_cents', 'auto_ask', 'special_auto_ask', 'special_bonus_days'],
           (row) => sb.from('plan_settings').upsert(row) as unknown as PromiseLike<Res>,
         ),
       );
@@ -605,10 +616,11 @@ export function supabaseDb(url: string, serviceKey: string): Db {
         swap_to: null,
         seen_at: null,
         seen_reminded_at: null,
+        unseen_alarm_at: null,
         updated_at: nowIso(),
       };
       check(
-        await writeOpt('shift_wishes', row, ['seen_at', 'seen_reminded_at'], (x) =>
+        await writeOpt('shift_wishes', row, ['seen_at', 'seen_reminded_at', 'unseen_alarm_at'], (x) =>
           sb.from('shift_wishes').update(x).eq('driver_id', driverId).eq('day', day) as unknown as PromiseLike<Res>,
         ),
       );
@@ -701,6 +713,16 @@ export function supabaseDb(url: string, serviceKey: string): Db {
     },
     async markSeenReminded(driverId, day) {
       check(await sb.from('shift_wishes').update({ seen_reminded_at: nowIso() }).eq('driver_id', driverId).eq('day', day));
+    },
+    async markUnseenAlarm(driverId, day) {
+      check(await sb.from('shift_wishes').update({ unseen_alarm_at: nowIso() }).eq('driver_id', driverId).eq('day', day));
+    },
+    async logAskAnswer(driverId, openShiftId, answer) {
+      check(await sb.from('ask_answers').insert({ driver_id: driverId, open_shift_id: openShiftId, answer }));
+    },
+    async askAnswers(sinceMs) {
+      const r = check(await sb.from('ask_answers').select('driver_id, answer, at').gte('at', new Date(sinceMs).toISOString())) as { driver_id: string; answer: AskAnswer; at: string }[];
+      return r.map((x) => ({ driverId: x.driver_id, answer: x.answer, at: Date.parse(x.at) }));
     },
     async markReminded(driverId, day) {
       check(await sb.from('shift_wishes').update({ reminded_at: nowIso() }).eq('driver_id', driverId).eq('day', day));

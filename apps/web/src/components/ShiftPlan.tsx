@@ -14,8 +14,10 @@ import {
   PLAN_HOURS as HOURS,
   projectedPay,
   proposePlan,
+  quietAnswers,
   reliabilityText,
   ruleProblems,
+  specialGapText,
   standing,
   weekMinutes,
   type CellStatus,
@@ -888,7 +890,8 @@ function OpenShifts({
   const [ask, setAsk] = useState(false);
   const [bonus, setBonus] = useState(0);
   // a special day starts with the special-day bonus (D-192); back to none when another day is picked
-  const specialBonus = plan.settings?.special_bonus_cents ?? 0;
+  // the day's own bonus first (D-198)
+  const specialBonus = plan.settings?.special_bonus_days?.[day] ?? plan.settings?.special_bonus_cents ?? 0;
   const isSpecial = (d: string) => Array.isArray(plan.settings?.need_profile?.[d]);
   const prefilled = useRef(false);
   useEffect(() => {
@@ -1497,6 +1500,27 @@ function NeedByHand({ plan, onDone }: { plan: Plan; onDone: (r: Plan, note: stri
         today={plan.today ?? ''}
         saved={savedDays}
         wishes={(d) => plan.wishes.filter((w) => w.day === d && !w.cancelled).length}
+        gaps={(d, need) => specialGapText(need, plan.wishes, d)}
+        bonus={{ all: plan.settings?.special_bonus_cents ?? 0, days: plan.settings?.special_bonus_days ?? {} }}
+        setBonus={async (d, cents) => {
+          const r = await b.specialBonus(d, cents);
+          if ('error' in r) setErr(r.error);
+          else {
+            setErr('');
+            onDone({ ...plan, settings: r.settings }, `Zuschlag am ${dayLabel(d)}: ${cents === null ? `wie alle Sondertage (${euro(r.settings.special_bonus_cents ?? 0)})` : euro(cents)}.`);
+          }
+        }}
+        autoAsk={!!plan.settings?.special_auto_ask}
+        setAutoAsk={async (on) => {
+          const r = await b.planSettings({ special_auto_ask: on });
+          if ('error' in r) {
+            setErr(r.error);
+            return false;
+          }
+          setErr('');
+          onDone({ ...plan, settings: r.settings }, on ? 'Sondertage werden um 18 Uhr selbst abgefragt, wenn Wünsche fehlen.' : 'Sondertage nur noch per Knopf abfragen.');
+          return true;
+        }}
         ask={async (d) => {
           const r = await b.specialAsk(d);
           if ('error' in r) setErr(r.error);
@@ -1525,6 +1549,11 @@ function SpecialDays({
   saved,
   wishes,
   ask,
+  gaps,
+  bonus,
+  setBonus,
+  autoAsk,
+  setAutoAsk,
   base,
   save,
 }: {
@@ -1533,15 +1562,24 @@ function SpecialDays({
   /** Wishes for the day, and asking the drivers who can (D-191). */
   wishes: (day: string) => number;
   ask: (day: string) => Promise<void>;
+  /** Hours the wishes do not cover (D-197), the bonus per day (D-198), asking by itself (D-196). */
+  gaps: (day: string, need: number[]) => string;
+  bonus: { all: number; days: Record<string, number> };
+  setBonus: (day: string, cents: number | null) => Promise<void>;
+  autoAsk: boolean;
+  setAutoAsk: (on: boolean) => Promise<boolean>;
   base: (weekday: string) => number[];
   save: (days: Record<string, number[]>, note: string) => Promise<void>;
 }) {
   const [days, setDays] = useState<Record<string, number[]>>(saved);
+  // checked at once, back if saving fails
+  const [auto, setAuto] = useState(autoAsk);
+  useEffect(() => setAuto(autoAsk), [autoAsk]);
   const [date, setDate] = useState('');
   const [factor, setFactor] = useState(1.5);
   const sorted = Object.keys(days).sort();
-  // saved days from tomorrow on, as far as drivers may enter wishes for them (D-191)
-  const askable = sorted.filter((d) => saved[d] && d > today && d <= addDaysIso(today, 60));
+  // saved days from today on, as far as drivers may enter wishes for them (D-191); asking from tomorrow on
+  const listed = sorted.filter((d) => saved[d] && d >= today && d <= addDaysIso(today, 60));
   const add = (d = date, name = '') => {
     if (!d || d < today) return;
     const wd = String(new Date(`${d}T12:00:00Z`).getUTCDay() || 7);
@@ -1633,20 +1671,62 @@ function SpecialDays({
           </table>
         </div>
       )}
-      {askable.length > 0 && (
-        <p className="small" data-testid="special-ask">
-          Wer kann? Push an alle Fahrer ohne Wunsch an dem Tag, eintragen geht bis 60 Tage voraus:{' '}
-          {askable.map((d) => (
-            <span key={d}>
-              <button className="btn small" onClick={() => void ask(d)} title="Außer abwesend; höchstens alle 12 Stunden je Tag" data-testid={`special-ask-${d}`}>
-                ★ {dayLabel(d)} fragen
-              </button>{' '}
-              <span className="muted" data-testid={`special-wishes-${d}`}>
-                ({wishes(d)} {wishes(d) === 1 ? 'Wunsch' : 'Wünsche'})
-              </span>{' '}
-            </span>
-          ))}
-        </p>
+      {listed.length > 0 && (
+        <div className="small" data-testid="special-ask">
+          <p>
+            <b>Wer kann?</b> Fahrer tragen für Sondertage bis 60 Tage voraus ein. „fragen“ schickt allen ohne Wunsch an dem Tag einen Push (außer abwesend, höchstens alle 12 Stunden).{' '}
+            <label className="toggle">
+              <input
+                type="checkbox"
+                checked={auto}
+                onChange={(e) => {
+                  const on = e.target.checked;
+                  setAuto(on);
+                  void setAutoAsk(on).then((ok) => ok || setAuto(!on));
+                }}
+                data-testid="special-auto-ask"
+              /> selbst fragen: um 18 Uhr, 2 bis 14 Tage vorher, einmal,
+              wenn die Wünsche den Bedarf nicht decken
+            </label>
+          </p>
+          <ul className="special-list">
+            {listed.map((d) => {
+              const short = gaps(d, saved[d] ?? []);
+              const own = bonus.days[d];
+              return (
+                <li key={d} data-testid={`special-line-${d}`}>
+                  <b>★ {dayLabel(d)}</b> ·{' '}
+                  <span className="muted" data-testid={`special-wishes-${d}`}>
+                    {wishes(d)} {wishes(d) === 1 ? 'Wunsch' : 'Wünsche'}
+                  </span>{' '}
+                  ·{' '}
+                  <span className={short ? 'warn' : 'ok'} data-testid={`special-gap-${d}`}>
+                    {short ? `fehlt ${short}` : 'gedeckt'}
+                  </span>{' '}
+                  ·{' '}
+                  <select
+                    value={own === undefined ? '' : String(own)}
+                    onChange={(e) => void setBonus(d, e.target.value === '' ? null : Number(e.target.value))}
+                    aria-label={`Zuschlag am ${dayLabel(d)}`}
+                    data-testid={`special-bonus-${d}`}
+                  >
+                    <option value="">{bonus.all ? `+${euro(bonus.all)} wie alle` : 'ohne Zuschlag wie alle'}</option>
+                    {[0, 300, 500, 800, 1000, 1500, 2000].map((c) => (
+                      <option key={c} value={c}>
+                        {c ? `+${euro(c)} an diesem Tag` : 'an diesem Tag ohne'}
+                      </option>
+                    ))}
+                  </select>{' '}
+                  {d > today && (
+                    <button className="btn small" onClick={() => void ask(d)} data-testid={`special-ask-${d}`}>
+                      fragen
+                    </button>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        </div>
       )}
       {sorted.length > 0 && (
         <p className="row-btns small">
@@ -1657,6 +1737,13 @@ function SpecialDays({
       )}
     </div>
   );
+}
+
+/** What a driver asked alone did in 30 days (D-200): "4× · 1 übernommen · 3 ohne Antwort · zuletzt gefragt". */
+function answerText(a: { asked: number; took: number; declined: number; timeout: number } | undefined): string {
+  if (!a?.asked) return '–';
+  const parts = [`${a.asked}×`, a.took ? `${a.took} übernommen` : '', a.declined ? `${a.declined} nein` : '', a.timeout ? `${a.timeout} ohne Antwort` : ''].filter(Boolean);
+  return `${parts.join(' · ')}${quietAnswers(a) ? ' · wird zuletzt gefragt' : ''}`;
 }
 
 /** Hours per driver this month (D-175): driven and still to come, fewest first, to spread the shifts fairly. */
@@ -1679,6 +1766,7 @@ function MonthHours({ plan }: { plan: Plan }) {
             <th>gefahren</th>
             <th>kommt noch</th>
             <th>zusammen</th>
+            <th>einzeln gefragt</th>
           </tr>
         </thead>
         <tbody>
@@ -1691,11 +1779,15 @@ function MonthHours({ plan }: { plan: Plan }) {
                 {h(r.total)}
                 {r.total < avg * 0.5 && <span className="muted"> · wenig</span>}
               </td>
+              <td data-testid="month-hours-answers">{answerText(plan.answers?.[r.id])}</td>
             </tr>
           ))}
         </tbody>
       </table>
-      <p className="muted small">Aus den Tagesberichten und den bestätigten Schichten ab heute. Der Vorschlag nimmt bei gleichen Wochenstunden zuerst, wer im Monat weniger hat.</p>
+      <p className="muted small">
+        Aus den Tagesberichten und den bestätigten Schichten ab heute. Der Vorschlag nimmt bei gleichen Wochenstunden zuerst, wer im Monat weniger hat. „Einzeln gefragt“: offene Schichten, die nacheinander
+        angeboten wurden, letzte 30 Tage; wer ab 3 Anfragen in der Hälfte nicht antwortet, wird zuletzt gefragt.
+      </p>
     </details>
   );
 }

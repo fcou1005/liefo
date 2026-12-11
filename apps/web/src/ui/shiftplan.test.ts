@@ -1,6 +1,6 @@
 import { Store, type Shift } from '@liefo/engine';
 import { describe, expect, it } from 'vitest';
-import { cellStatus, confirmedExtra, hourCounts, needDiff, projectedPay, proposePlan, reliabilityText, ruleProblems, unreliable, weekMinutes, weekStartOf, type PlanWish } from './shiftplan';
+import { cellStatus, confirmedExtra, hourCounts, needDiff, projectedPay, proposePlan, quietAnswers, reliabilityText, ruleProblems, specialGapText, unreliable, weekMinutes, weekStartOf, type PlanWish } from './shiftplan';
 
 const wish = (driver_id: string, from_min: number, to_min: number, more: Partial<PlanWish> = {}): PlanWish => ({
   day: '2026-12-10',
@@ -206,5 +206,23 @@ describe('need by hand against measured (D-180)', () => {
   it('counts the hours that differ and the driver hours more and less', () => {
     expect(needDiff({ 1: [1, 2, 3] }, { 1: [1, 4, 2], 2: [1, 0, 0] })).toEqual({ hours: 3, more: 3, less: 1 });
     expect(needDiff({ 1: [1, 2] }, { 1: [1, 2] })).toEqual({ hours: 0, more: 0, less: 0 });
+  });
+});
+
+describe('special days and answers (D-197, D-200)', () => {
+  it('names the hours of a special day the wishes and shifts do not cover, as the function does', () => {
+    const need = [0, 1, 1, 0, 0, 0, 0, 2, 2, 1, 0, 0];
+    const list = [wish('a', 720, 840), wish('b', 1020, 1320, { confirmed_from: 1080, confirmed_to: 1260 }), wish('c', 1080, 1200), wish('d', 1080, 1320, { cancelled: true })];
+    expect(specialGapText(need, list, '2026-12-10')).toBe('');
+    expect(specialGapText(need, list.slice(1), '2026-12-10')).toBe('12–14 Uhr');
+    expect(specialGapText([...need.slice(0, 9), 3, 1, 0], list.slice(0, 2), '2026-12-10')).toBe('18–22 Uhr');
+    expect(specialGapText([2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1], [], '2026-12-10')).toBe('11–12 Uhr und 22–23 Uhr');
+  });
+
+  it('asks last who did not answer half of at least 3 asks', () => {
+    expect(quietAnswers(undefined)).toBe(false);
+    expect(quietAnswers({ asked: 2, timeout: 2 })).toBe(false);
+    expect(quietAnswers({ asked: 4, timeout: 2 })).toBe(true);
+    expect(quietAnswers({ asked: 5, timeout: 2 })).toBe(false);
   });
 });

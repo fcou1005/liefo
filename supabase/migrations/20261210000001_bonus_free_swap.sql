@@ -3,8 +3,9 @@
 -- Sunday preview, the warning 2 hours before, asking in two waves, returns with approval, filling gaps from the
 -- preview, open shifts in two waves, the least hours per week, the button log, asking one driver after the other, a
 -- button link per alarm phone, the bonus on special days, asking one after the other by itself, the reminder of a shift
--- not looked at (DECISIONS D-157, D-159 to D-161, D-166 to D-168, D-170 to D-174, D-176 to D-179, D-181, D-183 to D-185,
--- D-187, D-190, D-192 to D-194).
+-- not looked at, asking about special days by itself, a bonus per special day, the alarm about a shift still not looked
+-- at, the answers when asked alone (DECISIONS D-157, D-159 to D-161, D-166 to D-168, D-170 to D-174, D-176 to D-179,
+-- D-181, D-183 to D-185, D-187, D-190, D-192 to D-194, D-196, D-198 to D-200).
 --
 -- open_shifts.bonus_cents: what the dispatcher adds on top of the tariff for taking the shift (D-157); it moves to
 -- shift_wishes.bonus_cents when the shift is confirmed and from there into the day report.
@@ -39,6 +40,12 @@
 -- plan_settings.auto_ask: shifts Liefo offers by itself go to one driver after the other (D-193).
 -- shift_wishes.seen_reminded_at: a confirmed shift not looked at for 12 hours gets one reminder (D-194); liefo-watch
 -- calls /cron/shift-reminders for it, 9 to 21 h.
+-- plan_settings.special_auto_ask: at 18:00 Liefo asks about a special day in 2 to 14 days whose wishes fall short (D-196).
+-- plan_settings.special_bonus_days: a bonus per special day instead of the one for all (D-198), cents by day.
+-- shift_wishes.unseen_alarm_at: still not looked at 6 hours after the reminder and starting within 24 hours, the alarm
+-- phones hear of it once with the button "Neu ausschreiben" (D-199, alarm_actions kind unseen); liefo-watch calls
+-- /cron/shift-reminders for it, 7 to 22 h.
+-- ask_answers: what a driver asked alone for an open shift did (D-200), kept 60 days; who rarely answers is asked last.
 -- Only the Edge Function reads and writes (RLS without policies, as everywhere).
 alter table public.open_shifts add column bonus_cents integer not null default 0 check (bonus_cents between 0 and 10000);
 alter table public.shift_wishes add column bonus_cents integer not null default 0 check (bonus_cents between 0 and 10000);
@@ -82,7 +89,7 @@ alter table public.shift_wishes add column assigned_at timestamptz;
 -- buttons on an alarm push (D-173): one tap, one action, within 2 hours
 create table public.alarm_actions (
   token_hash text primary key,
-  kind text not null check (kind in ('call', 'open', 'template', 'bonus', 'return', 'gaps')),
+  kind text not null check (kind in ('call', 'open', 'template', 'bonus', 'return', 'gaps', 'unseen')),
   title text,
   payload jsonb not null default '{}'::jsonb,
   result text,
@@ -124,7 +131,26 @@ alter table public.plan_settings
 -- one reminder for a confirmed shift not looked at (D-194)
 alter table public.shift_wishes add column seen_reminded_at timestamptz;
 
--- the daily retention job also forgets yesterday's "free today" and old alarm buttons
+-- asking about special days by itself (D-196), a bonus per special day (D-198)
+alter table public.plan_settings
+  add column special_auto_ask boolean not null default false,
+  add column special_bonus_days jsonb not null default '{}'::jsonb check (jsonb_typeof(special_bonus_days) = 'object');
+
+-- the alarm phones heard a shift was still not looked at after the reminder (D-199)
+alter table public.shift_wishes add column unseen_alarm_at timestamptz;
+
+-- what a driver asked alone for an open shift did (D-200)
+create table public.ask_answers (
+  id bigint generated always as identity primary key,
+  driver_id text not null,
+  open_shift_id bigint not null,
+  answer text not null check (answer in ('took', 'declined', 'timeout')),
+  at timestamptz not null default now()
+);
+alter table public.ask_answers enable row level security;
+create index ask_answers_at on public.ask_answers (at);
+
+-- the daily retention job also forgets yesterday's "free today", old alarm buttons and answers older than 60 days
 create or replace function public.liefo_retention()
 returns void
 language plpgsql
@@ -146,6 +172,7 @@ begin
   delete from public.timesheet_acks where created_at < now() - interval '400 days';
   delete from public.driver_free where day < (now() at time zone 'Europe/Berlin')::date;
   delete from public.alarm_actions where expires_at < now() - interval '1 day';
+  delete from public.ask_answers where at < now() - interval '60 days';
   insert into public.shift_wishes (driver_id, day, from_min, to_min)
   select p.driver_id, (now() at time zone 'Europe/Berlin')::date + 7, p.from_min, p.to_min
     from public.wish_patterns p
@@ -269,7 +296,7 @@ begin
   wishrem := live and h >= 18 and h < 18.25 and coalesce(ops ->> 'wishReminder', '') <> day
     and (phones or exists (select 1 from public.push_subscriptions));
   -- 30 minutes before a confirmed shift: a reminder to the driver (D-122); 9 to 21 h, a confirmed shift not looked at
-  -- for 12 hours (D-194)
+  -- for 12 hours (D-194); 7 to 22 h, still not looked at 6 hours after that and starting within 24 hours (D-199)
   shiftrem := live and (exists (
     select 1 from public.shift_wishes w
      where w.day = berlin::date and w.confirmed_from is not null and w.reminded_at is null and w.cancelled_at is null
@@ -278,7 +305,12 @@ begin
     select 1 from public.shift_wishes w
      where w.day >= berlin::date and w.confirmed_from is not null and w.cancelled_at is null and w.seen_at is null
        and w.seen_reminded_at is null and w.confirmed_at < now() - interval '12 hours'
-       and (w.day > berlin::date or w.confirmed_from > now_min))));
+       and (w.day > berlin::date or w.confirmed_from > now_min)))
+    or (phones and h >= 7 and h < 22 and exists (
+    select 1 from public.shift_wishes w
+     where w.day >= berlin::date and w.confirmed_from is not null and w.cancelled_at is null and w.seen_at is null
+       and w.seen_reminded_at < now() - interval '6 hours' and w.unseen_alarm_at is null
+       and w.day + make_interval(mins => w.confirmed_from) between berlin and berlin + interval '24 hours')));
   -- 23:45: cash for orders paid on delivery that nobody handed over yet (D-127), once a day
   cashcheck := live and h >= 23.75 and phones and coalesce(ops ->> 'cashCheck', '') <> day
     and exists (select 1 from public.orders o where o.status = 'delivered' and o.data ->> 'paid' = 'false');

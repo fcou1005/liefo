@@ -375,6 +375,12 @@ class LiveBridge {
     return r.status === 200 ? r.body : { error: errorText(r) };
   }
 
+  /** A bonus of its own for one special day (D-198); null: the one for all again. */
+  async specialBonus(day: string, cents: number | null): Promise<{ settings: PlanSettingsView } | { error: string }> {
+    const r = await this.post<{ settings: PlanSettingsView }>('/console/special-bonus', { day, cents });
+    return r.status === 200 ? r.body : { error: errorText(r) };
+  }
+
   /** Plans a shift without a wish, e.g. as last week (D-162); `force` past the limits the function names. */
   async assignShift(driverId: string, day: string, fromMin: number, toMin: number, force = false): Promise<(ShiftPlan & { push: { sent: number; failed: number } }) | { error: string; code?: string }> {
     const r = await this.post<ShiftPlan & { push: { sent: number; failed: number } }>('/console/shift-assign', {
@@ -1123,6 +1129,10 @@ export interface PlanSettingsView {
   special_bonus_cents?: number;
   /** Shifts Liefo offers by itself go to one driver after the other (D-193). */
   auto_ask?: boolean;
+  /** At 18:00 Liefo asks about a special day in 2 to 14 days whose wishes fall short (D-196). */
+  special_auto_ask?: boolean;
+  /** A bonus per special day instead of `special_bonus_cents` (D-198), cents by day. */
+  special_bonus_days?: Record<string, number>;
   /** Drivers per hour 11–22 by weekday "1" (Monday) to "7", set by hand (D-171); `use: "always"` before the reports (D-180). */
   need_profile?: NeedProfileView | null;
 }
@@ -1173,6 +1183,8 @@ export interface ShiftPlan {
   template_week?: { day: string; driver_id: string; first_name: string; from_min: number; to_min: number }[];
   /** Minutes per driver this month: driven from the reports, still to come from confirmed shifts (D-175). */
   month_minutes?: Record<string, { driven_min: number; planned_min: number }>;
+  /** Asked alone for an open shift in 30 days and what came of it (D-200). */
+  answers?: Record<string, { asked: number; took: number; declined: number; timeout: number }>;
   /** The need from the day reports by weekday, and from how many reports (D-180); null with fewer than three. */
   need_measured?: Record<string, number[]> | null;
   need_measured_reports?: number;

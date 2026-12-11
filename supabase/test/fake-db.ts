@@ -1,4 +1,4 @@
-import { alarmGroups, SchemaMissing, type AlarmKind, type CashHandover, type ConsoleState, type Db, type DriverAbsence, type InboxEntry, type OpenShift, type OpsState, type PlanSettings, type TimesheetAck, type Row, type RpcItem, type ServerState, type ShiftWish, type TemplateRow, type Uptime, type WishPattern } from '../functions/liefo/handler.ts';
+import { alarmGroups, SchemaMissing, type AlarmKind, type AskAnswer, type CashHandover, type ConsoleState, type Db, type DriverAbsence, type InboxEntry, type OpenShift, type OpsState, type PlanSettings, type TimesheetAck, type Row, type RpcItem, type ServerState, type ShiftWish, type TemplateRow, type Uptime, type WishPattern } from '../functions/liefo/handler.ts';
 import type { DbTable } from '../functions/liefo/util.ts';
 import type { PushSubscriptionJson } from '../functions/liefo/webpush.ts';
 
@@ -276,10 +276,11 @@ export class FakeDb implements Db {
       .filter((w) => w.day >= from && (!driverId || w.driverId === driverId))
       .sort((a, b) => a.day.localeCompare(b.day) || a.fromMin - b.fromMin)
       .map((w) => {
-        // as db.ts: undefined while the column is missing (D-194)
-        if (!this.missing.has('shift_wishes.seen_reminded_at')) return { ...w, seenRemindedAt: w.seenRemindedAt ?? null };
-        const { seenRemindedAt: _gone, ...rest } = w;
-        return rest;
+        // as db.ts: undefined while the column is missing (D-194, D-199)
+        const out: ShiftWish = { ...w, seenRemindedAt: w.seenRemindedAt ?? null, unseenAlarmAt: w.unseenAlarmAt ?? null };
+        if (this.missing.has('shift_wishes.seen_reminded_at')) delete out.seenRemindedAt;
+        if (this.missing.has('shift_wishes.unseen_alarm_at')) delete out.unseenAlarmAt;
+        return out;
       });
   }
   async putWish(w: ShiftWish) {
@@ -303,6 +304,7 @@ export class FakeDb implements Db {
       swapTo: null,
       seenAt: null,
       seenRemindedAt: null,
+      unseenAlarmAt: null,
     });
   }
   async updateWish(
@@ -493,10 +495,27 @@ export class FakeDb implements Db {
   }
   async planSettings() {
     if (this.missing.has('plan_settings')) throw new SchemaMissing('plan_settings');
-    return { ...this.settings };
+    // as db.ts: the bonuses per day undefined while the column is missing (D-198)
+    const out: PlanSettings = { ...this.settings, specialBonusDays: { ...(this.settings.specialBonusDays ?? {}) } };
+    if (this.missing.has('plan_settings.special_bonus_days')) delete out.specialBonusDays;
+    return out;
   }
   async setPlanSettings(x: PlanSettings) {
-    this.settings = { ...x };
+    // as the upsert in db.ts: left out, the bonuses per day stay
+    this.settings = { ...x, specialBonusDays: x.specialBonusDays ?? this.settings.specialBonusDays };
+  }
+  askRows: { driverId: string; openShiftId: number; answer: AskAnswer; at: number }[] = [];
+  async logAskAnswer(driverId: string, openShiftId: number, answer: AskAnswer) {
+    if (this.missing.has('ask_answers')) throw new SchemaMissing('ask_answers');
+    this.askRows.push({ driverId, openShiftId, answer, at: this.clock() });
+  }
+  async askAnswers(sinceMs: number) {
+    if (this.missing.has('ask_answers')) throw new SchemaMissing('ask_answers');
+    return this.askRows.filter((x) => x.at >= sinceMs).map(({ driverId, answer, at }) => ({ driverId, answer, at }));
+  }
+  async markUnseenAlarm(driverId: string, day: string) {
+    const w = this.wishRows.get(`${driverId}|${day}`);
+    if (w) w.unseenAlarmAt = this.clock();
   }
   async markSeenReminded(driverId: string, day: string) {
     const w = this.wishRows.get(`${driverId}|${day}`);
