@@ -1270,7 +1270,7 @@ test('live tab: asking who can on a special day, its bonus, asking by itself, a 
   // asking who can on the special days (D-191): the wishes so far, then a push to the rest
   const nh = page.getByTestId('need-by-hand');
   await nh.locator('> summary').click();
-  await expect(nh.getByTestId('special-wishes-2026-12-24')).toHaveText('1 Wunsch');
+  await expect(nh.getByTestId('special-wishes-2026-12-24')).toHaveText('1 Wunsch, 1 noch nicht bestätigt');
   await expect(nh.getByTestId('special-wishes-2026-12-09')).toHaveText('0 Wünsche');
   await nh.getByTestId('special-ask-2026-12-24').click();
   await expect(page.getByTestId('shift-note')).toHaveText('Do., 24.12.: 3 Fahrer ohne Wunsch gefragt, wer kann; 3 Pushes zugestellt.');
@@ -1406,4 +1406,76 @@ test('live tab: a limit of requests per driver and day (D-202)', async ({ page }
   await os.getByTestId('open-auto').screenshot({ path: 'test-results/push-limit.png' });
   await os.getByTestId('open-create').click();
   await expect(page.getByTestId('shift-note')).toContainText('1 Push zugestellt, 2 über ihrer Tagesgrenze nicht benachrichtigt.');
+});
+
+test('live tab: a proposal for a special day, open wishes, the look back, requests today (D-206 to D-210)', async ({ page }) => {
+  const evening = [0, 0, 0, 0, 0, 0, 1, 2, 2, 1, 0, 0];
+  const settings = {
+    max_shift_min: null,
+    min_rest_min: null,
+    auto_open_cancel: false,
+    auto_open_evening: false,
+    auto_swap: false,
+    auto_split: false,
+    need_profile: { '2026-12-01': evening, '2026-12-24': evening },
+    special_bonus_cents: 0,
+    special_bonus_days: {},
+    ask_push_limit: 4,
+  };
+  let confirmed: Record<string, number> = {};
+  const plan = () => ({
+    today: '2026-12-08',
+    wishes: [
+      { day: '2026-12-24', driver_id: 'drv_can', first_name: 'Can', from_min: 1020, to_min: 1260, confirmed_from: confirmed.drv_can ?? null, confirmed_to: confirmed.drv_can ? 1260 : null },
+      { day: '2026-12-24', driver_id: 'drv_lea', first_name: 'Lea', from_min: 1080, to_min: 1320, confirmed_from: confirmed.drv_lea ?? null, confirmed_to: confirmed.drv_lea ? 1200 : null },
+    ],
+    need: null,
+    week: Array.from({ length: 7 }, (_, i) => ({ day: `2026-12-${String(8 + i).padStart(2, '0')}`, need: null })),
+    limits: {},
+    earnings: {},
+    fleet_rate_cents_per_h: null,
+    patterns: [],
+    absences: [],
+    prefs: {},
+    open_shifts: [],
+    month_minutes: { drv_lea: { driven_min: 600, planned_min: 120 }, drv_can: { driven_min: 300, planned_min: 240 } },
+    ask_today: { drv_lea: 4, drv_can: 1 },
+    quiet: { drv_lea: { from_min: 1260, days: [7] } },
+    special_review: [{ day: '2026-12-01', planned: 32, needed: 24, base: 16, factor_used: 2, factor_next: 1.5 }],
+    settings,
+  });
+  const calls = await mockFunction(page, (path, body) => {
+    if (path === '/console/wishes') return plan();
+    if (path === '/console/shift-confirm') {
+      confirmed = { ...confirmed, [String(body.driver_id)]: Number(body.from_min) };
+      return { ...plan(), push: { sent: 1, failed: 0 } };
+    }
+    return undefined;
+  });
+  await page.clock.install({ time: new Date('2026-12-08T15:00:00Z') });
+  await startLive(page);
+  await expect(page.getByTestId('live-status')).toHaveText('live');
+  await page.getByTestId('wishes-load').click();
+
+  // requests today and quiet times (D-207, D-208)
+  const mh = page.getByTestId('month-hours');
+  await mh.locator('> summary').click();
+  await expect(mh.getByTestId('month-hours-today')).toHaveText(['1/4', '4/4 voll · Ruhe ab 21:00, So']);
+
+  const nh = page.getByTestId('need-by-hand');
+  await nh.locator('> summary').click();
+  // open wishes (D-209) and the look back (D-210)
+  await expect(nh.getByTestId('special-wishes-2026-12-24')).toHaveText('2 Wünsche, 2 noch nicht bestätigt');
+  await expect(nh.getByTestId('special-review-2026-12-01')).toHaveText('★ Di., 01.12.: geplant 32 Fahrerstunden (× 2 des Wochentags), gebraucht 24 → nächstes Mal × 1,5');
+  // a proposal for the special day from its wishes (D-206)
+  await nh.getByTestId('special-propose-2026-12-24').click();
+  await expect(nh.getByTestId('proposal-row')).toHaveCount(2);
+  await nh.screenshot({ path: 'test-results/special-proposal.png' });
+  await nh.getByTestId('proposal-confirm').click();
+  await expect(page.getByTestId('shift-note')).toHaveText('Vorschlag übernommen: 2 Schichten bestätigt, 2 Pushes zugestellt.');
+  expect(calls.filter((c) => c.path === '/console/shift-confirm').map((c) => c.body)).toMatchObject([
+    { driver_id: 'drv_can', day: '2026-12-24' },
+    { driver_id: 'drv_lea', day: '2026-12-24' },
+  ]);
+  await expect(nh.getByTestId('special-propose-2026-12-24')).toHaveCount(0);
 });

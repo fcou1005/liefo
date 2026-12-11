@@ -4,9 +4,9 @@
 -- preview, open shifts in two waves, the least hours per week, the button log, asking one driver after the other, a
 -- button link per alarm phone, the bonus on special days, asking one after the other by itself, the reminder of a shift
 -- not looked at, asking about special days by itself, a bonus per special day, the alarm about a shift still not looked
--- at, the answers when asked alone, the limit of requests per driver and day, "Nochmal erinnern" (DECISIONS D-157,
--- D-159 to D-161, D-166 to D-168, D-170 to D-174, D-176 to D-179, D-181, D-183 to D-185, D-187, D-190, D-192 to D-194,
--- D-196, D-198 to D-200, D-202, D-204).
+-- at, the answers when asked alone, the limit of requests per driver and day, "Nochmal erinnern", the drivers' quiet
+-- times (DECISIONS D-157, D-159 to D-161, D-166 to D-168, D-170 to D-174, D-176 to D-179, D-181, D-183 to D-185,
+-- D-187, D-190, D-192 to D-194, D-196, D-198 to D-200, D-202, D-204, D-207).
 --
 -- open_shifts.bonus_cents: what the dispatcher adds on top of the tariff for taking the shift (D-157); it moves to
 -- shift_wishes.bonus_cents when the shift is confirmed and from there into the day report.
@@ -50,6 +50,7 @@
 -- plan_settings.ask_push_limit and ask_pushes: at most this many requests by push per driver and day (D-202), 4 unless
 -- set, null for no limit; one row per driver and request, kept 2 days. alarm_actions kind remind: "Nochmal erinnern"
 -- (D-204).
+-- driver_prefs.quiet_from_min and quiet_days: no requests from that time until 8:00 and on those ISO weekdays (D-207).
 -- Only the Edge Function reads and writes (RLS without policies, as everywhere).
 alter table public.open_shifts add column bonus_cents integer not null default 0 check (bonus_cents between 0 and 10000);
 alter table public.shift_wishes add column bonus_cents integer not null default 0 check (bonus_cents between 0 and 10000);
@@ -156,6 +157,10 @@ create index ask_answers_at on public.ask_answers (at);
 
 -- at most this many requests by push per driver and day (D-202)
 alter table public.plan_settings add column ask_push_limit integer default 4 check (ask_push_limit is null or ask_push_limit between 1 and 20);
+-- the drivers' quiet times (D-207)
+alter table public.driver_prefs
+  add column quiet_from_min integer check (quiet_from_min is null or (quiet_from_min between 1080 and 1380 and quiet_from_min % 30 = 0)),
+  add column quiet_days smallint[] not null default '{}' check (quiet_days <@ array[1, 2, 3, 4, 5, 6, 7]::smallint[] and cardinality(quiet_days) <= 6);
 create table public.ask_pushes (
   id bigint generated always as identity primary key,
   driver_id text not null,

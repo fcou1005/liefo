@@ -540,6 +540,7 @@ export function ShiftPlan() {
             setPlan(r);
             setNote(text);
           }}
+          onGap={(d) => setDraft({ ...d, at: Date.now() })}
         />
       )}
       {plan && <MonthHours plan={plan} />}
@@ -637,7 +638,25 @@ const hoursText = (hours: number[]) => {
  * Proposal for tomorrow (D-137): fills the hours that lack confirmed drivers from the open wishes, the wish
  * covering most missing hours first. Nothing is confirmed until the dispatcher picks and confirms.
  */
-function ProposalBox({ plan, day, onDone, onGap }: { plan: Plan; day: string; onDone: (r: Plan, note: string) => void; onGap: (d: { day: string; fromMin: number; toMin: number }) => void }) {
+function ProposalBox({
+  plan,
+  day,
+  onDone,
+  onGap,
+  need: row,
+  label = 'Vorschlag für morgen',
+  auto = false,
+}: {
+  plan: Plan;
+  day: string;
+  onDone: (r: Plan, note: string) => void;
+  onGap: (d: { day: string; fromMin: number; toMin: number }) => void;
+  /** A special day's own need, 11 to 22 Uhr (D-206); else tomorrow's. */
+  need?: number[];
+  label?: string;
+  /** Shown at once, without the button (D-206). */
+  auto?: boolean;
+}) {
   const b = useBridge();
   const profile = useProfileNeed();
   const [shown, setShown] = useState<ReturnType<typeof proposePlan> | null>(null);
@@ -645,7 +664,9 @@ function ProposalBox({ plan, day, onDone, onGap }: { plan: Plan; day: string; on
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
   const make = () => {
-    const need = new Map(HOURS.map((h) => [h, plan.need ? (plan.need.hours.find((x) => x.hour === h)?.drivers ?? 0) : (profile.get(h) ?? 0)]));
+    const need = new Map(
+      HOURS.map((h, i) => [h, row ? (row[i] ?? 0) : plan.need ? (plan.need.hours.find((x) => x.hour === h)?.drivers ?? 0) : (profile.get(h) ?? 0)]),
+    );
     const r = proposePlan(
       {
         today: plan.today ?? day,
@@ -666,6 +687,10 @@ function ProposalBox({ plan, day, onDone, onGap }: { plan: Plan; day: string; on
     setPicked(new Set(r.proposals.map((p) => p.driver_id)));
     setErr('');
   };
+  useEffect(() => {
+    if (auto) make();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   const confirm = async () => {
     if (!shown) return;
     setBusy(true);
@@ -692,7 +717,7 @@ function ProposalBox({ plan, day, onDone, onGap }: { plan: Plan; day: string; on
     <div className="proposal" data-testid="proposal">
       <p className="row-btns">
         <button className="btn small" onClick={make} data-testid="proposal-make">
-          Vorschlag für morgen
+          {label}
         </button>
       </p>
       {shown && (
@@ -921,8 +946,10 @@ function OpenShifts({
   }, [draft]);
   const list = plan.open_shifts ?? [];
   const slots = Array.from({ length: 29 }, (_, i) => 600 + i * 30);
-  const pushed = (r: { push: { sent: number; capped?: number } }) =>
-    `${r.push.sent ? `${r.push.sent} ${r.push.sent === 1 ? 'Push' : 'Pushes'} zugestellt` : 'kein Push zugestellt'}${r.push.capped ? `, ${r.push.capped} über ihrer Tagesgrenze nicht benachrichtigt` : ''}`;
+  const pushed = (r: { push: { sent: number; capped?: number; quiet?: number } }) =>
+    `${r.push.sent ? `${r.push.sent} ${r.push.sent === 1 ? 'Push' : 'Pushes'} zugestellt` : 'kein Push zugestellt'}${r.push.capped ? `, ${r.push.capped} über ihrer Tagesgrenze nicht benachrichtigt` : ''}${
+      r.push.quiet ? `, ${r.push.quiet} in ihrer Ruhezeit nicht benachrichtigt` : ''
+    }`;
   const create = async () => {
     const r = await b.openShift(day, from, Math.max(to, from + 60), approval, bonus, step ? { stepCents: step, maxCents: maxShown } : undefined, ask);
     if ('error' in r) setErr(r.error);
@@ -1395,8 +1422,10 @@ function StandardWeek({ plan, onDone }: { plan: Plan; onDone: (r: Plan, note: st
  * The need by hand (D-171): drivers per hour and weekday while three day reports are missing; the week grid, the
  * proposal and the 18:00 reminder use it instead of the standard profile.
  */
-function NeedByHand({ plan, onDone }: { plan: Plan; onDone: (r: Plan, note: string) => void }) {
+function NeedByHand({ plan, onDone, onGap }: { plan: Plan; onDone: (r: Plan, note: string) => void; onGap: (d: { day: string; fromMin: number; toMin: number }) => void }) {
   const b = useBridge();
+  // a proposal from the wishes for one special day (D-206)
+  const [proposing, setProposing] = useState('');
   const profile = useProfileNeed();
   const saved = plan.settings?.need_profile ?? null;
   const measured = plan.need_measured ?? null;
@@ -1517,8 +1546,11 @@ function NeedByHand({ plan, onDone }: { plan: Plan; onDone: (r: Plan, note: stri
       </p>
       <SpecialDays
         today={plan.today ?? ''}
-        saved={savedDays}
+        saved={pick(savedDays, (k) => k >= (plan.today ?? ''))}
         wishes={(d) => plan.wishes.filter((w) => w.day === d && !w.cancelled).length}
+        open={(d) => plan.wishes.filter((w) => w.day === d && !w.cancelled && w.confirmed_from === null).length}
+        propose={(d) => setProposing(d)}
+        review={plan.special_review ?? []}
         gaps={(d, need) => specialGapText(need, plan.wishes, d)}
         bonus={{ all: plan.settings?.special_bonus_cents ?? 0, days: plan.settings?.special_bonus_days ?? {} }}
         setBonus={async (d, cents) => {
@@ -1554,6 +1586,21 @@ function NeedByHand({ plan, onDone }: { plan: Plan; onDone: (r: Plan, note: stri
           return save(Object.keys(keep).length ? (saved?.use === 'always' ? { ...keep, use: 'always' } : keep) : null, note);
         }}
       />
+      {proposing && Array.isArray(savedDays[proposing]) && (
+        <ProposalBox
+          key={proposing}
+          plan={plan}
+          day={proposing}
+          need={savedDays[proposing]}
+          label={`Vorschlag für ★ ${dayLabel(proposing)} neu berechnen`}
+          auto
+          onDone={(r, text) => {
+            setProposing('');
+            onDone(r, text);
+          }}
+          onGap={onGap}
+        />
+      )}
       {err && <p className="err small">{err}</p>}
     </details>
   );
@@ -1573,6 +1620,9 @@ function SpecialDays({
   setBonus,
   autoAsk,
   setAutoAsk,
+  open,
+  propose,
+  review,
   base,
   save,
 }: {
@@ -1587,6 +1637,10 @@ function SpecialDays({
   setBonus: (day: string, cents: number | null) => Promise<void>;
   autoAsk: boolean;
   setAutoAsk: (on: boolean) => Promise<boolean>;
+  /** Wishes not confirmed yet (D-209), a proposal from them (D-206), the look back (D-210). */
+  open: (day: string) => number;
+  propose: (day: string) => void;
+  review: NonNullable<Plan['special_review']>;
   base: (weekday: string) => number[];
   save: (days: Record<string, number[]>, note: string) => Promise<void>;
 }) {
@@ -1717,6 +1771,7 @@ function SpecialDays({
                   <b>★ {dayLabel(d)}</b> ·{' '}
                   <span className="muted" data-testid={`special-wishes-${d}`}>
                     {wishes(d)} {wishes(d) === 1 ? 'Wunsch' : 'Wünsche'}
+                    {open(d) ? `, ${open(d)} noch nicht bestätigt` : ''}
                   </span>{' '}
                   ·{' '}
                   <span className={short ? 'warn' : 'ok'} data-testid={`special-gap-${d}`}>
@@ -1740,11 +1795,37 @@ function SpecialDays({
                     <button className="btn small" onClick={() => void ask(d)} data-testid={`special-ask-${d}`}>
                       fragen
                     </button>
+                  )}{' '}
+                  {open(d) > 0 && (
+                    <button className="btn small" onClick={() => propose(d)} data-testid={`special-propose-${d}`}>
+                      Vorschlag
+                    </button>
                   )}
                 </li>
               );
             })}
           </ul>
+        </div>
+      )}
+      {review.length > 0 && (
+        <div className="small" data-testid="special-review">
+          <b>Rückblick</b>
+          <ul className="special-list">
+            {review.map((r) => (
+              <li key={r.day} data-testid={`special-review-${r.day}`}>
+                ★ {dayLabel(r.day)}: geplant {r.planned} Fahrerstunden{r.factor_used !== null ? ` (× ${factorText(r.factor_used)} des Wochentags)` : ''}, gebraucht {r.needed}
+                {r.factor_next !== null ? (
+                  <>
+                    {' '}
+                    → <b>nächstes Mal × {factorText(r.factor_next)}</b>
+                  </>
+                ) : (
+                  ''
+                )}
+              </li>
+            ))}
+          </ul>
+          <p className="muted">Gebraucht: aus den Bestellungen je Stunde im Tagesbericht, gerechnet wie die Prognose. Der Faktor bezieht sich auf den Bedarf des Wochentags.</p>
         </div>
       )}
       {sorted.length > 0 && (
@@ -1756,6 +1837,18 @@ function SpecialDays({
       )}
     </div>
   );
+}
+
+const DAY_SHORT = ['Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa', 'So'];
+
+/** A factor as "1,5" or "2" (D-210). */
+const factorText = (x: number) => x.toLocaleString('de-DE', { maximumFractionDigits: 2 });
+
+/** Requests by push today against the limit (D-208), and the driver's quiet time (D-207): "3/4 · Ruhe ab 21:00, So". */
+function todayText(n: number, limit: number | null, quiet: { from_min: number | null; days: number[] } | undefined): string {
+  const count = limit ? `${n}/${limit}${n >= limit ? ' voll' : ''}` : String(n);
+  const parts = [quiet?.from_min != null ? `ab ${hhmm(quiet.from_min)}` : '', quiet?.days.length ? quiet.days.map((d) => DAY_SHORT[d - 1]).join(', ') : ''].filter(Boolean);
+  return parts.length ? `${count} · Ruhe ${parts.join(', ')}` : count;
 }
 
 /** What a driver asked alone did in 30 days (D-200): "4× · 1 übernommen · 3 ohne Antwort · zuletzt gefragt". */
@@ -1786,6 +1879,7 @@ function MonthHours({ plan }: { plan: Plan }) {
             <th>kommt noch</th>
             <th>zusammen</th>
             <th>einzeln gefragt</th>
+            <th>Anfragen heute</th>
           </tr>
         </thead>
         <tbody>
@@ -1799,6 +1893,7 @@ function MonthHours({ plan }: { plan: Plan }) {
                 {r.total < avg * 0.5 && <span className="muted"> · wenig</span>}
               </td>
               <td data-testid="month-hours-answers">{answerText(plan.answers?.[r.id])}</td>
+              <td data-testid="month-hours-today">{todayText(plan.ask_today?.[r.id] ?? 0, plan.settings?.ask_push_limit ?? null, plan.quiet?.[r.id])}</td>
             </tr>
           ))}
         </tbody>

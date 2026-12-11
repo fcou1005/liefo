@@ -1,6 +1,6 @@
 import { FORECAST } from '@liefo/engine';
 import { describe, expect, it } from 'vitest';
-import { driversFor, gapText, manualNeed, NEED, needFor, needForDay, offeredPerHour } from '../functions/liefo/plan.ts';
+import { driversFor, gapText, manualNeed, NEED, needFor, needForDay, offeredPerHour, specialReview } from '../functions/liefo/plan.ts';
 
 const report = (day: string, byHour: Record<number, number>) => ({
   day,
@@ -70,5 +70,20 @@ describe('need by hand (D-171)', () => {
     const reports = [report('2026-12-08', { 12: 6 }), report('2026-12-07', { 12: 6 }), report('2026-12-06', { 12: 6 })];
     expect(needFor(reports, '2026-12-09', { 3: row })?.basis).toBe('all');
     expect(needFor([], '2026-12-09', null)).toBeNull();
+  });
+});
+
+describe('look back on special days (D-210)', () => {
+  it('sets planned against needed driver hours and suggests a factor on the weekday', () => {
+    const thursday = [1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 1, 1];
+    const profile = { '4': thursday, '2026-12-24': thursday.map((n) => n * 2), '2026-12-25': thursday, '2026-11-20': thursday, '2027-01-01': thursday };
+    const busy = Object.fromEntries(Array.from({ length: 12 }, (_, i) => [11 + i, 5]));
+    const reports = [report('2026-12-24', busy), report('2026-11-20', busy)];
+    // 25.12. has no report, 20.11. is more than 31 days ago, 01.01. is ahead
+    expect(specialReview(reports, profile, '2026-12-28')).toEqual([{ day: '2026-12-24', planned: 32, needed: 24, base: 16, factorUsed: 2, factorNext: 1.5 }]);
+    // without a weekday by hand and without reports before it: no factor
+    expect(specialReview(reports, { '2026-12-24': [2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2] }, '2026-12-28')).toEqual([
+      { day: '2026-12-24', planned: 24, needed: 24, base: null, factorUsed: null, factorNext: null },
+    ]);
   });
 });

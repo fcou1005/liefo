@@ -1391,6 +1391,9 @@ function WeeklyWishes({ apply }: { apply: (r: DriverPlan | { error: string }) =>
   const [patterns, setPatterns] = useState<NonNullable<DriverPlan['patterns']> | null>(null);
   const [maxWeek, setMaxWeek] = useState<number | null>(null);
   const [minWeek, setMinWeek] = useState<number | null>(null);
+  // no requests from then until 8:00 and on these weekdays (D-207)
+  const [quietFrom, setQuietFrom] = useState<number | null>(null);
+  const [quietDays, setQuietDays] = useState<number[]>([]);
   const [prefErr, setPrefErr] = useState('');
   const [weekday, setWeekday] = useState(1);
   const [from, setFrom] = useState(660);
@@ -1400,9 +1403,20 @@ function WeeklyWishes({ apply }: { apply: (r: DriverPlan | { error: string }) =>
       setPatterns(r.patterns ?? []);
       setMaxWeek(r.max_week_min ?? null);
       setMinWeek(r.min_week_min ?? null);
+      setQuietFrom(r.quiet_from_min ?? null);
+      setQuietDays(r.quiet_days ?? []);
     }
     apply(r);
   };
+  const saveQuiet = (patch: { quiet_from_min?: number | null; quiet_days?: number[] }) =>
+    void remote.setPrefs(patch).then((r) => {
+      if ('error' in r) setPrefErr(r.error);
+      else {
+        setPrefErr('');
+        setQuietFrom(r.quiet_from_min ?? null);
+        setQuietDays(r.quiet_days ?? []);
+      }
+    });
   // the most (D-144) and the least (D-184) hours a week; a refusal shows next to the fields
   const savePref = (field: 'max_week_min' | 'min_week_min', hours: number | null) =>
     void remote.setPrefs({ [field]: hours === null ? null : hours * 60 }).then((r) => {
@@ -1490,6 +1504,45 @@ function WeeklyWishes({ apply }: { apply: (r: DriverPlan | { error: string }) =>
           </select>
           . Die Disposition sieht das beim Einteilen; unter deinem Mindestwert schlägt Liefo dich zuerst vor.
         </p>
+      )}
+      {patterns && (
+        <div className="small drv-quiet" data-testid="driver-quiet">
+          <p>
+            Keine Anfragen (offene Schichten, Einspringen) ab{' '}
+            <select
+              value={quietFrom === null ? '' : String(quietFrom)}
+              onChange={(e) => saveQuiet({ quiet_from_min: e.target.value ? Number(e.target.value) : null })}
+              aria-label="Keine Anfragen ab"
+              data-testid="quiet-from"
+            >
+              <option value="">–</option>
+              {[1080, 1110, 1140, 1170, 1200, 1230, 1260, 1290, 1320, 1350, 1380].map((m) => (
+                <option key={m} value={m}>
+                  {hhmm(m)}
+                </option>
+              ))}
+            </select>{' '}
+            bis 8 Uhr, und an diesen Tagen gar nicht:
+          </p>
+          <p className="row-btns">
+            {WEEKDAY_NAMES.map((n, i) => (
+              <label key={n} className="toggle">
+                <input
+                  type="checkbox"
+                  checked={quietDays.includes(i + 1)}
+                  onChange={(e) => {
+                    const next = e.target.checked ? [...quietDays, i + 1].sort((a, b) => a - b) : quietDays.filter((d) => d !== i + 1);
+                    setQuietDays(next);
+                    saveQuiet({ quiet_days: next });
+                  }}
+                  data-testid={`quiet-day-${i + 1}`}
+                />{' '}
+                {n.slice(0, 2)}
+              </label>
+            ))}
+          </p>
+          <p className="muted">Deine eigenen Schichten, Erinnerungen und Quittungen kommen trotzdem.</p>
+        </div>
       )}
       {prefErr && <p className="err small">{prefErr}</p>}
     </details>

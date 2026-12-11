@@ -159,3 +159,47 @@ export function gapText(need: Need, offered: Map<number, number>): string {
   const parts = ranges.map(([a, b]) => `${a}–${b} Uhr`);
   return parts.length <= 1 ? (parts[0] ?? '') : `${parts.slice(0, -1).join(', ')} und ${parts[parts.length - 1]}`;
 }
+
+/** What a special day needed against what was planned for it (D-210). */
+export interface SpecialReview {
+  day: string;
+  /** Driver hours planned by hand for the day and needed by its day report. */
+  planned: number;
+  needed: number;
+  /** Driver hours of the same weekday without the special day (by hand, else the reports before it); null unknown. */
+  base: number | null;
+  /** Planned and needed as a multiple of the base, needed rounded to a quarter for the next time. */
+  factorUsed: number | null;
+  factorNext: number | null;
+}
+
+/**
+ * Special days of the last 31 days that still have their row and a day report with hours (D-210), newest first:
+ * how many driver hours were planned, how many the orders needed, and what factor on the weekday that suggests.
+ */
+export function specialReview(reports: ReportLike[], profile: NeedProfile | null | undefined, today: string): SpecialReview[] {
+  const out: SpecialReview[] = [];
+  const from = new Date(dayMs(today) - 31 * 86_400_000).toISOString().slice(0, 10);
+  for (const day of Object.keys(profile ?? {}).filter((k) => /^\d{4}-\d{2}-\d{2}$/.test(k) && k < today && k >= from).sort().reverse()) {
+    const row = profile?.[day];
+    const report = reports.find((r) => r.day === day);
+    const hours = report ? hoursOf(report.data) : null;
+    if (!Array.isArray(row) || !hours) continue;
+    const planned = row.reduce((a, n) => a + n, 0);
+    let needed = 0;
+    for (let hour = NEED.fromHour; hour < NEED.toHour; hour++) needed += driversFor(hours.find((x) => x.hour === hour)?.orders ?? 0);
+    const usual = manualNeed(profile, day) ?? needForDay(reports, day);
+    const base = usual ? usual.hours.reduce((a, h) => a + h.drivers, 0) : null;
+    const per = (n: number) => (base ? n / base : null);
+    const next = per(needed);
+    out.push({
+      day,
+      planned,
+      needed,
+      base,
+      factorUsed: per(planned) === null ? null : Math.round((per(planned) as number) * 100) / 100,
+      factorNext: next === null ? null : Math.min(3, Math.max(0.5, Math.round(next * 4) / 4)),
+    });
+  }
+  return out;
+}

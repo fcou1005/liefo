@@ -1,4 +1,4 @@
-import { alarmGroups, SchemaMissing, type AlarmKind, type AskAnswer, type CashHandover, type ConsoleState, type Db, type DriverAbsence, type InboxEntry, type OpenShift, type OpsState, type PlanSettings, type TimesheetAck, type Row, type RpcItem, type ServerState, type ShiftWish, type TemplateRow, type Uptime, type WishPattern } from '../functions/liefo/handler.ts';
+import { alarmGroups, SchemaMissing, type AlarmKind, type AskAnswer, type CashHandover, type ConsoleState, type Db, type DriverAbsence, type DriverPrefs, type InboxEntry, type OpenShift, type OpsState, type PlanSettings, type TimesheetAck, type Row, type RpcItem, type ServerState, type ShiftWish, type TemplateRow, type Uptime, type WishPattern } from '../functions/liefo/handler.ts';
 import type { DbTable } from '../functions/liefo/util.ts';
 import type { PushSubscriptionJson } from '../functions/liefo/webpush.ts';
 
@@ -561,13 +561,20 @@ export class FakeDb implements Db {
   async deleteAbsence(driverId: string, fromDay: string) {
     this.absenceRows.delete(`${driverId}|${fromDay}`);
   }
-  prefRows = new Map<string, { maxWeekMin: number | null; minWeekMin: number | null }>();
+  prefRows = new Map<string, Omit<DriverPrefs, 'driverId'>>();
   async prefs() {
     return [...this.prefRows.entries()].map(([driverId, p]) => ({ driverId, ...p }));
   }
-  async setPrefs(driverId: string, p: { maxWeekMin: number | null; minWeekMin: number | null }) {
-    if (p.maxWeekMin === null && p.minWeekMin === null) this.prefRows.delete(driverId);
-    else this.prefRows.set(driverId, { ...p, minWeekMin: this.missing.has('driver_prefs.min_week_min') ? null : p.minWeekMin });
+  async setPrefs(driverId: string, p: Omit<DriverPrefs, 'driverId'>) {
+    const quietGone = this.missing.has('driver_prefs.quiet_from_min');
+    const row = {
+      maxWeekMin: p.maxWeekMin,
+      minWeekMin: this.missing.has('driver_prefs.min_week_min') ? null : (p.minWeekMin ?? null),
+      quietFromMin: quietGone ? null : (p.quietFromMin ?? null),
+      quietDays: quietGone ? [] : (p.quietDays ?? []),
+    };
+    if (row.maxWeekMin === null && row.minWeekMin === null && row.quietFromMin === null && !row.quietDays.length) this.prefRows.delete(driverId);
+    else this.prefRows.set(driverId, row);
   }
   limitRows = new Map<string, number>();
   async limits() {

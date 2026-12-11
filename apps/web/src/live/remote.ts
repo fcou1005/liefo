@@ -420,7 +420,7 @@ class Remote {
 
   /** The most hours per week, in minutes; null removes it (D-144). */
   /** The most (D-144) or the least (D-184) hours per week; only the fields sent change. */
-  async setPrefs(patch: { max_week_min?: number | null; min_week_min?: number | null }): Promise<DriverAway | { error: string }> {
+  async setPrefs(patch: { max_week_min?: number | null; min_week_min?: number | null; quiet_from_min?: number | null; quiet_days?: number[] }): Promise<DriverAway | { error: string }> {
     return this.planCall<DriverAway>('/driver/prefs', patch);
   }
 
@@ -547,6 +547,9 @@ export interface DriverAway {
   max_week_min: number | null;
   /** The least hours per week the driver wants (D-184). */
   min_week_min?: number | null;
+  /** No requests from then until 8:00 and on these ISO weekdays (D-207). */
+  quiet_from_min?: number | null;
+  quiet_days?: number[];
 }
 
 /** The driver's own rows of the day reports (D-143), shaped like the reports so the timesheet reads them. */
@@ -583,6 +586,8 @@ export interface DriverPlan {
   patterns?: { weekday: number; from_min: number; to_min: number }[];
   max_week_min?: number | null;
   min_week_min?: number | null;
+  quiet_from_min?: number | null;
+  quiet_days?: number[];
   /** Said to be free today until then (D-159), minutes after midnight. */
   free_until?: number | null;
   /** Special days within 60 days, open for wishes beyond the week (D-191), and their bonus (D-203), cents by day. */

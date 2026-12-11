@@ -693,17 +693,21 @@ export function supabaseDb(url: string, serviceKey: string): Db {
     },
     async prefs() {
       const r = check(
-        await selectOpt('driver_prefs', 'driver_id, max_week_min', ['min_week_min'], (c) => sb.from('driver_prefs').select(c) as unknown as PromiseLike<Res>),
-      ) as { driver_id: string; max_week_min: number | null; min_week_min?: number | null }[];
-      return r.map((x) => ({ driverId: x.driver_id, maxWeekMin: x.max_week_min, minWeekMin: x.min_week_min ?? null }));
+        await selectOpt('driver_prefs', 'driver_id, max_week_min', ['min_week_min', 'quiet_from_min', 'quiet_days'], (c) => sb.from('driver_prefs').select(c) as unknown as PromiseLike<Res>),
+      ) as { driver_id: string; max_week_min: number | null; min_week_min?: number | null; quiet_from_min?: number | null; quiet_days?: number[] | null }[];
+      return r.map((x) => ({ driverId: x.driver_id, maxWeekMin: x.max_week_min, minWeekMin: x.min_week_min ?? null, quietFromMin: x.quiet_from_min ?? null, quietDays: x.quiet_days ?? [] }));
     },
     async setPrefs(driverId, p) {
-      // nothing left: the row goes (D-144); the least hours need the third migration (D-184)
-      if (p.maxWeekMin === null && p.minWeekMin === null) check(await sb.from('driver_prefs').delete().eq('driver_id', driverId));
+      // nothing left: the row goes (D-144); the least hours and the quiet time need the migration (D-184, D-207)
+      if (p.maxWeekMin === null && (p.minWeekMin ?? null) === null && (p.quietFromMin ?? null) === null && !(p.quietDays ?? []).length)
+        check(await sb.from('driver_prefs').delete().eq('driver_id', driverId));
       else
         check(
-          await writeOpt('driver_prefs', { driver_id: driverId, max_week_min: p.maxWeekMin, min_week_min: p.minWeekMin, updated_at: nowIso() }, ['min_week_min'], (x) =>
-            sb.from('driver_prefs').upsert(x) as unknown as PromiseLike<Res>,
+          await writeOpt(
+            'driver_prefs',
+            { driver_id: driverId, max_week_min: p.maxWeekMin, min_week_min: p.minWeekMin ?? null, quiet_from_min: p.quietFromMin ?? null, quiet_days: p.quietDays ?? [], updated_at: nowIso() },
+            ['min_week_min', 'quiet_from_min', 'quiet_days'],
+            (x) => sb.from('driver_prefs').upsert(x) as unknown as PromiseLike<Res>,
           ),
         );
     },

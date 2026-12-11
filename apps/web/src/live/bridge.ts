@@ -349,7 +349,7 @@ class LiveBridge {
     bonusCents = 0,
     rise?: { stepCents: number; maxCents: number },
     ask = false,
-  ): Promise<(ShiftPlan & { push: { sent: number; failed: number; capped?: number }; asked: number; later?: number; ask?: { first_name: string; left: number } }) | { error: string }> {
+  ): Promise<(ShiftPlan & { push: { sent: number; failed: number; capped?: number; quiet?: number }; asked: number; later?: number; ask?: { first_name: string; left: number } }) | { error: string }> {
     const r = await this.post<ShiftPlan & { push: { sent: number; failed: number }; asked: number; later?: number; ask?: { first_name: string; left: number } }>('/console/open-shift', {
       day,
       from_min: fromMin,
@@ -1187,6 +1187,11 @@ export interface ShiftPlan {
   month_minutes?: Record<string, { driven_min: number; planned_min: number }>;
   /** Asked alone for an open shift in 30 days and what came of it (D-200). */
   answers?: Record<string, { asked: number; took: number; declined: number; timeout: number }>;
+  /** Requests by push today per driver (D-208) and the drivers' quiet times (D-207). */
+  ask_today?: Record<string, number>;
+  quiet?: Record<string, { from_min: number | null; days: number[] }>;
+  /** Special days of the last 31 days against their day report (D-210). */
+  special_review?: { day: string; planned: number; needed: number; base: number | null; factor_used: number | null; factor_next: number | null }[];
   /** The need from the day reports by weekday, and from how many reports (D-180); null with fewer than three. */
   need_measured?: Record<string, number[]> | null;
   need_measured_reports?: number;

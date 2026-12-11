@@ -668,3 +668,39 @@ test('driver app live: the coming special days with their bonus, one tap to ente
   // entered: off the card
   await expect(card.locator('li')).toHaveCount(2);
 });
+
+test('driver app live: no requests in the evening and on chosen days (D-207)', async ({ page }) => {
+  const prefs: Record<string, unknown>[] = [];
+  let quiet = { quiet_from_min: null as number | null, quiet_days: [] as number[] };
+  await page.route('**/functions/v1/liefo/**', async (route) => {
+    const req = route.request();
+    const path = new URL(req.url()).pathname.replace(/.*\/liefo/, '');
+    if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': '*' } });
+    const json = (b: unknown) => route.fulfill({ status: 200, contentType: 'application/json', headers: { 'access-control-allow-origin': '*' }, body: JSON.stringify(b) });
+    if (path === '/driver/login') return json({ token: 'drv-token-e2e', driver_id: 'drv_lea', topic: 'drv-e2e' });
+    if (path === '/driver/state')
+      return json({ now: 50_000, epoch_ms: Date.UTC(2026, 11, 8, 11), console_online: true, tables: { drivers: [driver], vehicles: [{ id: 'veh_lea', type: 'bike', speedFactor: 1, capacity: 2 }] } });
+    if (path === '/driver/cash') return json({ day: '2026-12-08', collected_cents: 0, shift_cents: 0, handed_cents: 0 });
+    if (path === '/driver/prefs') {
+      const { ...patch } = req.postDataJSON() as Record<string, unknown>;
+      prefs.push(patch);
+      quiet = { ...quiet, ...(patch as typeof quiet) };
+      return json({ absences: [], max_week_min: null, min_week_min: null, ...quiet });
+    }
+    if (path === '/driver/patterns') return json({ patterns: [], absences: [], max_week_min: null, min_week_min: null, ...quiet, wishes: [], offers: [] });
+    return json({ wishes: [], offers: [], open_shifts: [] });
+  });
+  await page.clock.install({ time: new Date('2026-12-08T15:00:00Z') });
+  await page.goto('./#/driver?live=1&wish=1');
+  for (const k of '1001') await page.getByRole('button', { name: k, exact: true }).click();
+  const weekly = page.getByTestId('driver-weekly');
+  await weekly.locator('summary').click();
+  await weekly.getByTestId('quiet-from').selectOption('1260');
+  await weekly.getByTestId('quiet-day-7').check();
+  await weekly.getByTestId('quiet-day-6').check();
+  await weekly.getByTestId('quiet-day-6').uncheck();
+  await expect(weekly.getByTestId('quiet-from')).toHaveValue('1260');
+  await expect(weekly.getByTestId('quiet-day-7')).toBeChecked();
+  expect(prefs.map(({ token: _t, ...x }) => x)).toMatchObject([{ quiet_from_min: 1260 }, { quiet_days: [7] }, { quiet_days: [6, 7] }, { quiet_days: [7] }]);
+  await weekly.getByTestId('driver-quiet').screenshot({ path: 'test-results/driver-quiet.png' });
+});
