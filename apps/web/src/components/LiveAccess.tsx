@@ -94,6 +94,8 @@ export function OfflineAlarm() {
   const [hours, setHours] = useState<Record<string, { from_min: number; to_min: number } | null> | undefined>(undefined);
   // weekdays per phone (D-269)
   const [days, setDays] = useState<AlarmPhonesView['days']>(undefined);
+  // on leave until (D-294)
+  const [mute, setMute] = useState<AlarmPhonesView['mute']>(undefined);
   const [msg, setMsg] = useState('');
   const create = async () => {
     const r = await b.alarmCode();
@@ -110,7 +112,16 @@ export function OfflineAlarm() {
       setRoles(r.roles);
       setHours(r.hours);
       setDays(r.days);
+      setMute(r.mute);
     }
+  };
+  const setLeave = async (label: string, value: string) => {
+    // until the end of that day in Berlin; empty hears again
+    const until = value ? berlinEndOfDay(value) : null;
+    const r = await b.alarmPhoneMute(label, until);
+    if ('error' in r) return setMsg(r.error);
+    setMute(r.mute);
+    setMsg(until ? `${label} ist stumm bis ${dayLabelDe(value)} abends; die anderen Handys bekommen die Alarme, sind alle stumm, alle.` : `${label} hört wieder Alarme.`);
   };
   const setWeekdays = async (label: string, value: string) => {
     const list = value ? value.split(',').map(Number) : null;
@@ -195,6 +206,21 @@ export function OfflineAlarm() {
                   {days[p] && !PHONE_DAYS.some(([v]) => v === days[p]?.join(',')) && <option value={days[p]?.join(',')}>{daysText(days[p] ?? [])}</option>}
                 </select>
               )}
+              {mute !== undefined && (
+                <select
+                  value={leaveValue(mute[p] ?? null)}
+                  onChange={(e) => void setLeave(p, e.target.value)}
+                  aria-label={`${p}: Urlaub oder Vertretung`}
+                  data-testid={`alarm-mute-${i}`}
+                >
+                  <option value="">nicht stumm</option>
+                  {leaveChoices(mute[p] ?? null).map(([v, text]) => (
+                    <option key={v} value={v}>
+                      {text}
+                    </option>
+                  ))}
+                </select>
+              )}
             </label>
           ))}
         </p>
@@ -212,6 +238,27 @@ export function OfflineAlarm() {
       <AlarmButtonLog />
     </details>
   );
+}
+
+/** The last moment of a Berlin day, for "stumm bis" (D-294). */
+function berlinEndOfDay(day: string): number {
+  const [y, m, d] = day.split('-').map(Number) as [number, number, number];
+  const noon = Date.UTC(y, m - 1, d, 12);
+  const hour = Number(new Intl.DateTimeFormat('en-GB', { timeZone: 'Europe/Berlin', hour: '2-digit', hourCycle: 'h23' }).format(noon));
+  return noon + (24 - hour) * 3600_000 - 60_000;
+}
+const dayLabelDe = (day: string) => new Date(`${day}T12:00:00Z`).toLocaleDateString('de-DE', { weekday: 'short', day: '2-digit', month: '2-digit', timeZone: 'UTC' });
+/** The Berlin day a phone is silent until, or empty. */
+function leaveValue(until: number | null): string {
+  return until != null && until > Date.now() ? new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Berlin' }).format(until) : '';
+}
+/** Tomorrow, 3 days, a week, two weeks, and the day already set. */
+function leaveChoices(until: number | null): [string, string][] {
+  const day = (n: number) => new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Berlin' }).format(Date.now() + n * 86_400_000);
+  const out: [string, string][] = [0, 1, 2, 6, 13].map((n) => [day(n), `stumm bis ${dayLabelDe(day(n))}`]);
+  const cur = leaveValue(until);
+  if (cur && !out.some(([v]) => v === cur)) out.push([cur, `stumm bis ${dayLabelDe(cur)}`]);
+  return out;
 }
 
 /** Weekdays an alarm phone hears alarms (D-269); 1 = Monday. */
@@ -237,13 +284,15 @@ const PAYROLL_KEY = 'liefo-payroll-columns';
 interface PayrollOpts {
   columns: PayrollColumn[];
   sep: PayrollSep;
+  /** One line per driver for the month (D-291). */
+  perMonth?: boolean;
 }
 function loadPayrollOpts(): PayrollOpts {
   const all = PAYROLL_COLUMNS.map((c) => c.key) as PayrollColumn[];
   try {
     const v = JSON.parse(localStorage.getItem(PAYROLL_KEY) ?? 'null') as Partial<PayrollOpts> | null;
     const columns = (v?.columns ?? all).filter((c) => all.includes(c));
-    return { columns: columns.length ? columns : all, sep: v?.sep === ',' || v?.sep === '\t' ? v.sep : ';' };
+    return { columns: columns.length ? columns : all, sep: v?.sep === ',' || v?.sep === '\t' ? v.sep : ';', perMonth: v?.perMonth === true };
   } catch {
     return { columns: all, sep: ';' };
   }
@@ -262,7 +311,8 @@ function PayrollColumns({ value, onChange }: { value: PayrollOpts; onChange: (v:
   return (
     <details className="inline-details" data-testid="payroll-columns">
       <summary>
-        Spalten ({value.columns.length}/{PAYROLL_COLUMNS.length}, {value.sep === '\t' ? 'Tab' : value.sep === ',' ? 'Komma' : 'Semikolon'})
+        Spalten ({value.columns.length}/{PAYROLL_COLUMNS.length}, {value.sep === '\t' ? 'Tab' : value.sep === ',' ? 'Komma' : 'Semikolon'}
+        {value.perMonth ? ', Monatssumme' : ''})
       </summary>
       <span className="row-btns">
         {PAYROLL_COLUMNS.map((c) => (
@@ -279,6 +329,10 @@ function PayrollColumns({ value, onChange }: { value: PayrollOpts; onChange: (v:
             {c.head}
           </label>
         ))}{' '}
+        <select value={value.perMonth ? 'month' : 'day'} onChange={(e) => set({ ...value, perMonth: e.target.value === 'month' })} aria-label="je Tag oder Monat" data-testid="payroll-per">
+          <option value="day">eine Zeile je Fahrer und Tag</option>
+          <option value="month">Monatssumme je Fahrer</option>
+        </select>{' '}
         <select value={value.sep} onChange={(e) => set({ ...value, sep: e.target.value as PayrollSep })} aria-label="Trennzeichen" data-testid="payroll-sep">
           <option value=";">Semikolon, Dezimalkomma (Excel deutsch)</option>
           <option value=",">Komma, Dezimalpunkt</option>
@@ -325,9 +379,15 @@ export function FunctionHealth() {
           {routesText(view.calls.routes_today) ? ` · heute: ${routesText(view.calls.routes_today)}` : ''}
         </p>
       )}
+      {view?.saver && (
+        <p className="small hint" data-testid="fn-saver">
+          Sparmodus: Hochgerechnet über 90 % der Function-Aufrufe im Free-Plan. Die Konsole fragt seltener nach (alle 12 statt 5 s, mit Realtime 25 statt 20 s), die Fahrer-App alle 15 s, Kalender-Abos alle
+          4 statt 1 Stunde.
+        </p>
+      )}
       {view?.streaks && view.streaks.length > 0 && (
         <p className="small err" data-testid="fn-streaks">
-          ⚠ 3-mal hintereinander fehlgeschlagen: {view.streaks.map((x) => `${x.job} (${x.message || 'ohne Meldung'})`).join('; ')}. Die Alarm-Handys haben einmal davon gehört.
+          ⚠ 3-mal hintereinander fehlgeschlagen: {view.streaks.map((x) => `${x.job === 'pg_net' ? 'Aufrufe über pg_net' : x.job} (${x.message || 'ohne Meldung'})`).join('; ')}. Die Alarm-Handys haben einmal je Serie davon gehört.
         </p>
       )}
       {view?.jobs && (
@@ -648,7 +708,7 @@ export function DayReports() {
             }}
             data-testid="payroll-csv"
           >
-            Lohn-CSV je Tag
+            {payrollOpts.perMonth ? 'Lohn-CSV Monat' : 'Lohn-CSV je Tag'}
           </button>{' '}
           <PayrollColumns value={payrollOpts} onChange={setPayrollOpts} />{' '}
           <span className="muted">Stunden geplant und gefahren, Verdienst nach Tarif, bar; Grundlage für die Lohnabrechnung.</span>

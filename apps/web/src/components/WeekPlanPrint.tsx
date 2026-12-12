@@ -1,5 +1,6 @@
 import { euro } from '../ui/format';
 import { weekBoard, type BoardOpen, type BoardWish } from '../ui/weekBoard';
+import { QrCode } from './Qr';
 
 const hhmm = (min: number) => `${String(Math.floor(min / 60)).padStart(2, '0')}:${String(min % 60).padStart(2, '0')}`;
 export const dayHead = (day: string) => new Intl.DateTimeFormat('de-DE', { weekday: 'short', day: '2-digit', month: '2-digit', timeZone: 'UTC' }).format(Date.parse(`${day}T12:00:00Z`));
@@ -88,7 +89,22 @@ export function WeekBoardTable({ days, wishes, open, rain }: { days: string[]; w
 }
 
 /** The confirmed shifts of the next seven days as a notice, A4 landscape through the print dialog (D-158). */
-export function WeekPlanPrint({ days, wishes, open, generatedAt, rain }: { days: string[]; wishes: BoardWish[]; open: BoardOpen[]; generatedAt: number; rain?: Record<string, number[]> }) {
+export function WeekPlanPrint({
+  days,
+  wishes,
+  open,
+  generatedAt,
+  rain,
+  link,
+}: {
+  days: string[];
+  wishes: BoardWish[];
+  open: BoardOpen[];
+  generatedAt: number;
+  rain?: Record<string, number[]>;
+  /** The week link, as a QR code on the notice (D-292). */
+  link?: string;
+}) {
   const anyOpen = open.some((o) => days.includes(o.day));
   return (
     <div className="statement" data-testid="weekplan-print">
@@ -103,6 +119,7 @@ export function WeekPlanPrint({ days, wishes, open, generatedAt, rain }: { days:
           die App.
           {anyOpen ? ' Offene Schichten in der App übernehmen.' : ''}
           {rain && Object.values(rain).some((h) => h.length) ? ' 🌧 Regen laut Vorhersage (Open-Meteo), Uhrzeiten von–bis.' : ''}
+          {link ? <QrCode text={link} label="Immer aktuell auf dem Handy" size={96} /> : null}
         </footer>
       </section>
     </div>

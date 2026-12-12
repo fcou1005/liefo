@@ -1,4 +1,4 @@
-import { alarmGroups, SchemaMissing, type AlarmKind, type AskAnswer, type CashHandover, type ConsoleState, type Db, type DriverAbsence, type DriverPrefs, type InboxEntry, type OpenShift, type OpsState, type PlanSettings, type TimesheetAck, type Row, type RpcItem, type ServerState, type ShiftWish, type TemplateRow, type Uptime, type WishPattern } from '../functions/liefo/handler.ts';
+import { alarmGroups, SchemaMissing, type AlarmKind, type AskAnswer, type CashHandover, type ConsoleState, type Db, type DriverAbsence, type DriverPrefs, type InboxEntry, type Lang, type OpenShift, type OpsState, type PlanSettings, type TimesheetAck, type Row, type RpcItem, type ServerState, type ShiftWish, type TemplateRow, type Uptime, type WishPattern } from '../functions/liefo/handler.ts';
 import type { DbTable } from '../functions/liefo/util.ts';
 import type { PushSubscriptionJson } from '../functions/liefo/webpush.ts';
 
@@ -120,6 +120,7 @@ export class FakeDb implements Db {
       activeFrom?: number | null;
       activeTo?: number | null;
       activeDays?: number[] | null;
+      muteUntil?: number | null;
     }
   >();
   ops: OpsState | null = null;
@@ -136,11 +137,15 @@ export class FakeDb implements Db {
             role: p.role ?? 'all',
             ...(this.missing.has('ops_push.active_from') ? {} : { activeFrom: p.activeFrom ?? null, activeTo: p.activeTo ?? null }),
             ...(this.missing.has('ops_push.active_days') ? {} : { activeDays: p.activeDays ?? null }),
+            ...(this.missing.has('ops_push.mute_until') ? {} : { muteUntil: p.muteUntil ?? null }),
           },
     );
   }
   async setOpsDays(label: string, days: number[] | null) {
     for (const p of this.opsPush.values()) if (p.label === label) p.activeDays = days;
+  }
+  async setOpsMute(label: string, until: number | null) {
+    for (const p of this.opsPush.values()) if (p.label === label) p.muteUntil = until;
   }
   async setOpsRole(label: string, role: 'all' | 'urgent') {
     for (const p of this.opsPush.values()) if (p.label === label) p.role = role;
@@ -174,21 +179,22 @@ export class FakeDb implements Db {
     if (this.missing.has('liefo_job_health')) throw new SchemaMissing('liefo_job_health');
     return this.streaks;
   }
-  checkinRows = new Map<string, { driverId: string; day: string; checkedIn: boolean }>();
-  async logCheckin(driverId: string, day: string, checkedIn: boolean) {
+  checkinRows = new Map<string, { driverId: string; day: string; checkedIn: boolean; lateMin?: number | null }>();
+  async logCheckin(driverId: string, day: string, checkedIn: boolean, lateMin?: number | null) {
     if (this.missing.has('shift_checkins')) throw new SchemaMissing('shift_checkins');
-    this.checkinRows.set(`${driverId}|${day}`, { driverId, day, checkedIn });
+    const old = this.checkinRows.get(`${driverId}|${day}`);
+    this.checkinRows.set(`${driverId}|${day}`, { driverId, day, checkedIn, lateMin: lateMin !== undefined ? lateMin : (old?.lateMin ?? null) });
   }
   async checkinLog(fromDay: string) {
     if (this.missing.has('shift_checkins')) throw new SchemaMissing('shift_checkins');
     return [...this.checkinRows.values()].filter((x) => x.day >= fromDay);
   }
-  langRows = new Map<string, 'de' | 'en'>();
+  langRows = new Map<string, Lang>();
   async driverLangs(ids: string[]) {
     if (this.missing.has('driver_lang')) throw new SchemaMissing('driver_lang');
     return new Map([...this.langRows.entries()].filter(([id]) => ids.includes(id)));
   }
-  async setDriverLang(driverId: string, lang: 'de' | 'en') {
+  async setDriverLang(driverId: string, lang: Lang) {
     this.langRows.set(driverId, lang);
   }
   health: { cron: { job: string; at: number; message: string }[]; http: { at: number; status: number | null; error: string | null }[] } = { cron: [], http: [] };
@@ -363,7 +369,14 @@ export class FakeDb implements Db {
           checkinAlarmAt: w.checkinAlarmAt ?? null,
           checkinVia: w.checkinVia ?? null,
           lateMin: w.lateMin ?? null,
+          breakRemindedAt: w.breakRemindedAt ?? null,
+          endRemindedAt: w.endRemindedAt ?? null,
         };
+        // D-277, D-278
+        if (this.missing.has('shift_wishes.break_reminded_at')) {
+          delete out.breakRemindedAt;
+          delete out.endRemindedAt;
+        }
         if (this.missing.has('shift_wishes.seen_reminded_at')) delete out.seenRemindedAt;
         if (this.missing.has('shift_wishes.unseen_alarm_at')) delete out.unseenAlarmAt;
         // D-236
@@ -402,6 +415,8 @@ export class FakeDb implements Db {
       checkinAlarmAt: null,
       checkinVia: null,
       lateMin: null,
+      breakRemindedAt: null,
+      endRemindedAt: null,
     });
   }
   async updateWish(
@@ -648,6 +663,9 @@ export class FakeDb implements Db {
       out.rainBonusCents = this.settings.rainBonusCents ?? 0;
       out.reliableSharePct = this.settings.reliableSharePct ?? 20;
     }
+    // D-279
+    if (this.missing.has('plan_settings.late_open')) delete out.lateOpen;
+    else out.lateOpen = this.settings.lateOpen ?? false;
     return out;
   }
   async setPlanSettings(x: PlanSettings) {
@@ -688,6 +706,14 @@ export class FakeDb implements Db {
   async markLate(driverId: string, day: string, minutes: number) {
     const w = this.wishRows.get(`${driverId}|${day}`);
     if (w) w.lateMin = minutes;
+  }
+  async markBreakReminded(driverId: string, day: string) {
+    const w = this.wishRows.get(`${driverId}|${day}`);
+    if (w) w.breakRemindedAt = this.clock();
+  }
+  async markEndReminded(driverId: string, day: string) {
+    const w = this.wishRows.get(`${driverId}|${day}`);
+    if (w) w.endRemindedAt = this.clock();
   }
   async markCheckinAlarm(driverId: string, day: string) {
     const w = this.wishRows.get(`${driverId}|${day}`);
@@ -739,8 +765,10 @@ export class FakeDb implements Db {
       quietDays: quietGone ? [] : (p.quietDays ?? []),
       quietEndMin: this.missing.has('driver_prefs.quiet_end_min') ? null : (p.quietEndMin ?? null),
       restUntil: this.missing.has('driver_prefs.rest_until') ? null : (p.restUntil ?? null),
+      // D-286
+      ...(this.missing.has('driver_prefs.rain_ok') ? {} : { rainOk: p.rainOk ?? this.prefRows.get(driverId)?.rainOk ?? false }),
     };
-    if (row.maxWeekMin === null && row.minWeekMin === null && row.quietFromMin === null && !row.quietDays.length && row.quietEndMin === null && row.restUntil === null)
+    if (row.maxWeekMin === null && row.minWeekMin === null && row.quietFromMin === null && !row.quietDays.length && row.quietEndMin === null && row.restUntil === null && !row.rainOk)
       this.prefRows.delete(driverId);
     else this.prefRows.set(driverId, row);
   }

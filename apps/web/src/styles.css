@@ -2353,3 +2353,48 @@ details.setup {
   display: block;
   margin: 0.3rem 0;
 }
+
+/* D-276: today's shifts around their start */
+.start-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem 0.8rem;
+  align-items: center;
+  margin: 0.4rem 0;
+  padding: 0.4rem 0.6rem;
+  border-radius: 6px;
+  background: #f4f6f9;
+  font-size: 0.9em;
+}
+.start-bar .start-in {
+  color: #1d7a3a;
+}
+.start-bar .start-late {
+  color: #9a6200;
+}
+.start-bar .start-missing {
+  color: #b3261e;
+  font-weight: 600;
+}
+.start-bar .start-waiting {
+  color: #555;
+}
+/* D-287: a driver at a glance */
+.driver-card {
+  margin: 0.2rem 0 0.4rem;
+  padding-left: 1.1rem;
+}
+.link-btn {
+  font: inherit;
+  color: inherit;
+  background: none;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+  text-decoration: underline dotted;
+}
+/* D-292: the QR code on the printed week plan */
+.wk-page footer .qr {
+  float: right;
+  margin: 0 0 0 1rem;
+}

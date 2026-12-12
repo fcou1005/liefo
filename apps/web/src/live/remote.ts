@@ -8,6 +8,7 @@ import { callFn, errorText, type FnResult } from './http';
 import { listen } from './realtime';
 import { storeFromRows } from './sync';
 import type { DayDriver, DayShiftPlan } from '../ui/dayReport';
+import { tr, type Lang } from '../ui/lang';
 
 /**
  * Phones in live mode (`#/driver?live=1`, `#/t/<token>?live=1`) run no simulation. They read their slice of the
@@ -17,6 +18,8 @@ import type { DayDriver, DayShiftPlan } from '../ui/dayReport';
 const SESSION_KEY = 'liefo-live-driver';
 const POLL_MS = 5000;
 const POLL_MS_REALTIME = 8000;
+/** In the saving mode (D-280) the phone asks less often. */
+const POLL_MS_SAVER = 15_000;
 
 export type RemoteKind = 'driver' | 'track';
 
@@ -35,6 +38,8 @@ interface StateResponse {
   capacity?: { level: CapacityState['level']; extra_min: number } | null;
   topic?: string;
   tables: Record<string, unknown[]>;
+  /** Saving mode (D-280). */
+  saver?: boolean;
 }
 
 interface Session {
@@ -103,6 +108,8 @@ class Remote {
   kind: RemoteKind | null = null;
   consoleOnline = true;
   error = '';
+  /** Saving mode of the function (D-280): asks less often. */
+  saver = false;
   realtime = false;
   push: 'unsupported' | 'off' | 'on' | 'denied' | 'busy' = 'off';
   private version = 0;
@@ -177,7 +184,7 @@ class Remote {
     if (this.timer !== null) window.clearInterval(this.timer);
     let last = 0;
     this.timer = window.setInterval(() => {
-      if (Date.now() - last >= (this.realtime ? POLL_MS_REALTIME : POLL_MS)) {
+      if (Date.now() - last >= (this.saver ? POLL_MS_SAVER : this.realtime ? POLL_MS_REALTIME : POLL_MS)) {
         last = Date.now();
         void this.refresh();
       }
@@ -208,6 +215,7 @@ class Remote {
         return;
       }
       this.error = '';
+      this.saver = r.body.saver === true;
       this.consoleOnline = r.body.console_online;
       this.epochMs = r.body.epoch_ms ?? 0;
       this.serverNow = r.body.now;
@@ -426,6 +434,8 @@ class Remote {
     quiet_from_min?: number | null;
     quiet_days?: number[];
     quiet_end_min?: number | null;
+    /** Likes to ride in the rain (D-286). */
+    rain_ok?: boolean;
   }): Promise<DriverAway | { error: string }> {
     return this.planCall<DriverAway>('/driver/prefs', patch);
   }
@@ -465,8 +475,8 @@ class Remote {
     return this.planCall('/driver/shift-late', { day, minutes });
   }
 
-  /** The language of the pushes (D-264); errors are ignored, the app keeps its own choice. */
-  async setLang(lang: 'de' | 'en'): Promise<void> {
+  /** The language of the pushes (D-264, D-282); errors are ignored, the app keeps its own choice. */
+  async setLang(lang: Lang): Promise<void> {
     await this.planCall('/driver/lang', { lang }).catch(() => undefined);
   }
 
@@ -492,7 +502,8 @@ class Remote {
     if (r.status === 200) return r.body;
     // a refusal the driver can act on (confirmed day, taken offer, started shift): the plain sentence
     const message = (r.body as unknown as { error?: { message?: string } } | null)?.error?.message;
-    return { error: r.status >= 400 && r.status < 500 && r.status !== 401 && message ? message : errorText(r) };
+    // in the driver's language where the refusal is a fixed one (D-283)
+    return { error: r.status >= 400 && r.status < 500 && r.status !== 401 && message ? tr(message) : errorText(r) };
   }
 
   async cash(): Promise<DriverCash | { error: string }> {
@@ -589,6 +600,8 @@ export interface DriverAway {
   /** No requests before this minute in the morning (D-232); none until then today (D-219). */
   quiet_end_min?: number | null;
   rest_until?: number | null;
+  /** Asked first for rain gaps (D-286). */
+  rain_ok?: boolean;
 }
 
 /** The driver's own rows of the day reports (D-143), shaped like the reports so the timesheet reads them. */
@@ -629,6 +642,8 @@ export interface DriverPlan {
   quiet_days?: number[];
   quiet_end_min?: number | null;
   rest_until?: number | null;
+  /** Asked first for rain gaps (D-286). */
+  rain_ok?: boolean;
   /** Said to be free today until then (D-159), minutes after midnight. */
   free_until?: number | null;
   /** Special days within 60 days, open for wishes beyond the week (D-191), and their bonus (D-203), cents by day. */
@@ -644,6 +659,10 @@ export interface DriverPlan {
   break_rule?: { after_min: number; min: number } | null;
   /** The last ten requests of 30 days (D-270). */
   recent_asks?: { at: number; day: string; from_min: number | null; to_min: number | null; result: string }[];
+  /** His record of 30 days (D-288). */
+  my_stats?: { reminded: number; checked: number; late: number; shifts: number; missed: number; cancelled: number };
+  /** Rain hours in his next shifts (D-293). */
+  my_rain?: Record<string, number[]>;
 }
 
 /** Cash taken for orders paid on delivery and what the dispatcher received (D-123). */

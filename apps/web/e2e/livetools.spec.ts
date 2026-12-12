@@ -1811,7 +1811,7 @@ test('live tab: check-in, budget and failed jobs, undo, repeats, break rule, pho
   await os.getByTestId('repeat-open-from').selectOption('1080');
   await os.getByTestId('repeat-open-to').selectOption('1320');
   await os.getByTestId('repeat-open-add').click();
-  await expect(os.getByTestId('repeat-open-row')).toHaveText('Sa 18:00–22:00 ✕');
+  await expect(os.getByTestId('repeat-open-row')).toHaveText('Sa 18:00–22:00 · nicht an Feiertagen ✕');
   expect(calls.filter((c) => c.path === '/console/plan-settings').map((c) => c.body)).toMatchObject([{ auto_bonus: true }, { repeat_open: [{ weekday: 6, from_min: 1080, to_min: 1320 }] }]);
   await os.getByTestId('repeat-open').screenshot({ path: 'test-results/repeat-open.png' });
 
@@ -2031,5 +2031,191 @@ test('live tab: late and check-in markers, cover click, rain bonus, reliable thr
   expect(JSON.parse((await page.evaluate(() => localStorage.getItem('liefo-payroll-columns'))) ?? '{}')).toEqual({
     columns: ['date', 'name', 'hours', 'break', 'work', 'pay', 'rule'],
     sep: ',',
+    perMonth: false,
   });
+});
+
+test('live tab: shift start bar, late start offered, holidays, all red cells, driver card, saving mode, phone leave, monthly payroll, QR on the notice (D-276 to D-294)', async ({ page }) => {
+  let settings: Record<string, unknown> = {
+    max_shift_min: null,
+    min_rest_min: null,
+    auto_open_cancel: true,
+    auto_open_evening: false,
+    auto_swap: true,
+    auto_split: false,
+    need_profile: null,
+    special_bonus_cents: 0,
+    special_bonus_days: {},
+    ask_push_limit: 4,
+    alarm_calm: true,
+    rain_boost_pct: 20,
+    auto_bonus: true,
+    repeat_open: [],
+    break_after_min: 360,
+    break_min: 30,
+    rain_bonus_cents: 0,
+    reliable_share_pct: 20,
+    late_open: false,
+  };
+  const opened: Record<string, unknown>[] = [];
+  const cover = [1, 2, 3, 4, 5, 6, 7].map((weekday) => ({
+    weekday,
+    days: 4,
+    hours: Array.from({ length: 12 }, (_, i) => {
+      const short = (weekday === 6 && i >= 7 && i <= 9) || (weekday === 4 && i === 1);
+      return { hour: 11 + i, planned: short ? 1 : 2, needed: short ? 3 : 2 };
+    }),
+  }));
+  const plan = () => ({
+    today: '2026-12-08',
+    wishes: [
+      { day: '2026-12-08', driver_id: 'drv_01', first_name: 'Lea', from_min: 1080, to_min: 1320, confirmed_from: 1080, confirmed_to: 1320, cancelled: false, seen_at: 1, checked_in_at: Date.UTC(2026, 11, 8, 16, 40), checkin_via: 'gps' },
+      { day: '2026-12-08', driver_id: 'drv_02', first_name: 'Can', from_min: 1080, to_min: 1320, confirmed_from: 1080, confirmed_to: 1320, cancelled: false, seen_at: 1, checked_in_at: Date.UTC(2026, 11, 8, 16, 45), checkin_via: 'late', late_min: 15 },
+      { day: '2026-12-08', driver_id: 'drv_03', first_name: 'Ida', from_min: 1080, to_min: 1320, confirmed_from: 1080, confirmed_to: 1320, cancelled: false, seen_at: 1, checked_in_at: null },
+    ],
+    need: null,
+    week: Array.from({ length: 7 }, (_, i) => ({ day: `2026-12-${String(8 + i).padStart(2, '0')}`, need: null })),
+    limits: {},
+    earnings: {},
+    fleet_rate_cents_per_h: null,
+    patterns: [],
+    absences: [],
+    prefs: {},
+    open_shifts: [],
+    month_minutes: { drv_01: { driven_min: 600, planned_min: 240 }, drv_02: { driven_min: 540, planned_min: 240 } },
+    checkin_30: { drv_01: { reminded: 6, checked: 6, late: 0 }, drv_02: { reminded: 5, checked: 4, late: 2 } },
+    ask_30: { drv_02: 7 },
+    answers: { drv_02: { asked: 4, took: 2, declined: 1, timeout: 1 } },
+    reliability: { drv_02: { shifts: 6, late: 1, missed: 0, cancelled: 1 } },
+    cover,
+    settings,
+  });
+  let mute: Record<string, number | null> = { Handy: null, 'Tablet Küche': null };
+  const phones = () => ({ phones: ['Handy', 'Tablet Küche'], roles: { Handy: 'all', 'Tablet Küche': 'all' }, hours: { Handy: null, 'Tablet Küche': null }, days: { Handy: null, 'Tablet Küche': null }, mute });
+  const calls = await mockFunction(page, (path, body) => {
+    if (path === '/console/wishes') return plan();
+    if (path === '/console/open-shift-preview') return { drivers: 3, reach: 3, quiet: 0, over: 0, catch_up_at: null, quiet_names: [], over_names: [] };
+    if (path === '/console/open-shift') {
+      opened.push(body);
+      return { ...plan(), push: { sent: 2, failed: 0 }, asked: 2 };
+    }
+    if (path === '/console/call-drivers') return { asked: 2, sent: 2, failed: 0 };
+    if (path === '/console/plan-settings') {
+      const { consoleId: _c, ...patch } = body;
+      settings = { ...settings, ...patch };
+      return { settings };
+    }
+    if (path === '/console/alarm-phones') return phones();
+    if (path === '/console/alarm-phone-mute') {
+      mute = { ...mute, [String(body.label)]: (body.until as number | null) ?? null };
+      return phones();
+    }
+    if (path === '/console/alarm-log') return { log: [] };
+    if (path === '/console/health')
+      return { calls: { today: 17_000, month: 140_000, projection: 482_000, limit: 500_000, warn_share: 0.8, routes_today: {}, routes_month: {} }, jobs: { cron: [], http: [] }, streaks: [], saver: true };
+    if (path === '/console/plan-link') return { token: 'plan-token-e2e' };
+    if (path === '/console/reports')
+      return {
+        reports: ['2026-12-07', '2026-12-06'].map((day) => ({
+          day,
+          data: {
+            day,
+            driverRows: [{ driverId: 'drv_01', name: 'Lea', hours: 6.5, breakMin: 20, delivered: 14, payCents: 9100, tipsCents: 600, firstStartMin: 660 }],
+            shiftPlan: [{ driverId: 'drv_01', name: 'Lea', from: 660, to: 1050, cancelled: false, noShow: false }],
+          },
+        })),
+        acks: [],
+      };
+    return undefined;
+  });
+  await page.clock.install({ time: new Date('2026-12-08T16:55:00Z') });
+  await startLive(page);
+  await expect(page.getByTestId('live-status')).toHaveText('live');
+  await page.getByTestId('wishes-load').click();
+
+  // shift start in 5 minutes (D-276)
+  const bar = page.getByTestId('shift-start');
+  await expect(bar.getByTestId('shift-start-row')).toHaveText(['18:00 Can: kommt 15 min später', '18:00 Ida: noch keine Rückmeldung, Beginn in 5 min', '18:00 Lea: dabei (Standort)']);
+  await bar.getByTestId('shift-start-call').click();
+  await expect(bar).toContainText('2 Fahrer gefragt, 2 Pushes zugestellt.');
+  await bar.screenshot({ path: 'test-results/shift-start.png' });
+
+  // a driver at a glance (D-287)
+  const mh = page.getByTestId('month-hours');
+  await mh.locator('> summary').click();
+  await mh.getByTestId('month-hours-name').filter({ hasText: 'Can' }).click();
+  await expect(mh.getByTestId('driver-card').locator('li')).toHaveText([
+    'Monat: 9 h gefahren, 4 h noch geplant',
+    '„Bin dabei“ 30 Tage: 4 von 5, 2× später gemeldet',
+    'Anfragen 30 Tage: 7',
+    'einzeln gefragt: 2 übernommen, 1 abgelehnt, 1 ohne Antwort',
+    'Schichten 30 Tage: 6, davon 1 zu spät, 0 verpasst, 1 abgesagt',
+  ]);
+  await mh.screenshot({ path: 'test-results/driver-card.png' });
+
+  // all red cells at once (D-285)
+  const cg = page.getByTestId('cover-grid');
+  await cg.locator('> summary').click();
+  await cg.getByTestId('cover-bulk').click();
+  await expect(cg.getByTestId('cover-bulk-preview').locator('li')).toHaveText(['Do., 10.12. 12:00–14:00', 'Sa., 12.12. 18:00–21:00']);
+  await cg.getByTestId('cover-bulk-preview').screenshot({ path: 'test-results/cover-bulk.png' });
+  await cg.getByTestId('cover-bulk-go').click();
+  await expect(page.getByTestId('shift-note')).toHaveText('2 Schichten aus dem Raster ausgeschrieben.');
+  expect(opened.map((o) => [o.day, o.from_min, o.to_min])).toEqual([
+    ['2026-12-10', 720, 840],
+    ['2026-12-12', 1080, 1260],
+  ]);
+
+  // the start of a late shift offered (D-279), weekly without holidays (D-284)
+  const os = page.getByTestId('open-shifts');
+  if (!(await os.evaluate((e) => (e as HTMLDetailsElement).open))) await os.locator('> summary').click();
+  await os.getByTestId('auto-late-open').check();
+  await os.getByTestId('repeat-open-day').selectOption('5');
+  await os.getByTestId('repeat-open-from').selectOption('1080');
+  await os.getByTestId('repeat-open-to').selectOption('1320');
+  await os.getByTestId('repeat-open-add').click();
+  await expect(os.getByTestId('repeat-open-row')).toContainText('Fr 18:00–22:00 · nicht an Feiertagen');
+  expect(calls.filter((c) => c.path === '/console/plan-settings').map((c) => c.body)).toMatchObject([
+    { late_open: true },
+    { repeat_open: [{ weekday: 5, from_min: 1080, to_min: 1320, until: null, skip: [], skip_holidays: true }] },
+  ]);
+
+  // the QR code of the week link on the notice (D-292)
+  const pl = page.getByTestId('plan-link');
+  await pl.locator('> summary').click();
+  await pl.getByTestId('plan-link-make').click();
+  await page.evaluate(() => {
+    window.print = () => undefined;
+  });
+  await page.getByTestId('weekplan-btn').click();
+  await expect(page.getByTestId('weekplan-print').locator('svg[role="img"]')).toHaveAttribute('aria-label', 'Immer aktuell auf dem Handy');
+
+  // a phone on leave (D-294)
+  const al = page.getByTestId('offline-alarm');
+  await al.locator('> summary').click();
+  await al.getByTestId('alarm-mute-0').selectOption({ index: 3 });
+  await expect(al.getByTestId('alarm-console-msg')).toContainText('Handy ist stumm bis Do., 10.12. abends');
+  const mutes = calls.filter((c) => c.path === '/console/alarm-phone-mute').map((c) => c.body);
+  expect(mutes).toMatchObject([{ label: 'Handy' }]);
+  expect(new Date(mutes[0]?.until as number).toISOString()).toBe('2026-12-10T22:59:00.000Z');
+
+  // the saving mode (D-280)
+  const h = page.getByTestId('fn-health');
+  await h.locator('> summary').click();
+  await expect(h.getByTestId('fn-saver')).toContainText('Sparmodus: Hochgerechnet über 90 %');
+  await h.getByTestId('fn-saver').screenshot({ path: 'test-results/fn-saver.png' });
+
+  // the payroll per month (D-291)
+  await page.getByTestId('reports-load').click();
+  const pc = page.getByTestId('payroll-columns');
+  await pc.locator('summary').click();
+  await pc.getByTestId('payroll-per').selectOption('month');
+  await expect(page.getByTestId('payroll-csv')).toHaveText('Lohn-CSV Monat');
+  const dl = page.waitForEvent('download');
+  await page.getByTestId('payroll-csv').click();
+  const csv = await (await (await dl).createReadStream()).toArray().then((b) => Buffer.concat(b).toString('utf8'));
+  expect(csv.split('\r\n')[0]).toBe(
+    'Monat;Fahrer;Fahrer-ID;Tage;Std. gefahren;Pause Min. gesamt;Arbeitszeit Std.;Verdienst EUR (inkl. Trinkgeld);davon Trinkgeld EUR;Zuschlag EUR;Pausenregel zu kurz (Tage)',
+  );
+  expect(csv).toContain('12.2026;"Lea";drv_01;2;13;40;12,3;182,00;12,00;0,00;2');
 });

@@ -100,4 +100,11 @@ describe('timesheet per driver and month (D-138)', () => {
     // without options: as before
     expect(payrollCsv(t).split('\r\n')[0]?.split(';')).toHaveLength(12);
   });
+
+  it('sums the month per driver when asked (D-291)', () => {
+    const t = timesheet(reports, '2026-12');
+    const month = payrollCsv(t, { break_after_min: 120, break_min: 30 }, { perMonth: true, columns: ['date', 'name', 'hours', 'pay', 'rule'] }).split('\r\n');
+    expect(month[0]).toBe('Monat;Fahrer;Tage;Std. gefahren;Verdienst EUR (inkl. Trinkgeld);Pausenregel zu kurz (Tage)');
+    expect(month.find((l) => l.includes('"Lea"'))).toMatch(/^12\.2026;"Lea";2;/);
+  });
 });

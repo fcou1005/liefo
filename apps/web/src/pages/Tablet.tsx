@@ -285,6 +285,7 @@ export function TabletPage() {
         </p>
       )}
       {msg && <p className="tablet-msg">{msg}</p>}
+      <MissingDrivers call={call} />
       <div className="tablet-cols">
         {groups.map(([title, list]) => (
           <section key={title}>
@@ -455,6 +456,8 @@ interface TodayView {
   cash_cents?: number;
   /** Who drives today (D-254): first names and confirmed times only. */
   drivers_today?: { first_name: string; from_min: number; to_min: number; /** D-271 */ status?: string }[];
+  /** Called off today or did not come (D-295). */
+  drivers_missing?: { first_name: string; from_min: number; reason: string }[];
 }
 
 const hmOf = (m: number) => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
@@ -525,6 +528,34 @@ function Yesterday({ call }: { call: (m: 'GET', p: string) => Promise<{ status: 
 }
 
 /** „Heute“ for the restaurant (D-113), loaded when opened; test receipt (D-112) and day close (D-116) sit here too. */
+/** Checked every 10 minutes: a driver called off today or did not come (D-295). */
+const MISSING_MS = 10 * 60_000;
+
+/** "Heute ein Fahrer weniger" for the kitchen (D-295), from GET /api/v1/today every 10 minutes. */
+function MissingDrivers({ call }: { call: (method: 'GET', path: string) => Promise<{ status: number; body: unknown }> }) {
+  const [list, setList] = useState<NonNullable<TodayView['drivers_missing']>>([]);
+  useEffect(() => {
+    let alive = true;
+    const load = async () => {
+      const r = await call('GET', '/api/v1/today').catch(() => null);
+      if (alive && r?.status === 200) setList((r.body as TodayView).drivers_missing ?? []);
+    };
+    void load();
+    const t = window.setInterval(() => void load(), MISSING_MS);
+    return () => {
+      alive = false;
+      window.clearInterval(t);
+    };
+  }, [call]);
+  if (!list.length) return null;
+  return (
+    <p className="tablet-msg busy" data-testid="tablet-missing">
+      Heute {list.length === 1 ? 'ein Fahrer' : `${list.length} Fahrer`} weniger:{' '}
+      {list.map((d) => `${d.first_name} ab ${hmOf(d.from_min)} ${d.reason}`).join(', ')}. Fertige Bestellungen können länger auf den Fahrer warten; die Zubereitung ggf. später beginnen.
+    </p>
+  );
+}
+
 function Today({
   call,
   onTestPrint,

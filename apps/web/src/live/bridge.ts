@@ -31,6 +31,9 @@ const STANDBY_TAKEOVER_MS = 45_000;
  */
 const PULL_MS = 5000;
 const PULL_MS_REALTIME = 20_000;
+/** Saving mode (D-280): still inside the 30 s heartbeat of the function. */
+const PULL_MS_SAVER = 12_000;
+const PULL_MS_REALTIME_SAVER = 25_000;
 const PULL_RETRY_MS = 3000;
 /** The simulation state alone is saved at most this often; it rides along with every other push (D-98). */
 const SIM_SAVE_MS = 60_000;
@@ -125,6 +128,8 @@ class LiveBridge {
   status: BridgeStatus = 'off';
   message = '';
   realtime = false;
+  /** Saving mode of the function (D-280): pull and save less often. */
+  saver = false;
   stats = { calls: 0, pushes: 0, pushErrors: 0, lastPushAt: 0, lastPushMs: 0, maxPushMs: 0, webhooks: 0, notifications: 0, subscriptions: 0 };
   inbox: InboxItem[] = [];
   private version = 0;
@@ -266,9 +271,18 @@ class LiveBridge {
   }
 
   async alarmPhones(): Promise<AlarmPhonesView | { error: string }> {
-    const r = await this.post<{ phones: string[]; roles?: Record<string, 'all' | 'urgent'>; hours?: AlarmPhonesView['hours']; days?: AlarmPhonesView['days'] }>('/console/alarm-phones', {});
+    const r = await this.post<{ phones: string[]; roles?: Record<string, 'all' | 'urgent'>; hours?: AlarmPhonesView['hours']; days?: AlarmPhonesView['days']; mute?: AlarmPhonesView['mute'] }>(
+      '/console/alarm-phones',
+      {},
+    );
     return r.status === 200
-      ? { phones: r.body.phones, roles: r.body.roles ?? {}, ...(r.body.hours ? { hours: r.body.hours } : {}), ...(r.body.days ? { days: r.body.days } : {}) }
+      ? {
+          phones: r.body.phones,
+          roles: r.body.roles ?? {},
+          ...(r.body.hours ? { hours: r.body.hours } : {}),
+          ...(r.body.days ? { days: r.body.days } : {}),
+          ...(r.body.mute ? { mute: r.body.mute } : {}),
+        }
       : { error: errorText(r) };
   }
 
@@ -279,6 +293,12 @@ class LiveBridge {
   }
 
   /** When an alarm phone hears alarms (D-248), minutes after midnight; both null for always. */
+  /** An alarm phone silent until then (D-294); null hears again. */
+  async alarmPhoneMute(label: string, until: number | null): Promise<AlarmPhonesView | { error: string }> {
+    const r = await this.post<AlarmPhonesView>('/console/alarm-phone-mute', { label, until });
+    return r.status === 200 ? r.body : { error: errorText(r) };
+  }
+
   /** The weekdays an alarm phone hears alarms (D-269); null for every day. */
   async alarmPhoneDays(label: string, days: number[] | null): Promise<AlarmPhonesView | { error: string }> {
     const r = await this.post<AlarmPhonesView>('/console/alarm-phone-days', { label, days });
@@ -912,6 +932,7 @@ class LiveBridge {
   }
 
   private pullEvery(): number {
+    if (this.saver) return this.realtime ? PULL_MS_REALTIME_SAVER : PULL_MS_SAVER;
     return this.realtime ? PULL_MS_REALTIME : PULL_MS;
   }
 
@@ -943,7 +964,7 @@ class LiveBridge {
       this.offers.length > 0 ||
       this.wake.size > 0 ||
       this.customerEvents.length > 0 ||
-      (this.simDirty && (force || Date.now() - this.lastPushAt >= SIM_SAVE_MS));
+      (this.simDirty && (force || Date.now() - this.lastPushAt >= (this.saver ? 3 * SIM_SAVE_MS : SIM_SAVE_MS)));
     if (!hasWork) return;
     this.flushing = true;
     this.afterCall = false;
@@ -1035,6 +1056,7 @@ class LiveBridge {
         subscriptions?: number;
         phones?: { driverId: Id; lastSeen: number }[];
         server_time?: number;
+        saver?: boolean;
       }>(
         '/console/pull',
         {},
@@ -1046,6 +1068,8 @@ class LiveBridge {
         return;
       }
       this.inbox = r.body.inbox ?? [];
+      // saving mode (D-280): pull and save less often
+      this.saver = r.body.saver === true;
       this.stats.subscriptions = r.body.subscriptions ?? 0;
       if (r.body.phones) this.handBackSilentPhones(r.body.phones, r.body.server_time ?? Date.now());
       const items = (r.body.rpc ?? []).filter((i) => !this.inflight.has(i.id));
@@ -1193,6 +1217,8 @@ export interface AlarmPhonesView {
   hours?: Record<string, { from_min: number; to_min: number } | null>;
   /** Weekdays (D-269), null for every day. */
   days?: Record<string, number[] | null>;
+  /** Silent until (D-294), ms; null: hears alarms. */
+  mute?: Record<string, number | null>;
 }
 
 /** Invocations this month (D-237) and failed background jobs of 24 hours (D-238); null without the migration. */
@@ -1210,6 +1236,8 @@ export interface HealthView {
   jobs: { cron: { job: string; at: number; message: string }[]; http: { at: number; status: number | null; error: string | null }[] } | null;
   /** Jobs failing 3 times in a row (D-258). */
   streaks?: { job: string; message: string }[];
+  /** Saving mode (D-280). */
+  saver?: boolean;
 }
 
 /** An open shift Liefo offers every week (D-244), ISO weekday 1 to 7. */
@@ -1221,6 +1249,8 @@ export interface RepeatOpenView {
   until?: string | null;
   /** Days left out (D-265). */
   skip?: string[];
+  /** Not on public holidays (D-284). */
+  skip_holidays?: boolean;
 }
 
 /** Planned against needed drivers per weekday and hour, 4 weeks (D-249). */
@@ -1265,6 +1295,8 @@ export interface PlanSettingsView {
   rain_bonus_cents?: number;
   /** Threshold for reliable drivers (D-266): 10, 20 or 30. */
   reliable_share_pct?: number;
+  /** "Komme später" from 20 minutes offers the start (D-279). */
+  late_open?: boolean;
   /** Drivers per hour 11–22 by weekday "1" (Monday) to "7", set by hand (D-171); `use: "always"` before the reports (D-180). */
   need_profile?: NeedProfileView | null;
 }
@@ -1332,7 +1364,7 @@ export interface ShiftPlan {
   /** Planned against needed drivers per weekday and hour, 4 weeks (D-249). */
   cover?: CoverView[];
   /** "Bin dabei" per driver over 30 days (D-256). */
-  checkin_30?: Record<string, { reminded: number; checked: number }>;
+  checkin_30?: Record<string, { reminded: number; checked: number; late?: number }>;
   /** Special days of the last 31 days against their day report (D-210). */
   special_review?: { day: string; planned: number; needed: number; base: number | null; factor_used: number | null; factor_next: number | null }[];
   /** The need from the day reports by weekday, and from how many reports (D-180); null with fewer than three. */

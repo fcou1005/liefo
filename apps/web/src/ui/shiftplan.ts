@@ -1,4 +1,5 @@
 import type { SimTime, Store } from '@liefo/engine';
+import { trf, type Lang } from './lang';
 
 /** A wish as the console gets it (D-120 to D-130). */
 export interface PlanWish {
@@ -381,9 +382,15 @@ export function plannedFactor(special: number[], base: number[]): number | null 
  * The hint when a shift ends (D-268): the break taken against the dispatcher's rule; empty without the rule, for a
  * shorter shift or when the break was long enough.
  */
-export function breakHint(rule: { after_min: number; min: number } | null | undefined, shiftMin: number, takenMin: number): string {
+export function breakHint(rule: { after_min: number; min: number } | null | undefined, shiftMin: number, takenMin: number, lang: Lang = 'de'): string {
   if (!rule || shiftMin < rule.after_min || takenMin >= rule.min) return '';
-  return `Heute ${takenMin} min Pause. Die Disposition sieht ab ${String(rule.after_min / 60).replace('.', ',')} h Schicht ${rule.min} min vor; bitte beim nächsten Mal einplanen.`;
+  const h = String(rule.after_min / 60);
+  // in the driver's language (D-282)
+  return trf(
+    'Heute {t} min Pause. Die Disposition sieht ab {h} h Schicht {m} min vor; bitte beim nächsten Mal einplanen.',
+    { t: takenMin, h: lang === 'de' || lang === 'tr' ? h.replace('.', ',') : h, m: rule.min },
+    lang,
+  );
 }
 
 /**
@@ -438,12 +445,91 @@ export function skipText(days: string[], label: (d: string) => string): string {
 }
 
 /** "Bin dabei" over 30 days (D-256): "4/5", with "· später gefragt" for those asked after the others. */
-export function checkinText(c: { reminded: number; checked: number } | undefined): string {
+export function checkinText(c: { reminded: number; checked: number; late?: number } | undefined): string {
   if (!c?.reminded) return '–';
-  return `${c.checked}/${c.reminded}${c.reminded >= 3 && c.checked * 2 < c.reminded ? ' · später gefragt' : ''}`;
+  // with "Komme später" (D-287)
+  return `${c.checked}/${c.reminded}${c.late ? ` · ${c.late}× später` : ''}${c.reminded >= 3 && c.checked * 2 < c.reminded ? ' · später gefragt' : ''}`;
 }
 
 /** How a driver said he comes (D-275, D-259). */
 export function checkinVia(via: string | null | undefined): string {
   return via === 'gps' ? ' (Standort)' : via === 'online' ? ' (online)' : via === 'late' ? ' (kommt später)' : '';
+}
+
+/** One line of the bar "Schichtbeginn" (D-276). */
+export interface StartRow {
+  driverId: string;
+  name: string;
+  fromMin: number;
+  state: 'in' | 'late' | 'missing' | 'waiting';
+  text: string;
+}
+
+/**
+ * Today's shifts starting in the next 30 minutes or started up to 15 minutes ago (after what the driver said he comes
+ * later): who said he comes, who comes later, who is missing (D-276).
+ */
+export function startRows(
+  wishes: { day: string; driver_id: string; first_name?: string; confirmed_from?: number | null; cancelled?: boolean; checked_in_at?: number | null; checkin_via?: string | null; late_min?: number | null }[],
+  today: string,
+  nowMin: number,
+): StartRow[] {
+  const out: StartRow[] = [];
+  for (const w of wishes) {
+    if (w.day !== today || w.confirmed_from == null || w.cancelled) continue;
+    const start = w.confirmed_from + (w.late_min ?? 0);
+    if (start - nowMin > 30 || nowMin - start > 15) continue;
+    const hm = `${String(Math.floor(w.confirmed_from / 60)).padStart(2, '0')}:${String(w.confirmed_from % 60).padStart(2, '0')}`;
+    const name = w.first_name || w.driver_id;
+    const state: StartRow['state'] = w.late_min ? 'late' : w.checked_in_at ? 'in' : nowMin >= w.confirmed_from ? 'missing' : 'waiting';
+    const text =
+      state === 'late'
+        ? `kommt ${w.late_min} min später`
+        : state === 'in'
+          ? `dabei${w.checkin_via === 'gps' ? ' (Standort)' : w.checkin_via === 'online' ? ' (online)' : ''}`
+          : state === 'missing'
+            ? 'fehlt noch'
+            : `noch keine Rückmeldung, Beginn in ${w.confirmed_from - nowMin} min`;
+    out.push({ driverId: w.driver_id, name, fromMin: w.confirmed_from, state, text: `${hm} ${name}: ${text}` });
+  }
+  return out.sort((a, b) => a.fromMin - b.fromMin || a.name.localeCompare(b.name, 'de'));
+}
+
+/**
+ * Every red stretch of the cover grid as an open shift on the next such day of the planning week (D-285), without
+ * the ones an open shift already covers.
+ */
+export function coverDrafts(
+  days: string[],
+  cover: { weekday: number; hours: { hour: number; planned: number; needed: number }[] }[],
+  open: { day: string; from_min: number; to_min: number }[],
+): { day: string; fromMin: number; toMin: number }[] {
+  const out: { day: string; fromMin: number; toMin: number }[] = [];
+  for (const r of cover)
+    for (const h of r.hours) {
+      if (coverCell(h) !== 'short' || r.hours.some((x) => x.hour === h.hour - 1 && coverCell(x) === 'short')) continue;
+      const d = coverDraft(days, r.weekday, r.hours, h.hour);
+      if (!d || open.some((o) => o.day === d.day && o.from_min < d.toMin && o.to_min > d.fromMin)) continue;
+      out.push(d);
+    }
+  return out.sort((a, b) => a.day.localeCompare(b.day) || a.fromMin - b.fromMin);
+}
+
+/** A driver at a glance in the console (D-287): hours, "Bin dabei", requests, reliability. */
+export function driverCardLines(x: {
+  drivenMin: number;
+  plannedMin: number;
+  checkin?: { reminded: number; checked: number; late?: number };
+  asked?: number;
+  answers?: { took: number; declined: number; timeout: number };
+  rel?: { shifts: number; late: number; missed: number; cancelled: number };
+}): string[] {
+  const h = (m: number) => `${Math.round((m / 60) * 10) / 10}`.replace('.', ',');
+  const lines = [`Monat: ${h(x.drivenMin)} h gefahren, ${h(x.plannedMin)} h noch geplant`];
+  if (x.checkin?.reminded) lines.push(`„Bin dabei“ 30 Tage: ${x.checkin.checked} von ${x.checkin.reminded}${x.checkin.late ? `, ${x.checkin.late}× später gemeldet` : ''}`);
+  if (x.asked) lines.push(`Anfragen 30 Tage: ${x.asked}`);
+  if (x.answers && x.answers.took + x.answers.declined + x.answers.timeout)
+    lines.push(`einzeln gefragt: ${x.answers.took} übernommen, ${x.answers.declined} abgelehnt, ${x.answers.timeout} ohne Antwort`);
+  if (x.rel?.shifts) lines.push(`Schichten 30 Tage: ${x.rel.shifts}, davon ${x.rel.late} zu spät, ${x.rel.missed} verpasst, ${x.rel.cancelled} abgesagt`);
+  return lines;
 }

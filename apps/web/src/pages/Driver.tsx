@@ -31,7 +31,7 @@ import type { CallResult, DriverAction } from '../sim/protocol';
 import { useMeta, useMirror } from '../state/mirror';
 import { clock, DRIVER_COLORS, DRIVER_LABELS, euro, VEHICLE_ICONS, VEHICLE_LABELS } from '../ui/format';
 import { DEMO_DRIVERS, DEMO_PINS } from '../ui/demo';
-import { setLang, tr, useLang } from '../ui/lang';
+import { dirOf, isLang, LANGS, setLang, tr, trf, useLang } from '../ui/lang';
 
 const KEY = 'liefo-driver';
 
@@ -246,7 +246,8 @@ const DRIVER_ERRORS: Record<string, string> = {
   no_customer: 'Gerade ist keine Zustellung offen.',
   queued: 'Keine Verbindung: wird nachgesendet, sobald wieder Netz da ist.',
 };
-const errText = (e: string) => DRIVER_ERRORS[e] ?? e;
+// in the driver's language (D-283)
+const errText = (e: string) => tr(DRIVER_ERRORS[e] ?? e);
 
 /** Waiting at the counter; after PICKUP_RELEASE_SEC past the planned time the driver may leave (D-55). */
 function WaitAtCounter({ driver, order, onResult }: { driver: Driver; order: Order; onResult(r: CallResult): void }) {
@@ -576,6 +577,18 @@ export function DriverPage() {
     // to the simulation because this phone was silent (D-65)
     if (driverId && data && !data.d.manual) void driverCall(isLive() ? { action: 'resume', driverId } : { action: 'login', driverId });
   }, [driverId, data?.d.manual]);
+  // "Schicht beenden" on the push after the end of the shift (D-278): done once the app shows the driver
+  const [endNote, setEndNote] = useState('');
+  useEffect(() => {
+    if (!driverId || !data) return;
+    const [path, query] = window.location.hash.slice(1).split('?');
+    const q = new URLSearchParams(query ?? '');
+    if (q.get('end') === null) return;
+    q.delete('end');
+    history.replaceState(null, '', `#${path}${q.toString() ? `?${q}` : ''}`);
+    if (data.d.status === 'offline') return;
+    void driverCall({ action: 'end_shift', driverId }).then((r) => setEndNote(r.ok ? tr('Schicht beendet.') : `${tr('Nicht beendet:')} ${errText(r.error ?? '')}`));
+  }, [driverId, !!data]);
 
   if (isLive() && driverId && !data) {
     return (
@@ -610,7 +623,7 @@ export function DriverPage() {
     setDriverId(null);
   };
   return (
-    <div className="drv" data-testid="driver-app">
+    <div className="drv" data-testid="driver-app" dir={dirOf(lang)}>
       <header className="drv-head">
         <div>
           <b>{d.firstName}</b> <span className="muted">{vehicle ? `${VEHICLE_ICONS[vehicle.type]} ${VEHICLE_LABELS[vehicle.type]}` : ''}</span>
@@ -619,19 +632,25 @@ export function DriverPage() {
           {meta && d.breaks?.until != null && d.breaks.until > meta.now && d.breaks.shiftId === d.currentShiftId ? tr('Pause') : DRIVER_LABELS[d.status]}
         </span>
         <span className="clock-sm">{meta ? clock(meta.now) : ''}</span>
-        <button
+        <select
           className="btn small"
-          onClick={() => {
-            const next = lang === 'en' ? 'de' : 'en';
+          value={lang}
+          onChange={(e) => {
+            const next = e.target.value;
+            if (!isLang(next)) return;
             setLang(next);
-            // the pushes follow (D-264)
+            // the pushes follow (D-264, D-282)
             if (isLive()) void remote.setLang(next);
           }}
-          aria-label={lang === 'en' ? 'Deutsch' : 'English'}
-          data-testid="lang-toggle"
+          aria-label={tr('Sprache')}
+          data-testid="lang-pick"
         >
-          {lang === 'en' ? 'DE' : 'EN'}
-        </button>
+          {LANGS.map((l) => (
+            <option key={l.id} value={l.id}>
+              {l.label}
+            </option>
+          ))}
+        </select>
         <button className="btn small" onClick={() => void logout()}>
           {tr('Abmelden')}
         </button>
@@ -668,13 +687,18 @@ export function DriverPage() {
               // the dispatcher's break rule (D-268), from the shift plan loaded below
               const today = lastPlan?.wishes.find((w) => w.day === berlinToday() && w.confirmed_from != null && w.confirmed_to != null);
               const taken = d.breaks && d.breaks.shiftId === d.currentShiftId ? Math.round(d.breaks.takenSec / 60) : 0;
-              setBreakNote(today ? breakHint(lastPlan?.break_rule, (today.confirmed_to as number) - (today.confirmed_from as number), taken) : '');
+              setBreakNote(today ? breakHint(lastPlan?.break_rule, (today.confirmed_to as number) - (today.confirmed_from as number), taken, lang) : '');
               void driverCall({ action: 'end_shift', driverId: d.id });
             }}
           >
             {tr('Schicht beenden')}
           </button>
         </div>
+      )}
+      {endNote && (
+        <p className="hint" data-testid="end-note">
+          {endNote}
+        </p>
       )}
       {breakNote && d.status === 'offline' && (
         <p className="drv-cash-hint" data-testid="break-note">
@@ -745,7 +769,18 @@ function nextDays(): { day: string; label: string }[] {
 }
 
 /** A confirmed shift (D-122): call it off with a reason (D-126) or offer it for a swap (D-130). */
-function ConfirmedShift({ w, label, apply }: { w: ShiftWish & { confirmed_from: number; confirmed_to: number }; label: string; apply: (r: DriverPlan | { error: string }) => void }) {
+function ConfirmedShift({
+  w,
+  label,
+  apply,
+  rain,
+}: {
+  w: ShiftWish & { confirmed_from: number; confirmed_to: number };
+  label: string;
+  apply: (r: DriverPlan | { error: string }) => void;
+  /** Rain hours in this shift (D-293). */
+  rain?: number[];
+}) {
   const [cancel, setCancel] = useState(false);
   const [reason, setReason] = useState('');
   // planned by the dispatcher without a wish (D-172): given back up to 12 hours before, without a reason
@@ -760,6 +795,12 @@ function ConfirmedShift({ w, label, apply }: { w: ShiftWish & { confirmed_from: 
       {w.swap_offered && <span className="muted"> · {w.swap_to ? 'ein Kollege will tauschen, wartet auf Freigabe' : 'zum Tausch angeboten'}</span>}
       {w.seen_at ? <span className="muted" data-testid="shift-seen-done"> · ✓ gesehen</span> : null}
       {w.checked_in_at ? <span className="muted" data-testid="shift-checked-in"> · {tr('✓ dabei')}{w.checkin_via === 'gps' ? ` (${tr('Standort')})` : ''}</span> : null}
+      {rain?.length ? (
+        <span className="muted" data-testid="shift-rain">
+          {' '}
+          · 🌧 {trf('Regen ab {h} Uhr', { h: rain[0] as number })}
+        </span>
+      ) : null}
       {w.late_min ? (
         <span className="muted" data-testid="shift-late">
           {' '}
@@ -874,7 +915,7 @@ function ShiftWishes() {
       gpsDone.current = today;
       void remote.shiftCheckin(today, 'gps').then((r) => {
         apply(r);
-        if (!('error' in r)) setAction('Am Standort erkannt: als „Bin dabei“ gemeldet.');
+        if (!('error' in r)) setAction(tr('Am Standort erkannt: als „Bin dabei“ gemeldet.'));
       });
     };
     window.addEventListener('liefo-near', near);
@@ -910,34 +951,40 @@ function ShiftWishes() {
         const id = Number(take);
         void remote.openTake(id).then((r) => {
           apply(r);
-          setAction('error' in r ? `Nicht übernommen: ${r.error}` : r.open_shifts?.some((o) => o.id === id && o.mine) ? 'Zugesagt, wartet auf Freigabe der Disposition.' : 'Schicht übernommen.');
+          setAction(
+            'error' in r
+              ? `${tr('Nicht übernommen:')} ${r.error}`
+              : r.open_shifts?.some((o) => o.id === id && o.mine)
+                ? tr('Zugesagt, wartet auf Freigabe der Disposition.')
+                : tr('Schicht übernommen.'),
+          );
         });
       } else if (checkin !== null && /^\d{4}-\d{2}-\d{2}$/.test(checkin)) {
         void remote.shiftCheckin(checkin).then((r) => {
           apply(r);
-          setAction('error' in r ? `Nicht gemeldet: ${r.error}` : 'Danke, die Disposition weiß, dass du kommst.');
+          setAction('error' in r ? `${tr('Nicht gemeldet:')} ${r.error}` : tr('Danke, die Disposition weiß, dass du kommst.'));
         });
       } else if (late !== null && /^\d{4}-\d{2}-\d{2}$/.test(late)) {
         void remote.shiftLate(late, 15).then((r) => {
           apply(r);
-          setAction('error' in r ? `Nicht gemeldet: ${r.error}` : 'Gemeldet: du kommst 15 min später.');
+          setAction('error' in r ? `${tr('Nicht gemeldet:')} ${r.error}` : tr('Gemeldet: du kommst 15 min später.'));
         });
       } else if (rest !== null) {
         void remote.restToday(true).then((r) => {
           apply(r);
-          setAction('error' in r ? `Nicht gespeichert: ${r.error}` : 'Heute keine Anfragen mehr. Deine eigenen Schichten und Erinnerungen kommen trotzdem.');
+          setAction('error' in r ? `${tr('Nicht gespeichert:')} ${r.error}` : tr('Heute keine Anfragen mehr. Deine eigenen Schichten und Erinnerungen kommen trotzdem.'));
         });
       } else if (decline !== null && /^\d{1,9}$/.test(decline)) {
         // "Nein danke" on the push of a shift offered to this driver alone (D-187)
         void remote.openDecline(Number(decline)).then((r) => {
           apply(r);
-          setAction('error' in r ? `Nicht abgesagt: ${r.error}` : 'Abgelehnt, Liefo fragt den Nächsten.');
+          setAction('error' in r ? `${tr('Nicht abgesagt:')} ${r.error}` : tr('Abgelehnt, Liefo fragt den Nächsten.'));
         });
       } else if (free !== null && /^\d{3,4}$/.test(free)) {
         const until = Number(free);
         void remote.setFree(until).then((r) => {
           apply(r);
-          setAction('error' in r ? `Nicht gemeldet: ${r.error}` : `Gemeldet: heute frei bis ${hhmm(until)}.`);
+          setAction('error' in r ? `${tr('Nicht gemeldet:')} ${r.error}` : trf('Gemeldet: heute frei bis {t}.', { t: hhmm(until) }));
         });
       }
     };
@@ -1030,7 +1077,7 @@ function ShiftWishes() {
                 {label(w.day)}: Schicht {hhmm(w.confirmed_from ?? w.from_min)}–{hhmm(w.confirmed_to ?? w.to_min)} abgesagt ({w.cancel_reason}). Du kannst den Tag neu eintragen.
               </li>
             ) : w.confirmed_from != null && w.confirmed_to != null ? (
-              <ConfirmedShift key={w.day} w={w as ShiftWish & { confirmed_from: number; confirmed_to: number }} label={label(w.day)} apply={apply} />
+              <ConfirmedShift key={w.day} w={w as ShiftWish & { confirmed_from: number; confirmed_to: number }} label={label(w.day)} apply={apply} rain={plan?.my_rain?.[w.day]} />
             ) : (
               <li key={w.day}>
                 {label(w.day)}: {hhmm(w.from_min)}–{hhmm(w.to_min)}{' '}
@@ -1068,7 +1115,7 @@ function ShiftWishes() {
             onClick={() =>
               void remote.restToday(!plan.asks?.rest_until).then((r) => {
                 apply(r);
-                setAction('error' in r ? `Nicht gespeichert: ${r.error}` : r.rest_until ? 'Heute keine Anfragen mehr.' : 'Du bekommst wieder Anfragen.');
+                setAction('error' in r ? `${tr('Nicht gespeichert:')} ${r.error}` : r.rest_until ? tr('Heute keine Anfragen mehr.') : tr('Du bekommst wieder Anfragen.'));
               })
             }
             data-testid="rest-today"
@@ -1081,6 +1128,15 @@ function ShiftWishes() {
               · 30 Tage: {plan.month_asks.asked} {plan.month_asks.asked === 1 ? 'Anfrage' : 'Anfragen'}, {plan.month_asks.taken} übernommen
             </span>
           )}
+        </p>
+      )}
+      {plan?.my_stats && plan.my_stats.reminded + plan.my_stats.shifts > 0 && (
+        // his own record, as the dispatcher sees it (D-288)
+        <p className="small muted" data-testid="my-stats">
+          {trf('30 Tage: „Bin dabei“ {c} von {r}', { c: plan.my_stats.checked, r: plan.my_stats.reminded })}
+          {plan.my_stats.late ? ` · ${trf('{n}× später', { n: plan.my_stats.late })}` : ''}
+          {plan.my_stats.shifts ? ` · ${trf('verpasst oder abgesagt: {m} von {s} Schichten', { m: plan.my_stats.missed + plan.my_stats.cancelled, s: plan.my_stats.shifts })}` : ''}
+          {plan.my_stats.reminded >= 3 && plan.my_stats.checked * 2 < plan.my_stats.reminded ? <> · {tr('Selten „Bin dabei“ heißt: bei offenen Schichten später gefragt.')}</> : null}
         </p>
       )}
       {plan?.recent_asks && plan.recent_asks.length > 0 && (
@@ -1563,6 +1619,8 @@ function WeeklyWishes({ apply }: { apply: (r: DriverPlan | { error: string }) =>
   // no requests before 8, 9 or 10 (D-232)
   const [quietEnd, setQuietEnd] = useState<number | null>(null);
   const [quietDays, setQuietDays] = useState<number[]>([]);
+  // likes to ride in the rain (D-286)
+  const [rainOk, setRainOk] = useState<boolean | null>(null);
   const [prefErr, setPrefErr] = useState('');
   const [weekday, setWeekday] = useState(1);
   const [from, setFrom] = useState(660);
@@ -1575,6 +1633,7 @@ function WeeklyWishes({ apply }: { apply: (r: DriverPlan | { error: string }) =>
       setQuietFrom(r.quiet_from_min ?? null);
       setQuietDays(r.quiet_days ?? []);
       setQuietEnd(r.quiet_end_min ?? null);
+      setRainOk(r.rain_ok ?? null);
     }
     apply(r);
   };
@@ -1725,6 +1784,32 @@ function WeeklyWishes({ apply }: { apply: (r: DriverPlan | { error: string }) =>
           </p>
           <p className="muted">Deine eigenen Schichten, Erinnerungen und Quittungen kommen trotzdem.</p>
         </div>
+      )}
+      {rainOk !== null && (
+        <p>
+          <label className="toggle" title={tr('Bei Regen-Lücken zuerst gefragt')}>
+            <input
+              type="checkbox"
+              checked={rainOk}
+              onChange={(e) => {
+                const next = e.target.checked;
+                setRainOk(next);
+                void remote.setPrefs({ rain_ok: next }).then((r) => {
+                  if ('error' in r) {
+                    setPrefErr(r.error);
+                    setRainOk(!next);
+                  } else {
+                    setPrefErr('');
+                    setRainOk(r.rain_ok ?? false);
+                  }
+                });
+              }}
+              data-testid="rain-ok"
+            />{' '}
+            🌧 {tr('Ich fahre gern bei Regen')}
+          </label>{' '}
+          <span className="muted small">{tr('Bei Regen-Lücken zuerst gefragt')}</span>
+        </p>
       )}
       {prefErr && <p className="err small">{prefErr}</p>}
     </details>
@@ -1963,6 +2048,11 @@ function MyWeek({ week }: { week: NonNullable<DriverPlan['week']> }) {
         <b>{tr('Meine Woche:')}</b> {h(minutes)} h{min != null ? ` · gern mindestens ${h(min)} h` : ''}
         {max != null ? ` · höchstens ${h(max)} h` : ''} – {note}.
       </p>
+      {min != null && minutes < min && (
+        <p className="drv-cash-hint" data-testid="my-week-min">
+          {trf('Dir fehlen diese Woche noch {h} bis zu deinen Mindeststunden – bei offenen Schichten wirst du zuerst gefragt.', { h: `${h(min - minutes)} h` })}
+        </p>
+      )}
       <div className="week-bar" aria-hidden="true">
         <span className="week-bar-fill" style={{ width: `${Math.min(100, (minutes / top) * 100)}%` }} />
         {min != null && <span className="week-bar-mark" style={{ left: `${(min / top) * 100}%` }} title="mindestens" />}

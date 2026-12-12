@@ -14,11 +14,11 @@ export function berlinToUtc(day: string, min: number): number {
 const stamp = (ms: number) => new Date(ms).toISOString().replace(/[-:]/g, '').replace(/\.\d{3}/, '');
 
 /**
- * The calendar feed of one driver (D-153): his confirmed shifts, refreshed by the calendar app every hour. A shift
+ * The calendar feed of one driver (D-153): his confirmed shifts, refreshed by the calendar app every hour (every 4 hours in the saving mode, D-280). A shift
  * that is called off or taken back is no longer in the feed, so the subscribed calendar drops it. Same event ids as
  * the one-off file of the driver app (D-148).
  */
-export function feedIcs(shifts: { day: string; fromMin: number; toMin: number }[], driverId: string, now: number, appUrl: string): string {
+export function feedIcs(shifts: { day: string; fromMin: number; toMin: number }[], driverId: string, now: number, appUrl: string, refresh = 'PT1H'): string {
   const lines = [
     'BEGIN:VCALENDAR',
     'VERSION:2.0',
@@ -26,8 +26,9 @@ export function feedIcs(shifts: { day: string; fromMin: number; toMin: number }[
     'CALSCALE:GREGORIAN',
     'METHOD:PUBLISH',
     'X-WR-CALNAME:Liefo-Schichten',
-    'REFRESH-INTERVAL;VALUE=DURATION:PT1H',
-    'X-PUBLISHED-TTL:PT1H',
+    // every 4 hours in the saving mode (D-280)
+    `REFRESH-INTERVAL;VALUE=DURATION:${refresh}`,
+    `X-PUBLISHED-TTL:${refresh}`,
   ];
   for (const s of [...shifts].sort((a, b) => a.day.localeCompare(b.day))) {
     lines.push(

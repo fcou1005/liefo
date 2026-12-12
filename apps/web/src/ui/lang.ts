@@ -1,62 +1,187 @@
 import { useSyncExternalStore } from 'react';
 
 /**
- * Driver app in English (D-247): the main controls and headings only. Texts from the server (pushes, error
- * messages, the shift plan's notes) stay German; the choice is kept per phone in localStorage.
+ * Driver app in English (D-247), Turkish and Arabic (D-282): the main controls and headings, the messages after a
+ * push button and the fixed refusals of the server (D-283). Other texts stay German; the choice is kept per phone in
+ * localStorage, the server learns it for the pushes (D-264). Arabic is written right to left.
  */
-export type Lang = 'de' | 'en';
+export type Lang = 'de' | 'en' | 'tr' | 'ar';
+export const LANGS: { id: Lang; label: string }[] = [
+  { id: 'de', label: 'DE' },
+  { id: 'en', label: 'EN' },
+  { id: 'tr', label: 'TR' },
+  { id: 'ar', label: 'AR' },
+];
 
 const KEY = 'liefo-driver-lang';
 
-const EN: Record<string, string> = {
-  'Fahrer-App': 'Driver app',
-  Abmelden: 'Log out',
-  'Lade Fahrerdaten …': 'Loading driver data …',
-  'Schicht starten': 'Start shift',
-  'Schicht beenden': 'End shift',
-  Pause: 'Break',
-  'Warte auf Aufträge …': 'Waiting for orders …',
-  'Deine Tour': 'Your route',
-  'Wann kannst du in den nächsten Tagen?': 'When can you work in the next days?',
-  Eintragen: 'Add',
-  'Noch nichts eingetragen.': 'Nothing added yet.',
-  'Von der Disposition ausgeschrieben': 'Offered by dispatch',
-  'Schichten zu vergeben': 'Shifts to take over',
-  Übernehmen: 'Take',
-  'Nur einen Teil': 'Only a part',
-  'Teil übernehmen': 'Take part',
-  'Nein danke': 'No thanks',
-  Gesehen: 'Seen',
-  'Bin dabei': "I'm in",
-  '✓ dabei': '✓ in',
-  Standort: 'location',
-  kommt: 'coming',
-  später: 'late',
-  'Komme später': 'Running late',
-  'Komme später …': 'Running late …',
-  'Meine Anfragen': 'My requests',
-  übernommen: 'taken',
-  abgelehnt: 'declined',
-  'keine Antwort': 'no answer',
-  Absagen: 'Call off',
-  'Zum Tausch anbieten': 'Offer for swap',
-  'Angebot zurückziehen': 'Withdraw offer',
-  Zurückgeben: 'Give back',
-  'Heute keine Anfragen mehr': 'No more requests today',
-  'Wieder Anfragen bekommen': 'Get requests again',
-  'Kommende Sondertage': 'Upcoming special days',
-  'Meine Woche:': 'My week:',
-  Warteliste: 'Waiting list',
-  austragen: 'leave',
-  Platz: 'place',
-  bestätigt: 'confirmed',
-  Schicht: 'Shift',
-  'Mein Monat': 'My month',
+/** German text → [English, Turkish, Arabic]; {x} are filled in by trf. */
+const TEXTS: Record<string, [string, string, string]> = {
+  'Fahrer-App': ['Driver app', 'Sürücü uygulaması', 'تطبيق السائق'],
+  Abmelden: ['Log out', 'Çıkış yap', 'تسجيل الخروج'],
+  'Lade Fahrerdaten …': ['Loading driver data …', 'Sürücü verileri yükleniyor …', 'جارٍ تحميل بيانات السائق …'],
+  'Schicht starten': ['Start shift', 'Vardiyayı başlat', 'بدء الوردية'],
+  'Schicht beenden': ['End shift', 'Vardiyayı bitir', 'إنهاء الوردية'],
+  Pause: ['Break', 'Mola', 'استراحة'],
+  'Warte auf Aufträge …': ['Waiting for orders …', 'Sipariş bekleniyor …', 'في انتظار الطلبات …'],
+  'Deine Tour': ['Your route', 'Turun', 'جولتك'],
+  'Wann kannst du in den nächsten Tagen?': ['When can you work in the next days?', 'Önümüzdeki günlerde ne zaman çalışabilirsin?', 'متى يمكنك العمل في الأيام القادمة؟'],
+  Eintragen: ['Add', 'Ekle', 'إضافة'],
+  'Noch nichts eingetragen.': ['Nothing added yet.', 'Henüz bir şey eklenmedi.', 'لم تتم إضافة شيء بعد.'],
+  'Von der Disposition ausgeschrieben': ['Offered by dispatch', 'Planlama tarafından ilan edildi', 'معروضة من الإدارة'],
+  'Schichten zu vergeben': ['Shifts to take over', 'Devralınabilecek vardiyalar', 'ورديات للاستلام'],
+  Übernehmen: ['Take', 'Al', 'استلام'],
+  'Nur einen Teil': ['Only a part', 'Sadece bir kısmı', 'جزء فقط'],
+  'Teil übernehmen': ['Take part', 'Kısmı al', 'استلام الجزء'],
+  'Nein danke': ['No thanks', 'Hayır, teşekkürler', 'لا شكراً'],
+  Gesehen: ['Seen', 'Görüldü', 'تمت المشاهدة'],
+  'Bin dabei': ["I'm in", 'Geliyorum', 'أنا قادم'],
+  '✓ dabei': ['✓ in', '✓ geliyor', '✓ قادم'],
+  Standort: ['location', 'konum', 'الموقع'],
+  kommt: ['coming', 'geliyor', 'قادم'],
+  später: ['late', 'geç', 'متأخراً'],
+  'Komme später': ['Running late', 'Geç kalacağım', 'سأتأخر'],
+  'Komme später …': ['Running late …', 'Geç kalacağım …', 'سأتأخر …'],
+  'Meine Anfragen': ['My requests', 'Taleplerim', 'طلباتي'],
+  übernommen: ['taken', 'alındı', 'تم الاستلام'],
+  abgelehnt: ['declined', 'reddedildi', 'مرفوض'],
+  'keine Antwort': ['no answer', 'cevap yok', 'لا رد'],
+  Absagen: ['Call off', 'İptal et', 'إلغاء'],
+  'Zum Tausch anbieten': ['Offer for swap', 'Takas için sun', 'عرض للتبديل'],
+  'Angebot zurückziehen': ['Withdraw offer', 'Teklifi geri çek', 'سحب العرض'],
+  Zurückgeben: ['Give back', 'Geri ver', 'إرجاع'],
+  'Heute keine Anfragen mehr': ['No more requests today', 'Bugün başka talep yok', 'لا طلبات أخرى اليوم'],
+  'Wieder Anfragen bekommen': ['Get requests again', 'Tekrar talep al', 'استقبال الطلبات مجدداً'],
+  'Kommende Sondertage': ['Upcoming special days', 'Yaklaşan özel günler', 'الأيام الخاصة القادمة'],
+  'Meine Woche:': ['My week:', 'Haftam:', 'أسبوعي:'],
+  Warteliste: ['Waiting list', 'Bekleme listesi', 'قائمة الانتظار'],
+  austragen: ['leave', 'çık', 'مغادرة'],
+  Platz: ['place', 'sıra', 'المركز'],
+  bestätigt: ['confirmed', 'onaylandı', 'مؤكدة'],
+  Schicht: ['Shift', 'Vardiya', 'وردية'],
+  'Mein Monat': ['My month', 'Ayım', 'شهري'],
+  Sprache: ['Language', 'Dil', 'اللغة'],
+  // this round (D-286, D-288, D-290, D-293)
+  'Ich fahre gern bei Regen': ['I like to ride in the rain', 'Yağmurda sürmeyi severim', 'أحب القيادة تحت المطر'],
+  'Bei Regen-Lücken zuerst gefragt': ['Asked first when rain leaves gaps', 'Yağmur açıklarında önce sana sorulur', 'تُسأل أولاً عند نقص السائقين بسبب المطر'],
+  'Regen ab {h} Uhr': ['Rain from {h}:00', 'Saat {h}:00 itibarıyla yağmur', 'مطر من الساعة {h}:00'],
+  '30 Tage: „Bin dabei“ {c} von {r}': ['30 days: “I\'m in” {c} of {r}', '30 gün: „Geliyorum“ {r} içinden {c}', '30 يوماً: „أنا قادم“ {c} من {r}'],
+  '{n}× später': ['{n}× late', '{n}× geç', '{n}× متأخراً'],
+  'verpasst oder abgesagt: {m} von {s} Schichten': ['missed or called off: {m} of {s} shifts', 'kaçırılan veya iptal edilen: {s} vardiyadan {m}', 'فائتة أو ملغاة: {m} من {s} ورديات'],
+  'Selten „Bin dabei“ heißt: bei offenen Schichten später gefragt.': [
+    'Rarely “I\'m in” means: asked later for open shifts.',
+    'Nadiren „Geliyorum“ demek: boş vardiyalarda daha sonra sorulursun.',
+    'قلة „أنا قادم“ تعني: تُسأل لاحقاً عن الورديات المتاحة.',
+  ],
+  'Dir fehlen diese Woche noch {h} bis zu deinen Mindeststunden – bei offenen Schichten wirst du zuerst gefragt.': [
+    'You still need {h} this week to reach your minimum hours – you are asked first for open shifts.',
+    'Bu hafta asgari saatlerine ulaşmak için {h} daha eksik – boş vardiyalarda önce sana sorulur.',
+    'ينقصك هذا الأسبوع {h} للوصول إلى ساعاتك الدنيا – تُسأل أولاً عن الورديات المتاحة.',
+  ],
+  'Heute {t} min Pause. Die Disposition sieht ab {h} h Schicht {m} min vor; bitte beim nächsten Mal einplanen.': [
+    'Today {t} min break. Dispatch plans {m} min for shifts from {h} h; please plan it next time.',
+    'Bugün {t} dk mola. Planlama {h} saat üzeri vardiyalarda {m} dk öngörüyor; lütfen bir dahaki sefere planla.',
+    'استراحة اليوم {t} دقيقة. تخطط الإدارة {m} دقيقة للورديات من {h} ساعات؛ يرجى التخطيط لها في المرة القادمة.',
+  ],
+  // after a button on a push (D-164 and later)
+  'Am Standort erkannt: als „Bin dabei“ gemeldet.': ['Location recognised: reported as “I\'m in”.', 'Konum tanındı: „Geliyorum“ olarak bildirildi.', 'تم التعرف على الموقع: تم الإبلاغ بـ„أنا قادم“.'],
+  'Nicht übernommen:': ['Not taken:', 'Alınmadı:', 'لم يتم الاستلام:'],
+  'Zugesagt, wartet auf Freigabe der Disposition.': ['Accepted, waiting for approval by dispatch.', 'Kabul edildi, planlamanın onayı bekleniyor.', 'تم القبول، بانتظار موافقة الإدارة.'],
+  'Schicht übernommen.': ['Shift taken.', 'Vardiya alındı.', 'تم استلام الوردية.'],
+  'Nicht gemeldet:': ['Not sent:', 'Bildirilmedi:', 'لم يتم الإبلاغ:'],
+  'Danke, die Disposition weiß, dass du kommst.': ['Thanks, dispatch knows you are coming.', 'Teşekkürler, planlama geleceğini biliyor.', 'شكراً، الإدارة تعلم أنك قادم.'],
+  'Gemeldet: du kommst 15 min später.': ['Sent: you will be 15 min late.', 'Bildirildi: 15 dk geç geleceksin.', 'تم الإبلاغ: ستتأخر 15 دقيقة.'],
+  'Nicht gespeichert:': ['Not saved:', 'Kaydedilmedi:', 'لم يتم الحفظ:'],
+  'Heute keine Anfragen mehr. Deine eigenen Schichten und Erinnerungen kommen trotzdem.': [
+    'No more requests today. Your own shifts and reminders still come.',
+    'Bugün başka talep yok. Kendi vardiyaların ve hatırlatmalar yine de gelir.',
+    'لا طلبات أخرى اليوم. ستصلك ورديّاتك وتذكيراتك مع ذلك.',
+  ],
+  'Nicht abgesagt:': ['Not declined:', 'Reddedilmedi:', 'لم يتم الرفض:'],
+  'Abgelehnt, Liefo fragt den Nächsten.': ['Declined, Liefo asks the next driver.', 'Reddedildi, Liefo sıradakine soruyor.', 'تم الرفض، Liefo يسأل السائق التالي.'],
+  'Gemeldet: heute frei bis {t}.': ['Sent: free today until {t}.', 'Bildirildi: bugün {t} saatine kadar müsaitsin.', 'تم الإبلاغ: متاح اليوم حتى {t}.'],
+  'Heute keine Anfragen mehr.': ['No more requests today.', 'Bugün başka talep yok.', 'لا طلبات أخرى اليوم.'],
+  'Du bekommst wieder Anfragen.': ['You get requests again.', 'Yine talep alacaksın.', 'ستستقبل الطلبات مجدداً.'],
+  'Schicht beendet.': ['Shift ended.', 'Vardiya bitti.', 'انتهت الوردية.'],
+  'Nicht beendet:': ['Not ended:', 'Bitirilmedi:', 'لم يتم الإنهاء:'],
+  // fixed refusals of the server (D-283)
+  'Keine bestätigte Schicht an diesem Tag': ['No confirmed shift on this day', 'Bu gün onaylı vardiya yok', 'لا توجد وردية مؤكدة في هذا اليوم'],
+  'Die Schicht hat schon begonnen.': ['The shift has already started.', 'Vardiya zaten başladı.', 'بدأت الوردية بالفعل.'],
+  'Du hast an dem Tag schon eine Schicht.': ['You already have a shift that day.', 'O gün zaten bir vardiyan var.', 'لديك وردية بالفعل في ذلك اليوم.'],
+  'Weniger als 12 Stunden vorher: bitte mit Grund absagen.': [
+    'Less than 12 hours before: please call off with a reason.',
+    '12 saatten az kaldı: lütfen bir sebep belirterek iptal et.',
+    'أقل من 12 ساعة قبل البدء: يرجى الإلغاء مع ذكر السبب.',
+  ],
+  'Die Schicht hat vor über 30 Minuten begonnen.': ['The shift started more than 30 minutes ago.', 'Vardiya 30 dakikadan uzun süre önce başladı.', 'بدأت الوردية منذ أكثر من 30 دقيقة.'],
+  'Schon vergeben – jemand war schneller.': ['Already taken – someone was faster.', 'Zaten alındı – biri daha hızlıydı.', 'تم استلامها بالفعل – كان أحدهم أسرع.'],
+  'Ein Kollege war schneller; die Disposition entscheidet gerade.': ['A colleague was faster; dispatch is deciding.', 'Bir meslektaşın daha hızlıydı; planlama karar veriyor.', 'كان زميل أسرع؛ الإدارة تقرر الآن.'],
+  'Du hast schon zugesagt; die Disposition gibt noch frei.': ['You already said yes; dispatch has yet to approve.', 'Zaten kabul ettin; planlama henüz onaylamadı.', 'لقد وافقت بالفعل؛ الإدارة لم توافق بعد.'],
+  'Die Schicht hat schon begonnen. Bitte direkt bei der Disposition melden.': [
+    'The shift has already started. Please contact dispatch directly.',
+    'Vardiya zaten başladı. Lütfen doğrudan planlamaya bildir.',
+    'بدأت الوردية بالفعل. يرجى التواصل مع الإدارة مباشرة.',
+  ],
+  'Diese Schicht ist nur für Fahrer, die selten fehlen oder absagen.': [
+    'This shift is only for drivers who rarely miss or call off.',
+    'Bu vardiya yalnızca nadiren gelmeyen veya iptal eden sürücüler için.',
+    'هذه الوردية فقط للسائقين الذين نادراً ما يتغيبون أو يلغون.',
+  ],
+  'Die Schicht war dein Wunsch. Absagen geht mit Grund.': ['The shift was your wish. You can call it off with a reason.', 'Vardiya senin isteğindi. Bir sebeple iptal edebilirsin.', 'كانت الوردية برغبتك. يمكن الإلغاء مع ذكر السبب.'],
+  'Diese Schicht ist dir gerade nicht angeboten.': ['This shift is not offered to you right now.', 'Bu vardiya şu anda sana önerilmiyor.', 'هذه الوردية غير معروضة عليك الآن.'],
+  'Gerade ist sie einem anderen Fahrer angeboten.': ['It is offered to another driver right now.', 'Şu anda başka bir sürücüye öneriliyor.', 'إنها معروضة الآن على سائق آخر.'],
+  'Schon erbeten: die Disposition entscheidet.': ['Already requested: dispatch decides.', 'Zaten talep edildi: planlama karar veriyor.', 'تم الطلب بالفعل: الإدارة تقرر.'],
+  'Keine bestätigte Schicht heute': ['No confirmed shift today', 'Bugün onaylı vardiya yok', 'لا توجد وردية مؤكدة اليوم'],
+  'Keine Warteliste zu dieser Schicht': ['No waiting list for this shift', 'Bu vardiya için bekleme listesi yok', 'لا توجد قائمة انتظار لهذه الوردية'],
+  'Dieses Angebot gibt es nicht mehr': ['This offer no longer exists', 'Bu teklif artık yok', 'هذا العرض لم يعد موجوداً'],
+  'Diese Schicht ist nicht mehr zu vergeben.': ['This shift is no longer available.', 'Bu vardiya artık müsait değil.', 'هذه الوردية لم تعد متاحة.'],
+  'Sitzung abgelaufen, bitte neu anmelden': ['Session expired, please log in again', 'Oturum süresi doldu, lütfen tekrar giriş yap', 'انتهت الجلسة، يرجى تسجيل الدخول مجدداً'],
+  'Grund mit 3 bis 120 Zeichen': ['Reason with 3 to 120 characters', '3 ile 120 karakter arası bir sebep', 'سبب من 3 إلى 120 حرفاً'],
+  'Mindestens kann nicht über höchstens liegen.': ['The least cannot be above the most.', 'En az, en fazladan büyük olamaz.', 'لا يمكن أن يكون الحد الأدنى أعلى من الحد الأقصى.'],
+  'Ganze Stunden, 1 bis 70 pro Woche': ['Whole hours, 1 to 70 per week', 'Tam saat, haftada 1 ile 70 arası', 'ساعات كاملة، من 1 إلى 70 أسبوعياً'],
+  // refusals of the console's engine (driver actions)
+  'Die Bestellung ist inzwischen fertig.': ['The order is ready by now.', 'Sipariş artık hazır.', 'الطلب جاهز الآن.'],
+  'Du bist nicht an diesem Restaurant angemeldet.': ['You are not checked in at this restaurant.', 'Bu restoranda giriş yapmadın.', 'أنت غير مسجل في هذا المطعم.'],
+  'Das ist nicht diese Bestellung. Bitte die Nummer auf dem Bon prüfen.': [
+    'This is not that order. Please check the number on the receipt.',
+    'Bu o sipariş değil. Lütfen fişteki numarayı kontrol et.',
+    'هذا ليس الطلب الصحيح. يرجى التحقق من الرقم على الإيصال.',
+  ],
+  'Bitte die letzten 3 Zeichen der Bestellnummer eingeben.': ['Please enter the last 3 characters of the order number.', 'Lütfen sipariş numarasının son 3 karakterini gir.', 'يرجى إدخال آخر 3 أحرف من رقم الطلب.'],
+  'Die GPS-Position ist unplausibel gesprungen und wurde verworfen.': [
+    'The GPS position jumped implausibly and was discarded.',
+    'GPS konumu mantıksız şekilde sıçradı ve yok sayıldı.',
+    'قفز موقع GPS بشكل غير منطقي وتم تجاهله.',
+  ],
+  'Code falsch.': ['Wrong code.', 'Kod yanlış.', 'رمز خاطئ.'],
+  'Bitte den 4-stelligen Code eingeben.': ['Please enter the 4-digit code.', 'Lütfen 4 haneli kodu gir.', 'يرجى إدخال الرمز المكون من 4 أرقام.'],
+  'Du bist laut GPS zu weit vom Ziel entfernt.': ['According to GPS you are too far from the destination.', "GPS'e göre hedefe çok uzaksın.", 'وفقاً لـGPS أنت بعيد جداً عن الوجهة.'],
+  'Dieses Foto wurde schon für eine andere Bestellung verwendet.': ['This photo was already used for another order.', 'Bu fotoğraf başka bir sipariş için zaten kullanıldı.', 'تم استخدام هذه الصورة بالفعل لطلب آخر.'],
+  'Diese Bestellung wird persönlich mit Code übergeben.': ['This order is handed over in person with a code.', 'Bu sipariş kodla şahsen teslim edilir.', 'يُسلَّم هذا الطلب شخصياً باستخدام رمز.'],
+  'Das Foto ist ungültig.': ['The photo is invalid.', 'Fotoğraf geçersiz.', 'الصورة غير صالحة.'],
+  'Erst die laufende Tour beenden.': ['Finish the current route first.', 'Önce mevcut turu bitir.', 'أنهِ الجولة الحالية أولاً.'],
+  'Du bist schon in der Pause.': ['You are already on a break.', 'Zaten moladasın.', 'أنت في استراحة بالفعل.'],
+  'Keine Pause aktiv.': ['No break running.', 'Aktif mola yok.', 'لا توجد استراحة جارية.'],
+  'Bitte 30 Sekunden bis zur nächsten Nachricht warten.': ['Please wait 30 seconds before the next message.', 'Lütfen bir sonraki mesaj için 30 saniye bekle.', 'يرجى الانتظار 30 ثانية قبل الرسالة التالية.'],
+  'Für diese Bestellung sind keine weiteren Nachrichten möglich.': ['No more messages are possible for this order.', 'Bu sipariş için başka mesaj gönderilemez.', 'لا يمكن إرسال رسائل أخرى لهذا الطلب.'],
+  'Gerade ist keine Zustellung offen.': ['No delivery is open right now.', 'Şu anda açık teslimat yok.', 'لا يوجد توصيل مفتوح الآن.'],
+  'Keine Verbindung: wird nachgesendet, sobald wieder Netz da ist.': [
+    'No connection: will be sent once you are back online.',
+    'Bağlantı yok: bağlantı gelince gönderilecek.',
+    'لا يوجد اتصال: سيتم الإرسال عند عودة الشبكة.',
+  ],
 };
+
+const COL: Record<Exclude<Lang, 'de'>, 0 | 1 | 2> = { en: 0, tr: 1, ar: 2 };
+
+export function isLang(x: unknown): x is Lang {
+  return x === 'de' || x === 'en' || x === 'tr' || x === 'ar';
+}
 
 function load(): Lang {
   try {
-    return localStorage.getItem(KEY) === 'en' ? 'en' : 'de';
+    const v = localStorage.getItem(KEY);
+    return isLang(v) ? v : 'de';
   } catch {
     return 'de';
   }
@@ -75,6 +200,10 @@ export function setLang(l: Lang): void {
   for (const f of subs) f();
 }
 
+export function currentLang(): Lang {
+  return current;
+}
+
 export function useLang(): Lang {
   return useSyncExternalStore(
     (f) => {
@@ -86,7 +215,20 @@ export function useLang(): Lang {
   );
 }
 
-/** The English text of a German one when English is on; otherwise, or without a translation, the German. */
-export function tr(de: string, lang: Lang = current): string {
-  return lang === 'en' ? (EN[de] ?? de) : de;
+/** Arabic right to left (D-282). */
+export function dirOf(lang: Lang): 'ltr' | 'rtl' {
+  return lang === 'ar' ? 'rtl' : 'ltr';
 }
+
+/** The text in the chosen language; German, or without a translation, the German. */
+export function tr(de: string, lang: Lang = current): string {
+  return lang === 'de' ? de : (TEXTS[de]?.[COL[lang]] ?? de);
+}
+
+/** tr with {x} filled in. */
+export function trf(de: string, vars: Record<string, string | number>, lang: Lang = current): string {
+  return tr(de, lang).replace(/\{(\w+)\}/g, (m, k: string) => (k in vars ? String(vars[k]) : m));
+}
+
+/** All German texts with a translation, for the tests. */
+export const TRANSLATED = Object.keys(TEXTS);

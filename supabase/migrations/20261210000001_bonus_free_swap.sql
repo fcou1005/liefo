@@ -8,10 +8,13 @@
 -- times, requests after the quiet time, notices that wait for the day, the proposal by button, "Bin dabei", the
 -- invocation count, failed jobs, rain today, open shifts every week, the break rule, alarm phone hours, takes per
 -- driver, shifts for reliable drivers only, the "Bin dabei" log, coming later, invocations per route, failing job
--- series, the rain bonus, the language of pushes, the reliability threshold, alarm phone weekdays (DECISIONS D-157,
+-- series, the rain bonus, the language of pushes, the reliability threshold, alarm phone weekdays, the pushes for the
+-- break and the end of a shift, offering the start when a driver comes later, HTTP failure series, Turkish and Arabic,
+-- drivers who like the rain, coming later in the record, an alarm phone on leave (DECISIONS D-157,
 -- D-159 to D-161, D-166 to D-168, D-170 to D-174, D-176 to D-179, D-181, D-183 to D-185, D-187, D-190, D-192 to D-194,
 -- D-196, D-198 to D-200, D-202, D-204, D-207, D-211 to D-213, D-219, D-220, D-226, D-229, D-231, D-232, D-234 to
--- D-238, D-241, D-242, D-244, D-246, D-248, D-250, D-252, D-256 to D-259, D-263 to D-266, D-269, D-275).
+-- D-238, D-241, D-242, D-244, D-246, D-248, D-250, D-252, D-256 to D-259, D-263 to D-266, D-269, D-275, D-277 to D-279,
+-- D-281, D-282, D-286, D-287, D-294).
 --
 -- open_shifts.bonus_cents: what the dispatcher adds on top of the tariff for taking the shift (D-157); it moves to
 -- shift_wishes.bonus_cents when the shift is confirmed and from there into the day report.
@@ -78,7 +81,12 @@
 -- late_min ("Komme später", D-259; liefo-watch's no-show check waits for it). fn_calls.routes: per kind of route
 -- (D-257). liefo_job_streaks(): jobs whose last 3 runs failed; liefo-watch calls /cron/job-alarm for a new series, and
 -- liefo_retention keeps cron.job_run_details 7 days (D-258). plan_settings.rain_bonus_cents (D-263) and
--- reliable_share_pct (D-266). driver_lang: the language of a driver's pushes (D-264). ops_push.active_days (D-269).
+-- reliable_share_pct (D-266). driver_lang: the language of a driver's pushes (D-264), also Turkish and Arabic (D-282).
+-- ops_push.active_days (D-269). shift_wishes.break_reminded_at / end_reminded_at: the push for the break during the
+-- shift (D-277) and the one after its end (D-278); liefo-watch calls /cron/shift-reminders for them.
+-- plan_settings.late_open (D-279). liefo_job_streaks() reports a series once from its first failed run, and also
+-- calls by pg_net failing 3 times in a row (D-281). driver_prefs.rain_ok (D-286). shift_checkins.late_min (D-287).
+-- ops_push.mute_until: a phone on leave (D-294).
 -- Only the Edge Function reads and writes (RLS without policies, as everywhere).
 alter table public.open_shifts add column bonus_cents integer not null default 0 check (bonus_cents between 0 and 10000);
 alter table public.shift_wishes add column bonus_cents integer not null default 0 check (bonus_cents between 0 and 10000);
@@ -238,28 +246,38 @@ alter table public.open_shifts add column reliable_only boolean not null default
 -- how a driver said "Bin dabei" (D-275) and "Komme später" (D-259)
 alter table public.shift_wishes
   add column checkin_via text check (checkin_via is null or checkin_via in ('button', 'gps', 'online', 'late')),
-  add column late_min smallint check (late_min is null or late_min in (10, 15, 20, 30));
--- reminded and checked in, per driver and day (D-256)
+  add column late_min smallint check (late_min is null or late_min in (10, 15, 20, 30)),
+  -- the pushes for the break (D-277) and after the end (D-278)
+  add column break_reminded_at timestamptz,
+  add column end_reminded_at timestamptz;
+-- reminded and checked in, per driver and day (D-256), with the minutes he said he comes later (D-287)
 create table public.shift_checkins (
   driver_id text not null,
   day date not null,
   checked_in boolean not null default false,
+  late_min smallint check (late_min is null or late_min in (10, 15, 20, 30)),
   primary key (driver_id, day)
 );
 alter table public.shift_checkins enable row level security;
 -- the language of a driver's pushes (D-264)
 create table public.driver_lang (
   driver_id text primary key,
-  lang text not null check (lang in ('de', 'en')),
+  lang text not null check (lang in ('de', 'en', 'tr', 'ar')),
   updated_at timestamptz not null default now()
 );
 alter table public.driver_lang enable row level security;
 -- the rain bonus (D-263), the threshold for reliable drivers (D-266)
 alter table public.plan_settings
   add column rain_bonus_cents smallint not null default 0 check (rain_bonus_cents between 0 and 2000 and rain_bonus_cents % 100 = 0),
-  add column reliable_share_pct smallint not null default 20 check (reliable_share_pct in (10, 20, 30));
+  add column reliable_share_pct smallint not null default 20 check (reliable_share_pct in (10, 20, 30)),
+  -- "Komme später" from 20 minutes offers the start of the shift (D-279)
+  add column late_open boolean not null default false;
+-- likes to drive in the rain (D-286)
+alter table public.driver_prefs add column rain_ok boolean not null default false;
 -- the weekdays a phone hears alarms (D-269); null for every day
 alter table public.ops_push add column active_days smallint[] check (active_days is null or (cardinality(active_days) between 1 and 6 and active_days <@ array[1, 2, 3, 4, 5, 6, 7]::smallint[]));
+-- silent until (D-294)
+alter table public.ops_push add column mute_until timestamptz;
 
 -- invocations per day (D-237): the function adds them in batches and gets the month's total back
 create table public.fn_calls (
@@ -294,7 +312,9 @@ $$;
 revoke execute on function public.liefo_count_calls(date, integer, jsonb) from public, anon, authenticated;
 grant execute on function public.liefo_count_calls(date, integer, jsonb) to service_role;
 
--- jobs whose last 3 finished runs failed (D-258), with the last of them; liefo-watch asks every minute
+-- jobs whose last 3 finished runs failed (D-258), with the last message; the id is the series' first failed run, so a
+-- series is reported once however long it lasts (D-281). Calls by pg_net count as the job "pg_net" when the last 3
+-- answers failed (no answer, 5xx). liefo-watch asks every minute
 create or replace function public.liefo_job_streaks()
 returns table (job text, run_id bigint, message text)
 language sql
@@ -302,7 +322,11 @@ stable
 security definer
 set search_path = ''
 as $$
-  select j.jobname::text, last.runid, left(coalesce(last.return_message, ''), 200)
+  select j.jobname::text,
+         (select min(f.runid) from cron.job_run_details f
+           where f.jobid = j.jobid and f.status = 'failed'
+             and f.start_time > coalesce((select max(o.start_time) from cron.job_run_details o where o.jobid = j.jobid and o.status = 'succeeded'), '-infinity'::timestamptz)),
+         left(coalesce(last.return_message, ''), 200)
     from cron.job j
     cross join lateral (
       select d.runid, d.return_message from cron.job_run_details d
@@ -312,7 +336,15 @@ as $$
             select d.status from cron.job_run_details d
              where d.jobid = j.jobid and d.status in ('succeeded', 'failed')
              order by d.start_time desc limit 3) x
-          where x.status = 'failed') = 3;
+          where x.status = 'failed') = 3
+  union all
+  select 'pg_net',
+         (select min(f.id) from net._http_response f
+           where f.id > coalesce((select max(o.id) from net._http_response o where o.status_code between 100 and 499 and o.error_msg is null and not coalesce(o.timed_out, false)), 0)),
+         left(coalesce(last.error_msg, 'HTTP ' || last.status_code::text), 200)
+    from (select r.status_code, r.error_msg from net._http_response r order by r.id desc limit 1) last
+   where (select count(*) from (select r.status_code, r.error_msg, r.timed_out from net._http_response r order by r.id desc limit 3) x
+          where x.status_code is null or x.status_code >= 500 or x.error_msg is not null or coalesce(x.timed_out, false)) = 3;
 $$;
 revoke execute on function public.liefo_job_streaks() from public, anon, authenticated;
 grant execute on function public.liefo_job_streaks() to service_role;
@@ -520,7 +552,24 @@ begin
     or (phones and exists (
     select 1 from public.shift_wishes w
      where w.day = berlin::date and w.confirmed_from is not null and w.cancelled_at is null and w.reminded_at is not null
-       and w.checked_in_at is null and w.checkin_alarm_at is null and w.confirmed_from > now_min and w.confirmed_from <= now_min + 10)));
+       and w.checked_in_at is null and w.checkin_alarm_at is null and w.confirmed_from > now_min and w.confirmed_from <= now_min + 10))
+    -- on shift without the break 2 hours before the dispatcher's rule applies, none running (D-277)
+    or exists (
+    select 1 from public.shift_wishes w
+      join public.drivers d on d.id = w.driver_id
+      join public.plan_settings s on s.id = 1
+     where w.day = berlin::date and w.confirmed_from is not null and w.cancelled_at is null and w.break_reminded_at is null
+       and s.break_after_min is not null and s.break_min is not null and w.confirmed_to - w.confirmed_from >= s.break_after_min
+       and now_min >= w.confirmed_from + coalesce(w.late_min, 0) + greatest(s.break_after_min - 120, 120) and now_min < w.confirmed_to - 30
+       and d.status <> 'offline' and coalesce((d.data ->> 'manual')::boolean, false)
+       and not (d.data -> 'breaks' ->> 'shiftId' = d.data ->> 'currentShiftId' and d.data -> 'breaks' ->> 'startedAt' is not null)
+       and (case when d.data -> 'breaks' ->> 'shiftId' = d.data ->> 'currentShiftId' then coalesce((d.data -> 'breaks' ->> 'takenSec')::numeric, 0) else 0 end) < s.break_min * 60)
+    -- still on shift 15 minutes after its end, without a tour (D-278)
+    or exists (
+    select 1 from public.shift_wishes w join public.drivers d on d.id = w.driver_id
+     where w.day = berlin::date and w.confirmed_from is not null and w.cancelled_at is null and w.end_reminded_at is null
+       and now_min >= w.confirmed_to + 15 and now_min < w.confirmed_to + 180
+       and d.status in ('idle', 'returning') and coalesce((d.data ->> 'manual')::boolean, false) and d.data ->> 'routePlanId' is null));
   -- 23:45: cash for orders paid on delivery that nobody handed over yet (D-127), once a day
   cashcheck := live and h >= 23.75 and phones and coalesce(ops ->> 'cashCheck', '') <> day
     and exists (select 1 from public.orders o where o.status = 'delivered' and o.data ->> 'paid' = 'false');

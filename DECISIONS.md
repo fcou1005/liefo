@@ -395,7 +395,7 @@ Die Tabellen, die Spalte und die Aufräumung (offene Schichten nach ihrem Tag, B
 
 **D-160 Tausch ohne Freigabe.** Mit dem Schalter „Tausch freigeben, wenn keine Grenze im Weg ist“ (`plan_settings.auto_swap`) gibt die Function einen Tausch (D-130) selbst frei, sobald ein Kollege ihn übernehmen will: nur wenn beim Übernehmenden keine Verdienstgrenze eingetragen ist (D-133, die Hochrechnung bleibt in der Konsole), die Woche seine gewünschten Stunden nicht übersteigt (D-144, mit den Tagesberichten dieser Woche) und Schichtlänge und Ruhezeit passen (D-150). Beide Fahrer bekommen den Push wie bei einer Freigabe von Hand, die Alarm-Handys lesen „Tausch automatisch freigegeben“. Sonst wartet der Tausch wie bisher, und die Alarm-Nachricht nennt, was im Weg ist.
 
-Die Spalten und die Tabelle kommen mit `20261210000001_bonus_free_swap.sql` (bis 11.12. noch nicht angewendet; mit D-161, D-166 bis D-168, D-170 bis D-174, D-176 bis D-179, D-181, D-183 bis D-185, D-187, D-190, D-192 bis D-194, D-196, D-198 bis D-200, D-202, D-204, D-207, D-211 bis D-213, D-219, D-220, D-226, D-229, D-231, D-232, D-234 bis D-238, D-241, D-242, D-244, D-246, D-248, D-250, D-252, D-256 bis D-259, D-263 bis D-266, D-269 und D-275 erweitert). Ohne sie bleibt alles wie vorher: Die Function liest und schreibt ohne die fehlenden Spalten weiter (fehlt eine, versucht sie es einmal ohne sie), Zuschläge sind 0, „Heute noch frei“ und `/driver/free` antworten mit 503, der Tausch-Schalter speichert nicht, kein Zuschlag steigt, und der Checkliste (D-141) fehlt „Datenbank aktuell“.
+Die Spalten und die Tabelle kommen mit `20261210000001_bonus_free_swap.sql` (bis 11.12. noch nicht angewendet; mit D-161, D-166 bis D-168, D-170 bis D-174, D-176 bis D-179, D-181, D-183 bis D-185, D-187, D-190, D-192 bis D-194, D-196, D-198 bis D-200, D-202, D-204, D-207, D-211 bis D-213, D-219, D-220, D-226, D-229, D-231, D-232, D-234 bis D-238, D-241, D-242, D-244, D-246, D-248, D-250, D-252, D-256 bis D-259, D-263 bis D-266, D-269, D-275, D-277 bis D-279, D-281, D-282, D-286, D-287 und D-294 erweitert). Ohne sie bleibt alles wie vorher: Die Function liest und schreibt ohne die fehlenden Spalten weiter (fehlt eine, versucht sie es einmal ohne sie), Zuschläge sind 0, „Heute noch frei“ und `/driver/free` antworten mit 503, der Tausch-Schalter speichert nicht, kein Zuschlag steigt, und der Checkliste (D-141) fehlt „Datenbank aktuell“.
 
 **D-161 Steigender Zuschlag.** Beim Ausschreiben (D-146, D-157) wählt die Disposition zusätzlich „steigt alle 2 h um 1 bis 5 €“ und „bis“ einen Höchstbetrag über dem Anfangszuschlag (`open_shifts.bonus_step_cents`, `bonus_max_cents`, `bonus_raised_at`). `liefo-watch` ruft zwischen 10 und 22 Uhr `/cron/open-shifts` (seit D-167; vorher `/cron/bonus-up`, bleibt als zweiter Name), sobald eine offene Schicht, die niemand übernommen hat, seit 2 Stunden nicht gestiegen ist und noch mehr als 30 Minuten bis zum Beginn hat; die Function erhöht um die Stufe, höchstens bis zum Höchstbetrag, und schickt den Fahrern ohne Schicht an dem Tag den Push erneut („jetzt 5,00 € Zuschlag“, gleicher Tag-Schlüssel, ersetzt den alten). Der Schichtplan zeigt „steigt bis 10,00 €“. Nachts steigt nichts.
 
@@ -626,3 +626,43 @@ Die Spalten und die Tabelle kommen mit `20261210000001_bonus_free_swap.sql` (bis
 **D-274 Lohn-CSV nach Wahl.** Spalten und Trennzeichen der Lohn-CSV (D-245) sind wählbar: Semikolon mit Dezimalkomma, Komma mit Dezimalpunkt oder Tabulator; gespeichert im Browser.
 
 **D-275 Bin dabei per Standort.** Ist „Echtes GPS“ an und das Handy höchstens 8 km von der Mitte des Liefergebiets, meldet die App in den 15 Minuten vor einer bestätigten Schicht von selbst „Bin dabei“ (`via: 'gps'`, `shift_wishes.checkin_via`). Ein Fahrer, der schon online ist, zählt für den Alarm ohne Zusage (D-236) als dabei. Die Konsole zeigt, wie die Zusage kam: Knopf, Standort, online oder „kommt später“.
+
+**D-276 Schichtbeginn.** Im Schichtplan steht für heutige Schichten ab 30 Minuten vor bis 15 Minuten nach Beginn (nach gemeldetem „Komme später“) eine Leiste: „18:00 Lea: dabei (Standort)“, „kommt 15 min später“, „noch keine Rückmeldung, Beginn in 5 min“ oder „fehlt noch“. Fehlt jemand oder ist 10 Minuten vorher noch keine Rückmeldung da, gibt es „Um Einspringen bitten“ (D-117). Solange die Leiste steht, lädt der Plan alle 2 Minuten neu.
+
+**D-277 Pausen-Erinnerung.** Mit Pausenregel (D-246) bekommt ein Fahrer im Dienst einen Push „Zeit für deine Pause“, wenn er 2 Stunden vor der Schichtlänge der Regel (frühestens 2 Stunden nach Beginn, nicht in den letzten 30 Minuten) noch nicht genug Pause hat und gerade keine macht; einmal je Schicht (`shift_wishes.break_reminded_at`). `liefo-watch` ruft dafür `/cron/shift-reminders`.
+
+**D-278 Feierabend-Erinnerung.** Ist ein Fahrer 15 Minuten nach dem Ende seiner bestätigten Schicht noch im Dienst und ohne Tour, kommt einmal „Schicht noch offen“ mit dem Knopf „Schicht beenden“ (`&end=1` beendet die Schicht beim Öffnen der App; `shift_wishes.end_reminded_at`).
+
+**D-279 Anfang ausschreiben bei Verspätung.** Mit dem Schalter „„Komme später“ ab 20 min: Anfang ausschreiben“ (`plan_settings.late_open`) schreibt Liefo bei 20 oder 30 Minuten Verspätung die Zeit vom Beginn (oder jetzt, auf 5 Minuten gerundet) bis zur gemeldeten Ankunft aus, an alle außer ihm, ab 15 Minuten Länge. Im Protokoll „Liefo hat selbst erledigt“, zurücknehmbar; die Alarm-Handys hören es mit.
+
+**D-280 Sparmodus.** Hochgerechnet über 90 % der 500 000 Function-Aufrufe im Monat (aus der Zählung D-237, je Worker) meldet die Function `saver` an Konsole und Fahrer-App: Die Konsole fragt alle 12 statt 5 s (mit Realtime 25 statt 20 s, unter dem 30-s-Herzschlag) und speichert die Simulation alle 3 statt 1 Minute, die Fahrer-App fragt alle 15 s, Kalender-Abos holen alle 4 statt 1 Stunde. „Hintergrund und Kontingent“ zeigt ihn.
+
+**D-281 Fehlerserien, auch HTTP.** Eine Serie von Fehlschlägen eines `pg_cron`-Jobs (D-258) trägt jetzt die Nummer ihres ersten Fehlschlags nach dem letzten Erfolg; so meldet `/cron/job-alarm` sie einmal, wie lange sie auch dauert (vorher hätte jeder weitere Fehlschlag erneut gemeldet). Neu als Job „pg_net“: die letzten drei Antworten auf Aufrufe von `liefo-watch` und den anderen Jobs fehlgeschlagen (keine Antwort, Zeitüberschreitung, 5xx).
+
+**D-282 Türkisch und Arabisch.** Die Fahrer-App wählt DE, EN, TR oder AR (Auswahl statt Knopf); Arabisch von rechts nach links. Übersetzt sind wie bei D-247 Hauptbedienung und Überschriften, dazu die Rückmeldungen nach Push-Knöpfen und die neuen Hinweise. Die Pushes über eigene Schichten und Anfragen (Ausschreibung, Erinnerung, 18-Uhr-Frage, Warteliste, Pause, Feierabend) kommen in der gewählten Sprache (`driver_lang` mit `tr`, `ar`; Texte in `i18n.ts`); Nachrichten an die Disposition bleiben deutsch.
+
+**D-283 Ablehnungen übersetzt.** Feste Ablehnungen des Servers („Schon vergeben – jemand war schneller.“, „Die Schicht hat schon begonnen.“ u. a.) und der Engine (Code falsch, Pause, Tour) zeigt die Fahrer-App in ihrer Sprache; Meldungen mit eingesetzten Werten bleiben deutsch.
+
+**D-284 Jede Woche ohne Feiertage.** Eine wiederkehrende Ausschreibung (D-244) kann Feiertage in Baden-Württemberg auslassen (`repeat_open[].skip_holidays`, im Formular vorbelegt); Heiligabend und Silvester zählen nicht als Feiertag. Die Function rechnet sie selbst wie die Konsole (D-186).
+
+**D-285 Alle roten Zellen.** Unter „Geplant gegen Bedarf“ (D-249) schreibt „Alle roten Zellen ausschreiben (n)“ nach einer Liste jede rote Strecke wie D-262 aus, ohne Zuschlag und Freigabe; Zeiten mit einer offenen Schicht fehlen in der Liste.
+
+**D-286 Fährt gern bei Regen.** Unter „Jede Woche gleich“ markiert sich ein Fahrer („Ich fahre gern bei Regen“, `driver_prefs.rain_ok`). Regen-Lücken (D-242) gehen zuerst an diese Fahrer, die anderen 10 Minuten später, wenn die Schicht mehr als 45 Minuten entfernt ist; beim Nacheinander-Fragen stehen sie vorn.
+
+**D-287 Fahrerkarte.** In „Stunden diesen Monat“ öffnet ein Klick auf den Namen eine Karte: Monat gefahren und geplant, „Bin dabei“ 30 Tage mit gemeldeten Verspätungen (`shift_checkins.late_min`), Anfragen, Antworten beim Einzeln-Fragen, Schichten mit zu spät, verpasst, abgesagt.
+
+**D-288 Eigene Quote.** Die Fahrer-App zeigt „30 Tage: „Bin dabei“ 1 von 4 · 1× später · verpasst oder abgesagt: 1 von 3 Schichten“ und, wenn er deshalb später gefragt wird, warum (`my_stats`).
+
+**D-289 Quote im Wochenbericht.** Der Wochenbericht nennt „Bin dabei 7 Tage: Can 1/1 (1× später), Lea 4/5“, höchstens 12 Fahrer.
+
+**D-290 Mindeststunden zuerst.** Wer in der Woche einer offenen Schicht unter seinen Mindeststunden (D-184) liegt, wird beim Nacheinander-Fragen und in der ersten Welle vor den anderen gefragt (nach den heute frei Gemeldeten); die Fahrer-App sagt ihm „Dir fehlen diese Woche noch 5 h …“.
+
+**D-291 Lohn-CSV als Monatssumme.** Neben „eine Zeile je Fahrer und Tag“ gibt es „Monatssumme je Fahrer“: Tage, Stunden, Pause, Arbeitszeit, Verdienst, Trinkgeld, Zuschlag und die Tage mit zu kurzer Pause, mit denselben Spalten- und Trennzeichen-Einstellungen (D-274).
+
+**D-292 QR-Code auf dem Aushang.** Gibt es in diesem Browser einen Wochenplan-Link (D-165), trägt der gedruckte Aushang dessen QR-Code („Immer aktuell auf dem Handy“).
+
+**D-293 Regen in meinen Schichten.** Mit der Regen-Einstellung zeigt die Fahrer-App an bestätigten Schichten von heute bis übermorgen „🌧 Regen ab 19 Uhr“ (`my_rain`, aus derselben gespeicherten Vorhersage).
+
+**D-294 Alarm-Handy im Urlaub.** Je Alarm-Handy „stumm bis“ heute, morgen, in 2 Tagen, einer oder zwei Wochen (`ops_push.mute_until`, `/console/alarm-phone-mute`, höchstens 30 Tage). Die anderen Handys bekommen die Alarme; sind alle stumm, alle.
+
+**D-295 Fahrer fehlt heute.** Das Tablet fragt `GET /api/v1/today` alle 10 Minuten und zeigt „Heute ein Fahrer weniger: Ida ab 18:00 abgesagt“, wenn heute eine bestätigte Schicht abgesagt wurde oder ein Fahrer nicht erschienen und noch nicht da ist (`drivers_missing`, nur Vornamen); 6 Aufrufe je Stunde und Tablet.

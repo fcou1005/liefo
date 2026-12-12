@@ -1,6 +1,6 @@
 import { Store, type Shift } from '@liefo/engine';
 import { describe, expect, it } from 'vitest';
-import { askResultText, breakHint, checkinText, checkinVia, coverDraft, partSuggestion, routesText, skipText, asksText, bonusExperience, callsText, coverCell, cellStatus, plannedFactor, previewText, rainText, weekAskText, confirmedExtra, hourCounts, needDiff, projectedPay, proposePlan, quietAnswers, reliabilityText, ruleProblems, specialGapText, unreliable, weekMinutes, weekStartOf, type PlanWish } from './shiftplan';
+import { askResultText, breakHint, checkinText, checkinVia, coverDraft, coverDrafts, driverCardLines, partSuggestion, routesText, skipText, startRows, asksText, bonusExperience, callsText, coverCell, cellStatus, plannedFactor, previewText, rainText, weekAskText, confirmedExtra, hourCounts, needDiff, projectedPay, proposePlan, quietAnswers, reliabilityText, ruleProblems, specialGapText, unreliable, weekMinutes, weekStartOf, type PlanWish } from './shiftplan';
 
 const wish = (driver_id: string, from_min: number, to_min: number, more: Partial<PlanWish> = {}): PlanWish => ({
   day: '2026-12-10',
@@ -322,3 +322,68 @@ describe('round 27 helpers (D-256 to D-275)', () => {
     expect(skipText(['2026-12-24', '2026-12-31'], (d) => d.slice(8))).toBe('24, 31');
   });
 });
+
+describe('round 28 helpers (D-276 to D-295)', () => {
+  it('lists today\'s shifts around their start (D-276)', () => {
+    const w = (driver_id: string, from: number, extra: Record<string, unknown> = {}) => ({ day: '2026-12-08', driver_id, first_name: driver_id, confirmed_from: from, ...extra });
+    const rows = startRows(
+      [
+        w('Lea', 1080, { checked_in_at: 1, checkin_via: 'gps' }),
+        w('Can', 1080, { late_min: 15 }),
+        w('Ida', 1080),
+        w('Max', 1200),
+        w('Ole', 1080, { cancelled: true }),
+        { ...w('Tim', 1080), day: '2026-12-09' },
+      ],
+      '2026-12-08',
+      1070,
+    );
+    expect(rows.map((r) => r.text)).toEqual(['18:00 Can: kommt 15 min später', '18:00 Ida: noch keine Rückmeldung, Beginn in 10 min', '18:00 Lea: dabei (Standort)']);
+    // 5 minutes after the start Ida is missing; 20 minutes after it she is no longer listed, Can (later by 15) still is
+    expect(startRows([w('Ida', 1080)], '2026-12-08', 1085)[0]?.state).toBe('missing');
+    expect(startRows([w('Ida', 1080), w('Can', 1080, { late_min: 15 })], '2026-12-08', 1100).map((r) => r.driverId)).toEqual(['Can']);
+  });
+
+  it('turns every red stretch into an open shift once (D-285)', () => {
+    const days = ['2026-12-12', '2026-12-13', '2026-12-14', '2026-12-15', '2026-12-16', '2026-12-17', '2026-12-18'];
+    const hours = (short: number[]) => Array.from({ length: 12 }, (_, i) => ({ hour: 11 + i, planned: short.includes(11 + i) ? 0 : 1, needed: 1 }));
+    const cover = [
+      { weekday: 4, hours: hours([12, 13, 19]) },
+      { weekday: 6, hours: hours([18, 19, 20]) },
+    ];
+    expect(coverDrafts(days, cover, [])).toEqual([
+      { day: '2026-12-12', fromMin: 1080, toMin: 1260 },
+      { day: '2026-12-17', fromMin: 720, toMin: 840 },
+      { day: '2026-12-17', fromMin: 1140, toMin: 1260 },
+    ]);
+    expect(coverDrafts(days, cover, [{ day: '2026-12-12', from_min: 1140, to_min: 1200 }])).toHaveLength(2);
+  });
+
+  it('sums up a driver for the card (D-287)', () => {
+    expect(
+      driverCardLines({
+        drivenMin: 600,
+        plannedMin: 240,
+        checkin: { reminded: 5, checked: 4, late: 1 },
+        asked: 7,
+        answers: { took: 2, declined: 1, timeout: 1 },
+        rel: { shifts: 6, late: 1, missed: 0, cancelled: 1 },
+      }),
+    ).toEqual([
+      'Monat: 10 h gefahren, 4 h noch geplant',
+      '„Bin dabei“ 30 Tage: 4 von 5, 1× später gemeldet',
+      'Anfragen 30 Tage: 7',
+      'einzeln gefragt: 2 übernommen, 1 abgelehnt, 1 ohne Antwort',
+      'Schichten 30 Tage: 6, davon 1 zu spät, 0 verpasst, 1 abgesagt',
+    ]);
+    expect(checkinText({ reminded: 4, checked: 3, late: 2 })).toBe('3/4 · 2× später');
+  });
+
+  it('writes the break hint in the driver\'s language (D-282)', () => {
+    const rule = { after_min: 270, min: 30 };
+    expect(breakHint(rule, 300, 10, 'en')).toBe('Today 10 min break. Dispatch plans 30 min for shifts from 4.5 h; please plan it next time.');
+    expect(breakHint(rule, 300, 10, 'tr')).toContain('4,5 saat');
+    expect(breakHint(rule, 300, 10, 'ar')).toContain('30 دقيقة');
+  });
+});
+

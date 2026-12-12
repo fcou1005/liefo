@@ -1,10 +1,11 @@
 import { expected, FORECAST } from '@liefo/engine';
-import { useEffect, useRef, useState } from 'react';
+import { Fragment, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { addDaysIso, upcomingHolidays } from '../ui/holidays';
 import { useBridge, type NeedProfileView, type NeedView, type ShiftPlan as Plan, type ShiftWishRow, type TemplateRowView } from '../live/bridge';
 import { useMirror } from '../state/mirror';
 import { berlinDay } from '../ui/day';
+import { berlinMinutes } from '../live/sync';
 import { euro, parseEuro } from '../ui/format';
 import { appUrl } from '../live/config';
 import {
@@ -12,9 +13,12 @@ import {
   cellStatus,
   coverCell,
   coverDraft,
+  coverDrafts,
   skipText,
   checkinText,
   checkinVia,
+  driverCardLines,
+  startRows,
   hourCounts,
   needDiff,
   plannedFactor,
@@ -440,7 +444,10 @@ export function ShiftPlan() {
   // the week as a notice for the wall (D-158)
   const [print, setPrint] = useState<number | null>(null);
   useEffect(() => {
-    if (print) window.print();
+    if (!print) return;
+    // the QR code of the week link is drawn first (D-292)
+    const t = window.setTimeout(() => window.print(), planLinkUrl() ? 600 : 0);
+    return () => window.clearTimeout(t);
   }, [print]);
   const load = async () => {
     const r = await b.wishes();
@@ -468,6 +475,7 @@ export function ShiftPlan() {
           </button>
         )}
       </p>
+      {plan && <ShiftStart plan={plan} reload={load} />}
       <CallDrivers />
       {plan && <NeedTable need={plan.need} wishes={plan.wishes} day={tomorrow} />}
       {plan && (plan.absences?.length ?? 0) > 0 && (
@@ -579,7 +587,16 @@ export function ShiftPlan() {
         />
       )}
       {plan && <MonthHours plan={plan} />}
-      {plan && <CoverGrid plan={plan} onPick={(d) => setDraft({ ...d, at: Date.now() })} />}
+      {plan && (
+        <CoverGrid
+          plan={plan}
+          onPick={(d) => setDraft({ ...d, at: Date.now() })}
+          onBulk={async (text) => {
+            await load();
+            setNote(text);
+          }}
+        />
+      )}
       {plan && <PlanLink />}
       {plan && <Patterns plan={plan} />}
       {plan && <Rules plan={plan} onChange={(settings) => setPlan({ ...plan, settings })} />}
@@ -596,6 +613,7 @@ export function ShiftPlan() {
             open={plan.open_shifts ?? []}
             generatedAt={print}
             rain={Object.fromEntries(plan.week.filter((w) => w.rain?.length).map((w) => [w.day, w.rain as number[]]))}
+            link={planLinkUrl()}
           />,
           document.body,
         )}
@@ -1050,6 +1068,7 @@ function OpenShifts({
     auto_bonus: !!plan.settings?.auto_bonus,
     rain_bonus_cents: plan.settings?.rain_bonus_cents ?? 0,
     reliable_share_pct: plan.settings?.reliable_share_pct ?? 20,
+    late_open: !!plan.settings?.late_open,
   });
   const auto = async (patch: {
     auto_open_cancel?: boolean;
@@ -1064,6 +1083,7 @@ function OpenShifts({
     auto_bonus?: boolean;
     rain_bonus_cents?: number;
     reliable_share_pct?: number;
+    late_open?: boolean;
   }) => {
     const before = flags;
     setFlags({ ...flags, ...patch });
@@ -1254,6 +1274,9 @@ function OpenShifts({
             ))}
           </select>{' '}
           verpasst oder abgesagt
+        </label>{' '}
+        <label className="toggle" title="Meldet ein Fahrer 20 oder 30 Minuten später, schreibt Liefo diese Zeit am Anfang seiner Schicht aus">
+          <input type="checkbox" checked={flags.late_open} onChange={(e) => void auto({ late_open: e.target.checked })} data-testid="auto-late-open" /> „Komme später“ ab 20 min: Anfang ausschreiben
         </label>
       </p>
       <RepeatOpen plan={plan} onSettings={onSettings} />
@@ -1430,8 +1453,10 @@ function RepeatOpen({ plan, onSettings }: { plan: Plan; onSettings: (s: NonNulla
   // until a day and without some days (D-265)
   const [until, setUntil] = useState('');
   const [skip, setSkip] = useState('');
+  // not on public holidays (D-284)
+  const [noHolidays, setNoHolidays] = useState(true);
   const list = plan.settings?.repeat_open ?? [];
-  const save = async (next: { weekday: number; from_min: number; to_min: number; until?: string | null; skip?: string[] }[]) => {
+  const save = async (next: { weekday: number; from_min: number; to_min: number; until?: string | null; skip?: string[]; skip_holidays?: boolean }[]) => {
     const r = await b.planSettings({ repeat_open: next });
     if ('error' in r) return setErr(r.error);
     setErr('');
@@ -1446,7 +1471,8 @@ function RepeatOpen({ plan, onSettings }: { plan: Plan; onSettings: (s: NonNulla
           <span key={`${r.weekday}-${r.from_min}`} className="pill" data-testid="repeat-open-row">
             {WEEKDAYS[r.weekday - 1]} {hhmm(r.from_min)}–{hhmm(r.to_min)}
             {r.until ? <span data-testid="repeat-open-until"> bis {dayLabel(r.until)}</span> : null}
-            {r.skip?.length ? <span data-testid="repeat-open-skip"> ohne {skipText(r.skip, dayLabel)}</span> : null}{' '}
+            {r.skip?.length ? <span data-testid="repeat-open-skip"> ohne {skipText(r.skip, dayLabel)}</span> : null}
+            {r.skip_holidays ? <span data-testid="repeat-open-holidays"> · nicht an Feiertagen</span> : null}{' '}
             <button className="btn small" onClick={() => void save(list.filter((_, j) => j !== i))} aria-label="entfernen" data-testid={`repeat-open-remove-${i}`}>
               ✕
             </button>
@@ -1481,12 +1507,15 @@ function RepeatOpen({ plan, onSettings }: { plan: Plan; onSettings: (s: NonNulla
             </label>{' '}
             <label>
               ohne{' '}
-              <input type="date" value={skip} min={until ? undefined : undefined} onChange={(e) => setSkip(e.target.value)} aria-label="Tag auslassen" data-testid="repeat-open-skip-input" />
+              <input type="date" value={skip} onChange={(e) => setSkip(e.target.value)} aria-label="Tag auslassen" data-testid="repeat-open-skip-input" />
+            </label>{' '}
+            <label className="toggle">
+              <input type="checkbox" checked={noHolidays} onChange={(e) => setNoHolidays(e.target.checked)} data-testid="repeat-open-holidays-input" /> nicht an Feiertagen
             </label>{' '}
             <button
               className="btn small"
               onClick={() =>
-                void save([...list, { weekday, from_min: from, to_min: Math.max(to, from + 60), until: until || null, skip: skip ? [skip] : [] }]).then(() => {
+                void save([...list, { weekday, from_min: from, to_min: Math.max(to, from + 60), until: until || null, skip: skip ? [skip] : [], skip_holidays: noHolidays }]).then(() => {
                   setUntil('');
                   setSkip('');
                 })
@@ -1510,10 +1539,36 @@ function RepeatOpen({ plan, onSettings }: { plan: Plan; onSettings: (s: NonNulla
  * Planned against needed drivers per weekday and hour over the day reports of 4 weeks (D-249): where the plan
  * usually falls short, before the week is planned.
  */
-function CoverGrid({ plan, onPick }: { plan: Plan; onPick: (d: { day: string; fromMin: number; toMin: number }) => void }) {
+function CoverGrid({
+  plan,
+  onPick,
+  onBulk,
+}: {
+  plan: Plan;
+  onPick: (d: { day: string; fromMin: number; toMin: number }) => void;
+  onBulk: (text: string) => Promise<void>;
+}) {
+  const b = useBridge();
+  const [bulk, setBulk] = useState(false);
+  const [busy, setBusy] = useState(false);
   const days = (plan.week ?? []).map((w) => w.day);
   const rows = plan.cover ?? [];
   if (!rows.length) return null;
+  // every red stretch at once, after a look at the list (D-285)
+  const drafts = coverDrafts(days, rows, plan.open_shifts ?? []);
+  const publishAll = async () => {
+    setBusy(true);
+    let ok = 0;
+    const errs: string[] = [];
+    for (const d of drafts) {
+      const r = await b.openShift(d.day, d.fromMin, d.toMin, false);
+      if ('error' in r) errs.push(`${dayLabel(d.day)} ${hhmm(d.fromMin)}: ${r.error}`);
+      else ok++;
+    }
+    setBusy(false);
+    setBulk(false);
+    await onBulk(`${ok} ${ok === 1 ? 'Schicht' : 'Schichten'} aus dem Raster ausgeschrieben${errs.length ? `; nicht: ${errs.join('; ')}` : ''}.`);
+  };
   const hours = rows[0]?.hours.map((h) => h.hour) ?? [];
   const short = rows.flatMap((r) => r.hours.filter((h) => coverCell(h) === 'short').map((h) => `${WEEKDAYS[r.weekday - 1]} ${h.hour}`)).length;
   const num = (v: number) => String(v).replace('.', ',');
@@ -1562,6 +1617,33 @@ function CoverGrid({ plan, onPick }: { plan: Plan; onPick: (d: { day: string; fr
         Je Zelle: Fahrer im Schnitt geplant / gebraucht (aus den Bestellungen), über die Tagesberichte der letzten 28 Tage; in Klammern, wie viele Tage es gab. Rot: mindestens ein halber Fahrer zu wenig, grün:
         einer oder mehr darüber. Eine rote Zelle anklicken: das Formular „Schicht ausschreiben“ steht auf dem nächsten solchen Tag und dieser Uhrzeit.
       </p>
+      {drafts.length > 0 && (
+        <p className="row-btns small">
+          <button className="btn small" onClick={() => setBulk(!bulk)} aria-expanded={bulk} data-testid="cover-bulk">
+            Alle roten Zellen ausschreiben ({drafts.length})
+          </button>
+        </p>
+      )}
+      {bulk && (
+        <div className="small" data-testid="cover-bulk-preview">
+          <ul>
+            {drafts.map((d) => (
+              <li key={`${d.day}-${d.fromMin}`}>
+                {dayLabel(d.day)} {hhmm(d.fromMin)}–{hhmm(d.toMin)}
+              </li>
+            ))}
+          </ul>
+          <p className="row-btns">
+            <button className="btn small btn-primary" disabled={busy} onClick={() => void publishAll()} data-testid="cover-bulk-go">
+              {busy ? 'Schreibe aus …' : `${drafts.length} ausschreiben`}
+            </button>{' '}
+            <button className="btn small" onClick={() => setBulk(false)}>
+              Abbrechen
+            </button>
+          </p>
+          <p className="muted">Ohne Zuschlag und ohne Freigabe, an alle wie „Schicht ausschreiben“; schon ausgeschriebene Zeiten fehlen in der Liste.</p>
+        </div>
+      )}
     </details>
   );
 }
@@ -2274,6 +2356,51 @@ function answerText(a: { asked: number; took: number; declined: number; timeout:
 }
 
 /** Hours per driver this month (D-175): driven and still to come, fewest first, to spread the shifts fairly. */
+/**
+ * Today's shifts around their start (D-276): who said he comes, who comes later, who is missing; with "Um Einspringen
+ * bitten" for a gap. While such a shift is near, the plan is loaded again every 2 minutes.
+ */
+function ShiftStart({ plan, reload }: { plan: Plan; reload: () => Promise<void> }) {
+  const b = useBridge();
+  const [now, setNow] = useState(() => Date.now());
+  const [msg, setMsg] = useState('');
+  useEffect(() => {
+    const t = window.setInterval(() => setNow(Date.now()), 30_000);
+    return () => window.clearInterval(t);
+  }, []);
+  const rows = startRows(plan.wishes, berlinDay(now), Math.floor(berlinMinutes(now)));
+  const near = rows.length > 0;
+  useEffect(() => {
+    if (!near) return;
+    const t = window.setInterval(() => void reload(), 120_000);
+    return () => window.clearInterval(t);
+  }, [near]);
+  if (!near) return null;
+  const gap = rows.some((r) => r.state === 'missing' || (r.state === 'waiting' && r.fromMin - berlinMinutes(now) <= 10));
+  return (
+    <div className="start-bar" data-testid="shift-start">
+      <b>Schichtbeginn:</b>{' '}
+      {rows.map((r) => (
+        <span key={r.driverId} className={`start-${r.state}`} data-testid="shift-start-row">
+          {r.text}
+        </span>
+      ))}
+      {gap && (
+        <button
+          className="btn small"
+          onClick={() =>
+            void b.callDrivers().then((r) => setMsg('error' in r ? `Nicht gefragt: ${r.error}` : `${r.asked} Fahrer gefragt, ${r.sent} ${r.sent === 1 ? 'Push' : 'Pushes'} zugestellt.`))
+          }
+          data-testid="shift-start-call"
+        >
+          Um Einspringen bitten
+        </button>
+      )}
+      {msg && <span className="muted small"> {msg}</span>}
+    </div>
+  );
+}
+
 function MonthHours({ plan }: { plan: Plan }) {
   const mirrorDrivers = useMirror((m) => m.store.all('drivers').map((d) => [d.id, d.firstName] as const), []);
   const names = new Map<string, string>([...mirrorDrivers, ...plan.wishes.map((w) => [w.driver_id, w.first_name] as const)]);
@@ -2286,6 +2413,8 @@ function MonthHours({ plan }: { plan: Plan }) {
   // requests in 30 days (D-234): "viel" at twice the middle value and at least 10
   const asked = Object.values(plan.ask_30 ?? {}).sort((a, c) => a - c);
   const mid = asked.length ? (asked[Math.floor(asked.length / 2)] ?? 0) : 0;
+  // a driver at a glance (D-287)
+  const [card, setCard] = useState<string | null>(null);
   return (
     <details className="limits" data-testid="month-hours">
       <summary>Stunden diesen Monat ({rows.length} Fahrer)</summary>
@@ -2304,8 +2433,13 @@ function MonthHours({ plan }: { plan: Plan }) {
         </thead>
         <tbody>
           {rows.map((r) => (
-            <tr key={r.id} data-testid="month-hours-row">
-              <td>{r.name}</td>
+            <Fragment key={r.id}>
+            <tr data-testid="month-hours-row">
+              <td>
+                <button className="link-btn" onClick={() => setCard(card === r.id ? null : r.id)} aria-expanded={card === r.id} data-testid="month-hours-name">
+                  {r.name}
+                </button>
+              </td>
               <td>{h(r.driven_min)}</td>
               <td>{h(r.planned_min)}</td>
               <td>
@@ -2320,6 +2454,25 @@ function MonthHours({ plan }: { plan: Plan }) {
               </td>
               <td data-testid="month-hours-checkin">{checkinText(plan.checkin_30?.[r.id])}</td>
             </tr>
+            {card === r.id && (
+              <tr>
+                <td colSpan={8}>
+                  <ul className="driver-card" data-testid="driver-card">
+                    {driverCardLines({
+                      drivenMin: r.driven_min,
+                      plannedMin: r.planned_min,
+                      checkin: plan.checkin_30?.[r.id],
+                      asked: plan.ask_30?.[r.id],
+                      answers: plan.answers?.[r.id],
+                      rel: plan.reliability?.[r.id],
+                    }).map((l) => (
+                      <li key={l}>{l}</li>
+                    ))}
+                  </ul>
+                </td>
+              </tr>
+            )}
+            </Fragment>
           ))}
         </tbody>
       </table>
@@ -2333,6 +2486,16 @@ function MonthHours({ plan }: { plan: Plan }) {
 }
 
 const PLAN_LINK_KEY = 'liefo-plan-link';
+
+/** The week link kept on this browser, for the QR code on the notice (D-292); empty without one. */
+function planLinkUrl(): string {
+  try {
+    const t = localStorage.getItem(PLAN_LINK_KEY);
+    return t ? `${appUrl()}#/week?t=${t}` : '';
+  } catch {
+    return '';
+  }
+}
 
 /** A read-only link to the week plan for the drivers' group (D-165); a new one replaces the old, kept on this browser. */
 function PlanLink() {

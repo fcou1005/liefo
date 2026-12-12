@@ -230,6 +230,8 @@ test('fleet load banner, today and yesterday for the restaurant and a test recei
           { first_name: 'Lea', from_min: 660, to_min: 900, status: 'unterwegs' },
           { first_name: 'Can', from_min: 1080, to_min: 1320, status: 'nicht im Dienst' },
         ],
+        // one driver less (D-295)
+        drivers_missing: [{ first_name: 'Ida', from_min: 1080, reason: 'abgesagt' }],
       });
     }
     return json({ orders: [] });
@@ -238,8 +240,12 @@ test('fleet load banner, today and yesterday for the restaurant and a test recei
   await page.goto('./#/tablet?key=lk_burgerwerk_fix_test');
   await expect(page.getByTestId('tablet-load')).toHaveText('Viel los: Lieferzeiten etwa 10 min länger als sonst. Fertige Bestellungen warten länger auf den Fahrer.');
 
-  // today is loaded only when opened
-  expect(todayCalls).toBe(0);
+  // the kitchen hears of a driver less at once (D-295); the rest of today is loaded when opened
+  await expect(page.getByTestId('tablet-missing')).toHaveText(
+    'Heute ein Fahrer weniger: Ida ab 18:00 abgesagt. Fertige Bestellungen können länger auf den Fahrer warten; die Zubereitung ggf. später beginnen.',
+  );
+  await page.getByTestId('tablet-missing').screenshot({ path: 'test-results/tablet-missing.png' });
+  expect(todayCalls).toBe(1);
   await page.getByTestId('tablet-today').locator('summary').click();
   const today = page.getByTestId('tablet-today');
   await expect(today).toContainText('Ø Zubereitung13,4 min');
@@ -247,7 +253,7 @@ test('fleet load banner, today and yesterday for the restaurant and a test recei
   await expect(today).toContainText('Umsatz zugestellt412,50 €');
   await expect(today.getByTestId('today-drivers')).toHaveText('Heute im Dienst: Lea 11:00–15:00 (unterwegs) · Can 18:00–22:00 (nicht im Dienst)');
   await today.screenshot({ path: 'test-results/tablet-today-drivers.png' });
-  expect(todayCalls).toBe(1);
+  expect(todayCalls).toBe(2);
 
   await page.getByTestId('tablet-testprint').click();
   await expect.poll(() => page.evaluate(() => (window as unknown as { prints: number }).prints)).toBe(1);
@@ -262,7 +268,7 @@ test('fleet load banner, today and yesterday for the restaurant and a test recei
   await expect(close).toContainText('davon bar beim Fahrer89,90 €');
   await expect(close).toContainText('Noch 3 offen');
   await expect(page.getByTestId('tablet-receipt')).toHaveCount(0);
-  expect(todayCalls).toBe(2);
+  expect(todayCalls).toBe(3);
 
   // yesterday (D-119): no report yet, then the restaurant's row of the closed day
   const yesterday = page.getByTestId('tablet-yesterday');

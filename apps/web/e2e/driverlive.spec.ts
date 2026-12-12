@@ -870,15 +870,15 @@ test('driver app live: "Bin dabei", the waiting list, requests of 30 days, a par
   await expect(o).toContainText('zugesagt, wartet auf Freigabe');
 
   // English (D-247), kept on the phone
-  await page.getByTestId('lang-toggle').click();
-  await expect(page.getByTestId('lang-toggle')).toHaveText('DE');
+  await page.getByTestId('lang-pick').selectOption('en');
+  await expect(page.getByTestId('lang-pick')).toHaveValue('en');
   await expect(page.getByTestId('driver-wishes').locator('summary').first()).toHaveText('When can you work in the next days?');
   await expect(page.getByTestId('confirmed-shift')).toContainText('Shift 18:00–22:00 confirmed');
   await expect(page.getByTestId('rest-today')).toHaveText('No more requests today');
   await page.screenshot({ path: 'test-results/driver-english.png', fullPage: true });
   await page.reload();
-  await expect(page.getByTestId('lang-toggle')).toHaveText('DE');
-  await page.getByTestId('lang-toggle').click();
+  await expect(page.getByTestId('lang-pick')).toHaveValue('en');
+  await page.getByTestId('lang-pick').selectOption('de');
   await expect(page.getByTestId('rest-today')).toHaveText('Heute keine Anfragen mehr');
 });
 
@@ -965,8 +965,73 @@ test('driver app live: late, check-in by position, my requests, part by weekly h
   await expect(page.getByTestId('shift-checked-in')).toHaveText(' · ✓ dabei (Standort)');
 
   // the language of the pushes follows the app (D-264)
-  await page.getByTestId('lang-toggle').click();
+  await page.getByTestId('lang-pick').selectOption('en');
   await expect.poll(() => calls.filter((c) => c.path === '/driver/lang').map((c) => c.body)).toEqual([{ lang: 'en' }]);
-  await page.getByTestId('lang-toggle').click();
+  await page.getByTestId('lang-pick').selectOption('de');
   await expect.poll(() => calls.filter((c) => c.path === '/driver/lang').length).toBe(2);
+});
+
+test('driver app live: Turkish and Arabic, refusals translated, end from the push, own record, rain, least hours, rain rider (D-278, D-282, D-283, D-286, D-288, D-290, D-293)', async ({ page }) => {
+  const calls: { path: string; body: Record<string, unknown> }[] = [];
+  let rainOk = false;
+  const onShift = { ...driver, status: 'idle', manual: true, currentShiftId: 'sh_lea' };
+  const plan = () => ({
+    wishes: [{ day: '2026-12-08', from_min: 1080, to_min: 1320, confirmed_from: 1080, confirmed_to: 1320, seen_at: Date.UTC(2026, 11, 8, 8), checked_in_at: null, checkin_via: null, late_min: null }],
+    offers: [],
+    open_shifts: [],
+    asks: { today: 0, limit: 4, quiet_from_min: null, quiet_today: false, rest_until: null },
+    week: { start: '2026-12-07', minutes: 600, min_week_min: 900, max_week_min: null },
+    my_stats: { reminded: 4, checked: 1, late: 1, shifts: 3, missed: 1, cancelled: 0 },
+    my_rain: { '2026-12-08': [19, 20] },
+  });
+  await page.route('**/functions/v1/liefo/**', async (route) => {
+    const req = route.request();
+    const path = new URL(req.url()).pathname.replace(/.*\/liefo/, '');
+    if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': '*' } });
+    const body = (req.postData() ? JSON.parse(req.postData() as string) : {}) as Record<string, unknown>;
+    const json = (b: unknown, status = 200) => route.fulfill({ status, contentType: 'application/json', headers: { 'access-control-allow-origin': '*' }, body: JSON.stringify(b) });
+    if (path === '/driver/login') return json({ token: 'drv-token-e2e', driver_id: 'drv_lea', topic: 'drv-e2e' });
+    if (path === '/driver/state')
+      return json({ now: 50_000, epoch_ms: Date.UTC(2026, 11, 8, 11), console_online: true, tables: { drivers: [onShift], vehicles: [{ id: 'veh_lea', type: 'bike', speedFactor: 1, capacity: 2 }] } });
+    if (path === '/driver/cash') return json({ day: '2026-12-08', collected_cents: 0, shift_cents: 0, handed_cents: 0 });
+    calls.push({ path, body });
+    if (path === '/driver/act') return json({ ok: true });
+    // a refusal the app knows (D-283)
+    if (path === '/driver/shift-late') return json({ error: { code: 'too_late', message: 'Die Schicht hat vor über 30 Minuten begonnen.' } }, 409);
+    if (path === '/driver/patterns') return json({ patterns: [], absences: [], max_week_min: null, min_week_min: 900, quiet_from_min: null, quiet_days: [], quiet_end_min: null, rest_until: null, rain_ok: rainOk, ...plan() });
+    if (path === '/driver/prefs') {
+      rainOk = body.rain_ok === true;
+      return json({ absences: [], max_week_min: null, min_week_min: 900, quiet_from_min: null, quiet_days: [], quiet_end_min: null, rest_until: null, rain_ok: rainOk });
+    }
+    return json(plan());
+  });
+  await page.addInitScript(() => localStorage.setItem('liefo-driver-lang', 'tr'));
+  await page.clock.install({ time: new Date('2026-12-08T17:40:00Z') });
+  // "Komme 15 min später" too late, and "Schicht beenden" from the push after the end (D-278)
+  await page.goto('./#/driver?live=1&wish=1&late=2026-12-08&end=1');
+  for (const k of '1001') await page.getByRole('button', { name: k, exact: true }).click();
+  await expect(page.getByTestId('push-action')).toHaveText('Bildirilmedi: Vardiya 30 dakikadan uzun süre önce başladı.');
+  await expect(page.getByTestId('end-note')).toHaveText('Vardiya bitti.');
+  expect(calls.find((c) => c.path === '/driver/act' && c.body.action === 'end_shift')).toBeTruthy();
+  await expect(page.getByTestId('lang-pick')).toHaveValue('tr');
+  await expect(page.getByTestId('driver-wishes').locator('summary').first()).toHaveText('Önümüzdeki günlerde ne zaman çalışabilirsin?');
+  // his own record (D-288), rain in his shift (D-293), the least hours (D-290)
+  await expect(page.getByTestId('my-stats')).toHaveText(
+    '30 gün: „Geliyorum“ 4 içinden 1 · 1× geç · kaçırılan veya iptal edilen: 3 vardiyadan 1 · Nadiren „Geliyorum“ demek: boş vardiyalarda daha sonra sorulursun.',
+  );
+  await expect(page.getByTestId('shift-rain')).toHaveText(' · 🌧 Saat 19:00 itibarıyla yağmur');
+  await expect(page.getByTestId('my-week-min')).toHaveText('Bu hafta asgari saatlerine ulaşmak için 5 h daha eksik – boş vardiyalarda önce sana sorulur.');
+  // likes the rain (D-286)
+  await page.getByTestId('driver-weekly').locator('summary').click();
+  await page.getByTestId('rain-ok').check();
+  await expect.poll(() => calls.filter((c) => c.path === '/driver/prefs').map((c) => c.body)).toEqual([{ rain_ok: true }]);
+  await expect(page.getByTestId('rain-ok')).toBeChecked();
+  await page.addStyleTag({ content: 'header { position: static !important; }' });
+  await page.getByTestId('driver-wishes').screenshot({ path: 'test-results/driver-turkish.png' });
+  // Arabic, right to left
+  await page.getByTestId('lang-pick').selectOption('ar');
+  await expect(page.getByTestId('driver-app')).toHaveAttribute('dir', 'rtl');
+  await expect(page.getByTestId('shift-rain')).toHaveText(' · 🌧 مطر من الساعة 19:00');
+  await expect.poll(() => calls.filter((c) => c.path === '/driver/lang').map((c) => c.body)).toEqual([{ lang: 'ar' }]);
+  await page.getByTestId('driver-wishes').screenshot({ path: 'test-results/driver-arabic.png' });
 });
