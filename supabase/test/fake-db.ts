@@ -112,7 +112,15 @@ export class FakeDb implements Db {
   }
   opsPush = new Map<
     string,
-    { endpoint: string; subscription: PushSubscriptionJson; label: string; role?: 'all' | 'urgent'; activeFrom?: number | null; activeTo?: number | null }
+    {
+      endpoint: string;
+      subscription: PushSubscriptionJson;
+      label: string;
+      role?: 'all' | 'urgent';
+      activeFrom?: number | null;
+      activeTo?: number | null;
+      activeDays?: number[] | null;
+    }
   >();
   ops: OpsState | null = null;
   async saveOpsSubscription(endpoint: string, subscription: PushSubscriptionJson, label: string) {
@@ -123,8 +131,16 @@ export class FakeDb implements Db {
     return [...this.opsPush.values()].map((p) =>
       this.missing.has('ops_push.role')
         ? { endpoint: p.endpoint, subscription: p.subscription, label: p.label }
-        : { ...p, role: p.role ?? 'all', ...(this.missing.has('ops_push.active_from') ? {} : { activeFrom: p.activeFrom ?? null, activeTo: p.activeTo ?? null }) },
+        : {
+            ...p,
+            role: p.role ?? 'all',
+            ...(this.missing.has('ops_push.active_from') ? {} : { activeFrom: p.activeFrom ?? null, activeTo: p.activeTo ?? null }),
+            ...(this.missing.has('ops_push.active_days') ? {} : { activeDays: p.activeDays ?? null }),
+          },
     );
+  }
+  async setOpsDays(label: string, days: number[] | null) {
+    for (const p of this.opsPush.values()) if (p.label === label) p.activeDays = days;
   }
   async setOpsRole(label: string, role: 'all' | 'urgent') {
     for (const p of this.opsPush.values()) if (p.label === label) p.role = role;
@@ -137,14 +153,43 @@ export class FakeDb implements Db {
       }
   }
   callRows = new Map<string, number>();
-  async countCalls(day: string, n: number) {
+  routeRows = new Map<string, Record<string, number>>();
+  async countCalls(day: string, n: number, routes: Record<string, number> = {}) {
     if (this.missing.has('fn_calls')) throw new SchemaMissing('fn_calls');
     this.callRows.set(day, (this.callRows.get(day) ?? 0) + n);
+    const r = this.routeRows.get(day) ?? {};
+    for (const [k, v] of Object.entries(routes)) r[k] = (r[k] ?? 0) + v;
+    this.routeRows.set(day, r);
     return [...this.callRows.entries()].filter(([d]) => d.slice(0, 7) === day.slice(0, 7)).reduce((a, [, x]) => a + x, 0);
   }
   async fnCalls(fromDay: string) {
     if (this.missing.has('fn_calls')) throw new SchemaMissing('fn_calls');
-    return [...this.callRows.entries()].filter(([d]) => d >= fromDay).sort().map(([day, n]) => ({ day, n }));
+    return [...this.callRows.entries()]
+      .filter(([d]) => d >= fromDay)
+      .sort()
+      .map(([day, n]) => ({ day, n, routes: { ...(this.routeRows.get(day) ?? {}) } }));
+  }
+  streaks: { job: string; runId: string; message: string }[] = [];
+  async jobStreaks() {
+    if (this.missing.has('liefo_job_health')) throw new SchemaMissing('liefo_job_health');
+    return this.streaks;
+  }
+  checkinRows = new Map<string, { driverId: string; day: string; checkedIn: boolean }>();
+  async logCheckin(driverId: string, day: string, checkedIn: boolean) {
+    if (this.missing.has('shift_checkins')) throw new SchemaMissing('shift_checkins');
+    this.checkinRows.set(`${driverId}|${day}`, { driverId, day, checkedIn });
+  }
+  async checkinLog(fromDay: string) {
+    if (this.missing.has('shift_checkins')) throw new SchemaMissing('shift_checkins');
+    return [...this.checkinRows.values()].filter((x) => x.day >= fromDay);
+  }
+  langRows = new Map<string, 'de' | 'en'>();
+  async driverLangs(ids: string[]) {
+    if (this.missing.has('driver_lang')) throw new SchemaMissing('driver_lang');
+    return new Map([...this.langRows.entries()].filter(([id]) => ids.includes(id)));
+  }
+  async setDriverLang(driverId: string, lang: 'de' | 'en') {
+    this.langRows.set(driverId, lang);
   }
   health: { cron: { job: string; at: number; message: string }[]; http: { at: number; status: number | null; error: string | null }[] } = { cron: [], http: [] };
   async jobHealth() {
@@ -316,6 +361,8 @@ export class FakeDb implements Db {
           unseenAlarmAt: w.unseenAlarmAt ?? null,
           checkedInAt: w.checkedInAt ?? null,
           checkinAlarmAt: w.checkinAlarmAt ?? null,
+          checkinVia: w.checkinVia ?? null,
+          lateMin: w.lateMin ?? null,
         };
         if (this.missing.has('shift_wishes.seen_reminded_at')) delete out.seenRemindedAt;
         if (this.missing.has('shift_wishes.unseen_alarm_at')) delete out.unseenAlarmAt;
@@ -323,6 +370,8 @@ export class FakeDb implements Db {
         if (this.missing.has('shift_wishes.checked_in_at')) {
           delete out.checkedInAt;
           delete out.checkinAlarmAt;
+          delete out.checkinVia;
+          delete out.lateMin;
         }
         return out;
       });
@@ -351,6 +400,8 @@ export class FakeDb implements Db {
       unseenAlarmAt: null,
       checkedInAt: null,
       checkinAlarmAt: null,
+      checkinVia: null,
+      lateMin: null,
     });
   }
   async updateWish(
@@ -466,6 +517,7 @@ export class FakeDb implements Db {
       closedAt?: number | null;
       bonusCents?: number;
       bonusRaisedAt?: number | null;
+      bonusMaxCents?: number;
       warnedAt?: number | null;
       waveDueAt?: number | null;
       waveSkip?: string[];
@@ -588,6 +640,14 @@ export class FakeDb implements Db {
       out.breakAfterMin = this.settings.breakAfterMin ?? null;
       out.breakMin = this.settings.breakMin ?? null;
     }
+    // D-263, D-266
+    if (this.missing.has('plan_settings.rain_bonus_cents')) {
+      delete out.rainBonusCents;
+      delete out.reliableSharePct;
+    } else {
+      out.rainBonusCents = this.settings.rainBonusCents ?? 0;
+      out.reliableSharePct = this.settings.reliableSharePct ?? 20;
+    }
     return out;
   }
   async setPlanSettings(x: PlanSettings) {
@@ -612,15 +672,22 @@ export class FakeDb implements Db {
   }
   async askAnswers(sinceMs: number) {
     if (this.missing.has('ask_answers')) throw new SchemaMissing('ask_answers');
-    return this.askRows.filter((x) => x.at >= sinceMs).map(({ driverId, answer, at }) => ({ driverId, answer, at }));
+    return this.askRows.filter((x) => x.at >= sinceMs).map(({ driverId, answer, at, openShiftId }) => ({ driverId, answer, at, openShiftId }));
   }
   async markUnseenAlarm(driverId: string, day: string) {
     const w = this.wishRows.get(`${driverId}|${day}`);
     if (w) w.unseenAlarmAt = this.clock();
   }
-  async markCheckedIn(driverId: string, day: string) {
+  async markCheckedIn(driverId: string, day: string, via: 'button' | 'gps' | 'online' | 'late' = 'button') {
     const w = this.wishRows.get(`${driverId}|${day}`);
-    if (w) w.checkedInAt = this.clock();
+    if (w) {
+      w.checkedInAt = this.clock();
+      w.checkinVia = via;
+    }
+  }
+  async markLate(driverId: string, day: string, minutes: number) {
+    const w = this.wishRows.get(`${driverId}|${day}`);
+    if (w) w.lateMin = minutes;
   }
   async markCheckinAlarm(driverId: string, day: string) {
     const w = this.wishRows.get(`${driverId}|${day}`);

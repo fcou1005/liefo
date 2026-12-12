@@ -11,6 +11,10 @@ import {
   bonusExperience,
   cellStatus,
   coverCell,
+  coverDraft,
+  skipText,
+  checkinText,
+  checkinVia,
   hourCounts,
   needDiff,
   plannedFactor,
@@ -329,7 +333,13 @@ function WishRow({ w, plan, onDone }: { w: ShiftWishRow; plan: Plan; onDone: (r:
             </span>
             {w.checked_in_at ? (
               <span className="muted" data-testid="shift-checkin-state">
-                · „Bin dabei“ {timeBerlin(w.checked_in_at)}{' '}
+                · „Bin dabei“ {timeBerlin(w.checked_in_at)}
+                {checkinVia(w.checkin_via)}{' '}
+              </span>
+            ) : null}
+            {w.late_min ? (
+              <span data-testid="shift-late-state">
+                · <b>kommt {w.late_min} min später</b>{' '}
               </span>
             ) : null}
             {w.no_show && (
@@ -569,7 +579,7 @@ export function ShiftPlan() {
         />
       )}
       {plan && <MonthHours plan={plan} />}
-      {plan && <CoverGrid plan={plan} />}
+      {plan && <CoverGrid plan={plan} onPick={(d) => setDraft({ ...d, at: Date.now() })} />}
       {plan && <PlanLink />}
       {plan && <Patterns plan={plan} />}
       {plan && <Rules plan={plan} onChange={(settings) => setPlan({ ...plan, settings })} />}
@@ -578,7 +588,17 @@ export function ShiftPlan() {
       {msg && <p className="err small">{msg}</p>}
       {plan?.week &&
         print &&
-        createPortal(<WeekPlanPrint key={print} days={plan.week.map((w) => w.day)} wishes={plan.wishes} open={plan.open_shifts ?? []} generatedAt={print} />, document.body)}
+        createPortal(
+          <WeekPlanPrint
+            key={print}
+            days={plan.week.map((w) => w.day)}
+            wishes={plan.wishes}
+            open={plan.open_shifts ?? []}
+            generatedAt={print}
+            rain={Object.fromEntries(plan.week.filter((w) => w.rain?.length).map((w) => [w.day, w.rain as number[]]))}
+          />,
+          document.body,
+        )}
     </>
   );
 }
@@ -1028,6 +1048,8 @@ function OpenShifts({
     alarm_calm: !!plan.settings?.alarm_calm,
     rain_boost_pct: plan.settings?.rain_boost_pct ?? null,
     auto_bonus: !!plan.settings?.auto_bonus,
+    rain_bonus_cents: plan.settings?.rain_bonus_cents ?? 0,
+    reliable_share_pct: plan.settings?.reliable_share_pct ?? 20,
   });
   const auto = async (patch: {
     auto_open_cancel?: boolean;
@@ -1040,6 +1062,8 @@ function OpenShifts({
     alarm_calm?: boolean;
     rain_boost_pct?: number | null;
     auto_bonus?: boolean;
+    rain_bonus_cents?: number;
+    reliable_share_pct?: number;
   }) => {
     const before = flags;
     setFlags({ ...flags, ...patch });
@@ -1116,7 +1140,7 @@ function OpenShifts({
         <label className="toggle" title="Ab 2 Stunden vor Beginn: höchstens 5 Fahrer nacheinander, je 20 Minuten, wer die wenigsten Stunden im Monat hat zuerst; danach alle">
           <input type="checkbox" checked={ask} onChange={(e) => setAsk(e.target.checked)} data-testid="open-ask" /> nacheinander fragen
         </label>
-        <label className="toggle" title="Nicht an Fahrer, die in 30 Tagen bei mindestens 3 Schichten mehr als jede fünfte verpasst oder abgesagt haben">
+        <label className="toggle" title={`Nicht an Fahrer, die in 30 Tagen bei mindestens 3 Schichten mehr als ${plan.settings?.reliable_share_pct ?? 20} % verpasst oder abgesagt haben`}>
           <input type="checkbox" checked={reliable} onChange={(e) => setReliable(e.target.checked)} data-testid="open-reliable" /> nur zuverlässige
         </label>
         <button className="btn small btn-primary" onClick={() => void create()} data-testid="open-create">
@@ -1209,6 +1233,27 @@ function OpenShifts({
         </label>{' '}
         <label className="toggle" title="Der kleinste Zuschlag, der in 60 Tagen mindestens 3-mal schnell genug übernommen wurde (Median höchstens ein Drittel der Zeit bis Beginn, mindestens 30 min); nie unter dem Sondertag, höchstens 20 €">
           <input type="checkbox" checked={flags.auto_bonus} onChange={(e) => void auto({ auto_bonus: e.target.checked })} data-testid="auto-bonus" /> Zuschlag aus Erfahrung
+        </label>{' '}
+        <label className="toggle" title="Für die Lücken, die bei Regen ausgeschrieben werden; ist der Zuschlag aus Erfahrung höher, gilt der">
+          Regen-Lücken{' '}
+          <select value={flags.rain_bonus_cents} onChange={(e) => void auto({ rain_bonus_cents: Number(e.target.value) })} aria-label="Zuschlag für Regen-Lücken" data-testid="auto-rain-bonus">
+            {[0, 200, 300, 400, 500, 800].map((c) => (
+              <option key={c} value={c}>
+                {c ? `+${euro(c)}` : 'ohne Zuschlag'}
+              </option>
+            ))}
+          </select>
+        </label>{' '}
+        <label className="toggle" title="Ab 3 Schichten in 30 Tagen; gilt für „nur zuverlässige“ und die Anzeige in den Monatsstunden">
+          zuverlässig: höchstens{' '}
+          <select value={flags.reliable_share_pct} onChange={(e) => void auto({ reliable_share_pct: Number(e.target.value) })} aria-label="Schwelle zuverlässig" data-testid="auto-reliable-pct">
+            {[10, 20, 30].map((n) => (
+              <option key={n} value={n}>
+                {n} %
+              </option>
+            ))}
+          </select>{' '}
+          verpasst oder abgesagt
         </label>
       </p>
       <RepeatOpen plan={plan} onSettings={onSettings} />
@@ -1382,8 +1427,11 @@ function RepeatOpen({ plan, onSettings }: { plan: Plan; onSettings: (s: NonNulla
   const [weekday, setWeekday] = useState(6);
   const [from, setFrom] = useState(1080);
   const [to, setTo] = useState(1320);
+  // until a day and without some days (D-265)
+  const [until, setUntil] = useState('');
+  const [skip, setSkip] = useState('');
   const list = plan.settings?.repeat_open ?? [];
-  const save = async (next: { weekday: number; from_min: number; to_min: number }[]) => {
+  const save = async (next: { weekday: number; from_min: number; to_min: number; until?: string | null; skip?: string[] }[]) => {
     const r = await b.planSettings({ repeat_open: next });
     if ('error' in r) return setErr(r.error);
     setErr('');
@@ -1396,7 +1444,9 @@ function RepeatOpen({ plan, onSettings }: { plan: Plan; onSettings: (s: NonNulla
         Jede Woche ausschreiben, wenn unbesetzt:{' '}
         {list.map((r, i) => (
           <span key={`${r.weekday}-${r.from_min}`} className="pill" data-testid="repeat-open-row">
-            {WEEKDAYS[r.weekday - 1]} {hhmm(r.from_min)}–{hhmm(r.to_min)}{' '}
+            {WEEKDAYS[r.weekday - 1]} {hhmm(r.from_min)}–{hhmm(r.to_min)}
+            {r.until ? <span data-testid="repeat-open-until"> bis {dayLabel(r.until)}</span> : null}
+            {r.skip?.length ? <span data-testid="repeat-open-skip"> ohne {skipText(r.skip, dayLabel)}</span> : null}{' '}
             <button className="btn small" onClick={() => void save(list.filter((_, j) => j !== i))} aria-label="entfernen" data-testid={`repeat-open-remove-${i}`}>
               ✕
             </button>
@@ -1426,7 +1476,22 @@ function RepeatOpen({ plan, onSettings }: { plan: Plan; onSettings: (s: NonNulla
                 </option>
               ))}
             </select>{' '}
-            <button className="btn small" onClick={() => void save([...list, { weekday, from_min: from, to_min: Math.max(to, from + 60) }])} data-testid="repeat-open-add">
+            <label>
+              bis <input type="date" value={until} onChange={(e) => setUntil(e.target.value)} aria-label="jede Woche bis zum" data-testid="repeat-open-until-input" />
+            </label>{' '}
+            <label>
+              ohne{' '}
+              <input type="date" value={skip} min={until ? undefined : undefined} onChange={(e) => setSkip(e.target.value)} aria-label="Tag auslassen" data-testid="repeat-open-skip-input" />
+            </label>{' '}
+            <button
+              className="btn small"
+              onClick={() =>
+                void save([...list, { weekday, from_min: from, to_min: Math.max(to, from + 60), until: until || null, skip: skip ? [skip] : [] }]).then(() => {
+                  setUntil('');
+                  setSkip('');
+                })
+              }
+              data-testid="repeat-open-add">
               Hinzufügen
             </button>
           </>
@@ -1434,7 +1499,7 @@ function RepeatOpen({ plan, onSettings }: { plan: Plan; onSettings: (s: NonNulla
       </p>
       <p className="muted">
         Zwei Tage vorher um 18 Uhr, mit den Einstellungen oben (nacheinander fragen, Zuschlag); nicht, wenn bestätigte Schichten jede Stunde mit so vielen Fahrern decken, wie der Bedarf verlangt (mindestens einem),
-        oder dort schon eine offene Schicht liegt. Im Protokoll „Liefo hat selbst erledigt“ zurückzunehmen.
+        oder dort schon eine offene Schicht liegt; nach dem Enddatum und an ausgelassenen Tagen nicht. Im Protokoll „Liefo hat selbst erledigt“ zurückzunehmen.
       </p>
       {err && <p className="err">{err}</p>}
     </div>
@@ -1445,7 +1510,8 @@ function RepeatOpen({ plan, onSettings }: { plan: Plan; onSettings: (s: NonNulla
  * Planned against needed drivers per weekday and hour over the day reports of 4 weeks (D-249): where the plan
  * usually falls short, before the week is planned.
  */
-function CoverGrid({ plan }: { plan: Plan }) {
+function CoverGrid({ plan, onPick }: { plan: Plan; onPick: (d: { day: string; fromMin: number; toMin: number }) => void }) {
+  const days = (plan.week ?? []).map((w) => w.day);
   const rows = plan.cover ?? [];
   if (!rows.length) return null;
   const hours = rows[0]?.hours.map((h) => h.hour) ?? [];
@@ -1470,8 +1536,22 @@ function CoverGrid({ plan }: { plan: Plan }) {
                 {WEEKDAYS[r.weekday - 1]} <span className="muted">({r.days})</span>
               </td>
               {r.hours.map((h) => (
-                <td key={h.hour} className={`cover-${coverCell(h)}`} title={`geplant ${num(h.planned)}, Bedarf ${num(h.needed)}`} data-testid={`cover-${r.weekday}-${h.hour}`}>
-                  {coverCell(h) === 'none' ? '' : `${num(h.planned)}/${num(h.needed)}`}
+                <td
+                  key={h.hour}
+                  className={`cover-${coverCell(h)}`}
+                  title={`geplant ${num(h.planned)}, Bedarf ${num(h.needed)}${coverCell(h) === 'short' ? ' · anklicken: ausschreiben' : ''}`}
+                  data-testid={`cover-${r.weekday}-${h.hour}`}
+                >
+                  {coverCell(h) === 'short' && coverDraft(days, r.weekday, r.hours, h.hour) ? (
+                    // a red cell fills the form for open shifts (D-262)
+                    <button className="cover-pick" onClick={() => onPick(coverDraft(days, r.weekday, r.hours, h.hour) as { day: string; fromMin: number; toMin: number })}>
+                      {num(h.planned)}/{num(h.needed)}
+                    </button>
+                  ) : coverCell(h) === 'none' ? (
+                    ''
+                  ) : (
+                    `${num(h.planned)}/${num(h.needed)}`
+                  )}
                 </td>
               ))}
             </tr>
@@ -1480,7 +1560,7 @@ function CoverGrid({ plan }: { plan: Plan }) {
       </table>
       <p className="muted small">
         Je Zelle: Fahrer im Schnitt geplant / gebraucht (aus den Bestellungen), über die Tagesberichte der letzten 28 Tage; in Klammern, wie viele Tage es gab. Rot: mindestens ein halber Fahrer zu wenig, grün:
-        einer oder mehr darüber.
+        einer oder mehr darüber. Eine rote Zelle anklicken: das Formular „Schicht ausschreiben“ steht auf dem nächsten solchen Tag und dieser Uhrzeit.
       </p>
     </details>
   );
@@ -2219,6 +2299,7 @@ function MonthHours({ plan }: { plan: Plan }) {
             <th>einzeln gefragt</th>
             <th>Anfragen heute</th>
             <th>Anfragen 30 T.</th>
+            <th title="Erinnerungen der letzten 30 Tage, auf die „Bin dabei“ kam">Bin dabei 30 T.</th>
           </tr>
         </thead>
         <tbody>
@@ -2237,13 +2318,15 @@ function MonthHours({ plan }: { plan: Plan }) {
                 {plan.ask_30?.[r.id] ?? 0}
                 {(plan.ask_30?.[r.id] ?? 0) >= Math.max(10, mid * 2) && <span className="muted"> · viel</span>}
               </td>
+              <td data-testid="month-hours-checkin">{checkinText(plan.checkin_30?.[r.id])}</td>
             </tr>
           ))}
         </tbody>
       </table>
       <p className="muted small">
         Aus den Tagesberichten und den bestätigten Schichten ab heute. Der Vorschlag nimmt bei gleichen Wochenstunden zuerst, wer im Monat weniger hat. „Einzeln gefragt“: offene Schichten, die nacheinander
-        angeboten wurden, letzte 30 Tage; wer ab 3 Anfragen in der Hälfte nicht antwortet, wird zuletzt gefragt.
+        angeboten wurden, letzte 30 Tage; wer ab 3 Anfragen in der Hälfte nicht antwortet, wird zuletzt gefragt. „Bin dabei“: wer ab 3 Erinnerungen bei weniger als der Hälfte zusagt, wird
+        bei offenen Schichten ebenfalls später gefragt.
       </p>
     </details>
   );

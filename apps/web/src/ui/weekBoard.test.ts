@@ -47,3 +47,12 @@ describe('week board for the wall (D-158)', () => {
     ]);
   });
 });
+
+describe('rain hours (D-273)', () => {
+  it('writes stretches of hours', async () => {
+    const { rainSpan } = await import('../components/WeekPlanPrint');
+    expect(rainSpan([12, 13, 14])).toBe('12–15');
+    expect(rainSpan([18, 12, 13, 20])).toBe('12–14, 18, 20');
+    expect(rainSpan([])).toBe('');
+  });
+});

@@ -7,9 +7,11 @@
 -- at, the answers when asked alone, the limit of requests per driver and day, "Nochmal erinnern", the drivers' quiet
 -- times, requests after the quiet time, notices that wait for the day, the proposal by button, "Bin dabei", the
 -- invocation count, failed jobs, rain today, open shifts every week, the break rule, alarm phone hours, takes per
--- driver, shifts for reliable drivers only (DECISIONS D-157, D-159 to D-161, D-166 to D-168, D-170 to D-174, D-176 to
--- D-179, D-181, D-183 to D-185, D-187, D-190, D-192 to D-194, D-196, D-198 to D-200, D-202, D-204, D-207, D-211 to
--- D-213, D-219, D-220, D-226, D-229, D-231, D-232, D-234 to D-238, D-241, D-242, D-244, D-246, D-248, D-250, D-252).
+-- driver, shifts for reliable drivers only, the "Bin dabei" log, coming later, invocations per route, failing job
+-- series, the rain bonus, the language of pushes, the reliability threshold, alarm phone weekdays (DECISIONS D-157,
+-- D-159 to D-161, D-166 to D-168, D-170 to D-174, D-176 to D-179, D-181, D-183 to D-185, D-187, D-190, D-192 to D-194,
+-- D-196, D-198 to D-200, D-202, D-204, D-207, D-211 to D-213, D-219, D-220, D-226, D-229, D-231, D-232, D-234 to
+-- D-238, D-241, D-242, D-244, D-246, D-248, D-250, D-252, D-256 to D-259, D-263 to D-266, D-269, D-275).
 --
 -- open_shifts.bonus_cents: what the dispatcher adds on top of the tariff for taking the shift (D-157); it moves to
 -- shift_wishes.bonus_cents when the shift is confirmed and from there into the day report.
@@ -72,6 +74,11 @@
 -- values). liefo-watch calls /cron/rain-check at 10:30 and 14:30 with the rain setting (D-242, alarm_actions kind rain).
 -- ops_push.active_from / active_to: when a phone hears alarms (D-248). open_takes.driver_id: who took it (D-250).
 -- open_shifts.reliable_only: only for drivers who rarely miss or call off (D-252).
+-- shift_checkins: reminded and "Bin dabei" per driver and day, 60 days (D-256). shift_wishes.checkin_via (D-275) and
+-- late_min ("Komme später", D-259; liefo-watch's no-show check waits for it). fn_calls.routes: per kind of route
+-- (D-257). liefo_job_streaks(): jobs whose last 3 runs failed; liefo-watch calls /cron/job-alarm for a new series, and
+-- liefo_retention keeps cron.job_run_details 7 days (D-258). plan_settings.rain_bonus_cents (D-263) and
+-- reliable_share_pct (D-266). driver_lang: the language of a driver's pushes (D-264). ops_push.active_days (D-269).
 -- Only the Edge Function reads and writes (RLS without policies, as everywhere).
 alter table public.open_shifts add column bonus_cents integer not null default 0 check (bonus_cents between 0 and 10000);
 alter table public.shift_wishes add column bonus_cents integer not null default 0 check (bonus_cents between 0 and 10000);
@@ -228,14 +235,41 @@ alter table public.ops_push
   add constraint ops_push_active_both check ((active_from is null) = (active_to is null) and (active_from is null or active_from <> active_to));
 -- only for reliable drivers (D-252)
 alter table public.open_shifts add column reliable_only boolean not null default false;
+-- how a driver said "Bin dabei" (D-275) and "Komme später" (D-259)
+alter table public.shift_wishes
+  add column checkin_via text check (checkin_via is null or checkin_via in ('button', 'gps', 'online', 'late')),
+  add column late_min smallint check (late_min is null or late_min in (10, 15, 20, 30));
+-- reminded and checked in, per driver and day (D-256)
+create table public.shift_checkins (
+  driver_id text not null,
+  day date not null,
+  checked_in boolean not null default false,
+  primary key (driver_id, day)
+);
+alter table public.shift_checkins enable row level security;
+-- the language of a driver's pushes (D-264)
+create table public.driver_lang (
+  driver_id text primary key,
+  lang text not null check (lang in ('de', 'en')),
+  updated_at timestamptz not null default now()
+);
+alter table public.driver_lang enable row level security;
+-- the rain bonus (D-263), the threshold for reliable drivers (D-266)
+alter table public.plan_settings
+  add column rain_bonus_cents smallint not null default 0 check (rain_bonus_cents between 0 and 2000 and rain_bonus_cents % 100 = 0),
+  add column reliable_share_pct smallint not null default 20 check (reliable_share_pct in (10, 20, 30));
+-- the weekdays a phone hears alarms (D-269); null for every day
+alter table public.ops_push add column active_days smallint[] check (active_days is null or (cardinality(active_days) between 1 and 6 and active_days <@ array[1, 2, 3, 4, 5, 6, 7]::smallint[]));
 
 -- invocations per day (D-237): the function adds them in batches and gets the month's total back
 create table public.fn_calls (
   day date primary key,
-  n bigint not null default 0 check (n >= 0)
+  n bigint not null default 0 check (n >= 0),
+  -- per kind of route (D-257): console, driver, api, cron, tick, other
+  routes jsonb not null default '{}'::jsonb check (jsonb_typeof(routes) = 'object')
 );
 alter table public.fn_calls enable row level security;
-create or replace function public.liefo_count_calls(p_day date, p_n integer)
+create or replace function public.liefo_count_calls(p_day date, p_n integer, p_routes jsonb default '{}'::jsonb)
 returns bigint
 language plpgsql
 security definer
@@ -243,16 +277,45 @@ set search_path = ''
 as $$
 declare
   total bigint;
+  r jsonb := case when jsonb_typeof(p_routes) = 'object' then p_routes else '{}'::jsonb end;
 begin
-  insert into public.fn_calls (day, n) values (p_day, greatest(p_n, 0))
-  on conflict (day) do update set n = public.fn_calls.n + excluded.n;
+  insert into public.fn_calls (day, n) values (p_day, 0) on conflict (day) do nothing;
+  -- adds the counts per route key by key
+  update public.fn_calls f
+     set n = f.n + greatest(p_n, 0),
+         routes = (select coalesce(jsonb_object_agg(k, coalesce((f.routes ->> k)::bigint, 0) + coalesce((r ->> k)::bigint, 0)), '{}'::jsonb)
+                     from (select jsonb_object_keys(f.routes) as k union select jsonb_object_keys(r)) keys)
+   where f.day = p_day;
   select coalesce(sum(n), 0) into total from public.fn_calls
    where day >= date_trunc('month', p_day)::date and day < (date_trunc('month', p_day) + interval '1 month')::date;
   return total;
 end;
 $$;
-revoke execute on function public.liefo_count_calls(date, integer) from public, anon, authenticated;
-grant execute on function public.liefo_count_calls(date, integer) to service_role;
+revoke execute on function public.liefo_count_calls(date, integer, jsonb) from public, anon, authenticated;
+grant execute on function public.liefo_count_calls(date, integer, jsonb) to service_role;
+
+-- jobs whose last 3 finished runs failed (D-258), with the last of them; liefo-watch asks every minute
+create or replace function public.liefo_job_streaks()
+returns table (job text, run_id bigint, message text)
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select j.jobname::text, last.runid, left(coalesce(last.return_message, ''), 200)
+    from cron.job j
+    cross join lateral (
+      select d.runid, d.return_message from cron.job_run_details d
+       where d.jobid = j.jobid and d.status in ('succeeded', 'failed')
+       order by d.start_time desc limit 1) last
+   where (select count(*) from (
+            select d.status from cron.job_run_details d
+             where d.jobid = j.jobid and d.status in ('succeeded', 'failed')
+             order by d.start_time desc limit 3) x
+          where x.status = 'failed') = 3;
+$$;
+revoke execute on function public.liefo_job_streaks() from public, anon, authenticated;
+grant execute on function public.liefo_job_streaks() to service_role;
 
 -- failed background jobs of 24 hours (D-238): pg_cron runs and calls by pg_net, at most 20 each, messages shortened
 create or replace function public.liefo_job_health()
@@ -281,7 +344,8 @@ revoke execute on function public.liefo_job_health() from public, anon, authenti
 grant execute on function public.liefo_job_health() to service_role;
 
 -- the daily retention job also forgets yesterday's "free today", old alarm buttons, answers older than 60 days,
--- requests by push older than 31 days, taken open shifts older than 90 days and invocation counts older than 62 days
+-- requests by push older than 31 days, taken open shifts older than 90 days, invocation counts older than 62 days,
+-- the "Bin dabei" log after 60 days and pg_cron's run history after 7 days
 create or replace function public.liefo_retention()
 returns void
 language plpgsql
@@ -307,6 +371,9 @@ begin
   delete from public.ask_pushes where at < now() - interval '31 days';
   delete from public.open_takes where taken_at < now() - interval '90 days';
   delete from public.fn_calls where day < (now() at time zone 'Europe/Berlin')::date - 62;
+  delete from public.shift_checkins where day < (now() at time zone 'Europe/Berlin')::date - 60;
+  -- pg_cron keeps every run; a week is enough for the console and the series check (D-258)
+  delete from cron.job_run_details where end_time < now() - interval '7 days';
   insert into public.shift_wishes (driver_id, day, from_min, to_min)
   select p.driver_id, (now() at time zone 'Europe/Berlin')::date + 7, p.from_min, p.to_min
     from public.wish_patterns p
@@ -330,7 +397,7 @@ $$;
 -- liefo-watch as in open_shifts_seen, plus open shifts: rising bonus (D-161), unfilled (D-167), split (D-168), warned 2
 -- hours before (D-177), its second wave (D-183), the next driver asked (D-187), the drivers out of their quiet time
 -- (D-211), the Sunday preview (D-174), the second wave of a request to step in (D-178), the notices that waited for
--- the day (D-212), the alarm without "Bin dabei" (D-236) and the rain check (D-242)
+-- the day (D-212), the alarm without "Bin dabei" (D-236), the rain check (D-242) and a failing job series (D-258)
 create or replace function public.liefo_watch()
 returns void
 language plpgsql
@@ -367,6 +434,7 @@ declare
   callwave boolean;
   calmflush boolean;
   raincheck boolean;
+  jobfail boolean;
   tok text;
 begin
   select data, updated_at into st from public.engine_state where id = 'main';
@@ -457,10 +525,11 @@ begin
   cashcheck := live and h >= 23.75 and phones and coalesce(ops ->> 'cashCheck', '') <> day
     and exists (select 1 from public.orders o where o.status = 'delivered' and o.data ->> 'paid' = 'false');
   -- 15 to 60 minutes after a confirmed start, the driver is still off duty (D-131)
+  -- later by what the driver said (D-259)
   noshow := live and exists (
     select 1 from public.shift_wishes w join public.drivers d on d.id = w.driver_id
      where w.day = berlin::date and w.confirmed_from is not null and w.cancelled_at is null and w.noshow_at is null
-       and w.confirmed_from between now_min - 60 and now_min - 15 and d.status = 'offline');
+       and w.confirmed_from + coalesce(w.late_min, 0) between now_min - 60 and now_min - 15 and d.status = 'offline');
   -- Monday 9:00: the week's confirmed shifts to each driver (D-135), once a week
   weekplan := live and extract(isodow from berlin) = 1 and h >= 9 and h < 9.25 and coalesce(ops ->> 'weekPlan', '') <> wk
     and exists (select 1 from public.shift_wishes w where w.confirmed_from is not null and w.cancelled_at is null and w.day between berlin::date and berlin::date + 6);
@@ -494,7 +563,9 @@ begin
   raincheck := live and phones and ((h >= 10.5 and h < 11.5) or (h >= 14.5 and h < 15.5))
     and coalesce(ops ->> 'rainCheck', '') <> (day || case when h >= 14.5 then ' 14' else ' 10' end)
     and exists (select 1 from public.plan_settings s where s.id = 1 and s.rain_boost_pct is not null);
-  if not (alarm or weekly or overload or wishrem or shiftrem or cashcheck or noshow or weekplan or monthack or openshifts or preview or callwave or calmflush or raincheck) then
+  -- a job failed 3 times in a row and the alarm phones have not heard of this series (D-258)
+  jobfail := phones and exists (select 1 from public.liefo_job_streaks() s where coalesce(ops -> 'jobAlarm' ->> s.job, '') <> s.run_id::text);
+  if not (alarm or weekly or overload or wishrem or shiftrem or cashcheck or noshow or weekplan or monthack or openshifts or preview or callwave or calmflush or raincheck or jobfail) then
     return;
   end if;
   select decrypted_secret into tok from vault.decrypted_secrets where name = 'liefo_cron';
@@ -598,6 +669,14 @@ begin
   if calmflush then
     perform net.http_post(
       url := 'https://ypzqwdewnzuebpzjokcz.supabase.co/functions/v1/liefo/cron/calm-flush',
+      body := '{}'::jsonb,
+      headers := jsonb_build_object('Content-Type', 'application/json', 'X-Cron-Token', tok),
+      timeout_milliseconds := 15000
+    );
+  end if;
+  if jobfail then
+    perform net.http_post(
+      url := 'https://ypzqwdewnzuebpzjokcz.supabase.co/functions/v1/liefo/cron/job-alarm',
       body := '{}'::jsonb,
       headers := jsonb_build_object('Content-Type', 'application/json', 'X-Cron-Token', tok),
       timeout_milliseconds := 15000

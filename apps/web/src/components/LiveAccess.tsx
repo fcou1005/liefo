@@ -1,7 +1,7 @@
 import { RESTAURANTS, type Id } from '@liefo/engine';
 import { Fragment, useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { useBridge, type AlarmLogRow, type HealthView } from '../live/bridge';
+import { useBridge, type AlarmLogRow, type AlarmPhonesView, type HealthView } from '../live/bridge';
 import { appUrl, FUNCTION_URL } from '../live/config';
 import { integrationSnippets } from '../ui/integration';
 import { useMirror } from '../state/mirror';
@@ -13,8 +13,8 @@ import { Copy } from './Copy';
 import { DayTrend } from './DayTrend';
 import { MonthStatement } from './MonthStatement';
 import { TimesheetPrint } from './TimesheetPrint';
-import { payrollCsv, timesheet, timesheetCsv, type TimesheetAckView } from '../ui/timesheet';
-import { callsText } from '../ui/shiftplan';
+import { PAYROLL_COLUMNS, payrollCsv, timesheet, timesheetCsv, type PayrollColumn, type PayrollSep, type TimesheetAckView } from '../ui/timesheet';
+import { callsText, routesText } from '../ui/shiftplan';
 import { QrCode, QrToggle } from './Qr';
 
 /** This browser has no working token yet: redeem a code from a registered console (D-70). */
@@ -92,6 +92,8 @@ export function OfflineAlarm() {
   // what each phone hears (D-226) and when (D-248)
   const [roles, setRoles] = useState<Record<string, 'all' | 'urgent'>>({});
   const [hours, setHours] = useState<Record<string, { from_min: number; to_min: number } | null> | undefined>(undefined);
+  // weekdays per phone (D-269)
+  const [days, setDays] = useState<AlarmPhonesView['days']>(undefined);
   const [msg, setMsg] = useState('');
   const create = async () => {
     const r = await b.alarmCode();
@@ -107,7 +109,15 @@ export function OfflineAlarm() {
       setPhones(r.phones);
       setRoles(r.roles);
       setHours(r.hours);
+      setDays(r.days);
     }
+  };
+  const setWeekdays = async (label: string, value: string) => {
+    const list = value ? value.split(',').map(Number) : null;
+    const r = await b.alarmPhoneDays(label, list);
+    if ('error' in r) return setMsg(r.error);
+    setDays(r.days);
+    setMsg(list ? `${label} hört Alarme nur ${daysText(list)}; ist an einem Tag kein Handy wach, bekommen alle den Alarm.` : `${label} hört Alarme an jedem Tag.`);
   };
   const setWindow = async (label: string, value: string) => {
     const [from, to] = value ? value.split('-').map(Number) : [null, null];
@@ -175,6 +185,16 @@ export function OfflineAlarm() {
                   )}
                 </select>
               )}
+              {days !== undefined && (
+                <select value={days[p]?.join(',') ?? ''} onChange={(e) => void setWeekdays(p, e.target.value)} aria-label={`${p}: an welchen Tagen`} data-testid={`alarm-days-${i}`}>
+                  {PHONE_DAYS.map(([v, text]) => (
+                    <option key={v} value={v}>
+                      {text}
+                    </option>
+                  ))}
+                  {days[p] && !PHONE_DAYS.some(([v]) => v === days[p]?.join(',')) && <option value={days[p]?.join(',')}>{daysText(days[p] ?? [])}</option>}
+                </select>
+              )}
             </label>
           ))}
         </p>
@@ -194,6 +214,15 @@ export function OfflineAlarm() {
   );
 }
 
+/** Weekdays an alarm phone hears alarms (D-269); 1 = Monday. */
+const PHONE_DAYS: [string, string][] = [
+  ['', 'jeden Tag'],
+  ['1,2,3,4,5', 'Mo–Fr'],
+  ['6,7', 'Sa–So'],
+  ['5,6,7', 'Fr–So'],
+  ['1,2,3,4,5,6', 'Mo–Sa'],
+];
+const daysText = (list: number[]) => list.map((d) => ['Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa', 'So'][d - 1]).join(', ');
 const hhmmOf = (m: number) => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
 /** Hours an alarm phone hears alarms (D-248). */
 const PHONE_WINDOWS: [string, string][] = [
@@ -203,6 +232,62 @@ const PHONE_WINDOWS: [string, string][] = [
   ['1020-120', '17–2 Uhr'],
   ['420-1320', '7–22 Uhr'],
 ];
+
+const PAYROLL_KEY = 'liefo-payroll-columns';
+interface PayrollOpts {
+  columns: PayrollColumn[];
+  sep: PayrollSep;
+}
+function loadPayrollOpts(): PayrollOpts {
+  const all = PAYROLL_COLUMNS.map((c) => c.key) as PayrollColumn[];
+  try {
+    const v = JSON.parse(localStorage.getItem(PAYROLL_KEY) ?? 'null') as Partial<PayrollOpts> | null;
+    const columns = (v?.columns ?? all).filter((c) => all.includes(c));
+    return { columns: columns.length ? columns : all, sep: v?.sep === ',' || v?.sep === '\t' ? v.sep : ';' };
+  } catch {
+    return { columns: all, sep: ';' };
+  }
+}
+
+/** Which columns and which separator the payroll CSV has (D-274). */
+function PayrollColumns({ value, onChange }: { value: PayrollOpts; onChange: (v: PayrollOpts) => void }) {
+  const set = (v: PayrollOpts) => {
+    onChange(v);
+    try {
+      localStorage.setItem(PAYROLL_KEY, JSON.stringify(v));
+    } catch {
+      /* ignore */
+    }
+  };
+  return (
+    <details className="inline-details" data-testid="payroll-columns">
+      <summary>
+        Spalten ({value.columns.length}/{PAYROLL_COLUMNS.length}, {value.sep === '\t' ? 'Tab' : value.sep === ',' ? 'Komma' : 'Semikolon'})
+      </summary>
+      <span className="row-btns">
+        {PAYROLL_COLUMNS.map((c) => (
+          <label key={c.key} className="toggle">
+            <input
+              type="checkbox"
+              checked={value.columns.includes(c.key)}
+              disabled={value.columns.length === 1 && value.columns.includes(c.key)}
+              onChange={(e) =>
+                set({ ...value, columns: e.target.checked ? PAYROLL_COLUMNS.map((x) => x.key).filter((k) => k === c.key || value.columns.includes(k)) : value.columns.filter((k) => k !== c.key) })
+              }
+              data-testid={`payroll-col-${c.key}`}
+            />{' '}
+            {c.head}
+          </label>
+        ))}{' '}
+        <select value={value.sep} onChange={(e) => set({ ...value, sep: e.target.value as PayrollSep })} aria-label="Trennzeichen" data-testid="payroll-sep">
+          <option value=";">Semikolon, Dezimalkomma (Excel deutsch)</option>
+          <option value=",">Komma, Dezimalpunkt</option>
+          <option value={'\t'}>Tabulator, Dezimalkomma</option>
+        </select>
+      </span>
+    </details>
+  );
+}
 
 /**
  * Function invocations this month against the free plan (D-237) and failed background jobs of 24 hours (D-238),
@@ -232,6 +317,17 @@ export function FunctionHealth() {
         <p className={`small ${calls.warn ? 'err' : ''}`} data-testid="fn-calls">
           {calls.text}
           {calls.warn ? ' – bald am Limit, die Alarm-Handys hören bei 80 % einmal davon.' : ''}
+        </p>
+      )}
+      {view?.calls && routesText(view.calls.routes_month) && (
+        <p className="small muted" data-testid="fn-routes">
+          Diesen Monat: {routesText(view.calls.routes_month)}
+          {routesText(view.calls.routes_today) ? ` · heute: ${routesText(view.calls.routes_today)}` : ''}
+        </p>
+      )}
+      {view?.streaks && view.streaks.length > 0 && (
+        <p className="small err" data-testid="fn-streaks">
+          ⚠ 3-mal hintereinander fehlgeschlagen: {view.streaks.map((x) => `${x.job} (${x.message || 'ohne Meldung'})`).join('; ')}. Die Alarm-Handys haben einmal davon gehört.
         </p>
       )}
       {view?.jobs && (
@@ -473,6 +569,8 @@ function IntegrationExamples({ fresh }: { fresh: { restaurantId: Id; key: string
 /** Reports of closed live days (D-72). */
 export function DayReports() {
   const b = useBridge();
+  // columns and separator of the payroll export (D-274), kept on this browser
+  const [payrollOpts, setPayrollOpts] = useState<PayrollOpts>(loadPayrollOpts);
   const [list, setList] = useState<{ day: string; data: DayReport }[] | null>(null);
   const [msg, setMsg] = useState('');
   const [open, setOpen] = useState<{ day: string; view: 'hours' | 'drivers' } | null>(null);
@@ -546,12 +644,13 @@ export function DayReports() {
             onClick={async () => {
               // the break rule from the shift plan's settings (D-246); without it the column stays empty
               const p = await b.wishes();
-              downloadCsv(`liefo-lohn-${month}.csv`, payrollCsv(timesheet(list, month, acks), 'error' in p ? undefined : p.settings));
+              downloadCsv(`liefo-lohn-${month}.csv`, payrollCsv(timesheet(list, month, acks), 'error' in p ? undefined : p.settings, payrollOpts));
             }}
             data-testid="payroll-csv"
           >
             Lohn-CSV je Tag
           </button>{' '}
+          <PayrollColumns value={payrollOpts} onChange={setPayrollOpts} />{' '}
           <span className="muted">Stunden geplant und gefahren, Verdienst nach Tarif, bar; Grundlage für die Lohnabrechnung.</span>
         </p>
       )}

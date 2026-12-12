@@ -881,3 +881,92 @@ test('driver app live: "Bin dabei", the waiting list, requests of 30 days, a par
   await page.getByTestId('lang-toggle').click();
   await expect(page.getByTestId('rest-today')).toHaveText('Heute keine Anfragen mehr');
 });
+
+test('driver app live: late, check-in by position, my requests, part by weekly hours, push language (D-259, D-264, D-270, D-272, D-275)', async ({ page, context }) => {
+  let late: number | null = null;
+  let checkedIn: number | null = null;
+  let via: string | null = null;
+  const calls: { path: string; body: Record<string, unknown> }[] = [];
+  const plan = () => ({
+    // today 17:40 Berlin, the app opens at 17:30
+    wishes: [{ day: '2026-12-08', from_min: 1060, to_min: 1320, confirmed_from: 1060, confirmed_to: 1320, seen_at: Date.UTC(2026, 11, 8, 8), checked_in_at: checkedIn, checkin_via: via, late_min: late }],
+    offers: [],
+    open_shifts: [{ id: 7, day: '2026-12-10', from_min: 660, to_min: 1080, needs_approval: false, mine: false }],
+    asks: { today: 1, limit: 4, quiet_from_min: null, quiet_today: false, rest_until: null },
+    week: { start: '2026-12-07', minutes: 1080, min_week_min: null, max_week_min: 1260 },
+    recent_asks: [
+      { at: Date.UTC(2026, 11, 8, 9, 5), day: '2026-12-09', from_min: 1080, to_min: 1320, result: 'took' },
+      { at: Date.UTC(2026, 11, 6, 15, 40), day: '2026-12-06', from_min: 660, to_min: 900, result: 'timeout' },
+      { at: Date.UTC(2026, 11, 4, 10, 0), day: '2026-12-05', from_min: null, to_min: null, result: 'declined' },
+    ],
+  });
+  await page.route('**/functions/v1/liefo/**', async (route) => {
+    const req = route.request();
+    const path = new URL(req.url()).pathname.replace(/.*\/liefo/, '');
+    if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': '*' } });
+    const body = (req.postData() ? JSON.parse(req.postData() as string) : {}) as Record<string, unknown>;
+    const json = (b: unknown, status = 200) => route.fulfill({ status, contentType: 'application/json', headers: { 'access-control-allow-origin': '*' }, body: JSON.stringify(b) });
+    if (path === '/driver/login') return json({ token: 'drv-token-e2e', driver_id: 'drv_lea', topic: 'drv-e2e' });
+    if (path === '/driver/state')
+      return json({ now: 50_000, epoch_ms: Date.UTC(2026, 11, 8, 11), console_online: true, tables: { drivers: [driver], vehicles: [{ id: 'veh_lea', type: 'bike', speedFactor: 1, capacity: 2 }] } });
+    if (path === '/driver/cash') return json({ day: '2026-12-08', collected_cents: 0, shift_cents: 0, handed_cents: 0 });
+    if (path === '/driver/act') return json({ ok: true });
+    calls.push({ path, body });
+    if (path === '/driver/shift-late') {
+      late = body.minutes as number;
+      checkedIn = Date.UTC(2026, 11, 8, 16, 31);
+      via = 'late';
+      return json(plan());
+    }
+    if (path === '/driver/shift-checkin') {
+      checkedIn = Date.UTC(2026, 11, 8, 16, 32);
+      via = (body.via as string) ?? 'button';
+      return json(plan());
+    }
+    if (path === '/driver/lang') return json(plan());
+    return json(plan());
+  });
+  await context.grantPermissions(['geolocation']);
+  await context.setGeolocation({ latitude: 48.77, longitude: 9.17, accuracy: 15 });
+  await page.clock.install({ time: new Date('2026-12-08T16:30:00Z') });
+  // "Komme 15 min später" on the reminder (D-259)
+  await page.goto('./#/driver?live=1&wish=1&late=2026-12-08');
+  for (const k of '1001') await page.getByRole('button', { name: k, exact: true }).click();
+  await expect(page.getByTestId('push-action')).toHaveText('Gemeldet: du kommst 15 min später.');
+  expect(calls.find((c) => c.path === '/driver/shift-late')?.body).toEqual({ day: '2026-12-08', minutes: 15 });
+  await expect(page.getByTestId('shift-late')).toHaveText(' · kommt 15 min später');
+  await expect(page.getByTestId('shift-late-pick')).toHaveCount(0);
+
+  // my requests (D-270)
+  const asks = page.getByTestId('recent-asks');
+  await asks.locator('summary').click();
+  await expect(asks.locator('li')).toHaveCount(3);
+  await expect(asks.locator('li').first()).toContainText('Mi., 09.12. 18:00–22:00 · übernommen');
+  await expect(asks.locator('li').nth(1)).toContainText('keine Antwort');
+
+  // a part as the weekly hours allow (D-272): 21 h minus 18 h leaves 3 h → 11:00–14:00
+  const o = page.getByTestId('open-shift').first();
+  await o.getByTestId('open-part').click();
+  await expect(o.getByTestId('open-part-to')).toHaveValue('840');
+  // the sticky bar would cover the scrolled element in the picture
+  await page.addStyleTag({ content: 'header { position: static !important; }' });
+  await page.getByTestId('driver-wishes').screenshot({ path: 'test-results/driver-round27.png' });
+
+  // check-in by position (D-275): reset to "not yet", GPS on near the area, 10 min before
+  late = null;
+  checkedIn = null;
+  via = null;
+  await page.reload();
+  await expect(page.getByTestId('confirmed-shift')).toBeVisible();
+  await expect(page.getByTestId('shift-late-pick')).toBeVisible();
+  await page.getByTestId('gps').getByRole('checkbox').check();
+  await expect.poll(() => calls.filter((c) => c.path === '/driver/shift-checkin').map((c) => c.body)).toEqual([{ day: '2026-12-08', via: 'gps' }]);
+  await expect(page.getByTestId('push-action')).toHaveText('Am Standort erkannt: als „Bin dabei“ gemeldet.');
+  await expect(page.getByTestId('shift-checked-in')).toHaveText(' · ✓ dabei (Standort)');
+
+  // the language of the pushes follows the app (D-264)
+  await page.getByTestId('lang-toggle').click();
+  await expect.poll(() => calls.filter((c) => c.path === '/driver/lang').map((c) => c.body)).toEqual([{ lang: 'en' }]);
+  await page.getByTestId('lang-toggle').click();
+  await expect.poll(() => calls.filter((c) => c.path === '/driver/lang').length).toBe(2);
+});

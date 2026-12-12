@@ -3,10 +3,22 @@ import { weekBoard, type BoardOpen, type BoardWish } from '../ui/weekBoard';
 
 const hhmm = (min: number) => `${String(Math.floor(min / 60)).padStart(2, '0')}:${String(min % 60).padStart(2, '0')}`;
 export const dayHead = (day: string) => new Intl.DateTimeFormat('de-DE', { weekday: 'short', day: '2-digit', month: '2-digit', timeZone: 'UTC' }).format(Date.parse(`${day}T12:00:00Z`));
+/** "12–15" for the rain hours of a day (D-273); several stretches with commas. */
+export function rainSpan(hours: number[]): string {
+  const list = [...new Set(hours)].sort((a, b) => a - b);
+  const parts: string[] = [];
+  for (let i = 0; i < list.length; ) {
+    let j = i;
+    while (j + 1 < list.length && (list[j + 1] as number) === (list[j] as number) + 1) j++;
+    parts.push(j > i ? `${list[i]}–${(list[j] as number) + 1}` : `${list[i]}`);
+    i = j + 1;
+  }
+  return parts.join(', ');
+}
 const hours = (min: number) => `${String(Math.round(min / 6) / 10).replace('.', ',')} h`;
 
 /** Drivers by days with their confirmed shifts, drivers on duty per day and the open shifts (D-158, D-165). */
-export function WeekBoardTable({ days, wishes, open }: { days: string[]; wishes: BoardWish[]; open: BoardOpen[] }) {
+export function WeekBoardTable({ days, wishes, open, rain }: { days: string[]; wishes: BoardWish[]; open: BoardOpen[]; rain?: Record<string, number[]> }) {
   const b = weekBoard(days, wishes, open);
   const anyOpen = b.open.some((o) => o.length > 0);
   return (
@@ -15,7 +27,16 @@ export function WeekBoardTable({ days, wishes, open }: { days: string[]; wishes:
         <tr>
           <th>Fahrer</th>
           {days.map((d) => (
-            <th key={d}>{dayHead(d)}</th>
+            <th key={d}>
+              {dayHead(d)}
+              {/* rain hours (D-273) */}
+              {rain?.[d]?.length ? (
+                <span className="wk-rain" title={`Regen um ${rain[d]?.map((h) => `${h} Uhr`).join(', ')}`} data-testid="weekplan-rain">
+                  {' '}
+                  🌧 {rainSpan(rain[d] ?? [])}
+                </span>
+              ) : null}
+            </th>
           ))}
           <th>Woche</th>
         </tr>
@@ -67,7 +88,7 @@ export function WeekBoardTable({ days, wishes, open }: { days: string[]; wishes:
 }
 
 /** The confirmed shifts of the next seven days as a notice, A4 landscape through the print dialog (D-158). */
-export function WeekPlanPrint({ days, wishes, open, generatedAt }: { days: string[]; wishes: BoardWish[]; open: BoardOpen[]; generatedAt: number }) {
+export function WeekPlanPrint({ days, wishes, open, generatedAt, rain }: { days: string[]; wishes: BoardWish[]; open: BoardOpen[]; generatedAt: number; rain?: Record<string, number[]> }) {
   const anyOpen = open.some((o) => days.includes(o.day));
   return (
     <div className="statement" data-testid="weekplan-print">
@@ -76,11 +97,12 @@ export function WeekPlanPrint({ days, wishes, open, generatedAt }: { days: strin
           <div className="st-brand">Liefo · Schichtplan</div>
           <h1>{days.length ? `${dayHead(days[0] as string)} bis ${dayHead(days[days.length - 1] as string)}` : 'Woche'}</h1>
         </header>
-        <WeekBoardTable days={days} wishes={wishes} open={open} />
+        <WeekBoardTable days={days} wishes={wishes} open={open} rain={rain} />
         <footer>
           Stand {new Date(generatedAt).toLocaleString('de-DE', { timeZone: 'Europe/Berlin', dateStyle: 'short', timeStyle: 'short' })}. Gilt, was in der Fahrer-App steht; Tausch und Absage nur über
           die App.
           {anyOpen ? ' Offene Schichten in der App übernehmen.' : ''}
+          {rain && Object.values(rain).some((h) => h.length) ? ' 🌧 Regen laut Vorhersage (Open-Meteo), Uhrzeiten von–bis.' : ''}
         </footer>
       </section>
     </div>

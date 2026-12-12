@@ -1,6 +1,6 @@
 import { Store, type Shift } from '@liefo/engine';
 import { describe, expect, it } from 'vitest';
-import { asksText, bonusExperience, callsText, coverCell, cellStatus, plannedFactor, previewText, rainText, weekAskText, confirmedExtra, hourCounts, needDiff, projectedPay, proposePlan, quietAnswers, reliabilityText, ruleProblems, specialGapText, unreliable, weekMinutes, weekStartOf, type PlanWish } from './shiftplan';
+import { askResultText, breakHint, checkinText, checkinVia, coverDraft, partSuggestion, routesText, skipText, asksText, bonusExperience, callsText, coverCell, cellStatus, plannedFactor, previewText, rainText, weekAskText, confirmedExtra, hourCounts, needDiff, projectedPay, proposePlan, quietAnswers, reliabilityText, ruleProblems, specialGapText, unreliable, weekMinutes, weekStartOf, type PlanWish } from './shiftplan';
 
 const wish = (driver_id: string, from_min: number, to_min: number, more: Partial<PlanWish> = {}): PlanWish => ({
   day: '2026-12-10',
@@ -271,5 +271,54 @@ describe('texts for open shifts, requests, rain and special days (D-217, D-228, 
     expect(coverCell({ planned: 1, needed: 1.5 })).toBe('short');
     expect(coverCell({ planned: 1.2, needed: 1.5 })).toBe('ok');
     expect(coverCell({ planned: 3, needed: 2 })).toBe('over');
+  });
+});
+
+describe('round 27 helpers (D-256 to D-275)', () => {
+  it('turns a red cell into an open shift on the next such day (D-262)', () => {
+    const days = ['2026-12-12', '2026-12-13', '2026-12-14', '2026-12-15', '2026-12-16', '2026-12-17', '2026-12-18'];
+    const hours = [
+      { hour: 11, planned: 1, needed: 2 },
+      { hour: 12, planned: 1, needed: 2 },
+      { hour: 13, planned: 1, needed: 2 },
+      { hour: 14, planned: 2, needed: 2 },
+    ];
+    // Thursday = 4 → 17.12.; 11 to 14 because 12 and 13 are short too
+    expect(coverDraft(days, 4, hours, 11)).toEqual({ day: '2026-12-17', fromMin: 660, toMin: 840 });
+    // one short hour: still 2 h
+    expect(coverDraft(days, 4, hours, 13)).toEqual({ day: '2026-12-17', fromMin: 780, toMin: 900 });
+    // at most until 23:00
+    expect(coverDraft(days, 6, [{ hour: 22, planned: 0, needed: 1 }], 22)).toEqual({ day: '2026-12-12', fromMin: 1320, toMin: 1380 });
+    expect(coverDraft([], 4, hours, 11)).toBeNull();
+  });
+
+  it('suggests the part the weekly hours leave (D-272)', () => {
+    expect(partSuggestion(660, 1080, null)).toBe(780);
+    expect(partSuggestion(660, 1080, 30)).toBe(780);
+    expect(partSuggestion(660, 1080, 200)).toBe(840);
+    expect(partSuggestion(660, 900, 600)).toBe(900);
+  });
+
+  it('notes a short break at the end of the shift (D-268)', () => {
+    const rule = { after_min: 360, min: 30 };
+    expect(breakHint(rule, 420, 10)).toBe('Heute 10 min Pause. Die Disposition sieht ab 6 h Schicht 30 min vor; bitte beim nächsten Mal einplanen.');
+    expect(breakHint(rule, 420, 30)).toBe('');
+    expect(breakHint(rule, 300, 0)).toBe('');
+    expect(breakHint(null, 600, 0)).toBe('');
+    expect(breakHint({ after_min: 270, min: 15 }, 300, 0)).toContain('ab 4,5 h Schicht');
+  });
+
+  it('reads check-ins, requests, routes and skipped days', () => {
+    expect(checkinText(undefined)).toBe('–');
+    expect(checkinText({ reminded: 5, checked: 4 })).toBe('4/5');
+    expect(checkinText({ reminded: 4, checked: 1 })).toBe('1/4 · später gefragt');
+    expect(checkinText({ reminded: 2, checked: 0 })).toBe('0/2');
+    expect(checkinVia('gps')).toBe(' (Standort)');
+    expect(checkinVia('button')).toBe('');
+    expect(askResultText('took')).toBe('übernommen');
+    expect(askResultText('timeout')).toBe('keine Antwort');
+    expect(routesText({ console: 60, driver: 30, cron: 10, tick: 0 })).toBe('Konsole 60 %, Fahrer-App 30 %, Cron-Jobs 10 %');
+    expect(routesText({})).toBe('');
+    expect(skipText(['2026-12-24', '2026-12-31'], (d) => d.slice(8))).toBe('24, 31');
   });
 });

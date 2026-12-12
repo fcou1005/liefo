@@ -376,3 +376,74 @@ export function plannedFactor(special: number[], base: number[]): number | null 
   const b = base.reduce((a, x) => a + x, 0);
   return b ? Math.round((special.reduce((a, x) => a + x, 0) / b) * 100) / 100 : null;
 }
+
+/**
+ * The hint when a shift ends (D-268): the break taken against the dispatcher's rule; empty without the rule, for a
+ * shorter shift or when the break was long enough.
+ */
+export function breakHint(rule: { after_min: number; min: number } | null | undefined, shiftMin: number, takenMin: number): string {
+  if (!rule || shiftMin < rule.after_min || takenMin >= rule.min) return '';
+  return `Heute ${takenMin} min Pause. Die Disposition sieht ab ${String(rule.after_min / 60).replace('.', ',')} h Schicht ${rule.min} min vor; bitte beim nächsten Mal einplanen.`;
+}
+
+/**
+ * The part a driver is offered first (D-272): as much as his weekly hours leave, in half hours, at least 1 h; the
+ * first two hours without a limit or when the shift is in another week.
+ */
+export function partSuggestion(fromMin: number, toMin: number, leftMin: number | null): number {
+  const two = Math.min(toMin, fromMin + 120);
+  if (leftMin == null || leftMin < 60) return two;
+  return Math.min(toMin, fromMin + Math.floor(leftMin / 30) * 30);
+}
+
+/** "abgelehnt", "übernommen", "keine Antwort" for the driver's last requests (D-270). */
+export function askResultText(result: string): string {
+  return result === 'took' ? 'übernommen' : result === 'declined' ? 'abgelehnt' : result === 'timeout' ? 'keine Antwort' : result;
+}
+
+/** Per kind of route (D-257): "Konsole 61 %, Fahrer-App 22 %, …", largest first. */
+export function routesText(routes: Record<string, number> | undefined): string {
+  const names: Record<string, string> = { console: 'Konsole', driver: 'Fahrer-App', api: 'Tablet/API', cron: 'Cron-Jobs', tick: 'Server-Konsole', other: 'Sonstiges' };
+  const all = Object.entries(routes ?? {}).filter(([, n]) => n > 0);
+  const total = all.reduce((a, [, n]) => a + n, 0);
+  if (!total) return '';
+  return all
+    .sort((a, b) => b[1] - a[1])
+    .map(([k, n]) => `${names[k] ?? k} ${Math.round((n / total) * 100)} %`)
+    .join(', ');
+}
+
+/**
+ * A red cell of the cover grid as an open shift (D-262): the next day of the planning week with that weekday, from
+ * the hour through the following short hours, at least 2 h, until 23:00 at the latest; null when the week has no
+ * such day.
+ */
+export function coverDraft(
+  days: string[],
+  weekday: number,
+  hours: { hour: number; planned: number; needed: number }[],
+  hour: number,
+): { day: string; fromMin: number; toMin: number } | null {
+  const day = days.find((d) => ((new Date(`${d}T12:00:00Z`).getUTCDay() + 6) % 7) + 1 === weekday);
+  if (!day) return null;
+  let end = hour + 1;
+  while (hours.some((h) => h.hour === end && coverCell(h) === 'short')) end++;
+  const fromMin = hour * 60;
+  return { day, fromMin, toMin: Math.min(Math.max(end * 60, fromMin + 120), 1380) };
+}
+
+/** "Do., 24.12., Do., 31.12." for the days a repeated shift leaves out (D-265). */
+export function skipText(days: string[], label: (d: string) => string): string {
+  return days.map(label).join(', ');
+}
+
+/** "Bin dabei" over 30 days (D-256): "4/5", with "· später gefragt" for those asked after the others. */
+export function checkinText(c: { reminded: number; checked: number } | undefined): string {
+  if (!c?.reminded) return '–';
+  return `${c.checked}/${c.reminded}${c.reminded >= 3 && c.checked * 2 < c.reminded ? ' · später gefragt' : ''}`;
+}
+
+/** How a driver said he comes (D-275, D-259). */
+export function checkinVia(via: string | null | undefined): string {
+  return via === 'gps' ? ' (Standort)' : via === 'online' ? ' (online)' : via === 'late' ? ' (kommt später)' : '';
+}

@@ -266,8 +266,10 @@ class LiveBridge {
   }
 
   async alarmPhones(): Promise<AlarmPhonesView | { error: string }> {
-    const r = await this.post<{ phones: string[]; roles?: Record<string, 'all' | 'urgent'>; hours?: AlarmPhonesView['hours'] }>('/console/alarm-phones', {});
-    return r.status === 200 ? { phones: r.body.phones, roles: r.body.roles ?? {}, ...(r.body.hours ? { hours: r.body.hours } : {}) } : { error: errorText(r) };
+    const r = await this.post<{ phones: string[]; roles?: Record<string, 'all' | 'urgent'>; hours?: AlarmPhonesView['hours']; days?: AlarmPhonesView['days'] }>('/console/alarm-phones', {});
+    return r.status === 200
+      ? { phones: r.body.phones, roles: r.body.roles ?? {}, ...(r.body.hours ? { hours: r.body.hours } : {}), ...(r.body.days ? { days: r.body.days } : {}) }
+      : { error: errorText(r) };
   }
 
   /** What an alarm phone hears (D-226): all notices or only urgent ones. */
@@ -277,6 +279,12 @@ class LiveBridge {
   }
 
   /** When an alarm phone hears alarms (D-248), minutes after midnight; both null for always. */
+  /** The weekdays an alarm phone hears alarms (D-269); null for every day. */
+  async alarmPhoneDays(label: string, days: number[] | null): Promise<AlarmPhonesView | { error: string }> {
+    const r = await this.post<AlarmPhonesView>('/console/alarm-phone-days', { label, days });
+    return r.status === 200 ? r.body : { error: errorText(r) };
+  }
+
   async alarmPhoneHours(label: string, fromMin: number | null, toMin: number | null): Promise<AlarmPhonesView | { error: string }> {
     const r = await this.post<AlarmPhonesView>('/console/alarm-phone-hours', { label, from_min: fromMin, to_min: toMin });
     return r.status === 200 ? r.body : { error: errorText(r) };
@@ -1125,6 +1133,10 @@ export interface ShiftWishRow {
   seen_reminded_at?: number | null;
   /** "Bin dabei" on the reminder (D-236), ms. */
   checked_in_at?: number | null;
+  /** How (D-275): button, gps, online, late. */
+  checkin_via?: string | null;
+  /** "Komme später" (D-259), minutes. */
+  late_min?: number | null;
   /** Extra pay for a shift taken from the open ones (D-157), in cents. */
   bonus_cents?: number;
   /** Planned without a wish (D-162); the driver asked to give it back beyond the free returns (D-179). */
@@ -1179,12 +1191,25 @@ export interface AlarmPhonesView {
   phones: string[];
   roles: Record<string, 'all' | 'urgent'>;
   hours?: Record<string, { from_min: number; to_min: number } | null>;
+  /** Weekdays (D-269), null for every day. */
+  days?: Record<string, number[] | null>;
 }
 
 /** Invocations this month (D-237) and failed background jobs of 24 hours (D-238); null without the migration. */
 export interface HealthView {
-  calls: { today: number; month: number; projection: number; limit: number; warn_share: number } | null;
+  calls: {
+    today: number;
+    month: number;
+    projection: number;
+    limit: number;
+    warn_share: number;
+    /** Per kind of route (D-257). */
+    routes_today?: Record<string, number>;
+    routes_month?: Record<string, number>;
+  } | null;
   jobs: { cron: { job: string; at: number; message: string }[]; http: { at: number; status: number | null; error: string | null }[] } | null;
+  /** Jobs failing 3 times in a row (D-258). */
+  streaks?: { job: string; message: string }[];
 }
 
 /** An open shift Liefo offers every week (D-244), ISO weekday 1 to 7. */
@@ -1192,6 +1217,10 @@ export interface RepeatOpenView {
   weekday: number;
   from_min: number;
   to_min: number;
+  /** Last day (D-265); null: no end. */
+  until?: string | null;
+  /** Days left out (D-265). */
+  skip?: string[];
 }
 
 /** Planned against needed drivers per weekday and hour, 4 weeks (D-249). */
@@ -1232,6 +1261,10 @@ export interface PlanSettingsView {
   /** The dispatcher's break rule (D-246): from this shift length, this many minutes; null: none. */
   break_after_min?: number | null;
   break_min?: number | null;
+  /** Bonus of the rain gaps (D-263), cents. */
+  rain_bonus_cents?: number;
+  /** Threshold for reliable drivers (D-266): 10, 20 or 30. */
+  reliable_share_pct?: number;
   /** Drivers per hour 11–22 by weekday "1" (Monday) to "7", set by hand (D-171); `use: "always"` before the reports (D-180). */
   need_profile?: NeedProfileView | null;
 }
@@ -1298,6 +1331,8 @@ export interface ShiftPlan {
   auto_log?: { at: number; text: string; can_undo?: boolean; undone?: number | null }[];
   /** Planned against needed drivers per weekday and hour, 4 weeks (D-249). */
   cover?: CoverView[];
+  /** "Bin dabei" per driver over 30 days (D-256). */
+  checkin_30?: Record<string, { reminded: number; checked: number }>;
   /** Special days of the last 31 days against their day report (D-210). */
   special_review?: { day: string; planned: number; needed: number; base: number | null; factor_used: number | null; factor_next: number | null }[];
   /** The need from the day reports by weekday, and from how many reports (D-180); null with fewer than three. */

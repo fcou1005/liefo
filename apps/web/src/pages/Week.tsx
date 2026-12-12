@@ -8,6 +8,8 @@ interface WeekFeed {
   days: string[];
   wishes: BoardWish[];
   open_shifts: BoardOpen[];
+  /** Rain hours per day, today to the day after tomorrow (D-273). */
+  rain?: Record<string, number[]>;
 }
 
 /**
@@ -36,11 +38,11 @@ export function WeekPage() {
       {feed && (
         <>
           <div className="week-scroll">
-            <WeekBoardTable days={feed.days} wishes={feed.wishes} open={feed.open_shifts} />
+            <WeekBoardTable days={feed.days} wishes={feed.wishes} open={feed.open_shifts} rain={feed.rain} />
           </div>
           <p className="muted small">
             Stand {new Date(feed.generated_at).toLocaleString('de-DE', { timeZone: 'Europe/Berlin', dateStyle: 'short', timeStyle: 'short' })}. Nur zum Ansehen; Wünsche, Tausch, Absage und offene
-            Schichten in der Fahrer-App.
+            Schichten in der Fahrer-App.{feed.rain && Object.values(feed.rain).some((h) => h.length) ? ' 🌧 Regen laut Vorhersage, Uhrzeiten von–bis.' : ''}
           </p>
         </>
       )}

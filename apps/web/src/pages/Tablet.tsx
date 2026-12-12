@@ -454,7 +454,7 @@ interface TodayView {
   /** Cash the drivers took at the door (D-116); missing before D-116. */
   cash_cents?: number;
   /** Who drives today (D-254): first names and confirmed times only. */
-  drivers_today?: { first_name: string; from_min: number; to_min: number }[];
+  drivers_today?: { first_name: string; from_min: number; to_min: number; /** D-271 */ status?: string }[];
 }
 
 const hmOf = (m: number) => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
@@ -581,7 +581,9 @@ function Today({
       {view?.drivers_today && (
         <p className="small" data-testid="today-drivers">
           <b>Heute im Dienst:</b>{' '}
-          {view.drivers_today.length ? view.drivers_today.map((d) => `${d.first_name} ${hmOf(d.from_min)}–${hmOf(d.to_min)}`).join(' · ') : 'noch keine bestätigte Schicht'}
+          {view.drivers_today.length
+            ? view.drivers_today.map((d) => `${d.first_name} ${hmOf(d.from_min)}–${hmOf(d.to_min)}${d.status ? ` (${d.status})` : ''}`).join(' · ')
+            : 'noch keine bestätigte Schicht'}
         </p>
       )}
       {err && <p className="err small">{err}</p>}

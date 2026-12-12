@@ -87,4 +87,17 @@ describe('timesheet per driver and month (D-138)', () => {
     expect(breakCheck(5, 0, { break_after_min: 360, break_min: 30 })).toBe('');
     expect(breakCheck(8, 0, undefined)).toBe('');
   });
+
+  it('writes only the chosen columns with the chosen separator (D-274)', () => {
+    const t = timesheet(reports, '2026-12');
+    const comma = payrollCsv(t, { break_after_min: 240, break_min: 30 }, { columns: ['date', 'name', 'work', 'pay', 'rule'], sep: ',' }).split('\r\n');
+    expect(comma[0]).toBe('Datum,Fahrer,Arbeitszeit Std.,Verdienst EUR (inkl. Trinkgeld),Pausenregel');
+    expect(comma).toContain('08.12.2026,"Lea",3.5,56.00,erfüllt');
+    expect(comma).toContain('09.12.2026,"Lea",2.3,35.00,');
+    const tab = payrollCsv(t, undefined, { columns: ['id', 'hours'], sep: '\t' }).split('\r\n');
+    expect(tab[0]).toBe('Fahrer-ID\tStd. gefahren');
+    expect(tab).toContain('drv_lea\t2,5');
+    // without options: as before
+    expect(payrollCsv(t).split('\r\n')[0]?.split(';')).toHaveLength(12);
+  });
 });

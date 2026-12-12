@@ -150,34 +150,62 @@ export function breakCheck(hours: number, breakMin: number | null, rule: { break
   return breakMin >= rule.break_min ? 'erfüllt' : `zu kurz (${breakMin} von ${rule.break_min} min)`;
 }
 
+/** The columns of the payroll export (D-245, D-274), in this order. */
+export const PAYROLL_COLUMNS = [
+  { key: 'date', head: 'Datum' },
+  { key: 'name', head: 'Fahrer' },
+  { key: 'id', head: 'Fahrer-ID' },
+  { key: 'from', head: 'geplant von' },
+  { key: 'to', head: 'geplant bis' },
+  { key: 'hours', head: 'Std. gefahren' },
+  { key: 'break', head: 'Pause Min.' },
+  { key: 'work', head: 'Arbeitszeit Std.' },
+  { key: 'pay', head: 'Verdienst EUR (inkl. Trinkgeld)' },
+  { key: 'tips', head: 'davon Trinkgeld EUR' },
+  { key: 'bonus', head: 'Zuschlag EUR' },
+  { key: 'rule', head: 'Pausenregel' },
+] as const;
+export type PayrollColumn = (typeof PAYROLL_COLUMNS)[number]['key'];
+export type PayrollSep = ';' | ',' | '\t';
+
 /**
  * One line per driver and day for the payroll (D-245): planned times, driven hours, break, work time, pay, tips and
- * bonus, and the dispatcher's break rule (D-246). Semicolons and decimal commas as the other exports (D-118).
+ * bonus, and the dispatcher's break rule (D-246). Semicolons and decimal commas as the other exports (D-118); the
+ * columns and the separator can be chosen for the payroll program (D-274), with a comma as separator the numbers
+ * get a decimal point.
  */
-export function payrollCsv(rows: TimesheetRow[], rule?: { break_after_min?: number | null; break_min?: number | null }): string {
-  const head = 'Datum;Fahrer;Fahrer-ID;geplant von;geplant bis;Std. gefahren;Pause Min.;Arbeitszeit Std.;Verdienst EUR (inkl. Trinkgeld);davon Trinkgeld EUR;Zuschlag EUR;Pausenregel';
+export function payrollCsv(
+  rows: TimesheetRow[],
+  rule?: { break_after_min?: number | null; break_min?: number | null },
+  opts?: { columns?: readonly PayrollColumn[]; sep?: PayrollSep },
+): string {
+  const sep = opts?.sep ?? ';';
+  const pick = PAYROLL_COLUMNS.filter((c) => !opts?.columns || opts.columns.includes(c.key));
+  const n = (x: number) => (sep === ',' ? String(x) : num(x));
+  const money = (c: number) => (sep === ',' ? eur(c).replace(',', '.') : eur(c));
   const hm = (m: number) => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
-  const lines = rows.flatMap((r) =>
-    r.perDay
-      .filter((d) => d.hours > 0 || d.plan)
-      .map((d) =>
-        [
-          d.day.split('-').reverse().join('.'),
-          `"${r.name.replace(/"/g, '""')}"`,
-          r.driverId ?? '',
-          d.plan ? hm(d.plan.from) : '',
-          d.plan ? hm(d.plan.to) : '',
-          num(round1(d.hours)),
-          d.breakMin ?? '',
-          num(round1(d.hours - (d.breakMin ?? 0) / 60)),
-          eur(d.payCents),
-          eur(d.tipsCents),
-          eur(d.bonusCents),
-          breakCheck(d.hours, d.breakMin, rule),
-        ].join(';'),
-      ),
-  );
-  return [head, ...lines.sort()].join('\r\n') + '\r\n';
+  const quote = (t: string) => (/[;,\t"\r\n]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t);
+  const days = rows
+    .flatMap((r) => r.perDay.filter((d) => d.hours > 0 || d.plan).map((d) => ({ r, d })))
+    .sort((x, y) => x.d.day.localeCompare(y.d.day) || x.r.name.localeCompare(y.r.name, 'de'));
+  const lines = days.map(({ r, d }) => {
+    const cell: Record<PayrollColumn, string> = {
+      date: d.day.split('-').reverse().join('.'),
+      name: `"${r.name.replace(/"/g, '""')}"`,
+      id: r.driverId ?? '',
+      from: d.plan ? hm(d.plan.from) : '',
+      to: d.plan ? hm(d.plan.to) : '',
+      hours: n(round1(d.hours)),
+      break: d.breakMin == null ? '' : String(d.breakMin),
+      work: n(round1(d.hours - (d.breakMin ?? 0) / 60)),
+      pay: money(d.payCents),
+      tips: money(d.tipsCents),
+      bonus: money(d.bonusCents),
+      rule: quote(breakCheck(d.hours, d.breakMin, rule)),
+    };
+    return pick.map((c) => cell[c.key]).join(sep);
+  });
+  return [pick.map((c) => quote(c.head)).join(sep), ...lines].join('\r\n') + '\r\n';
 }
 
 const dmy = (ms: number) => new Intl.DateTimeFormat('de-DE', { timeZone: 'Europe/Berlin', day: '2-digit', month: '2-digit', year: 'numeric' }).format(ms);

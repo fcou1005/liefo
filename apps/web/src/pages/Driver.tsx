@@ -22,7 +22,7 @@ import type { DayReport } from '../ui/dayReport';
 import { timesheet } from '../ui/timesheet';
 import { shiftsIcs } from '../ui/ics';
 import { holidayName } from '../ui/holidays';
-import { asksText } from '../ui/shiftplan';
+import { askResultText, asksText, breakHint, partSuggestion } from '../ui/shiftplan';
 import { Copy } from '../components/Copy';
 import { FUNCTION_URL } from '../live/config';
 import { photoDHash, preparePhoto, putLocalPhoto, sha256OfBlob } from '../photos';
@@ -37,6 +37,11 @@ const KEY = 'liefo-driver';
 
 /** Phone in live mode (#/driver?live=1): actions go to the Edge Function instead of the local simulation. */
 const isLive = () => remote.kind === 'driver';
+const berlinToday = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Berlin' }).format(Date.now());
+/** The shift plan last loaded below (break rule for the end of the shift, D-268). */
+let lastPlan: DriverPlan | null = null;
+/** Radius around the delivery area for "Bin dabei" by position (D-275), km. */
+const CHECKIN_KM = 8;
 const driverCall = (action: DriverAction): Promise<CallResult> => (isLive() ? remote.act(action) : simClient.driver(action));
 
 /** Demo and live mode are chosen at app start (main.tsx), so switching needs a reload. */
@@ -544,6 +549,7 @@ export function DriverPage() {
   const lang = useLang();
   const [localDriverId, setDriverId] = useState<Id | null>(storedDriver());
   const live = useRemote();
+  const [breakNote, setBreakNote] = useState('');
   // live: the backend session decides who is logged in (it can expire)
   const driverId = isLive() ? (live.session?.driverId ?? null) : localDriverId;
   const meta = useMeta();
@@ -613,7 +619,17 @@ export function DriverPage() {
           {meta && d.breaks?.until != null && d.breaks.until > meta.now && d.breaks.shiftId === d.currentShiftId ? tr('Pause') : DRIVER_LABELS[d.status]}
         </span>
         <span className="clock-sm">{meta ? clock(meta.now) : ''}</span>
-        <button className="btn small" onClick={() => setLang(lang === 'en' ? 'de' : 'en')} aria-label={lang === 'en' ? 'Deutsch' : 'English'} data-testid="lang-toggle">
+        <button
+          className="btn small"
+          onClick={() => {
+            const next = lang === 'en' ? 'de' : 'en';
+            setLang(next);
+            // the pushes follow (D-264)
+            if (isLive()) void remote.setLang(next);
+          }}
+          aria-label={lang === 'en' ? 'Deutsch' : 'English'}
+          data-testid="lang-toggle"
+        >
           {lang === 'en' ? 'DE' : 'EN'}
         </button>
         <button className="btn small" onClick={() => void logout()}>
@@ -646,10 +662,24 @@ export function DriverPage() {
           <p>
             {tr('Warte auf Aufträge …')} {d.gps ? 'Position kommt vom GPS des Handys.' : 'Die Position wird simuliert, solange GPS aus ist.'}
           </p>
-          <button className="btn small" onClick={() => void driverCall({ action: 'end_shift', driverId: d.id })}>
+          <button
+            className="btn small"
+            onClick={() => {
+              // the dispatcher's break rule (D-268), from the shift plan loaded below
+              const today = lastPlan?.wishes.find((w) => w.day === berlinToday() && w.confirmed_from != null && w.confirmed_to != null);
+              const taken = d.breaks && d.breaks.shiftId === d.currentShiftId ? Math.round(d.breaks.takenSec / 60) : 0;
+              setBreakNote(today ? breakHint(lastPlan?.break_rule, (today.confirmed_to as number) - (today.confirmed_from as number), taken) : '');
+              void driverCall({ action: 'end_shift', driverId: d.id });
+            }}
+          >
             {tr('Schicht beenden')}
           </button>
         </div>
+      )}
+      {breakNote && d.status === 'offline' && (
+        <p className="drv-cash-hint" data-testid="break-note">
+          {breakNote}
+        </p>
       )}
       <ShiftPay driver={d} />
       {isLive() && <CashLine driver={d} />}
@@ -729,7 +759,13 @@ function ConfirmedShift({ w, label, apply }: { w: ShiftWish & { confirmed_from: 
       {w.confirmed_from !== w.from_min || w.confirmed_to !== w.to_min ? ` (Wunsch ${hhmm(w.from_min)}–${hhmm(w.to_min)})` : ''}
       {w.swap_offered && <span className="muted"> · {w.swap_to ? 'ein Kollege will tauschen, wartet auf Freigabe' : 'zum Tausch angeboten'}</span>}
       {w.seen_at ? <span className="muted" data-testid="shift-seen-done"> · ✓ gesehen</span> : null}
-      {w.checked_in_at ? <span className="muted" data-testid="shift-checked-in"> · {tr('✓ dabei')}</span> : null}
+      {w.checked_in_at ? <span className="muted" data-testid="shift-checked-in"> · {tr('✓ dabei')}{w.checkin_via === 'gps' ? ` (${tr('Standort')})` : ''}</span> : null}
+      {w.late_min ? (
+        <span className="muted" data-testid="shift-late">
+          {' '}
+          · {tr('kommt')} {w.late_min} min {tr('später')}
+        </span>
+      ) : null}
       {w.assigned && (
         <span className="muted" data-testid="shift-assigned">
           {' '}
@@ -753,6 +789,23 @@ function ConfirmedShift({ w, label, apply }: { w: ShiftWish & { confirmed_from: 
           <button className="btn small btn-primary" onClick={() => void remote.shiftCheckin(w.day).then(apply)} data-testid="shift-checkin">
             {tr('Bin dabei')}
           </button>
+        )}
+        {/* "Komme später" (D-259): up to 30 minutes after the start, once */}
+        {w.day === today && !w.late_min && w.late_min !== undefined && minutesAhead > -30 && minutesAhead < 180 && (
+          <select
+            className="btn small"
+            value=""
+            onChange={(e) => e.target.value && void remote.shiftLate(w.day, Number(e.target.value)).then(apply)}
+            aria-label={tr('Komme später')}
+            data-testid="shift-late-pick"
+          >
+            <option value="">{tr('Komme später …')}</option>
+            {[10, 15, 20, 30].map((m) => (
+              <option key={m} value={m}>
+                {m} min
+              </option>
+            ))}
+          </select>
         )}
         {!w.seen_at && (
           <button className="btn small btn-primary" onClick={() => void remote.shiftSeen(w.day).then(apply)} data-testid="shift-seen">
@@ -806,6 +859,27 @@ function ShiftWishes() {
       setErr('');
     }
   };
+  useEffect(() => {
+    lastPlan = plan;
+  }, [plan]);
+  // "Bin dabei" by position (D-275): GPS on, near the area, at most 15 minutes before today's shift, once
+  const gpsDone = useRef('');
+  useEffect(() => {
+    const near = () => {
+      const today = berlinToday();
+      const w = plan?.wishes.find((x) => x.day === today && x.confirmed_from != null && x.checked_in_at === null);
+      if (!w || gpsDone.current === today) return;
+      const ahead = (w.confirmed_from as number) - berlinMinutes(Date.now());
+      if (ahead < 0 || ahead > 15) return;
+      gpsDone.current = today;
+      void remote.shiftCheckin(today, 'gps').then((r) => {
+        apply(r);
+        if (!('error' in r)) setAction('Am Standort erkannt: als „Bin dabei“ gemeldet.');
+      });
+    };
+    window.addEventListener('liefo-near', near);
+    return () => window.removeEventListener('liefo-near', near);
+  });
   // a button on the push (D-164): "Übernehmen" (take=) or "später frei bis …" (free=), done once the app is open
   const [action, setAction] = useState('');
   useEffect(() => {
@@ -819,15 +893,18 @@ function ShiftWishes() {
       const rest = q.get('rest');
       // "Bin dabei" on the reminder (D-236)
       const checkin = q.get('checkin');
+      // "Komme 15 min später" on the reminder (D-259)
+      const late = q.get('late');
       // the push asking who can work on a special day (D-191) picks that day
       const asked = q.get('day');
       if (asked && /^\d{4}-\d{2}-\d{2}$/.test(asked)) setDay(asked);
-      if (take === null && free === null && decline === null && rest === null && checkin === null) return;
+      if (take === null && free === null && decline === null && rest === null && checkin === null && late === null) return;
       q.delete('take');
       q.delete('free');
       q.delete('decline');
       q.delete('rest');
       q.delete('checkin');
+      q.delete('late');
       history.replaceState(null, '', `${location.pathname}${location.search}#${path ?? '/driver'}?${q.toString()}`);
       if (take !== null && /^\d{1,9}$/.test(take)) {
         const id = Number(take);
@@ -839,6 +916,11 @@ function ShiftWishes() {
         void remote.shiftCheckin(checkin).then((r) => {
           apply(r);
           setAction('error' in r ? `Nicht gemeldet: ${r.error}` : 'Danke, die Disposition weiß, dass du kommst.');
+        });
+      } else if (late !== null && /^\d{4}-\d{2}-\d{2}$/.test(late)) {
+        void remote.shiftLate(late, 15).then((r) => {
+          apply(r);
+          setAction('error' in r ? `Nicht gemeldet: ${r.error}` : 'Gemeldet: du kommst 15 min später.');
         });
       } else if (rest !== null) {
         void remote.restToday(true).then((r) => {
@@ -1001,6 +1083,19 @@ function ShiftWishes() {
           )}
         </p>
       )}
+      {plan?.recent_asks && plan.recent_asks.length > 0 && (
+        <details className="small" data-testid="recent-asks">
+          <summary>{tr('Meine Anfragen')}</summary>
+          <ul>
+            {plan.recent_asks.map((a) => (
+              <li key={`${a.at}`}>
+                {new Date(a.at).toLocaleString('de-DE', { timeZone: 'Europe/Berlin', weekday: 'short', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}: {label(a.day)}
+                {a.from_min != null && a.to_min != null ? ` ${hhmm(a.from_min)}–${hhmm(a.to_min)}` : ''} · {tr(askResultText(a.result))}
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
       {plan?.waitlist && plan.waitlist.length > 0 && (
         <ul className="small" data-testid="driver-waitlist">
           {plan.waitlist.map((x) => (
@@ -1044,7 +1139,7 @@ function ShiftWishes() {
                         {tr('Übernehmen')}
                       </button>
                       {/* also with approval (D-251) */}
-                      {o.to_min - o.from_min >= 120 && <PartTake o={o} onTake={(part) => void remote.openTake(o.id, part).then(apply)} />}
+                      {o.to_min - o.from_min >= 120 && <PartTake o={o} left={weekLeft(plan, o.day)} onTake={(part) => void remote.openTake(o.id, part).then(apply)} />}
                       {o.asked_until ? (
                         <>
                           {' '}
@@ -1639,10 +1734,18 @@ function WeeklyWishes({ apply }: { apply: (r: DriverPlan | { error: string }) =>
 /**
  * Only a part of an open shift (D-221): whole half hours, at least an hour; Liefo offers the rest again.
  */
-function PartTake({ o, onTake }: { o: { from_min: number; to_min: number }; onTake: (part: { fromMin: number; toMin: number }) => void }) {
+/** Minutes left of the driver's weekly limit for a day in the plan's week (D-272); null without a limit or for another week. */
+function weekLeft(plan: DriverPlan, day: string): number | null {
+  const w = plan.week;
+  if (!w?.max_week_min || day < w.start || day > dayPlus(w.start, 6)) return null;
+  return w.max_week_min - w.minutes;
+}
+
+function PartTake({ o, left, onTake }: { o: { from_min: number; to_min: number }; left: number | null; onTake: (part: { fromMin: number; toMin: number }) => void }) {
   const [open, setOpen] = useState(false);
   const [from, setFrom] = useState(o.from_min);
-  const [to, setTo] = useState(o.from_min + 120);
+  // as much as the weekly hours leave (D-272)
+  const [to, setTo] = useState(partSuggestion(o.from_min, o.to_min, left));
   const slots = Array.from({ length: (o.to_min - o.from_min) / 30 + 1 }, (_, i) => o.from_min + i * 30);
   const end = Math.min(Math.max(to, from + 60), o.to_min);
   if (!open)
@@ -1717,8 +1820,11 @@ function GpsToggle({ driver }: { driver: Driver }) {
         const now = Date.now();
         const prev = last.current;
         const moved = prev ? haversine([prev.lon, prev.lat], [lon, lat]) : Infinity;
-        setState({ acc: Math.round(accuracy), at: now, dist: haversine([lon, lat], AREA_CENTRE) });
+        const dist = haversine([lon, lat], AREA_CENTRE);
+        setState({ acc: Math.round(accuracy), at: now, dist });
         setErr('');
+        // near the delivery area: "Bin dabei" by position (D-275), the shift plan decides whether it is due
+        if (dist < CHECKIN_KM * 1000) window.dispatchEvent(new Event('liefo-near'));
         if (prev && now - prev.at < GPS_SEND_MS && moved < GPS_SEND_M) return;
         last.current = { at: now, lon, lat };
         void driverCall({ action: 'position', driverId: driver.id, lat, lon, accuracy }).then((r) => {

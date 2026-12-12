@@ -455,9 +455,19 @@ class Remote {
     return this.planCall('/driver/shift-seen', { day });
   }
 
-  /** "Bin dabei" on today's shift (D-236), also from the button on the reminder. */
-  async shiftCheckin(day: string): Promise<DriverPlan | { error: string }> {
-    return this.planCall('/driver/shift-checkin', { day });
+  /** "Bin dabei" on today's shift (D-236), also from the button on the reminder; by the phone's position (D-275). */
+  async shiftCheckin(day: string, via?: 'gps'): Promise<DriverPlan | { error: string }> {
+    return this.planCall('/driver/shift-checkin', { day, ...(via ? { via } : {}) });
+  }
+
+  /** "Komme später" (D-259). */
+  async shiftLate(day: string, minutes: number): Promise<DriverPlan | { error: string }> {
+    return this.planCall('/driver/shift-late', { day, minutes });
+  }
+
+  /** The language of the pushes (D-264); errors are ignored, the app keeps its own choice. */
+  async setLang(lang: 'de' | 'en'): Promise<void> {
+    await this.planCall('/driver/lang', { lang }).catch(() => undefined);
   }
 
   /** Off the waiting list of a taken shift (D-240). */
@@ -546,6 +556,9 @@ export interface ShiftWish {
   seen_at?: number | null;
   /** "Bin dabei" (D-236), ms. */
   checked_in_at?: number | null;
+  /** How (D-275) and "Komme später" (D-259). */
+  checkin_via?: string | null;
+  late_min?: number | null;
   /** Extra pay from an open shift (D-157), in cents. */
   bonus_cents?: number;
   /** Planned by the dispatcher without a wish (D-162, D-170). */
@@ -627,6 +640,10 @@ export interface DriverPlan {
   month_asks?: { asked: number; taken: number };
   /** Taken shifts he waits for, with his place (D-240). */
   waitlist?: { id: number; day: string; from_min: number; to_min: number; place: number }[];
+  /** The dispatcher's break rule (D-268). */
+  break_rule?: { after_min: number; min: number } | null;
+  /** The last ten requests of 30 days (D-270). */
+  recent_asks?: { at: number; day: string; from_min: number | null; to_min: number | null; result: string }[];
 }
 
 /** Cash taken for orders paid on delivery and what the dispatcher received (D-123). */

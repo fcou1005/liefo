@@ -86,6 +86,6 @@ const ticker = createTicker({
     randomId: () => `run_${randomToken(9)}`,
 });
 Deno.serve(async (req) => {
-  await tally().catch(() => null);
+  await tally('tick').catch(() => null);
   return await ticker(req);
 });

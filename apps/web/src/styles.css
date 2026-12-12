@@ -2327,3 +2327,29 @@ details.setup {
 .cover-grid td.cover-over {
   background: #def2e3;
 }
+
+/* D-262: a red cell of the cover grid opens the form for open shifts */
+.cover-grid .cover-pick {
+  font: inherit;
+  color: inherit;
+  background: none;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+  text-decoration: underline dotted;
+}
+/* D-273: rain hours in the week plan */
+.wk-rain {
+  font-weight: normal;
+  font-size: 0.85em;
+  white-space: nowrap;
+}
+/* D-274: the payroll columns inline next to the button */
+.inline-details {
+  display: inline-block;
+  vertical-align: middle;
+}
+.inline-details[open] {
+  display: block;
+  margin: 0.3rem 0;
+}
