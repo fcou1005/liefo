@@ -800,19 +800,27 @@ function ShiftWishes() {
       const take = q.get('take');
       const free = q.get('free');
       const decline = q.get('decline');
+      // "Heute nicht mehr" on a request (D-219)
+      const rest = q.get('rest');
       // the push asking who can work on a special day (D-191) picks that day
       const asked = q.get('day');
       if (asked && /^\d{4}-\d{2}-\d{2}$/.test(asked)) setDay(asked);
-      if (take === null && free === null && decline === null) return;
+      if (take === null && free === null && decline === null && rest === null) return;
       q.delete('take');
       q.delete('free');
       q.delete('decline');
+      q.delete('rest');
       history.replaceState(null, '', `${location.pathname}${location.search}#${path ?? '/driver'}?${q.toString()}`);
       if (take !== null && /^\d{1,9}$/.test(take)) {
         const id = Number(take);
         void remote.openTake(id).then((r) => {
           apply(r);
           setAction('error' in r ? `Nicht übernommen: ${r.error}` : r.open_shifts?.some((o) => o.id === id && o.mine) ? 'Zugesagt, wartet auf Freigabe der Disposition.' : 'Schicht übernommen.');
+        });
+      } else if (rest !== null) {
+        void remote.restToday(true).then((r) => {
+          apply(r);
+          setAction('error' in r ? `Nicht gespeichert: ${r.error}` : 'Heute keine Anfragen mehr. Deine eigenen Schichten und Erinnerungen kommen trotzdem.');
         });
       } else if (decline !== null && /^\d{1,9}$/.test(decline)) {
         // "Nein danke" on the push of a shift offered to this driver alone (D-187)
@@ -949,7 +957,19 @@ function ShiftWishes() {
       {plan?.week && <MyWeek week={plan.week} />}
       {plan?.asks && (
         <p className="muted small" data-testid="driver-asks">
-          {asksText(plan.asks)}
+          {asksText(plan.asks)}{' '}
+          <button
+            className="btn small"
+            onClick={() =>
+              void remote.restToday(!plan.asks?.rest_until).then((r) => {
+                apply(r);
+                setAction('error' in r ? `Nicht gespeichert: ${r.error}` : r.rest_until ? 'Heute keine Anfragen mehr.' : 'Du bekommst wieder Anfragen.');
+              })
+            }
+            data-testid="rest-today"
+          >
+            {plan.asks.rest_until ? 'Wieder Anfragen bekommen' : 'Heute keine Anfragen mehr'}
+          </button>
         </p>
       )}
       {plan?.open_shifts && plan.open_shifts.length > 0 && (
@@ -982,6 +1002,7 @@ function ShiftWishes() {
                       <button className="btn small btn-primary" onClick={() => void remote.openTake(o.id).then(apply)} data-testid="open-take">
                         Übernehmen
                       </button>
+                      {!o.needs_approval && o.to_min - o.from_min >= 120 && <PartTake o={o} onTake={(part) => void remote.openTake(o.id, part).then(apply)} />}
                       {o.asked_until ? (
                         <>
                           {' '}
@@ -1399,6 +1420,8 @@ function WeeklyWishes({ apply }: { apply: (r: DriverPlan | { error: string }) =>
   const [minWeek, setMinWeek] = useState<number | null>(null);
   // no requests from then until 8:00 and on these weekdays (D-207)
   const [quietFrom, setQuietFrom] = useState<number | null>(null);
+  // no requests before 8, 9 or 10 (D-232)
+  const [quietEnd, setQuietEnd] = useState<number | null>(null);
   const [quietDays, setQuietDays] = useState<number[]>([]);
   const [prefErr, setPrefErr] = useState('');
   const [weekday, setWeekday] = useState(1);
@@ -1411,16 +1434,18 @@ function WeeklyWishes({ apply }: { apply: (r: DriverPlan | { error: string }) =>
       setMinWeek(r.min_week_min ?? null);
       setQuietFrom(r.quiet_from_min ?? null);
       setQuietDays(r.quiet_days ?? []);
+      setQuietEnd(r.quiet_end_min ?? null);
     }
     apply(r);
   };
-  const saveQuiet = (patch: { quiet_from_min?: number | null; quiet_days?: number[] }) =>
+  const saveQuiet = (patch: { quiet_from_min?: number | null; quiet_days?: number[]; quiet_end_min?: number | null }) =>
     void remote.setPrefs(patch).then((r) => {
       if ('error' in r) setPrefErr(r.error);
       else {
         setPrefErr('');
         setQuietFrom(r.quiet_from_min ?? null);
         setQuietDays(r.quiet_days ?? []);
+        setQuietEnd(r.quiet_end_min ?? null);
       }
     });
   // the most (D-144) and the least (D-184) hours a week; a refusal shows next to the fields
@@ -1528,7 +1553,18 @@ function WeeklyWishes({ apply }: { apply: (r: DriverPlan | { error: string }) =>
                 </option>
               ))}
             </select>{' '}
-            bis 8 Uhr, und an diesen Tagen gar nicht:
+            bis{' '}
+            <select
+              value={quietEnd === null ? '' : String(quietEnd)}
+              onChange={(e) => saveQuiet({ quiet_end_min: e.target.value ? Number(e.target.value) : null })}
+              aria-label="Ende der Ruhe am Morgen"
+              data-testid="quiet-end"
+            >
+              <option value="">8 Uhr</option>
+              <option value="540">9 Uhr</option>
+              <option value="600">10 Uhr</option>
+            </select>
+            , und an diesen Tagen gar nicht:
           </p>
           <p className="row-btns">
             {WEEKDAY_NAMES.map((n, i) => (
@@ -1552,6 +1588,49 @@ function WeeklyWishes({ apply }: { apply: (r: DriverPlan | { error: string }) =>
       )}
       {prefErr && <p className="err small">{prefErr}</p>}
     </details>
+  );
+}
+
+/**
+ * Only a part of an open shift (D-221): whole half hours, at least an hour; Liefo offers the rest again.
+ */
+function PartTake({ o, onTake }: { o: { from_min: number; to_min: number }; onTake: (part: { fromMin: number; toMin: number }) => void }) {
+  const [open, setOpen] = useState(false);
+  const [from, setFrom] = useState(o.from_min);
+  const [to, setTo] = useState(o.from_min + 120);
+  const slots = Array.from({ length: (o.to_min - o.from_min) / 30 + 1 }, (_, i) => o.from_min + i * 30);
+  const end = Math.min(Math.max(to, from + 60), o.to_min);
+  if (!open)
+    return (
+      <>
+        {' '}
+        <button className="btn small" onClick={() => setOpen(true)} data-testid="open-part">
+          Nur einen Teil
+        </button>
+      </>
+    );
+  return (
+    <span className="row-btns" data-testid="open-part-form">
+      {' '}
+      <select value={from} onChange={(e) => setFrom(Number(e.target.value))} aria-label="Teil von" data-testid="open-part-from">
+        {slots.filter((m) => m <= o.to_min - 60).map((m) => (
+          <option key={m} value={m}>
+            {hhmm(m)}
+          </option>
+        ))}
+      </select>
+      –
+      <select value={end} onChange={(e) => setTo(Number(e.target.value))} aria-label="Teil bis" data-testid="open-part-to">
+        {slots.filter((m) => m >= from + 60).map((m) => (
+          <option key={m} value={m}>
+            {hhmm(m)}
+          </option>
+        ))}
+      </select>{' '}
+      <button className="btn small btn-primary" onClick={() => onTake({ fromMin: from, toMin: end })} data-testid="open-part-take">
+        Teil übernehmen
+      </button>
+    </span>
   );
 }
 

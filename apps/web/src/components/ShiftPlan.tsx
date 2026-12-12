@@ -8,9 +8,14 @@ import { berlinDay } from '../ui/day';
 import { euro, parseEuro } from '../ui/format';
 import { appUrl } from '../live/config';
 import {
+  bonusExperience,
   cellStatus,
   hourCounts,
   needDiff,
+  plannedFactor,
+  previewText,
+  rainText,
+  weekAskText,
   PLAN_HOURS as HOURS,
   projectedPay,
   proposePlan,
@@ -492,6 +497,20 @@ export function ShiftPlan() {
           onSettings={(settings) => setPlan({ ...plan, settings })}
         />
       )}
+      {plan && (
+        <AutoActivity
+          plan={plan}
+          onDone={(r, text) => {
+            setPlan(r);
+            setNote(text);
+          }}
+        />
+      )}
+      {plan?.week && rainText(plan.week, plan.settings?.rain_boost_pct) && (
+        <p className="small" data-testid="rain-line">
+          🌧 {rainText(plan.week, plan.settings?.rain_boost_pct)}
+        </p>
+      )}
       {plan?.week && <WeekGrid week={plan.week} wishes={plan.wishes} />}
       {plan && plan.wishes.length === 0 && <p className="muted small">Noch keine Wünsche eingetragen.</p>}
       {plan && plan.wishes.length > 0 && (
@@ -946,6 +965,20 @@ function OpenShifts({
   }, [draft]);
   const list = plan.open_shifts ?? [];
   const slots = Array.from({ length: 29 }, (_, i) => 600 + i * 30);
+  // who it would reach now (D-217), asked when the form is open and the day changes
+  const [preview, setPreview] = useState('');
+  useEffect(() => {
+    if (!open || !day) return;
+    let alive = true;
+    void b.openShiftPreview(day).then((r) => {
+      if (alive) setPreview('error' in r ? '' : previewText(r, (ms) => new Date(ms).toLocaleString('de-DE', { timeZone: 'Europe/Berlin', weekday: 'short', hour: '2-digit', minute: '2-digit' })));
+    });
+    return () => {
+      alive = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, day, plan.open_shifts?.length]);
+  const experience = bonusExperience(plan.take_stats?.by_bonus ?? []);
   const pushed = (r: { push: { sent: number; capped?: number; quiet?: number } }) =>
     `${r.push.sent ? `${r.push.sent} ${r.push.sent === 1 ? 'Push' : 'Pushes'} zugestellt` : 'kein Push zugestellt'}${r.push.capped ? `, ${r.push.capped} über ihrer Tagesgrenze nicht benachrichtigt` : ''}${
       r.push.quiet ? `, ${r.push.quiet} in ihrer Ruhezeit nicht benachrichtigt` : ''
@@ -984,6 +1017,7 @@ function OpenShifts({
     special_bonus_cents: plan.settings?.special_bonus_cents ?? 0,
     ask_push_limit: plan.settings?.ask_push_limit ?? null,
     alarm_calm: !!plan.settings?.alarm_calm,
+    rain_boost_pct: plan.settings?.rain_boost_pct ?? null,
   });
   const auto = async (patch: {
     auto_open_cancel?: boolean;
@@ -994,6 +1028,7 @@ function OpenShifts({
     special_bonus_cents?: number;
     ask_push_limit?: number | null;
     alarm_calm?: boolean;
+    rain_boost_pct?: number | null;
   }) => {
     const before = flags;
     setFlags({ ...flags, ...patch });
@@ -1074,6 +1109,13 @@ function OpenShifts({
           Ausschreiben
         </button>
       </p>
+      {(preview || experience) && (
+        <p className="small" data-testid="open-preview">
+          {preview}
+          {preview && experience ? <br /> : null}
+          {experience && <span className="muted">{experience}</span>}
+        </p>
+      )}
       <p className="muted small">
         Push an alle Fahrer ohne Schicht an dem Tag (außer abwesend). Ohne Freigabe bekommt sie, wer zuerst „Übernehmen“ tippt; die Alarm-Handys hören davon. Ein steigender Zuschlag wächst zwischen 10 und 22
         Uhr alle 2 Stunden, solange niemand übernimmt, mit neuem Push. 30 Minuten vor Beginn zieht Liefo eine Ausschreibung zurück, die niemand übernommen hat, und meldet sie den
@@ -1134,6 +1176,22 @@ function OpenShifts({
         >
           <input type="checkbox" checked={flags.alarm_calm} onChange={(e) => void auto({ alarm_calm: e.target.checked })} data-testid="auto-alarm-calm" /> Hinweise ohne Eile ans
           Alarm-Handy nur 9–20 Uhr
+        </label>{' '}
+        <label className="toggle" title="Wettervorhersage von Open-Meteo für Stuttgart-Mitte, ohne Konto; nur für heute bis übermorgen, in Stunden mit mindestens 0,5 mm Regen">
+          bei Regen{' '}
+          <select
+            value={flags.rain_boost_pct === null ? '' : String(flags.rain_boost_pct)}
+            onChange={(e) => void auto({ rain_boost_pct: e.target.value === '' ? null : Number(e.target.value) })}
+            aria-label="Mehr Fahrer bei Regen"
+            data-testid="auto-rain"
+          >
+            <option value="">gleicher Bedarf</option>
+            {[10, 20, 30].map((n) => (
+              <option key={n} value={n}>
+                +{n} % Fahrer
+              </option>
+            ))}
+          </select>
         </label>
       </p>
       {list.length > 0 && (
@@ -1184,6 +1242,24 @@ function OpenShifts({
                       {' '}
                       · die anderen um {clock(o.wave_due_at)}
                     </span>
+                  )}
+                  {o.taken_by && o.taken_at && o.created_at ? (
+                    <span className="muted" data-testid="open-row-took">
+                      {' '}
+                      · nach {Math.max(0, Math.round((o.taken_at - o.created_at) / 60_000))} min
+                    </span>
+                  ) : null}
+                  {!o.taken_by && (o.quiet_left ?? 0) > 0 && (
+                    <span className="muted" data-testid="open-row-quiet">
+                      {' '}
+                      · {o.quiet_left} {o.quiet_left === 1 ? 'hört' : 'hören'} {o.quiet_due_at ? `um ${clock(o.quiet_due_at)}` : 'nicht mehr'} davon (Ruhezeit)
+                    </span>
+                  )}
+                  {(o.waitlist?.length ?? 0) > 0 && (
+                    <span className="muted" data-testid="open-row-waitlist">
+                      {' '}
+                      · Warteliste: {o.waitlist?.join(', ')}
+                    </span>
                   )}{' '}
                   {!o.taken_by && (o.ask_name || o.wave_due_at) && (
                     <button className="btn small" onClick={() => void toAll(o.id)} data-testid="open-all">
@@ -1201,6 +1277,58 @@ function OpenShifts({
       )}
       {err && <p className="err small">{err}</p>}
     </details>
+  );
+}
+
+/**
+ * What Liefo did by itself in the last 24 hours (D-218), the notices waiting for 9 o'clock with "Jetzt senden"
+ * (D-222), and the requests and takes of the week (D-231). Shown only when there is something.
+ */
+function AutoActivity({ plan, onDone }: { plan: Plan; onDone: (r: Plan, note: string) => void }) {
+  const b = useBridge();
+  const [err, setErr] = useState('');
+  const log = plan.auto_log ?? [];
+  const queue = plan.calm_queue ?? [];
+  const week = weekAskText(plan.ask_week, plan.take_stats?.week);
+  if (!log.length && !queue.length && !week) return null;
+  const clock = (ms: number) => new Date(ms).toLocaleString('de-DE', { timeZone: 'Europe/Berlin', weekday: 'short', hour: '2-digit', minute: '2-digit' });
+  const flush = async () => {
+    const r = await b.calmFlush();
+    if ('error' in r) return setErr(r.error);
+    const p = await b.wishes();
+    if ('error' in p) return setErr(p.error);
+    setErr('');
+    onDone(p, r.notices ? `${r.notices} ${r.notices === 1 ? 'Hinweis' : 'Hinweise'} ans Alarm-Handy geschickt (${r.sent} zugestellt).` : 'Nichts wartete mehr.');
+  };
+  return (
+    <div className="small" data-testid="auto-activity">
+      {week && (
+        <p className="muted" data-testid="week-asks">
+          {week}
+        </p>
+      )}
+      {queue.length > 0 && (
+        <p data-testid="calm-queue">
+          {queue.length} {queue.length === 1 ? 'Hinweis wartet' : 'Hinweise warten'} bis 9 Uhr: {queue.map((x) => x.title.replace(/^Liefo: /, '')).join(', ')}{' '}
+          <button className="btn small" onClick={() => void flush()} data-testid="calm-flush">
+            Jetzt senden
+          </button>
+        </p>
+      )}
+      {log.length > 0 && (
+        <details data-testid="auto-log">
+          <summary>Liefo hat selbst erledigt (24 h): {log.length}</summary>
+          <ul>
+            {[...log].reverse().map((x) => (
+              <li key={`${x.at}-${x.text}`}>
+                <span className="muted">{clock(x.at)}</span> {x.text}
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
+      {err && <p className="err">{err}</p>}
+    </div>
   );
 }
 
@@ -1684,6 +1812,19 @@ function SpecialDays({
     setDays(next);
     void save(next, `Sondertag ${dayLabel(d)}${name ? ` (${name})` : ''} angelegt (× ${String(factor).replace('.', ',')}).`);
   };
+  // a special day ahead planned with another factor than the newest look back suggests (D-228): one click adapts it
+  const weekdayOf = (d: string) => String(new Date(`${d}T12:00:00Z`).getUTCDay() || 7);
+  const off = (d: string) => {
+    const f = suggested?.factor_next;
+    if (f == null || d < today || !days[d]) return null;
+    const now = plannedFactor(days[d] ?? [], base(weekdayOf(d)));
+    return now != null && Math.abs(now - f) >= 0.1 ? f : null;
+  };
+  const adapt = (d: string, f: number) => {
+    const next = { ...days, [d]: base(weekdayOf(d)).map((v) => Math.min(30, Math.round(v * f))) };
+    setDays(next);
+    void save(next, `Sondertag ${dayLabel(d)} auf × ${factorText(f)} angepasst (Rückblick ${dayLabel(suggested?.day ?? '')}).`);
+  };
   // the next holidays and busy evenings not set yet, one click each (D-186)
   const holidays = today ? upcomingHolidays(today, 60).filter((h) => !days[h.day]) : [];
   const remove = (d: string) => {
@@ -1767,6 +1908,13 @@ function SpecialDays({
                     </td>
                   ))}
                   <td>
+                    {off(d) != null && (
+                      <>
+                        <button className="btn small" onClick={() => adapt(d, off(d) as number)} title="Faktor aus dem neuesten Rückblick" data-testid={`special-adapt-${d}`}>
+                          auf × {factorText(off(d) as number)}
+                        </button>{' '}
+                      </>
+                    )}
                     <button className="btn small" onClick={() => remove(d)} data-testid={`special-remove-${d}`}>
                       Entfernen
                     </button>
@@ -1901,6 +2049,9 @@ function MonthHours({ plan }: { plan: Plan }) {
   if (rows.length === 0) return null;
   const avg = rows.reduce((a, r) => a + r.total, 0) / rows.length;
   const h = (min: number) => `${String(Math.round(min / 6) / 10).replace('.', ',')} h`;
+  // requests in 30 days (D-234): "viel" at twice the middle value and at least 10
+  const asked = Object.values(plan.ask_30 ?? {}).sort((a, c) => a - c);
+  const mid = asked.length ? (asked[Math.floor(asked.length / 2)] ?? 0) : 0;
   return (
     <details className="limits" data-testid="month-hours">
       <summary>Stunden diesen Monat ({rows.length} Fahrer)</summary>
@@ -1913,6 +2064,7 @@ function MonthHours({ plan }: { plan: Plan }) {
             <th>zusammen</th>
             <th>einzeln gefragt</th>
             <th>Anfragen heute</th>
+            <th>Anfragen 30 T.</th>
           </tr>
         </thead>
         <tbody>
@@ -1927,6 +2079,10 @@ function MonthHours({ plan }: { plan: Plan }) {
               </td>
               <td data-testid="month-hours-answers">{answerText(plan.answers?.[r.id])}</td>
               <td data-testid="month-hours-today">{todayText(plan.ask_today?.[r.id] ?? 0, plan.settings?.ask_push_limit ?? null, plan.quiet?.[r.id])}</td>
+              <td data-testid="month-hours-30">
+                {plan.ask_30?.[r.id] ?? 0}
+                {(plan.ask_30?.[r.id] ?? 0) >= Math.max(10, mid * 2) && <span className="muted"> · viel</span>}
+              </td>
             </tr>
           ))}
         </tbody>

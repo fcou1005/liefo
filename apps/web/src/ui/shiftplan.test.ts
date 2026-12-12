@@ -1,6 +1,6 @@
 import { Store, type Shift } from '@liefo/engine';
 import { describe, expect, it } from 'vitest';
-import { asksText, cellStatus, confirmedExtra, hourCounts, needDiff, projectedPay, proposePlan, quietAnswers, reliabilityText, ruleProblems, specialGapText, unreliable, weekMinutes, weekStartOf, type PlanWish } from './shiftplan';
+import { asksText, bonusExperience, cellStatus, plannedFactor, previewText, rainText, weekAskText, confirmedExtra, hourCounts, needDiff, projectedPay, proposePlan, quietAnswers, reliabilityText, ruleProblems, specialGapText, unreliable, weekMinutes, weekStartOf, type PlanWish } from './shiftplan';
 
 const wish = (driver_id: string, from_min: number, to_min: number, more: Partial<PlanWish> = {}): PlanWish => ({
   day: '2026-12-10',
@@ -234,5 +234,27 @@ describe('the driver\'s requests today (D-215)', () => {
     expect(asksText({ today: 1, limit: 4, quiet_from_min: null, quiet_today: false })).toBe('Heute 1 von höchstens 4 Anfragen');
     expect(asksText({ today: 4, limit: 4, quiet_from_min: 1290, quiet_today: false })).toBe('Heute 4 von höchstens 4 Anfragen · für heute keine weiteren · Ruhe ab 21:30');
     expect(asksText({ today: 0, limit: 4, quiet_from_min: 1260, quiet_today: true })).toBe('Heute 0 von höchstens 4 Anfragen · heute ist dein Tag ohne Anfragen');
+    // "Heute keine Anfragen mehr" until tomorrow 8:00 Berlin (D-219)
+    expect(asksText({ today: 2, limit: null, quiet_from_min: null, quiet_today: false, rest_until: Date.UTC(2026, 11, 9, 7, 0) })).toBe('Heute 2 Anfragen · keine weiteren bis morgen 08:00');
+  });
+});
+
+describe('texts for open shifts, requests, rain and special days (D-217, D-228, D-230, D-231, D-235)', () => {
+  it('previews who an open shift reaches', () => {
+    expect(previewText({ drivers: 0, reach: 0, quiet: 0, over: 0, catch_up_at: null }, () => '')).toBe('Niemand ohne Schicht an dem Tag.');
+    expect(previewText({ drivers: 5, reach: 2, quiet: 2, over: 1, catch_up_at: 1 }, () => 'Mi., 08:00')).toBe('Erreicht jetzt 2 von 5 Fahrern · 2 in Ruhezeit, hören Mi., 08:00 davon · 1 an der Tagesgrenze');
+    expect(previewText({ drivers: 1, reach: 0, quiet: 1, over: 0, catch_up_at: null }, () => '')).toBe('Erreicht jetzt 0 von 1 Fahrer · 1 in Ruhezeit');
+  });
+  it('tells how fast open shifts went by bonus and in the week', () => {
+    expect(bonusExperience([])).toBe('');
+    expect(bonusExperience([{ bonus_cents: 0, n: 6, median_min: 95 }, { bonus_cents: 500, n: 3, median_min: 40 }])).toBe('Erfahrung (60 Tage): ohne Zuschlag nach 95 min (6×) · +5 € nach 40 min (3×)');
+    expect(weekAskText({ pushes: 0, drivers: 0 }, { n: 0, median_min: null })).toBe('');
+    expect(weekAskText({ pushes: 34, drivers: 9 }, { n: 6, median_min: 35 })).toBe('Letzte 7 Tage: 34 Anfragen an 9 Fahrer · 6 offene Schichten übernommen, im Mittel nach 35 min');
+  });
+  it('names the hours with rain and the factor a special day was planned with', () => {
+    expect(rainText([{ day: '2026-12-09', rain: [17, 19] }, { day: '2026-12-10' }], 30)).toBe('Regen erwartet: Mi. 17, 19 Uhr · Bedarf dort +30 %');
+    expect(rainText([{ day: '2026-12-09', rain: [17] }], null)).toBe('');
+    expect(plannedFactor([2, 4], [1, 2])).toBe(2);
+    expect(plannedFactor([1], [0])).toBeNull();
   });
 });

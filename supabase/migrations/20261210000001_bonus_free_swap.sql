@@ -7,7 +7,7 @@
 -- at, the answers when asked alone, the limit of requests per driver and day, "Nochmal erinnern", the drivers' quiet
 -- times, requests after the quiet time, notices that wait for the day, the proposal by button (DECISIONS D-157,
 -- D-159 to D-161, D-166 to D-168, D-170 to D-174, D-176 to D-179, D-181, D-183 to D-185, D-187, D-190, D-192 to D-194,
--- D-196, D-198 to D-200, D-202, D-204, D-207, D-211 to D-213).
+-- D-196, D-198 to D-200, D-202, D-204, D-207, D-211 to D-213, D-219, D-220, D-226, D-229, D-231, D-232, D-234, D-235).
 --
 -- open_shifts.bonus_cents: what the dispatcher adds on top of the tariff for taking the shift (D-157); it moves to
 -- shift_wishes.bonus_cents when the shift is confirmed and from there into the day report.
@@ -57,6 +57,11 @@
 -- plan_settings.alarm_calm: notices that can wait reach the alarm phones only from 9 to 20 h (D-212), on unless
 -- switched off; they wait in engine_state ops.calmQueue and liefo-watch calls /cron/calm-flush from 9 h on.
 -- alarm_actions kind propose: "Vorschlag bestätigen" on the alarm about open wishes for a special day (D-213).
+-- driver_prefs.rest_until: "Heute keine Anfragen mehr" until that time (D-219); quiet_end_min: no requests before 8,
+-- 9 or 10 in the morning (D-232). open_shifts.waitlist: who wanted it after it was taken, in order (D-220).
+-- ops_push.role: 'urgent' phones hear only what cannot wait (D-226). open_takes: when open shifts were offered and
+-- taken, with the bonus, 90 days (D-229). ask_pushes kept 31 days for the counts of 7 and 30 days (D-231, D-234).
+-- plan_settings.rain_boost_pct: more drivers in hours with rain, 10/20/30 % (D-235).
 -- Only the Edge Function reads and writes (RLS without policies, as everywhere).
 alter table public.open_shifts add column bonus_cents integer not null default 0 check (bonus_cents between 0 and 10000);
 alter table public.shift_wishes add column bonus_cents integer not null default 0 check (bonus_cents between 0 and 10000);
@@ -172,6 +177,23 @@ alter table public.open_shifts
   add column quiet_skip text[] not null default '{}',
   add column quiet_due_at timestamptz;
 alter table public.plan_settings add column alarm_calm boolean not null default true;
+-- rest for today and the morning's end (D-219, D-232), the waiting list (D-220), phone roles (D-226), rain (D-235)
+alter table public.driver_prefs
+  add column rest_until timestamptz,
+  add column quiet_end_min integer check (quiet_end_min is null or quiet_end_min in (480, 540, 600));
+alter table public.open_shifts add column waitlist text[] not null default '{}';
+alter table public.ops_push add column role text not null default 'all' check (role in ('all', 'urgent'));
+alter table public.plan_settings add column rain_boost_pct smallint check (rain_boost_pct is null or rain_boost_pct in (10, 20, 30));
+-- open shifts taken, for how fast and with which bonus (D-229, D-230)
+create table public.open_takes (
+  id bigint generated always as identity primary key,
+  day date not null,
+  offered_at timestamptz not null,
+  taken_at timestamptz not null,
+  bonus_cents integer not null default 0 check (bonus_cents >= 0)
+);
+alter table public.open_takes enable row level security;
+create index open_takes_taken_at on public.open_takes (taken_at);
 create table public.ask_pushes (
   id bigint generated always as identity primary key,
   driver_id text not null,
@@ -180,8 +202,8 @@ create table public.ask_pushes (
 alter table public.ask_pushes enable row level security;
 create index ask_pushes_at on public.ask_pushes (at);
 
--- the daily retention job also forgets yesterday's "free today", old alarm buttons, answers older than 60 days and
--- requests by push older than 2 days
+-- the daily retention job also forgets yesterday's "free today", old alarm buttons, answers older than 60 days,
+-- requests by push older than 31 days and taken open shifts older than 90 days
 create or replace function public.liefo_retention()
 returns void
 language plpgsql
@@ -204,7 +226,8 @@ begin
   delete from public.driver_free where day < (now() at time zone 'Europe/Berlin')::date;
   delete from public.alarm_actions where expires_at < now() - interval '1 day';
   delete from public.ask_answers where at < now() - interval '60 days';
-  delete from public.ask_pushes where at < now() - interval '2 days';
+  delete from public.ask_pushes where at < now() - interval '31 days';
+  delete from public.open_takes where taken_at < now() - interval '90 days';
   insert into public.shift_wishes (driver_id, day, from_min, to_min)
   select p.driver_id, (now() at time zone 'Europe/Berlin')::date + 7, p.from_min, p.to_min
     from public.wish_patterns p

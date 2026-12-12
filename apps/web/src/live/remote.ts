@@ -420,13 +420,24 @@ class Remote {
 
   /** The most hours per week, in minutes; null removes it (D-144). */
   /** The most (D-144) or the least (D-184) hours per week; only the fields sent change. */
-  async setPrefs(patch: { max_week_min?: number | null; min_week_min?: number | null; quiet_from_min?: number | null; quiet_days?: number[] }): Promise<DriverAway | { error: string }> {
+  async setPrefs(patch: {
+    max_week_min?: number | null;
+    min_week_min?: number | null;
+    quiet_from_min?: number | null;
+    quiet_days?: number[];
+    quiet_end_min?: number | null;
+  }): Promise<DriverAway | { error: string }> {
     return this.planCall<DriverAway>('/driver/prefs', patch);
   }
 
-  /** Takes a shift the dispatcher offered (D-146). */
-  async openTake(id: number): Promise<DriverPlan | { error: string }> {
-    return this.planCall('/driver/open-take', { id });
+  /** "Heute keine Anfragen mehr" (D-219), or back on. */
+  async restToday(on = true): Promise<(DriverAway & DriverPlan) | { error: string }> {
+    return this.planCall<DriverAway & DriverPlan>('/driver/rest-today', { on });
+  }
+
+  /** Takes a shift the dispatcher offered (D-146), or a part of it (D-221). */
+  async openTake(id: number, part?: { fromMin: number; toMin: number }): Promise<DriverPlan | { error: string }> {
+    return this.planCall('/driver/open-take', part ? { id, from_min: part.fromMin, to_min: part.toMin } : { id });
   }
 
   /** "Nein danke" to a shift offered to this driver alone (D-187). */
@@ -550,6 +561,9 @@ export interface DriverAway {
   /** No requests from then until 8:00 and on these ISO weekdays (D-207). */
   quiet_from_min?: number | null;
   quiet_days?: number[];
+  /** No requests before this minute in the morning (D-232); none until then today (D-219). */
+  quiet_end_min?: number | null;
+  rest_until?: number | null;
 }
 
 /** The driver's own rows of the day reports (D-143), shaped like the reports so the timesheet reads them. */
@@ -588,13 +602,15 @@ export interface DriverPlan {
   min_week_min?: number | null;
   quiet_from_min?: number | null;
   quiet_days?: number[];
+  quiet_end_min?: number | null;
+  rest_until?: number | null;
   /** Said to be free today until then (D-159), minutes after midnight. */
   free_until?: number | null;
   /** Special days within 60 days, open for wishes beyond the week (D-191), and their bonus (D-203), cents by day. */
   special_days?: string[];
   special_bonus?: Record<string, number>;
   /** Requests by push today, the daily limit and the quiet time today (D-215); missing before the migration. */
-  asks?: { today: number; limit: number | null; quiet_from_min: number | null; quiet_today: boolean };
+  asks?: { today: number; limit: number | null; quiet_from_min: number | null; quiet_today: boolean; rest_until?: number | null };
 }
 
 /** Cash taken for orders paid on delivery and what the dispatcher received (D-123). */

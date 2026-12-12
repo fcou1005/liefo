@@ -255,3 +255,21 @@ export function proposeDay(
   }
   return { proposals, gaps: need.map((n) => n.hour).filter((h) => (missing.get(h) ?? 0) > 0) };
 }
+
+/**
+ * How fast open shifts were taken (D-229) and with which bonus (D-230): minutes from offering to taking, the last 7
+ * days together and by bonus in whole euros over all given takes.
+ */
+export function takeStats(takes: { createdAt: number; takenAt: number; bonusCents: number }[], now: number) {
+  const min = (t: { createdAt: number; takenAt: number }) => Math.max(0, Math.round((t.takenAt - t.createdAt) / 60_000));
+  const week = takes.filter((t) => t.takenAt >= now - 7 * 86_400_000).map(min);
+  const by = new Map<number, number[]>();
+  for (const t of takes) {
+    const b = Math.round(t.bonusCents / 100) * 100;
+    by.set(b, [...(by.get(b) ?? []), min(t)]);
+  }
+  return {
+    week: { n: week.length, median_min: week.length ? Math.round(median(week)) : null },
+    by_bonus: [...by.entries()].sort((a, b) => a[0] - b[0]).map(([bonus_cents, xs]) => ({ bonus_cents, n: xs.length, median_min: Math.round(median(xs)) })),
+  };
+}

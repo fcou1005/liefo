@@ -723,8 +723,87 @@ test('driver app live: the requests of today, the limit and the quiet time (D-21
   await page.goto('./#/driver?live=1&wish=1');
   for (const k of '1001') await page.getByRole('button', { name: k, exact: true }).click();
   const line = page.getByTestId('driver-asks');
-  await expect(line).toHaveText('Heute 3 von höchstens 4 Anfragen · Ruhe ab 21:00');
+  await expect(line).toContainText('Heute 3 von höchstens 4 Anfragen · Ruhe ab 21:00');
   await page.getByTestId('driver-wishes').screenshot({ path: 'test-results/driver-asks.png' });
   await page.getByTestId('wish-save').click();
-  await expect(line).toHaveText('Heute 4 von höchstens 4 Anfragen · für heute keine weiteren · Ruhe ab 21:00');
+  await expect(line).toContainText('Heute 4 von höchstens 4 Anfragen · für heute keine weiteren · Ruhe ab 21:00');
+});
+
+test('driver app live: no more requests today, quiet until 9, part of a shift, the waiting list (D-219 to D-221, D-232)', async ({ page }) => {
+  let restUntil: number | null = null;
+  let quietEnd: number | null = null;
+  const takes: Record<string, unknown>[] = [];
+  const calls: string[] = [];
+  const plan = () => ({
+    wishes: [],
+    offers: [],
+    open_shifts: [
+      { id: 7, day: '2026-12-10', from_min: 660, to_min: 1080, needs_approval: false, mine: false, bonus_cents: 300 },
+      { id: 8, day: '2026-12-11', from_min: 660, to_min: 900, needs_approval: false, mine: false },
+    ],
+    asks: { today: 2, limit: 4, quiet_from_min: 1260, quiet_today: false, rest_until: restUntil },
+    patterns: [],
+    max_week_min: null,
+    min_week_min: null,
+    quiet_from_min: 1260,
+    quiet_days: [],
+    quiet_end_min: quietEnd,
+  });
+  await page.route('**/functions/v1/liefo/**', async (route) => {
+    const req = route.request();
+    const path = new URL(req.url()).pathname.replace(/.*\/liefo/, '');
+    if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': '*' } });
+    const body = (req.postData() ? JSON.parse(req.postData() as string) : {}) as Record<string, unknown>;
+    calls.push(path);
+    const json = (b: unknown, status = 200) => route.fulfill({ status, contentType: 'application/json', headers: { 'access-control-allow-origin': '*' }, body: JSON.stringify(b) });
+    if (path === '/driver/login') return json({ token: 'drv-token-e2e', driver_id: 'drv_lea', topic: 'drv-e2e' });
+    if (path === '/driver/state')
+      return json({ now: 50_000, epoch_ms: Date.UTC(2026, 11, 8, 11), console_online: true, tables: { drivers: [driver], vehicles: [{ id: 'veh_lea', type: 'bike', speedFactor: 1, capacity: 2 }] } });
+    if (path === '/driver/cash') return json({ day: '2026-12-08', collected_cents: 0, shift_cents: 0, handed_cents: 0 });
+    if (path === '/driver/rest-today') {
+      restUntil = body.on === false ? null : Date.UTC(2026, 11, 9, 8, 0);
+      return json({ ...plan(), absences: [], rest_until: restUntil });
+    }
+    if (path === '/driver/prefs') {
+      if ('quiet_end_min' in body) quietEnd = body.quiet_end_min as number | null;
+      return json({ absences: [], max_week_min: null, min_week_min: null, quiet_from_min: 1260, quiet_days: [], quiet_end_min: quietEnd, rest_until: restUntil });
+    }
+    if (path === '/driver/open-take') {
+      takes.push(body);
+      if (body.id === 8)
+        return json({ error: { code: 'waitlisted', message: 'Schon vergeben – du stehst auf der Warteliste (Platz 1). Wird Fr., 11.12. 11:00–15:00 frei, bekommst du sie direkt und eine Nachricht.' } }, 409);
+      return json({ ...plan(), open_shifts: plan().open_shifts.filter((o) => o.id !== 7), wishes: [{ day: '2026-12-10', from_min: 660, to_min: 900, confirmed_from: 660, confirmed_to: 900 }] });
+    }
+    return json(plan());
+  });
+  await page.clock.install({ time: new Date('2026-12-08T15:00:00Z') });
+  // the button on the push (D-219)
+  await page.goto('./#/driver?live=1&wish=1&rest=1');
+  for (const k of '1001') await page.getByRole('button', { name: k, exact: true }).click();
+  const line = page.getByTestId('driver-asks');
+  await expect(line).toContainText('Heute 2 von höchstens 4 Anfragen · keine weiteren bis morgen 09:00');
+  expect(calls).toContain('/driver/rest-today');
+  await line.screenshot({ path: 'test-results/driver-rest.png' });
+  await line.getByTestId('rest-today').click();
+  await expect(line).toContainText('Heute 2 von höchstens 4 Anfragen · Ruhe ab 21:00');
+  await expect(line.getByTestId('rest-today')).toHaveText('Heute keine Anfragen mehr');
+
+  // part of a shift (D-221)
+  const first = page.getByTestId('open-shift').first();
+  await first.getByTestId('open-part').click();
+  await first.getByTestId('open-part-from').selectOption('660');
+  await first.getByTestId('open-part-to').selectOption('900');
+  await first.screenshot({ path: 'test-results/driver-part.png' });
+  await first.getByTestId('open-part-take').click();
+  expect(takes[0]).toMatchObject({ id: 7, from_min: 660, to_min: 900 });
+
+  // too late: on the waiting list (D-220)
+  await page.getByTestId('open-shift').last().getByTestId('open-take').click();
+  await expect(page.getByText('du stehst auf der Warteliste (Platz 1)')).toBeVisible();
+
+  // quiet until 9 (D-232)
+  const weekly = page.getByTestId('driver-weekly');
+  await weekly.locator('summary').click();
+  await page.getByTestId('quiet-end').selectOption('540');
+  await expect(page.getByTestId('quiet-end')).toHaveValue('540');
 });

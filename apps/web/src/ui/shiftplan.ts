@@ -301,12 +301,55 @@ export function needDiff(own: Record<string, number[]>, measured: Record<string,
  * The driver's requests today (D-215): "Heute 3 von höchstens 4 Anfragen · Ruhe ab 21:00", with the day off from
  * requests or the limit reached said plainly.
  */
-export function asksText(a: { today: number; limit: number | null; quiet_from_min: number | null; quiet_today: boolean }): string {
+export function asksText(a: { today: number; limit: number | null; quiet_from_min: number | null; quiet_today: boolean; rest_until?: number | null }): string {
   const t = (m: number) => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
   const n = `Heute ${a.today}${a.limit ? ` von höchstens ${a.limit}` : ''} ${a.today === 1 && !a.limit ? 'Anfrage' : 'Anfragen'}`;
   if (a.quiet_today) return `${n} · heute ist dein Tag ohne Anfragen`;
+  // "Heute keine Anfragen mehr" (D-219)
+  if (a.rest_until)
+    return `${n} · keine weiteren bis morgen ${new Date(a.rest_until).toLocaleTimeString('de-DE', { timeZone: 'Europe/Berlin', hour: '2-digit', minute: '2-digit' })}`;
   const parts = [n];
   if (a.limit && a.today >= a.limit) parts.push('für heute keine weiteren');
   if (a.quiet_from_min != null) parts.push(`Ruhe ab ${t(a.quiet_from_min)}`);
   return parts.join(' · ');
+}
+
+const eur = (c: number) => `${(c / 100).toLocaleString('de-DE', { maximumFractionDigits: 2 })} €`;
+const WD = ['So', 'Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa'];
+const wd = (day: string) => `${WD[new Date(`${day}T12:00:00Z`).getUTCDay()]}.`;
+
+/** Who an open shift would reach now (D-217), with when those in their quiet time hear of it. */
+export function previewText(p: { drivers: number; reach: number; quiet: number; over: number; catch_up_at: number | null }, at: (ms: number) => string): string {
+  if (!p.drivers) return 'Niemand ohne Schicht an dem Tag.';
+  const parts = [`Erreicht jetzt ${p.reach} von ${p.drivers} ${p.drivers === 1 ? 'Fahrer' : 'Fahrern'}`];
+  if (p.quiet) parts.push(`${p.quiet} in Ruhezeit${p.catch_up_at ? `, ${p.quiet === 1 ? 'hört' : 'hören'} ${at(p.catch_up_at)} davon` : ''}`);
+  if (p.over) parts.push(`${p.over} an der Tagesgrenze`);
+  return parts.join(' · ');
+}
+
+/** How fast open shifts went with which bonus (D-230): "ohne Zuschlag nach 95 min (6×) · +5 € nach 40 min (3×)". */
+export function bonusExperience(by: { bonus_cents: number; n: number; median_min: number }[]): string {
+  if (!by.length) return '';
+  return `Erfahrung (60 Tage): ${by.map((b) => `${b.bonus_cents ? `+${eur(b.bonus_cents)}` : 'ohne Zuschlag'} nach ${b.median_min} min (${b.n}×)`).join(' · ')}`;
+}
+
+/** Requests and takes of the last 7 days (D-231). */
+export function weekAskText(asks: { pushes: number; drivers: number } | undefined, took: { n: number; median_min: number | null } | undefined): string {
+  if (!asks?.pushes && !took?.n) return '';
+  const a = asks?.pushes ? `${asks.pushes} ${asks.pushes === 1 ? 'Anfrage' : 'Anfragen'} an ${asks.drivers} Fahrer` : 'keine Anfragen';
+  const t = took?.n ? `${took.n} offene ${took.n === 1 ? 'Schicht' : 'Schichten'} übernommen${took.median_min != null ? `, im Mittel nach ${took.median_min} min` : ''}` : 'keine offene Schicht übernommen';
+  return `Letzte 7 Tage: ${a} · ${t}`;
+}
+
+/** Hours with rain in the forecast (D-235): "Regen erwartet: Mi. 17, 19 Uhr · Bedarf dort +30 %". */
+export function rainText(week: { day: string; rain?: number[] }[], pct: number | null | undefined): string {
+  const days = week.filter((w) => w.rain?.length);
+  if (!days.length || !pct) return '';
+  return `Regen erwartet: ${days.map((w) => `${wd(w.day)} ${(w.rain ?? []).join(', ')} Uhr`).join(' · ')} · Bedarf dort +${pct} %`;
+}
+
+/** The factor a special day was planned with (D-228): its row against the weekday's, to two places. */
+export function plannedFactor(special: number[], base: number[]): number | null {
+  const b = base.reduce((a, x) => a + x, 0);
+  return b ? Math.round((special.reduce((a, x) => a + x, 0) / b) * 100) / 100 : null;
 }

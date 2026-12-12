@@ -110,13 +110,17 @@ export class FakeDb implements Db {
   async deleteCustomerSubscriptions(endpoints: string[]) {
     for (const e of endpoints) this.customerPush.delete(e);
   }
-  opsPush = new Map<string, { endpoint: string; subscription: PushSubscriptionJson; label: string }>();
+  opsPush = new Map<string, { endpoint: string; subscription: PushSubscriptionJson; label: string; role?: 'all' | 'urgent' }>();
   ops: OpsState | null = null;
   async saveOpsSubscription(endpoint: string, subscription: PushSubscriptionJson, label: string) {
     this.opsPush.set(endpoint, { endpoint, subscription, label });
   }
   async opsSubscriptions() {
-    return [...this.opsPush.values()];
+    // the role (D-226) comes with the migration
+    return [...this.opsPush.values()].map((p) => (this.missing.has('ops_push.role') ? { endpoint: p.endpoint, subscription: p.subscription, label: p.label } : { ...p, role: p.role ?? 'all' }));
+  }
+  async setOpsRole(label: string, role: 'all' | 'urgent') {
+    for (const p of this.opsPush.values()) if (p.label === label) p.role = role;
   }
   async deleteOpsSubscription(endpoint: string) {
     this.opsPush.delete(endpoint);
@@ -373,12 +377,30 @@ export class FakeDb implements Db {
       askQueue: o.askQueue ?? [],
       quietSkip: [],
       quietDueAt: null,
+      ...(this.missing.has('open_shifts.waitlist') ? {} : { waitlist: [] }),
       takenBy: null,
       takenAt: null,
       approvedAt: null,
       closedAt: null,
     });
     return id;
+  }
+  async openShiftById(id: number) {
+    const o = this.openRows.find((x) => x.id === id);
+    return o ? { ...o } : null;
+  }
+  async takenShift(driverId: string, day: string) {
+    const o = [...this.openRows].reverse().find((x) => x.takenBy === driverId && x.day === day);
+    return o ? { ...o } : null;
+  }
+  takeRows: { day: string; createdAt: number; takenAt: number; bonusCents: number }[] = [];
+  async logTake(t: { day: string; createdAt: number; takenAt: number; bonusCents: number }) {
+    if (this.missing.has('open_takes')) throw new SchemaMissing('open_takes');
+    this.takeRows.push({ ...t });
+  }
+  async takes(sinceMs: number) {
+    if (this.missing.has('open_takes')) throw new SchemaMissing('open_takes');
+    return this.takeRows.filter((t) => t.takenAt >= sinceMs);
   }
   async takeOpenShift(id: number, driverId: string) {
     const o = this.openRows.find((x) => x.id === id);
@@ -404,6 +426,9 @@ export class FakeDb implements Db {
       askQueue?: string[];
       quietSkip?: string[];
       quietDueAt?: number | null;
+      waitlist?: string[];
+      fromMin?: number;
+      toMin?: number;
     },
   ) {
     const o = this.openRows.find((x) => x.id === id);
@@ -469,7 +494,7 @@ export class FakeDb implements Db {
         x.usedAt = this.clock();
         x.usedBy = a.phone;
       }
-    return { kind: a.kind, payload: a.payload };
+    return { kind: a.kind, payload: a.payload, phone: a.phone ?? null, title: a.title ?? null };
   }
   async template() {
     if (this.missing.has('plan_template')) throw new SchemaMissing('plan_template');
@@ -503,6 +528,7 @@ export class FakeDb implements Db {
     const out: PlanSettings = { ...this.settings, specialBonusDays: { ...(this.settings.specialBonusDays ?? {}) } };
     if (this.missing.has('plan_settings.special_bonus_days')) delete out.specialBonusDays;
     if (this.missing.has('plan_settings.alarm_calm')) delete out.alarmCalm;
+    if (this.missing.has('plan_settings.rain_boost_pct')) delete out.rainBoostPct;
     return out;
   }
   async setPlanSettings(x: PlanSettings) {
@@ -577,8 +603,11 @@ export class FakeDb implements Db {
       minWeekMin: this.missing.has('driver_prefs.min_week_min') ? null : (p.minWeekMin ?? null),
       quietFromMin: quietGone ? null : (p.quietFromMin ?? null),
       quietDays: quietGone ? [] : (p.quietDays ?? []),
+      quietEndMin: this.missing.has('driver_prefs.quiet_end_min') ? null : (p.quietEndMin ?? null),
+      restUntil: this.missing.has('driver_prefs.rest_until') ? null : (p.restUntil ?? null),
     };
-    if (row.maxWeekMin === null && row.minWeekMin === null && row.quietFromMin === null && !row.quietDays.length) this.prefRows.delete(driverId);
+    if (row.maxWeekMin === null && row.minWeekMin === null && row.quietFromMin === null && !row.quietDays.length && row.quietEndMin === null && row.restUntil === null)
+      this.prefRows.delete(driverId);
     else this.prefRows.set(driverId, row);
   }
   limitRows = new Map<string, number>();

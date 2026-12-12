@@ -265,9 +265,27 @@ class LiveBridge {
     return r.status === 200 ? { code: r.body.code, expiresAt: r.body.expires_at, phones: r.body.phones } : { error: errorText(r) };
   }
 
-  async alarmPhones(): Promise<string[] | { error: string }> {
-    const r = await this.post<{ phones: string[] }>('/console/alarm-phones', {});
-    return r.status === 200 ? r.body.phones : { error: errorText(r) };
+  async alarmPhones(): Promise<{ phones: string[]; roles: Record<string, 'all' | 'urgent'> } | { error: string }> {
+    const r = await this.post<{ phones: string[]; roles?: Record<string, 'all' | 'urgent'> }>('/console/alarm-phones', {});
+    return r.status === 200 ? { phones: r.body.phones, roles: r.body.roles ?? {} } : { error: errorText(r) };
+  }
+
+  /** What an alarm phone hears (D-226): all notices or only urgent ones. */
+  async alarmPhoneRole(label: string, role: 'all' | 'urgent'): Promise<{ phones: string[]; roles: Record<string, 'all' | 'urgent'> } | { error: string }> {
+    const r = await this.post<{ phones: string[]; roles: Record<string, 'all' | 'urgent'> }>('/console/alarm-phone-role', { label, role });
+    return r.status === 200 ? r.body : { error: errorText(r) };
+  }
+
+  /** The notices that wait for 9 o'clock, sent now (D-222). */
+  async calmFlush(): Promise<{ sent: number; failed: number; notices: number } | { error: string }> {
+    const r = await this.post<{ sent: number; failed: number; notices: number }>('/console/calm-flush', {});
+    return r.status === 200 ? r.body : { error: errorText(r) };
+  }
+
+  /** Who an open shift on that day would reach now (D-217). */
+  async openShiftPreview(day: string): Promise<{ drivers: number; reach: number; quiet: number; over: number; catch_up_at: number | null } | { error: string }> {
+    const r = await this.post<{ drivers: number; reach: number; quiet: number; over: number; catch_up_at: number | null }>('/console/open-shift-preview', { day });
+    return r.status === 200 ? r.body : { error: errorText(r) };
   }
 
   async alarmTest(): Promise<{ sent: number; failed: number } | { error: string }> {
@@ -1113,6 +1131,11 @@ export interface OpenShiftRow {
   ask_name?: string | null;
   ask_until?: number | null;
   ask_left?: number;
+  /** When it was offered (D-229), who hears of it after the quiet time (D-223), who waits for it (D-220). */
+  created_at?: number;
+  quiet_left?: number;
+  quiet_due_at?: number | null;
+  waitlist?: string[];
 }
 
 export interface PlanSettingsView {
@@ -1137,6 +1160,8 @@ export interface PlanSettingsView {
   ask_push_limit?: number | null;
   /** Notices that can wait reach the alarm phones only from 9 to 20 h (D-212). */
   alarm_calm?: boolean;
+  /** More drivers in hours with rain today to the day after tomorrow (D-235): 10, 20 or 30; null: off. */
+  rain_boost_pct?: number | null;
   /** Drivers per hour 11–22 by weekday "1" (Monday) to "7", set by hand (D-171); `use: "always"` before the reports (D-180). */
   need_profile?: NeedProfileView | null;
 }
@@ -1158,7 +1183,7 @@ export interface ShiftPlan {
   wishes: ShiftWishRow[];
   need: NeedView | null;
   /** Today and the next six days (D-128); need null where fewer than three reports. */
-  week?: { day: string; need: NeedView | null }[];
+  week?: { day: string; need: NeedView | null; rain?: number[] }[];
   /** Monthly earnings limits by driver id, in cents (D-133). */
   limits?: Record<string, number>;
   /** Pay per month from the day reports and pay per hour, by driver id (D-133). */
@@ -1192,6 +1217,14 @@ export interface ShiftPlan {
   /** Requests by push today per driver (D-208) and the drivers' quiet times (D-207). */
   ask_today?: Record<string, number>;
   quiet?: Record<string, { from_min: number | null; days: number[] }>;
+  /** Requests by push in 30 days per driver (D-234) and in 7 days together (D-231). */
+  ask_30?: Record<string, number>;
+  ask_week?: { pushes: number; drivers: number };
+  /** How fast open shifts were taken (D-229) and with which bonus (D-230), 60 days. */
+  take_stats?: { week: { n: number; median_min: number | null }; by_bonus: { bonus_cents: number; n: number; median_min: number }[] };
+  /** Notices waiting for 9 o'clock (D-222) and what Liefo did by itself in 24 h (D-218). */
+  calm_queue?: { title: string; at: number }[];
+  auto_log?: { at: number; text: string }[];
   /** Special days of the last 31 days against their day report (D-210). */
   special_review?: { day: string; planned: number; needed: number; base: number | null; factor_used: number | null; factor_next: number | null }[];
   /** The need from the day reports by weekday, and from how many reports (D-180); null with fewer than three. */

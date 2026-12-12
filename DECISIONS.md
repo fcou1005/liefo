@@ -395,7 +395,7 @@ Die Tabellen, die Spalte und die Aufräumung (offene Schichten nach ihrem Tag, B
 
 **D-160 Tausch ohne Freigabe.** Mit dem Schalter „Tausch freigeben, wenn keine Grenze im Weg ist“ (`plan_settings.auto_swap`) gibt die Function einen Tausch (D-130) selbst frei, sobald ein Kollege ihn übernehmen will: nur wenn beim Übernehmenden keine Verdienstgrenze eingetragen ist (D-133, die Hochrechnung bleibt in der Konsole), die Woche seine gewünschten Stunden nicht übersteigt (D-144, mit den Tagesberichten dieser Woche) und Schichtlänge und Ruhezeit passen (D-150). Beide Fahrer bekommen den Push wie bei einer Freigabe von Hand, die Alarm-Handys lesen „Tausch automatisch freigegeben“. Sonst wartet der Tausch wie bisher, und die Alarm-Nachricht nennt, was im Weg ist.
 
-Die Spalten und die Tabelle kommen mit `20261210000001_bonus_free_swap.sql` (bis 11.12. noch nicht angewendet; mit D-161, D-166 bis D-168, D-170 bis D-174, D-176 bis D-179, D-181, D-183 bis D-185, D-187, D-190, D-192 bis D-194, D-196, D-198 bis D-200, D-202, D-204, D-207 und D-211 bis D-213 erweitert). Ohne sie bleibt alles wie vorher: Die Function liest und schreibt ohne die fehlenden Spalten weiter (fehlt eine, versucht sie es einmal ohne sie), Zuschläge sind 0, „Heute noch frei“ und `/driver/free` antworten mit 503, der Tausch-Schalter speichert nicht, kein Zuschlag steigt, und der Checkliste (D-141) fehlt „Datenbank aktuell“.
+Die Spalten und die Tabelle kommen mit `20261210000001_bonus_free_swap.sql` (bis 11.12. noch nicht angewendet; mit D-161, D-166 bis D-168, D-170 bis D-174, D-176 bis D-179, D-181, D-183 bis D-185, D-187, D-190, D-192 bis D-194, D-196, D-198 bis D-200, D-202, D-204, D-207, D-211 bis D-213, D-219, D-220, D-226, D-229, D-231, D-232, D-234 und D-235 erweitert). Ohne sie bleibt alles wie vorher: Die Function liest und schreibt ohne die fehlenden Spalten weiter (fehlt eine, versucht sie es einmal ohne sie), Zuschläge sind 0, „Heute noch frei“ und `/driver/free` antworten mit 503, der Tausch-Schalter speichert nicht, kein Zuschlag steigt, und der Checkliste (D-141) fehlt „Datenbank aktuell“.
 
 **D-161 Steigender Zuschlag.** Beim Ausschreiben (D-146, D-157) wählt die Disposition zusätzlich „steigt alle 2 h um 1 bis 5 €“ und „bis“ einen Höchstbetrag über dem Anfangszuschlag (`open_shifts.bonus_step_cents`, `bonus_max_cents`, `bonus_raised_at`). `liefo-watch` ruft zwischen 10 und 22 Uhr `/cron/open-shifts` (seit D-167; vorher `/cron/bonus-up`, bleibt als zweiter Name), sobald eine offene Schicht, die niemand übernommen hat, seit 2 Stunden nicht gestiegen ist und noch mehr als 30 Minuten bis zum Beginn hat; die Function erhöht um die Stufe, höchstens bis zum Höchstbetrag, und schickt den Fahrern ohne Schicht an dem Tag den Push erneut („jetzt 5,00 € Zuschlag“, gleicher Tag-Schlüssel, ersetzt den alten). Der Schichtplan zeigt „steigt bis 10,00 €“. Nachts steigt nichts.
 
@@ -506,3 +506,44 @@ Die Spalten und die Tabelle kommen mit `20261210000001_bonus_free_swap.sql` (bis
 **D-214 Faktor aus dem Rückblick.** Beim Anlegen eines Sondertags ist der Faktor vorgewählt, den der neueste Rückblick (D-210) für das nächste Mal nennt, auch wenn er nicht zu den üblichen gehört („× 1,75 (Rückblick Do., 03.12.)“). Wählt die Disposition selbst, bleibt ihre Wahl. Nur Konsole.
 
 **D-215 Anfragen heute in der Fahrer-App.** Unter „Meine Woche“ steht „Heute 3 von höchstens 4 Anfragen · Ruhe ab 21:00“, an der Grenze „für heute keine weiteren“, am Ruhetag „heute ist dein Tag ohne Anfragen“ (`asks` in den Fahrer-Wünschen: heute gezählt, Grenze, Ruhe ab, Ruhetag). Ohne die Tabelle aus D-202 fehlt die Zeile.
+
+**D-216 Vorschlag für morgen per Alarm-Knopf.** Die 18-Uhr-Meldung „Schichtplan für morgen offen“ hat den Knopf „Vorschlag bestätigen“, sobald offene Wünsche passen. Er bestätigt den Vorschlag der Function wie D-213, mit dem Bedarf für morgen (bei Regen erhöht, D-235).
+
+**D-217 Vorschau beim Ausschreiben.** Unter dem Formular für offene Schichten steht für den gewählten Tag, wen eine Ausschreibung jetzt erreicht: „Erreicht jetzt 2 von 5 Fahrern · 2 in Ruhezeit, hören Mi., 08:00 davon · 1 an der Tagesgrenze“ (`/console/open-shift-preview`). Gezählt werden Fahrer ohne Schicht an dem Tag, nicht abwesend.
+
+**D-218 Was Liefo selbst getan hat.** Automatische Schritte landen 24 Stunden lang in `ops.autoLog` (höchstens 40): Absage ausgeschrieben, um 18 Uhr ausgeschrieben, Sondertag abgefragt, Tausch freigegeben, unbesetzt zurückgezogen, geteilt, Zuschlag erhöht, nach der Ruhezeit gefragt, von der Warteliste nachbesetzt. Die Konsole zeigt sie unter „Liefo hat selbst erledigt“. Warten morgens Hinweise (D-212), kommen die Schritte der Nacht als eigener Push „nachts selbst erledigt“ vorneweg. Was Fahrer oder die Disposition tun, steht nicht darin.
+
+**D-219 „Heute keine Anfragen mehr“.** Angebote offener Schichten haben im Push den zweiten Knopf „Heute nicht mehr“ (`&rest=1`; beim Einzeln-Fragen steht dort weiter „Nein danke“), die Fahrer-App einen Knopf neben der Zeile aus D-215. Bis morgen früh (8 Uhr oder das eigene Ende der Ruhe, D-232) bekommt der Fahrer keine Anfragen (`driver_prefs.rest_until`, `/driver/rest-today`, wieder aus mit `on: false`). Er gilt solange als in Ruhezeit, also holt D-211 verpasste Angebote danach nach.
+
+**D-220 Warteliste.** Tippt ein Fahrer auf eine schon vergebene offene Schicht, kommt er auf ihre Warteliste (`open_shifts.waitlist`, 409 `waitlisted` mit Platz). Sagt der Übernehmende ab oder gibt zurück, bekommt der erste auf der Liste, der an dem Tag frei, nicht abwesend und ohne Hindernis ist (wie D-224), die Schicht direkt mit Zuschlag und einer Nachricht; die Absage wird dann nicht neu ausgeschrieben. Die Konsole zeigt die Warteliste bei Schichten, die auf Freigabe warten. Ohne Spalte bleibt es bei „Schon vergeben“.
+
+**D-221 Teil einer offenen Schicht.** In der Fahrer-App gibt es bei Schichten ab 2 Stunden ohne Freigabe „Nur einen Teil“: von–bis in halben Stunden, mindestens 1 Stunde. Die offene Schicht schrumpft auf den Teil, der Rest (je Stück ab 1 Stunde) wird mit gleichem Zuschlag neu ausgeschrieben, ohne den Fahrer. Kürzere Reste fallen weg; die Alarm-Meldung nennt das.
+
+**D-222 Wartende Hinweise in der Konsole.** „1 Hinweis wartet bis 9 Uhr: …“ mit „Jetzt senden“ (`/console/calm-flush`, schickt sofort wie um 9 Uhr).
+
+**D-223 Ruhezeit und Warteliste in der Liste.** Offene Schichten zeigen „2 hören um 08:00 davon (Ruhezeit)“ (D-211) und „Warteliste: Ida“ (D-220).
+
+**D-224 Verdienstgrenze im Server-Vorschlag.** Statt einen Fahrer mit eingetragener Grenze immer auszulassen, rechnet die Function hoch: Verdienst des Monats aus den Tagesberichten plus bestätigte Schichten im Monat plus diese Schicht, mal seinem Stundenverdienst (sonst dem der Flotte, D-133). Darüber steht er mit „Verdienstgrenze (≈ 75,00 € von 55,00 €)“ unter „Nicht eingeteilt“. Ohne Stundenverdienst bleibt „Verdienstgrenze eingetragen“ das Hindernis. Gilt für D-213, D-216, D-225 und die Warteliste; der automatische Tausch (D-160) bleibt vorsichtig.
+
+**D-225 Wünsche der Woche per Knopf.** Die Sonntagsvorschau hat „Wünsche bestätigen“, wenn Lücken und offene Wünsche da sind; er bestätigt den Vorschlag für jeden Tag Mo–Sa. Ein Push trägt zwei Knöpfe, Reihenfolge: Standardwoche, Wünsche bestätigen, Lücken ausschreiben.
+
+**D-226 Rollen der Alarm-Handys.** Unter „Offline-Alarm aufs Handy“ je Handy „alle Hinweise“ oder „nur Dringendes“ (`ops_push.role`, `/console/alarm-phone-role`). Ein Handy für Dringendes bekommt nichts, was warten kann (D-212), auch nicht um 9 Uhr.
+
+**D-227 Nachholen gebündelt.** Hat ein Fahrer in der Ruhezeit mehrere Angebote verpasst, kommen sie nach der Ruhezeit in einem Push „3 Schichten zu vergeben“ mit Tagen, Zeiten und Zuschlag; das zählt einmal gegen die Tagesgrenze (D-202).
+
+**D-228 Rückblick-Faktor auf kommende Sondertage.** Ist ein Sondertag ab heute mit einem anderen Faktor geplant, als der neueste Rückblick (D-210) nennt (Abweichung ab 0,1), steht in seiner Zeile „auf × 1,75“. Ein Klick rechnet den Tag aus dem Wochentagsbedarf neu.
+
+**D-229 Zeit bis zur Übernahme.** Jede Übernahme einer offenen Schicht wird mit Angebots- und Übernahmezeit und Zuschlag gespeichert (`open_takes`, 90 Tage). Schichten, die auf Freigabe warten, zeigen „nach 40 min“.
+
+**D-230 Zuschlag aus Erfahrung.** Unter dem Formular: „Erfahrung (60 Tage): ohne Zuschlag nach 95 min (6×) · +5 € nach 40 min (3×)“, der Median je Zuschlag in ganzen Euro (`take_stats`). Liefo schlägt keinen Zuschlag vor; die Zahlen helfen beim Wählen.
+
+**D-231 Anfragen der Woche.** Konsole und Wochenbericht nennen „Letzte 7 Tage: 34 Anfragen an 9 Fahrer · 6 offene Schichten übernommen, im Mittel nach 35 min“. Dafür bleiben gezählte Anfragen (`ask_pushes`) 31 statt 2 Tage. Der Tagesbericht bleibt unverändert, weil er in der Konsole entsteht.
+
+**D-232 Ende der Ruhe am Morgen.** Fahrer wählen „bis 8, 9 oder 10 Uhr“ (`driver_prefs.quiet_end_min`). Ohne Ruhe am Abend heißt das: keine Anfragen vor dieser Uhrzeit. Nachgeholt wird frühestens dann.
+
+**D-233 Wer getippt hat.** Nach einem Knopf am Alarm-Handy hören die anderen Handys „Liefo: Handy hat „Lücken ausschreiben“ getippt“ mit dem Ergebnis, als Hinweis, der warten kann. Das tippende Handy bekommt es nicht.
+
+**D-234 Anfragen in 30 Tagen.** „Stunden diesen Monat“ hat die Spalte „Anfragen 30 T.“, mit „viel“ ab dem Doppelten des Mittelwerts (mindestens 10).
+
+**D-235 Wetter im Bedarf.** Mit „bei Regen +10/20/30 % Fahrer“ (`plan_settings.rain_boost_pct`) fragt die Function für heute bis übermorgen die stündliche Regenvorhersage von Open-Meteo für Stuttgart-Mitte ab (ohne Konto, nur die Koordinaten der Stadt, 3 Stunden zwischengespeichert in `ops.weather`). Stunden 11–22 mit mindestens 0,5 mm bekommen mehr Fahrer (aufgerundet). Das gilt für Wochenraster, 18-Uhr-Prüfung und Server-Vorschlag; die Konsole zeigt „Regen erwartet: Mi. 17, 18 Uhr · Bedarf dort +30 %“. Ist Open-Meteo nicht erreichbar, gilt der Bedarf ohne Regen.
+

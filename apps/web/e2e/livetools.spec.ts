@@ -1554,3 +1554,142 @@ test('live tab: the factor from the look back, notices without hurry only 9 to 2
   await os.getByTestId('auto-alarm-calm').check();
   await os.getByTestId('open-auto').screenshot({ path: 'test-results/alarm-calm.png' });
 });
+
+test('live tab: who an open shift reaches, how fast shifts go, what Liefo did, rain, phone roles, special day adapted (D-217 to D-235)', async ({ page }) => {
+  const wed = [1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 1, 1];
+  let settings: Record<string, unknown> = {
+    max_shift_min: null,
+    min_rest_min: null,
+    auto_open_cancel: true,
+    auto_open_evening: false,
+    auto_swap: false,
+    auto_split: false,
+    need_profile: { 3: wed, '2026-12-16': wed.map((v) => v * 2) },
+    special_bonus_cents: 0,
+    special_bonus_days: {},
+    ask_push_limit: 4,
+    alarm_calm: true,
+    rain_boost_pct: null,
+  };
+  let queue = [{ title: 'Liefo: Offene Schicht vergeben', at: Date.UTC(2026, 11, 7, 22, 10) }];
+  const plan = () => ({
+    today: '2026-12-08',
+    wishes: [],
+    need: null,
+    week: Array.from({ length: 7 }, (_, i) => ({
+      day: `2026-12-${String(8 + i).padStart(2, '0')}`,
+      need: null,
+      ...(i === 1 && settings.rain_boost_pct ? { rain: [17, 18] } : {}),
+    })),
+    limits: {},
+    earnings: {},
+    fleet_rate_cents_per_h: null,
+    patterns: [],
+    absences: [],
+    prefs: {},
+    open_shifts: [
+      {
+        id: 4,
+        day: '2026-12-10',
+        from_min: 660,
+        to_min: 900,
+        needs_approval: true,
+        bonus_cents: 0,
+        taken_by: 'drv_02',
+        taken_name: 'Can',
+        taken_at: Date.UTC(2026, 11, 8, 13, 40),
+        created_at: Date.UTC(2026, 11, 8, 13, 0),
+        waitlist: ['Ida'],
+      },
+      { id: 5, day: '2026-12-11', from_min: 1080, to_min: 1320, needs_approval: false, bonus_cents: 500, taken_by: null, taken_name: null, created_at: Date.UTC(2026, 11, 8, 13, 0), quiet_left: 2, quiet_due_at: Date.UTC(2026, 11, 9, 7, 0) },
+    ],
+    month_minutes: { drv_01: { driven_min: 600, planned_min: 0 }, drv_02: { driven_min: 300, planned_min: 0 }, drv_03: { driven_min: 300, planned_min: 0 } },
+    ask_30: { drv_01: 24, drv_02: 4, drv_03: 3 },
+    ask_week: { pushes: 34, drivers: 9 },
+    take_stats: { week: { n: 6, median_min: 35 }, by_bonus: [{ bonus_cents: 0, n: 6, median_min: 95 }, { bonus_cents: 500, n: 3, median_min: 40 }] },
+    calm_queue: queue,
+    auto_log: [
+      { at: Date.UTC(2026, 11, 7, 22, 30), text: 'Absage ausgeschrieben: Mi., 09.12. 11:00–15:00' },
+      { at: Date.UTC(2026, 11, 8, 7, 0), text: 'Can von der Warteliste: Do., 10.12. 11:00–15:00' },
+    ],
+    special_review: [{ day: '2026-12-02', planned: 32, needed: 28, base: 16, factor_used: 2, factor_next: 1.75 }],
+    settings,
+  });
+  let roles: Record<string, string> = { Handy: 'all', 'Tablet Küche': 'all' };
+  const calls = await mockFunction(page, (path, body) => {
+    if (path === '/console/wishes') return plan();
+    if (path === '/console/open-shift-preview') return { drivers: 5, reach: 2, quiet: 2, over: 1, catch_up_at: Date.UTC(2026, 11, 9, 7, 0) };
+    if (path === '/console/calm-flush') {
+      const n = queue.length;
+      queue = [];
+      return { sent: n + 1, failed: 0, notices: n };
+    }
+    if (path === '/console/plan-settings') {
+      const { consoleId: _c, ...patch } = body;
+      settings = { ...settings, ...patch };
+      return { settings };
+    }
+    if (path === '/console/need-profile') {
+      settings = { ...settings, need_profile: body.profile };
+      return plan();
+    }
+    if (path === '/console/alarm-phones') return { phones: ['Handy', 'Tablet Küche'], roles };
+    if (path === '/console/alarm-phone-role') {
+      roles = { ...roles, [String(body.label)]: String(body.role) };
+      return { phones: ['Handy', 'Tablet Küche'], roles };
+    }
+    if (path === '/console/alarm-log') return { log: [] };
+    return undefined;
+  });
+  await page.clock.install({ time: new Date('2026-12-08T15:00:00Z') });
+  await startLive(page);
+  await expect(page.getByTestId('live-status')).toHaveText('live');
+  await page.getByTestId('wishes-load').click();
+
+  // the open shifts: preview, experience, quiet, waiting list, how fast (D-217, D-223, D-229, D-230)
+  const os = page.getByTestId('open-shifts');
+  await expect(os.getByTestId('open-preview')).toContainText('Erreicht jetzt 2 von 5 Fahrern · 2 in Ruhezeit, hören Mi., 08:00 davon · 1 an der Tagesgrenze');
+  await expect(os.getByTestId('open-preview')).toContainText('Erfahrung (60 Tage): ohne Zuschlag nach 95 min (6×) · +5 € nach 40 min (3×)');
+  await expect(os.getByTestId('open-row-took')).toHaveText(' · nach 40 min');
+  await expect(os.getByTestId('open-row-waitlist')).toHaveText(' · Warteliste: Ida');
+  await expect(os.getByTestId('open-row-quiet')).toHaveText(' · 2 hören um 08:00 davon (Ruhezeit)');
+  await os.screenshot({ path: 'test-results/open-shifts-round25.png' });
+
+  // what Liefo did, what waits, the week (D-218, D-222, D-231)
+  const act = page.getByTestId('auto-activity');
+  await expect(act.getByTestId('week-asks')).toHaveText('Letzte 7 Tage: 34 Anfragen an 9 Fahrer · 6 offene Schichten übernommen, im Mittel nach 35 min');
+  await expect(act.getByTestId('calm-queue')).toContainText('1 Hinweis wartet bis 9 Uhr: Offene Schicht vergeben');
+  await act.getByTestId('auto-log').locator('summary').click();
+  await expect(act.getByTestId('auto-log')).toContainText('Can von der Warteliste');
+  await act.screenshot({ path: 'test-results/auto-activity.png' });
+  await act.getByTestId('calm-flush').click();
+  await expect(page.getByTestId('shift-note')).toHaveText('1 Hinweis ans Alarm-Handy geschickt (2 zugestellt).');
+  await expect(page.getByTestId('calm-queue')).toHaveCount(0);
+
+  // rain (D-235)
+  await os.getByTestId('auto-rain').selectOption('30');
+  expect(calls.filter((c) => c.path === '/console/plan-settings').map((c) => c.body)).toMatchObject([{ rain_boost_pct: 30 }]);
+  await page.getByTestId('wishes-load').click();
+  await expect(page.getByTestId('rain-line')).toHaveText('🌧 Regen erwartet: Mi. 17, 18 Uhr · Bedarf dort +30 %');
+
+  // requests in 30 days (D-234)
+  const mh = page.getByTestId('month-hours');
+  await mh.locator('> summary').click();
+  await expect(mh.getByTestId('month-hours-30').first()).toHaveText('3');
+  await expect(mh.getByTestId('month-hours-30').last()).toHaveText('24 · viel');
+
+  // the special day ahead with × 2, the look back says × 1,75 (D-228)
+  const nh = page.getByTestId('need-by-hand');
+  await nh.locator('> summary').click();
+  await nh.getByTestId('special-adapt-2026-12-16').click();
+  await expect(page.getByTestId('shift-note')).toHaveText('Sondertag Mi., 16.12. auf × 1,75 angepasst (Rückblick Mi., 02.12.).');
+  const sent = calls.filter((c) => c.path === '/console/need-profile').at(-1)?.body.profile as Record<string, number[]>;
+  expect(sent['2026-12-16']).toEqual(wed.map((v) => Math.round(v * 1.75)));
+
+  // what each alarm phone hears (D-226)
+  const al = page.getByTestId('offline-alarm');
+  await al.locator('> summary').click();
+  await al.getByTestId('alarm-role-1').selectOption('urgent');
+  await expect(al.getByTestId('alarm-console-msg')).toHaveText('Tablet Küche hört nur noch Dringendes (Ausfall, unbesetzt, nicht erschienen, Absage).');
+  await al.getByTestId('alarm-roles').screenshot({ path: 'test-results/alarm-roles.png' });
+});

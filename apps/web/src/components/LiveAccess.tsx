@@ -88,6 +88,8 @@ export function OfflineAlarm() {
   const b = useBridge();
   const [code, setCode] = useState<{ code: string; expiresAt: string } | null>(null);
   const [phones, setPhones] = useState<string[] | null>(null);
+  // what each phone hears (D-226)
+  const [roles, setRoles] = useState<Record<string, 'all' | 'urgent'>>({});
   const [msg, setMsg] = useState('');
   const create = async () => {
     const r = await b.alarmCode();
@@ -98,8 +100,17 @@ export function OfflineAlarm() {
   };
   const load = async () => {
     const r = await b.alarmPhones();
-    if (Array.isArray(r)) setPhones(r);
-    else setMsg(r.error);
+    if ('error' in r) setMsg(r.error);
+    else {
+      setPhones(r.phones);
+      setRoles(r.roles);
+    }
+  };
+  const setRole = async (label: string, role: 'all' | 'urgent') => {
+    const r = await b.alarmPhoneRole(label, role);
+    if ('error' in r) return setMsg(r.error);
+    setRoles(r.roles);
+    setMsg(role === 'urgent' ? `${label} hört nur noch Dringendes (Ausfall, unbesetzt, nicht erschienen, Absage).` : `${label} hört wieder alle Hinweise.`);
   };
   const test = async () => {
     const r = await b.alarmTest();
@@ -126,6 +137,19 @@ export function OfflineAlarm() {
           Test-Alarm senden
         </button>
       </div>
+      {phones && phones.length > 0 && (
+        <p className="small row-btns" data-testid="alarm-roles">
+          {phones.map((p, i) => (
+            <label key={`${p}-${i}`} className="toggle">
+              {p}{' '}
+              <select value={roles[p] ?? 'all'} onChange={(e) => void setRole(p, e.target.value as 'all' | 'urgent')} aria-label={`${p}: was ankommt`} data-testid={`alarm-role-${i}`}>
+                <option value="all">alle Hinweise</option>
+                <option value="urgent">nur Dringendes</option>
+              </select>
+            </label>
+          ))}
+        </p>
+      )}
       {code && (
         <>
           <p className="small">
@@ -148,6 +172,9 @@ const ALARM_KINDS: Record<string, string> = {
   gaps: 'Lücken ausschreiben',
   bonus: 'Zuschlag +5 €',
   return: 'Rückgabe freigeben',
+  unseen: 'Neu ausschreiben',
+  remind: 'Nochmal erinnern',
+  propose: 'Vorschlag bestätigen',
 };
 
 /**
