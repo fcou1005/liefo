@@ -10,11 +10,12 @@
 -- driver, shifts for reliable drivers only, the "Bin dabei" log, coming later, invocations per route, failing job
 -- series, the rain bonus, the language of pushes, the reliability threshold, alarm phone weekdays, the pushes for the
 -- break and the end of a shift, offering the start when a driver comes later, HTTP failure series, Turkish and Arabic,
--- drivers who like the rain, coming later in the record, an alarm phone on leave (DECISIONS D-157,
+-- drivers who like the rain, coming later in the record, an alarm phone on leave, the rest of a shift when a driver does
+-- not come, more hours wanted, how the shift was (DECISIONS D-157,
 -- D-159 to D-161, D-166 to D-168, D-170 to D-174, D-176 to D-179, D-181, D-183 to D-185, D-187, D-190, D-192 to D-194,
 -- D-196, D-198 to D-200, D-202, D-204, D-207, D-211 to D-213, D-219, D-220, D-226, D-229, D-231, D-232, D-234 to
 -- D-238, D-241, D-242, D-244, D-246, D-248, D-250, D-252, D-256 to D-259, D-263 to D-266, D-269, D-275, D-277 to D-279,
--- D-281, D-282, D-286, D-287, D-294).
+-- D-281, D-282, D-286, D-287, D-294, D-297, D-303, D-310).
 --
 -- open_shifts.bonus_cents: what the dispatcher adds on top of the tariff for taking the shift (D-157); it moves to
 -- shift_wishes.bonus_cents when the shift is confirmed and from there into the day report.
@@ -86,7 +87,9 @@
 -- shift (D-277) and the one after its end (D-278); liefo-watch calls /cron/shift-reminders for them.
 -- plan_settings.late_open (D-279). liefo_job_streaks() reports a series once from its first failed run, and also
 -- calls by pg_net failing 3 times in a row (D-281). driver_prefs.rain_ok (D-286). shift_checkins.late_min (D-287).
--- ops_push.mute_until: a phone on leave (D-294).
+-- ops_push.mute_until: a phone on leave (D-294). plan_settings.noshow_open: the rest of a shift offered when the driver
+-- does not come (D-297). driver_prefs.more_until: more hours wanted until that Sunday (D-303). shift_feedback: how the
+-- shift was per driver and day, 90 days (D-310).
 -- Only the Edge Function reads and writes (RLS without policies, as everywhere).
 alter table public.open_shifts add column bonus_cents integer not null default 0 check (bonus_cents between 0 and 10000);
 alter table public.shift_wishes add column bonus_cents integer not null default 0 check (bonus_cents between 0 and 10000);
@@ -278,6 +281,21 @@ alter table public.driver_prefs add column rain_ok boolean not null default fals
 alter table public.ops_push add column active_days smallint[] check (active_days is null or (cardinality(active_days) between 1 and 6 and active_days <@ array[1, 2, 3, 4, 5, 6, 7]::smallint[]));
 -- silent until (D-294)
 alter table public.ops_push add column mute_until timestamptz;
+-- not come: the rest offered by itself (D-297)
+alter table public.plan_settings add column noshow_open boolean not null default false;
+-- more hours wanted until (D-303)
+alter table public.driver_prefs add column more_until date;
+-- how the shift was (D-310): one per driver and day, a reason only when not good
+create table public.shift_feedback (
+  driver_id text not null,
+  day date not null,
+  good boolean not null,
+  reason text check (reason is null or reason in ('wait', 'slow_restaurant', 'long_ways', 'weather', 'other')),
+  at timestamptz not null default now(),
+  primary key (driver_id, day),
+  check (not good or reason is null)
+);
+alter table public.shift_feedback enable row level security;
 
 -- invocations per day (D-237): the function adds them in batches and gets the month's total back
 create table public.fn_calls (
@@ -404,6 +422,7 @@ begin
   delete from public.open_takes where taken_at < now() - interval '90 days';
   delete from public.fn_calls where day < (now() at time zone 'Europe/Berlin')::date - 62;
   delete from public.shift_checkins where day < (now() at time zone 'Europe/Berlin')::date - 60;
+  delete from public.shift_feedback where day < (now() at time zone 'Europe/Berlin')::date - 90;
   -- pg_cron keeps every run; a week is enough for the console and the series check (D-258)
   delete from cron.job_run_details where end_time < now() - interval '7 days';
   insert into public.shift_wishes (driver_id, day, from_min, to_min)

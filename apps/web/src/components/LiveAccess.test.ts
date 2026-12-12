@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { availabilityText, webhookTestText } from './LiveAccess';
+import { availabilityText, commitLine, commitsDiffer, webhookTestText } from './LiveAccess';
 
 describe('console texts', () => {
   it('says what the webhook test found (D-112)', () => {
@@ -16,5 +16,19 @@ describe('console texts', () => {
 
   it('writes the availability of a day as one line (D-111)', () => {
     expect(availabilityText({ browser: 552, server: 14, down: 3 })).toBe('Browser 9 h 12 min · Server 14 min · bereit 0 min · Ausfall 3 min');
+  });
+});
+
+describe('function and page commit (D-312)', () => {
+  it('says whether the function runs the page\'s commit', () => {
+    const a = '807025a774d8874a626cf9f2d424b7f5c010faaa';
+    const b = '9f00c0ffee0000000000000000000000000000aa';
+    expect(commitsDiffer(a, a)).toBe(false);
+    expect(commitsDiffer(a, b)).toBe(true);
+    expect(commitsDiffer(null, b)).toBe(false);
+    expect(commitsDiffer(a, 'dev')).toBe(false);
+    expect(commitLine(a, a)).toBe('Function und Seite auf demselben Stand (807025a).');
+    expect(commitLine(a, b)).toContain('Function läuft auf 807025a, die Seite auf 9f00c0f: Function veraltet');
+    expect(commitLine(null, b)).toContain('Commit unbekannt');
   });
 });

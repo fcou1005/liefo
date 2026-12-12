@@ -32,7 +32,8 @@ interface TabletOrder {
   ordered_at: string;
   ready_at: string | null;
   accept_by: string | null;
-  driver: { first_name: string; eta_at_restaurant: string | null } | null;
+  /** waiting_since: at the counter since (D-305), live only */
+  driver: { first_name: string; eta_at_restaurant: string | null; waiting_since?: string | null } | null;
   dropoff: string;
   items: { name: string; qty: number }[];
   customer_first_name: string;
@@ -286,6 +287,7 @@ export function TabletPage() {
       )}
       {msg && <p className="tablet-msg">{msg}</p>}
       <MissingDrivers call={call} />
+      <WaitingDrivers orders={orders} now={now} />
       <div className="tablet-cols">
         {groups.map(([title, list]) => (
           <section key={title}>
@@ -409,6 +411,7 @@ function OrderCard({
         <p className="small">
           Fahrer {o.driver.first_name}
           {o.driver.eta_at_restaurant ? `, kommt gegen ${hhmm(o.driver.eta_at_restaurant)}` : ''}
+          {o.driver.waiting_since ? `, wartet seit ${Math.max(0, Math.floor((now - Date.parse(o.driver.waiting_since)) / 60_000))} min an der Theke` : ''}
         </p>
       )}
     </div>
@@ -524,6 +527,22 @@ function Yesterday({ call }: { call: (m: 'GET', p: string) => Promise<{ status: 
       )}
       {err && <p className="muted small">{err}</p>}
     </details>
+  );
+}
+
+/** A driver waits at the counter for 2 minutes or more (D-305): at the top, so the kitchen sees it. */
+export const WAIT_BANNER_MIN = 2;
+function WaitingDrivers({ orders, now }: { orders: TabletOrder[]; now: number }) {
+  const waiting = orders
+    .filter((o) => o.driver?.waiting_since && !['picked_up', 'delivered', 'cancelled', 'rejected', 'failed'].includes(o.status))
+    .map((o) => ({ o, min: Math.floor((now - Date.parse(o.driver?.waiting_since ?? '')) / 60_000) }))
+    .filter((x) => x.min >= WAIT_BANNER_MIN)
+    .sort((a, b) => b.min - a.min);
+  if (!waiting.length) return null;
+  return (
+    <p className="tab-wait" data-testid="tablet-waiting">
+      {waiting.map(({ o, min }) => `Fahrer ${o.driver?.first_name} wartet seit ${min} min an der Theke auf ${o.external_id}`).join(' · ')}.
+    </p>
   );
 }
 

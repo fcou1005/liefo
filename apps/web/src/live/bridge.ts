@@ -532,12 +532,20 @@ class LiveBridge {
   }
 
   /** Confirms a wish as a shift (inside the wish) or, without a window, takes the confirmation back; the driver gets a push. */
-  async confirmShift(driverId: string, day: string, window: { fromMin: number; toMin: number } | null): Promise<(ShiftPlan & { push: { sent: number; failed: number } }) | { error: string }> {
+  async confirmShift(
+    driverId: string,
+    day: string,
+    window: { fromMin: number; toMin: number } | null,
+    force = false,
+  ): Promise<(ShiftPlan & { push: { sent: number; failed: number } }) | { error: string; law?: boolean }> {
     const r = await this.post<ShiftPlan & { push: { sent: number; failed: number } }>(
       '/console/shift-confirm',
-      window ? { driver_id: driverId, day, from_min: window.fromMin, to_min: window.toMin } : { driver_id: driverId, day, clear: true },
+      window ? { driver_id: driverId, day, from_min: window.fromMin, to_min: window.toMin, ...(force ? { force: true } : {}) } : { driver_id: driverId, day, clear: true },
     );
-    return r.status === 200 ? r.body : { error: errorText(r) };
+    if (r.status === 200) return r.body;
+    // the working hours law (D-298): the dispatcher may confirm anyway
+    const e = (r.body as unknown as { error?: { code?: string; message?: string } } | null)?.error;
+    return r.status === 409 && e?.code === 'law' ? { error: e.message ?? 'Arbeitszeitgesetz', law: true } : { error: errorText(r) };
   }
 
   /** Sets (or with null removes) a driver's monthly earnings limit (D-133). */
@@ -567,6 +575,31 @@ class LiveBridge {
   async driverDevices(): Promise<Record<string, number> | { error: string }> {
     const r = await this.post<{ devices: Record<string, number> }>('/console/driver-devices', {});
     return r.status === 200 ? (r.body.devices ?? {}) : { error: errorText(r) };
+  }
+
+  /** Phones by driver id, and since when the last phone of a driver was turned away (D-300). */
+  async driverDevicesGone(): Promise<{ devices: Record<string, number>; gone: Record<string, number> } | { error: string }> {
+    const r = await this.post<{ devices: Record<string, number>; gone?: Record<string, number> }>('/console/driver-devices', {});
+    return r.status === 200 ? { devices: r.body.devices ?? {}, gone: r.body.gone ?? {} } : { error: errorText(r) };
+  }
+
+  /** A notice to all drivers (D-302), or none. */
+  async notice(text: string | null): Promise<{ notice: NoticeView | null; push?: { sent: number; failed: number }; drivers?: number } | { error: string }> {
+    const r = await this.post<{ notice: NoticeView | null; push?: { sent: number; failed: number }; drivers?: number }>('/console/notice', text === null ? { clear: true } : { text });
+    return r.status === 200 ? r.body : { error: errorText(r) };
+  }
+
+  /** Saving mode by hand (D-314): on, off, or null for by the invocations. */
+  async saverMode(mode: 'on' | 'off' | null): Promise<{ saver_mode: 'on' | 'off' | null; saver: boolean } | { error: string }> {
+    const r = await this.post<{ saver_mode: 'on' | 'off' | null; saver: boolean }>('/console/saver', { mode });
+    if (r.status === 200) this.saver = r.body.saver;
+    return r.status === 200 ? r.body : { error: errorText(r) };
+  }
+
+  /** The commit the function runs (D-312), from /health. */
+  async functionCommit(): Promise<string | null> {
+    const r = await callFn<{ commit?: string | null }>('/health');
+    return r.status === 200 ? (r.body.commit ?? null) : null;
   }
 
   /** Test push to every phone of one driver (D-140). */
@@ -1236,8 +1269,11 @@ export interface HealthView {
   jobs: { cron: { job: string; at: number; message: string }[]; http: { at: number; status: number | null; error: string | null }[] } | null;
   /** Jobs failing 3 times in a row (D-258). */
   streaks?: { job: string; message: string }[];
-  /** Saving mode (D-280). */
+  /** Saving mode (D-280), and set by hand (D-314). */
   saver?: boolean;
+  saver_mode?: 'on' | 'off' | null;
+  /** When 90 and 100 % are reached at this month's pace (D-307). */
+  forecast?: { day_90: string | null; day_100: string | null } | null;
 }
 
 /** An open shift Liefo offers every week (D-244), ISO weekday 1 to 7. */
@@ -1297,6 +1333,8 @@ export interface PlanSettingsView {
   reliable_share_pct?: number;
   /** "Komme später" from 20 minutes offers the start (D-279). */
   late_open?: boolean;
+  /** Not come: the rest offered by itself (D-297). */
+  noshow_open?: boolean;
   /** Drivers per hour 11–22 by weekday "1" (Monday) to "7", set by hand (D-171); `use: "always"` before the reports (D-180). */
   need_profile?: NeedProfileView | null;
 }
@@ -1372,6 +1410,22 @@ export interface ShiftPlan {
   need_measured_reports?: number;
   /** The least minutes per week a driver wants (D-184). */
   min_prefs?: Record<string, number>;
+  /** Wants more hours until (D-303). */
+  more?: Record<string, string>;
+  /** Shifts called off sick this month, by driver (D-296). */
+  sick_month?: Record<string, string[]>;
+  /** The notice to all drivers and who read it (D-302). */
+  notice?: NoticeView | null;
+  /** How the shifts of 7 days were (D-310). */
+  feedback_7?: { good: number; bad: number; reasons: Record<string, number> };
+}
+
+export interface NoticeView {
+  id: number;
+  at: number;
+  text: string;
+  read: number;
+  read_names: string[];
 }
 
 /** A button of an alarm push and what came of it (D-185). */
@@ -1403,6 +1457,8 @@ export interface ReliabilityView {
   cancelled: number;
   /** Planned shifts given back in time (D-179), not counted as shifts. */
   returned?: number;
+  /** Called off sick (D-296), not counted as shifts. */
+  sick?: number;
 }
 
 /** Checklist for live operation (D-141). */
@@ -1415,6 +1471,11 @@ export interface SetupState {
   integration_keys: number;
   selftest: { at: number; answered_at: number | null; ok: boolean } | null;
   last_report: string | null;
+  /** What is off while the open migration is missing (D-299), and the 503 since the worker started. */
+  off?: { d: string; what: string; col: string }[];
+  misses?: Record<string, number>;
+  /** Drivers whose last phone the push service turned away (D-300). */
+  push_gone?: number;
 }
 
 export interface CashDay {

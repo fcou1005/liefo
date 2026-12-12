@@ -2,7 +2,7 @@ import { expected, FORECAST } from '@liefo/engine';
 import { Fragment, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { addDaysIso, upcomingHolidays } from '../ui/holidays';
-import { useBridge, type NeedProfileView, type NeedView, type ShiftPlan as Plan, type ShiftWishRow, type TemplateRowView } from '../live/bridge';
+import { useBridge, type NeedProfileView, type NeedView, type NoticeView, type ShiftPlan as Plan, type ShiftWishRow, type TemplateRowView } from '../live/bridge';
 import { useMirror } from '../state/mirror';
 import { berlinDay } from '../ui/day';
 import { berlinMinutes } from '../live/sync';
@@ -254,17 +254,22 @@ function WishRow({ w, plan, onDone }: { w: ShiftWishRow; plan: Plan; onDone: (r:
   // the last 30 days (D-163): only what did not go as planned shows, all of it on hover
   const rel = plan.reliability?.[w.driver_id];
   const relText = reliabilityText(rel);
-  const relIssues = rel && (rel.late || rel.missed || rel.cancelled || rel.returned) ? relText?.split(' · ').slice(1).filter((x) => x !== 'alle wie geplant').join(' · ') : null;
+  const relIssues = rel && (rel.late || rel.missed || rel.cancelled || rel.returned || rel.sick) ? relText?.split(' · ').slice(1).filter((x) => x !== 'alle wie geplant').join(' · ') : null;
   const [from, setFrom] = useState(w.from_min);
   const [to, setTo] = useState(w.to_min);
   const [err, setErr] = useState('');
+  // refused by the working hours law (D-298): the dispatcher may confirm anyway
+  const [law, setLaw] = useState<{ fromMin: number; toMin: number } | null>(null);
   const slots = Array.from({ length: (w.to_min - w.from_min) / 30 + 1 }, (_, i) => w.from_min + i * 30);
   const confirmed = standing(w);
   const pushed = (r: { push?: { sent: number } }) => (r.push?.sent ? 'per Push benachrichtigt' : 'kein Push zugestellt (Benachrichtigungen aus?)');
-  const send = async (window: { fromMin: number; toMin: number } | null) => {
-    const r = await b.confirmShift(w.driver_id, w.day, window);
-    if ('error' in r) setErr(r.error);
-    else {
+  const send = async (window: { fromMin: number; toMin: number } | null, force = false) => {
+    const r = await b.confirmShift(w.driver_id, w.day, window, force);
+    if ('error' in r) {
+      setErr(r.error);
+      setLaw('law' in r && r.law ? window : null);
+    } else {
+      setLaw(null);
       setErr('');
       onDone(r, w.cancelled ? `${w.first_name}: Absage aus dem Plan entfernt.` : `${w.first_name}: ${window ? 'bestätigt' : 'zurückgenommen'}, ${pushed(r)}.`);
     }
@@ -428,6 +433,11 @@ function WishRow({ w, plan, onDone }: { w: ShiftWishRow; plan: Plan; onDone: (r:
           </>
         )}
         {err && <span className="err"> {err}</span>}
+        {law && (
+          <button className="btn small" onClick={() => void send(law, true)} data-testid="law-force">
+            Trotzdem bestätigen
+          </button>
+        )}
       </td>
     </tr>
   );
@@ -587,6 +597,19 @@ export function ShiftPlan() {
         />
       )}
       {plan && <MonthHours plan={plan} />}
+      {plan?.feedback_7 && plan.feedback_7.good + plan.feedback_7.bad > 0 && (
+        // how the shifts of 7 days were (D-310)
+        <p className="small" data-testid="feedback-7">
+          Rückmeldungen 7 Tage: {plan.feedback_7.good}× 👍, {plan.feedback_7.bad}× 👎
+          {Object.keys(plan.feedback_7.reasons).length
+            ? ` (${Object.entries(plan.feedback_7.reasons)
+                .sort((a, c) => c[1] - a[1])
+                .map(([k, n]) => `${FEEDBACK_LABEL[k] ?? k} ${n}`)
+                .join(', ')})`
+            : ''}
+        </p>
+      )}
+      {plan && <NoticeBox plan={plan} onDone={(notice) => setPlan({ ...plan, notice })} />}
       {plan && (
         <CoverGrid
           plan={plan}
@@ -894,6 +917,46 @@ function Patterns({ plan }: { plan: Plan }) {
   );
 }
 
+const FEEDBACK_LABEL: Record<string, string> = { wait: 'Warten', slow_restaurant: 'Restaurant langsam', long_ways: 'lange Wege', weather: 'Wetter', other: 'Sonstiges' };
+
+/** A notice to all drivers (D-302): by push and in the app until read; who read it. */
+function NoticeBox({ plan, onDone }: { plan: Plan; onDone: (n: NoticeView | null) => void }) {
+  const b = useBridge();
+  const [text, setText] = useState('');
+  const [msg, setMsg] = useState('');
+  const send = async (t: string | null) => {
+    const r = await b.notice(t);
+    if ('error' in r) setMsg(r.error);
+    else {
+      onDone(r.notice);
+      setText('');
+      setMsg(r.push ? `Gesendet an ${r.drivers ?? 0} Fahrer, ${r.push.sent} Pushes zugestellt.` : 'Nachricht zurückgenommen.');
+    }
+  };
+  const n = plan.notice;
+  return (
+    <details className="limits" data-testid="notice-box">
+      <summary>Nachricht an alle Fahrer{n ? ` · ${n.read} gelesen` : ''}</summary>
+      {n && (
+        <p className="small" data-testid="notice-current">
+          „{n.text}“ ({timeBerlin(n.at)}) · gelesen: {n.read_names.length ? n.read_names.join(', ') : 'noch niemand'}{' '}
+          <button className="btn small" onClick={() => void send(null)} data-testid="notice-clear">
+            Zurücknehmen
+          </button>
+        </p>
+      )}
+      <p className="row-btns">
+        <textarea rows={2} maxLength={500} value={text} onChange={(e) => setText(e.target.value)} placeholder="z. B. Ab Montag neue Abholtheke im Burgerwerk." data-testid="notice-text" />
+        <button className="btn small" disabled={text.trim().length < 3} onClick={() => void send(text)} data-testid="notice-send">
+          Senden
+        </button>
+      </p>
+      <p className="muted small">Kommt per Push und steht 7 Tage in der Fahrer-App, bis der Fahrer „Gelesen“ tippt. Eine neue Nachricht ersetzt die alte.</p>
+      {msg && <p className="small">{msg}</p>}
+    </details>
+  );
+}
+
 /**
  * Which drivers would get a push at all (D-140): phones with notifications on, per driver, and a test push to
  * one of them. Without a phone, confirmations, reminders and receipts reach nobody.
@@ -902,12 +965,15 @@ function DriverPhones() {
   const b = useBridge();
   const drivers = useMirror((m) => m.store.all('drivers').map((d) => ({ id: d.id, name: d.firstName })), []);
   const [devices, setDevices] = useState<Record<string, number> | null>(null);
+  // the last phone turned away by the push service (D-300)
+  const [gone, setGone] = useState<Record<string, number>>({});
   const [msg, setMsg] = useState('');
   const load = async () => {
-    const r = await b.driverDevices();
+    const r = await b.driverDevicesGone();
     if ('error' in r) setMsg(`Nicht geladen: ${r.error}`);
     else {
-      setDevices(r);
+      setDevices(r.devices);
+      setGone(r.gone);
       setMsg('');
     }
   };
@@ -932,7 +998,9 @@ function DriverPhones() {
               return (
                 <tr key={d.id} data-testid="driver-phone-row">
                   <td>{d.name}</td>
-                  <td className={n ? '' : 'muted'}>{n ? `✓ ${n} ${n === 1 ? 'Handy' : 'Handys'}` : '– keins'}</td>
+                  <td className={n ? '' : 'muted'}>
+                    {n ? `✓ ${n} ${n === 1 ? 'Handy' : 'Handys'}` : gone[d.id] ? `✗ abgelaufen seit ${timeBerlin(gone[d.id]!)}` : '– keins'}
+                  </td>
                   <td>
                     {n > 0 && (
                       <button className="btn small" onClick={() => void test(d.id, d.name)} data-testid="driver-test-push">
@@ -1069,6 +1137,7 @@ function OpenShifts({
     rain_bonus_cents: plan.settings?.rain_bonus_cents ?? 0,
     reliable_share_pct: plan.settings?.reliable_share_pct ?? 20,
     late_open: !!plan.settings?.late_open,
+    noshow_open: !!plan.settings?.noshow_open,
   });
   const auto = async (patch: {
     auto_open_cancel?: boolean;
@@ -1084,6 +1153,7 @@ function OpenShifts({
     rain_bonus_cents?: number;
     reliable_share_pct?: number;
     late_open?: boolean;
+    noshow_open?: boolean;
   }) => {
     const before = flags;
     setFlags({ ...flags, ...patch });
@@ -1277,6 +1347,9 @@ function OpenShifts({
         </label>{' '}
         <label className="toggle" title="Meldet ein Fahrer 20 oder 30 Minuten später, schreibt Liefo diese Zeit am Anfang seiner Schicht aus">
           <input type="checkbox" checked={flags.late_open} onChange={(e) => void auto({ late_open: e.target.checked })} data-testid="auto-late-open" /> „Komme später“ ab 20 min: Anfang ausschreiben
+        </label>{' '}
+        <label className="toggle" title="15 Minuten nach Schichtbeginn nicht da: Liefo schreibt den Rest ab der nächsten halben Stunde aus (mindestens 1 h)">
+          <input type="checkbox" checked={flags.noshow_open} onChange={(e) => void auto({ noshow_open: e.target.checked })} data-testid="auto-noshow-open" /> Nicht erschienen: Rest ausschreiben
         </label>
       </p>
       <RepeatOpen plan={plan} onSettings={onSettings} />
@@ -2439,6 +2512,18 @@ function MonthHours({ plan }: { plan: Plan }) {
                 <button className="link-btn" onClick={() => setCard(card === r.id ? null : r.id)} aria-expanded={card === r.id} data-testid="month-hours-name">
                   {r.name}
                 </button>
+                {/* more hours wanted (D-303), sick this month (D-296) */}
+                {plan.more?.[r.id] && (
+                  <span className="pill light" title={`will mehr Stunden bis ${plan.more[r.id]}`} data-testid="month-hours-more">
+                    + Std.
+                  </span>
+                )}
+                {plan.sick_month?.[r.id]?.length ? (
+                  <span className="muted" data-testid="month-hours-sick">
+                    {' '}
+                    · krank {plan.sick_month[r.id]!.length}
+                  </span>
+                ) : null}
               </td>
               <td>{h(r.driven_min)}</td>
               <td>{h(r.planned_min)}</td>
@@ -2465,6 +2550,8 @@ function MonthHours({ plan }: { plan: Plan }) {
                       asked: plan.ask_30?.[r.id],
                       answers: plan.answers?.[r.id],
                       rel: plan.reliability?.[r.id],
+                      sickDays: plan.sick_month?.[r.id],
+                      moreUntil: plan.more?.[r.id],
                     }).map((l) => (
                       <li key={l}>{l}</li>
                     ))}

@@ -1035,3 +1035,91 @@ test('driver app live: Turkish and Arabic, refusals translated, end from the pus
   await expect.poll(() => calls.filter((c) => c.path === '/driver/lang').map((c) => c.body)).toEqual([{ lang: 'ar' }]);
   await page.getByTestId('driver-wishes').screenshot({ path: 'test-results/driver-arabic.png' });
 });
+
+test('driver app live: sick, the notice to all, a lost phone, more hours, 30 min longer, how the shift was, big buttons, offline queue (D-296, D-300 to D-304, D-310, D-315)', async ({ page }) => {
+  const calls: { path: string; body: Record<string, unknown> }[] = [];
+  let ended = false;
+  let to = 1080;
+  let more: string | null = null;
+  let read = false;
+  const onShift = () => ({ ...driver, status: ended ? 'offline' : 'idle', manual: true, currentShiftId: ended ? null : 'sh_lea' });
+  const plan = () => ({
+    wishes: [{ day: '2026-12-08', from_min: 660, to_min: Math.max(1080, to), confirmed_from: 660, confirmed_to: to, seen_at: 1, checked_in_at: null, checkin_via: null, late_min: null }],
+    offers: [],
+    open_shifts: [],
+    push_gone: Date.UTC(2026, 11, 8, 9),
+    ...(read ? {} : { notice: { id: 77, at: Date.UTC(2026, 11, 8, 10), text: 'Ab Montag neue Abholtheke im Burgerwerk.', read: false } }),
+  });
+  const away = () => ({ absences: [], max_week_min: null, min_week_min: null, quiet_from_min: null, quiet_days: [], quiet_end_min: null, rest_until: null, rain_ok: false, more_until: more });
+  await page.route('**/functions/v1/liefo/**', async (route) => {
+    const req = route.request();
+    const path = new URL(req.url()).pathname.replace(/.*\/liefo/, '');
+    if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': '*' } });
+    const body = (req.postData() ? JSON.parse(req.postData() as string) : {}) as Record<string, unknown>;
+    const json = (b: unknown, status = 200) => route.fulfill({ status, contentType: 'application/json', headers: { 'access-control-allow-origin': '*' }, body: JSON.stringify(b) });
+    if (path === '/driver/login') return json({ token: 'drv-token-e2e', driver_id: 'drv_lea', topic: 'drv-e2e' });
+    if (path === '/driver/state') return json({ now: 50_000, epoch_ms: Date.UTC(2026, 11, 8, 11), console_online: true, tables: { drivers: [onShift()], vehicles: [{ id: 'veh_lea', type: 'bike', speedFactor: 1, capacity: 2 }] } });
+    if (path === '/driver/cash') return json({ day: '2026-12-08', collected_cents: 0, shift_cents: 0, handed_cents: 0 });
+    // no network for "Bin dabei" (D-301)
+    if (path === '/driver/shift-checkin') return route.abort('internetdisconnected');
+    calls.push({ path, body });
+    if (path === '/driver/act') {
+      if (body.action === 'end_shift') ended = true;
+      return json({ ok: true });
+    }
+    if (path === '/driver/shift-longer') {
+      to = 1110;
+      return json(plan());
+    }
+    if (path === '/driver/notice-read') {
+      read = true;
+      return json(plan());
+    }
+    if (path === '/driver/sick') return json({ ...away(), ...plan(), absences: [{ from_day: '2026-12-08', to_day: '2026-12-09' }], running: false });
+    if (path === '/driver/shift-feedback') return json({ ok: true });
+    if (path === '/driver/patterns') return json({ patterns: [], ...away(), ...plan() });
+    if (path === '/driver/prefs') {
+      more = body.more_until === 'next' ? '2026-12-20' : body.more_until === 'this' ? '2026-12-13' : null;
+      return json(away());
+    }
+    return json(plan());
+  });
+  await page.clock.install({ time: new Date('2026-12-08T17:05:00Z') });
+  // "30 min länger" from the end push (D-304)
+  await page.goto('./#/driver?live=1&longer=30');
+  for (const k of '1001') await page.getByRole('button', { name: k, exact: true }).click();
+  await expect(page.getByTestId('push-action')).toHaveText('Danke! Deine Schicht geht jetzt bis 18:30.');
+  expect(calls.find((c) => c.path === '/driver/shift-longer')?.body).toEqual({ minutes: 30 });
+  // the notice to all (D-302) and the lost phone (D-300)
+  await expect(page.getByTestId('driver-notice')).toContainText('Ab Montag neue Abholtheke im Burgerwerk.');
+  await expect(page.getByTestId('push-gone')).toContainText('Dein Handy bekommt keine Benachrichtigungen mehr.');
+  await page.screenshot({ path: 'test-results/driver-notice.png', fullPage: true });
+  await page.getByTestId('notice-read').click();
+  await expect(page.getByTestId('driver-notice')).toHaveCount(0);
+  expect(calls.find((c) => c.path === '/driver/notice-read')?.body).toEqual({ id: 77 });
+  // sick today and tomorrow (D-296)
+  await page.getByTestId('sick-open').click();
+  await page.getByTestId('sick-2').click();
+  await expect(page.getByTestId('sick-note')).toHaveText('Krank gemeldet. Gute Besserung!');
+  expect(calls.find((c) => c.path === '/driver/sick')?.body).toEqual({ days: 2 });
+  // more hours next week (D-303)
+  await page.getByTestId('driver-wishes').locator('> summary').click();
+  await page.getByTestId('driver-weekly').locator('summary').click();
+  await page.getByTestId('more-hours').selectOption('next');
+  await expect.poll(() => calls.filter((c) => c.path === '/driver/prefs').map((c) => c.body)).toEqual([{ more_until: 'next' }]);
+  await expect(page.getByTestId('more-hours')).toHaveValue('next');
+  // "Bin dabei" without network waits (D-301)
+  await page.evaluate(() => (location.hash = '#/driver?live=1&checkin=2026-12-08'));
+  await expect(page.getByTestId('push-action')).toContainText('Ohne Netz gespeichert, wird nachgesendet.');
+  await expect(page.getByTestId('outbox')).toHaveText('Offline: 1 wartet auf Netz und wird automatisch nachgesendet.');
+  // big buttons (D-315)
+  await page.getByTestId('big-toggle').click();
+  await expect(page.getByTestId('driver-app')).toHaveClass(/\bbig\b/);
+  // how the shift was (D-310)
+  await page.getByRole('button', { name: 'Schicht beenden' }).click();
+  await page.getByTestId('feedback-bad').click();
+  await page.getByTestId('shift-feedback').screenshot({ path: 'test-results/driver-feedback.png' });
+  await page.getByTestId('feedback-wait').click();
+  await expect(page.getByTestId('feedback-done')).toHaveText('Danke für die Rückmeldung.');
+  expect(calls.find((c) => c.path === '/driver/shift-feedback')?.body).toEqual({ day: '2026-12-08', good: false, reason: 'wait' });
+});

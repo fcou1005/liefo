@@ -777,6 +777,16 @@ test('week plan link: the drivers see the week without signing in (D-165)', asyn
   await expect(page.getByTestId('weekplan-open')).toContainText(/18:00–21:00 \+5,00\s€/);
   await expect(page.getByTestId('weekplan-rain')).toHaveText(' 🌧 12–15, 19');
   await page.screenshot({ path: 'test-results/week-link.png', fullPage: true });
+  // in the driver's language from the link (D-311)
+  await page.goto(`./#/week?t=${token}&lang=tr`);
+  await page.reload();
+  await expect(page.getByTestId('week-page').locator('h1')).toHaveText(/^Vardiya planı /);
+  await expect(page.getByTestId('week-page').locator('th').first()).toHaveText('Sürücü');
+  await expect(page.getByTestId('weekplan-open').locator('th')).toHaveText('Hâlâ açık');
+  await page.getByTestId('week-lang').selectOption('ar');
+  await expect(page.getByTestId('week-page')).toHaveAttribute('dir', 'rtl');
+  await page.screenshot({ path: 'test-results/week-link-tr.png', fullPage: true });
+  await page.getByTestId('week-lang').selectOption('de');
   await page.goto(`./#/week?t=${'X'.repeat(43)}`);
   await page.reload();
   await expect(page.getByTestId('week-page')).toContainText('Der Link ist ungültig oder gesperrt');
@@ -2019,9 +2029,10 @@ test('live tab: late and check-in markers, cover click, rain bonus, reliable thr
   await page.getByTestId('reports-load').click();
   const pc = page.getByTestId('payroll-columns');
   await pc.locator('summary').click();
-  for (const k of ['id', 'from', 'to', 'tips', 'bonus']) await pc.getByTestId(`payroll-col-${k}`).uncheck();
+  // the columns for night, Sunday, holiday and sick (D-306, D-313) are off here too
+  for (const k of ['id', 'from', 'to', 'tips', 'bonus', 'night', 'sunday', 'holiday', 'sick']) await pc.getByTestId(`payroll-col-${k}`).uncheck();
   await pc.getByTestId('payroll-sep').selectOption(',');
-  await expect(pc.locator('summary')).toHaveText('Spalten (7/12, Komma)');
+  await expect(pc.locator('summary')).toHaveText('Spalten (7/16, Komma)');
   await page.getByTestId('timesheet').screenshot({ path: 'test-results/payroll-columns.png' });
   const dl = page.waitForEvent('download');
   await page.getByTestId('payroll-csv').click();
@@ -2215,7 +2226,148 @@ test('live tab: shift start bar, late start offered, holidays, all red cells, dr
   await page.getByTestId('payroll-csv').click();
   const csv = await (await (await dl).createReadStream()).toArray().then((b) => Buffer.concat(b).toString('utf8'));
   expect(csv.split('\r\n')[0]).toBe(
-    'Monat;Fahrer;Fahrer-ID;Tage;Std. gefahren;Pause Min. gesamt;Arbeitszeit Std.;Verdienst EUR (inkl. Trinkgeld);davon Trinkgeld EUR;Zuschlag EUR;Pausenregel zu kurz (Tage)',
+    'Monat;Fahrer;Fahrer-ID;Tage;Std. gefahren;Pause Min. gesamt;Arbeitszeit Std.;Verdienst EUR (inkl. Trinkgeld);davon Trinkgeld EUR;Zuschlag EUR;Pausenregel zu kurz (Tage);Std. ab 20 Uhr;Std. Sonntag;Std. Feiertag;Krank (Std. laut Plan)',
   );
-  expect(csv).toContain('12.2026;"Lea";drv_01;2;13;40;12,3;182,00;12,00;0,00;2');
+  // 06.12. was a Sunday (D-306)
+  expect(csv).toContain('12.2026;"Lea";drv_01;2;13;40;12,3;182,00;12,00;0,00;2;0;6,5;0;0');
+});
+
+test('live tab: the law on confirming, rest when not come, notice to all, sick and more hours, feedback, lost phones, migration list, forecast, saving by hand, commit (D-296 to D-314)', async ({ page }) => {
+  let settings: Record<string, unknown> = { max_shift_min: null, min_rest_min: null, auto_open_cancel: false, auto_open_evening: false, auto_swap: false, auto_split: false, need_profile: null, late_open: false, noshow_open: false };
+  let notice: Record<string, unknown> | null = null;
+  let saverMode: string | null = null;
+  const plan = () => ({
+    today: '2026-12-08',
+    wishes: [{ day: '2026-12-09', driver_id: 'drv_01', first_name: 'Lea', from_min: 600, to_min: 1320, confirmed_from: null, confirmed_to: null, cancelled: false }],
+    need: null,
+    week: Array.from({ length: 7 }, (_, i) => ({ day: `2026-12-${String(8 + i).padStart(2, '0')}`, need: null })),
+    limits: {},
+    patterns: [],
+    absences: [],
+    prefs: {},
+    open_shifts: [],
+    month_minutes: { drv_01: { driven_min: 600, planned_min: 240 }, drv_02: { driven_min: 300, planned_min: 0 } },
+    reliability: { drv_02: { shifts: 2, late: 0, missed: 0, cancelled: 0, returned: 0, sick: 1 } },
+    sick_month: { drv_02: ['2026-12-03'] },
+    more: { drv_01: '2026-12-13' },
+    feedback_7: { good: 5, bad: 2, reasons: { wait: 2 } },
+    notice,
+    settings,
+  });
+  const calls = await mockFunction(page, (path, body) => {
+    if (path === '/health') return { ok: true, console_online: true, push_configured: true, commit: '807025a774d8874a626cf9f2d424b7f5c010faaa' };
+    if (path === '/console/wishes') return plan();
+    if (path === '/console/shift-confirm') return { ...plan(), push: { sent: 1, failed: 0 } };
+    if (path === '/console/plan-settings') {
+      const { consoleId: _c, ...patch } = body;
+      settings = { ...settings, ...patch };
+      return { settings };
+    }
+    if (path === '/console/notice') {
+      notice = body.clear ? null : { id: 1, at: Date.UTC(2026, 11, 8, 15), text: body.text, read: 0, read_names: [] };
+      return { notice, push: { sent: 3, failed: 0 }, drivers: 3 };
+    }
+    if (path === '/console/driver-devices') return { devices: { drv_01: 1 }, gone: { drv_02: Date.UTC(2026, 11, 8, 9, 10) } };
+    if (path === '/console/setup')
+      return {
+        missing: [],
+        migration: '',
+        push_configured: true,
+        alarm_phones: 1,
+        driver_devices: { drv_01: 1 },
+        integration_keys: 1,
+        selftest: null,
+        last_report: '2026-12-07',
+        off: [
+          { d: 'D-297', what: 'Nichterscheinen: Rest ausschreiben', col: 'plan_settings.noshow_open' },
+          { d: 'D-303', what: '„Mehr Stunden gewünscht“', col: 'driver_prefs.more_until' },
+        ],
+        misses: { 'driver_prefs.more_until': 2 },
+        push_gone: 1,
+      };
+    if (path === '/console/health')
+      return {
+        calls: { today: 17_000, month: 160_000, projection: 620_000, limit: 500_000, warn_share: 0.8, routes_today: {}, routes_month: {} },
+        jobs: { cron: [], http: [] },
+        streaks: [],
+        saver: saverMode === 'on',
+        saver_mode: saverMode,
+        forecast: { day_90: '2026-12-23', day_100: '2026-12-25' },
+      };
+    if (path === '/console/saver') {
+      saverMode = (body.mode as string | null) ?? null;
+      return { saver_mode: saverMode, saver: saverMode === 'on' };
+    }
+    return undefined;
+  });
+  // the law refuses first (D-298); with force the mock above answers
+  const refused: Record<string, unknown>[] = [];
+  await page.route('**/functions/v1/liefo/console/shift-confirm', async (route) => {
+    const req = route.request();
+    const body = (req.postData() ? JSON.parse(req.postData() as string) : {}) as Record<string, unknown>;
+    if (req.method() === 'OPTIONS' || body.force) return route.fallback();
+    refused.push(body);
+    return route.fulfill({
+      status: 409,
+      contentType: 'application/json',
+      headers: { 'access-control-allow-origin': '*' },
+      body: JSON.stringify({ error: { code: 'law', message: 'Arbeitszeitgesetz: über 10 h. Trotzdem bestätigen?' } }),
+    });
+  });
+  await page.clock.install({ time: new Date('2026-12-08T15:00:00Z') });
+  await startLive(page);
+  await expect(page.getByTestId('live-status')).toHaveText('live');
+  // what is off without the migration (D-299) and a lost phone (D-300)
+  await page.getByTestId('setup').locator('> summary').click();
+  await expect(page.getByTestId('setup-off').locator('li')).toHaveText(['D-297 Nichterscheinen: Rest ausschreiben', 'D-303 „Mehr Stunden gewünscht“ · 2× abgelehnt seit Start der Function']);
+  await expect(page.getByTestId('setup-push-gone')).toContainText('1 Fahrer-Handy bekommt keine Pushes mehr');
+  await page.getByTestId('setup').screenshot({ path: 'test-results/setup-off.png' });
+
+  await page.getByTestId('wishes-load').click();
+  // the working hours law (D-298)
+  const lea = page.getByTestId('wish-row').first();
+  await lea.getByTestId('shift-confirm').click();
+  await expect(lea).toContainText('Arbeitszeitgesetz: über 10 h. Trotzdem bestätigen?');
+  await lea.getByTestId('law-force').click();
+  await expect(page.getByTestId('shift-note')).toHaveText('Lea: bestätigt, per Push benachrichtigt.');
+  expect(refused).toHaveLength(1);
+  expect(calls.filter((c) => c.path === '/console/shift-confirm').map((c) => c.body.force)).toEqual([true]);
+
+  // sick, more hours (D-296, D-303) and how the shifts were (D-310)
+  const mh = page.getByTestId('month-hours');
+  await mh.locator('> summary').click();
+  await expect(mh.getByTestId('month-hours-more')).toHaveCount(1);
+  await expect(mh.getByTestId('month-hours-sick')).toHaveText(' · krank 1');
+  await expect(page.getByTestId('feedback-7')).toHaveText('Rückmeldungen 7 Tage: 5× 👍, 2× 👎 (Warten 2)');
+
+  // the notice to all (D-302)
+  const nb = page.getByTestId('notice-box');
+  await nb.locator('> summary').click();
+  await nb.getByTestId('notice-text').fill('Ab Montag neue Abholtheke im Burgerwerk.');
+  await nb.getByTestId('notice-send').click();
+  await expect(nb).toContainText('Gesendet an 3 Fahrer, 3 Pushes zugestellt.');
+  await expect(nb.getByTestId('notice-current')).toContainText('„Ab Montag neue Abholtheke im Burgerwerk.“');
+  await expect(nb.getByTestId('notice-current')).toContainText('gelesen: noch niemand');
+  await nb.screenshot({ path: 'test-results/notice-box.png' });
+
+  // not come: rest offered (D-297)
+  const os = page.getByTestId('open-shifts');
+  if (!(await os.evaluate((e) => (e as HTMLDetailsElement).open))) await os.locator('> summary').click();
+  await os.getByTestId('auto-noshow-open').check();
+  expect(calls.filter((c) => c.path === '/console/plan-settings').map((c) => c.body)).toMatchObject([{ noshow_open: true }]);
+
+  // a lost phone (D-300)
+  const dp = page.getByTestId('driver-phones');
+  await dp.locator('> summary').click();
+  await expect(dp).toContainText('✗ abgelaufen seit Di., 10:10');
+
+  // forecast, saving mode by hand, commit (D-307, D-312, D-314)
+  const fh = page.getByTestId('fn-health');
+  await fh.locator('> summary').click();
+  await expect(fh.getByTestId('fn-forecast')).toHaveText('In diesem Tempo: 90 % am 23.12.2026, das ganze Kontingent am 25.12.2026.');
+  await fh.getByTestId('saver-mode').selectOption('on');
+  await expect(fh.getByTestId('fn-saver')).toBeVisible();
+  expect(calls.filter((c) => c.path === '/console/saver').map((c) => c.body.mode)).toEqual(['on']);
+  await expect(fh.getByTestId('fn-commit')).toContainText('Function: 807025a');
+  await fh.screenshot({ path: 'test-results/fn-forecast.png' });
 });

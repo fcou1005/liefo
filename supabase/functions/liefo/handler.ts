@@ -111,6 +111,12 @@ export interface OpsState {
   weather?: Record<string, { at: number; hours: number[] }>;
   /** Alarms that waited for the day (D-212), oldest first. */
   calmQueue?: { title: string; body: string; tag: string; at: number; except?: string; buttons?: { title: string; kind: AlarmKind; payload?: Record<string, unknown> }[] }[];
+  /** Drivers whose last phone the push service turned away (D-300), and since when. */
+  pushGone?: Record<string, number>;
+  /** The newest notice to all drivers (D-302) and who read it. */
+  notice?: { id: number; at: number; text: string; readBy: string[] } | null;
+  /** Saving mode set by hand (D-314): on or off; null or missing: by the invocations (D-280). */
+  saverMode?: 'on' | 'off' | null;
 }
 
 /** A driver's offer to work on a day (D-120): minutes after midnight, Berlin. */
@@ -245,6 +251,8 @@ export interface PlanSettings {
   reliableSharePct?: number;
   /** "Komme später" from 20 minutes offers the start of the shift (D-279); undefined: column missing. */
   lateOpen?: boolean;
+  /** Not come 15 minutes after the start: the rest of the shift is offered by itself (D-297); undefined: column missing. */
+  noshowOpen?: boolean;
 }
 
 function sumRoutes(list: Partial<Record<CallRoute, number>>[]): Partial<Record<CallRoute, number>> {
@@ -321,6 +329,8 @@ export interface DriverPrefs {
   restUntil?: number | null;
   /** Likes to drive in the rain (D-286): asked first for the rain gaps; undefined: column missing. */
   rainOk?: boolean;
+  /** Wants more hours up to this Sunday (D-303), YYYY-MM-DD; null: no; undefined: column missing. */
+  moreUntil?: string | null;
 }
 
 /** No requests before this minute of the day while a driver's quiet time is set (D-207). */
@@ -571,6 +581,7 @@ function settingsView(x: PlanSettings) {
     rain_bonus_cents: x.rainBonusCents ?? 0,
     reliable_share_pct: x.reliableSharePct ?? UNRELIABLE_SHARE * 100,
     late_open: x.lateOpen ?? false,
+    noshow_open: x.noshowOpen ?? false,
   };
 }
 const NO_SETTINGS: PlanSettings = { maxShiftMin: null, minRestMin: null, autoOpenCancel: false, autoOpenEvening: false, autoSwap: false, autoSplit: false, needProfile: null };
@@ -734,6 +745,84 @@ export const RAIN_WAVE_MS = 10 * 60_000;
 export const RAIN_WAVE_LEAD_MS = 45 * 60_000;
 /** Saving mode (D-280) from this share of the free invocations, projected over the month. */
 export const SAVER_SHARE = 0.9;
+/** The reason of a shift called off by "Krank" (D-296): it does not count against reliability. */
+export const SICK_REASON = 'Krank gemeldet';
+/** Limits of the Arbeitszeitgesetz Liefo keeps by itself (D-298): 10 h a day (§ 3), 11 h rest between two (§ 5). */
+export const LAW_MAX_SHIFT_MIN = 600;
+export const LAW_MIN_REST_MIN = 660;
+/** "Länger fahren" from the end push (D-304): this many minutes. */
+export const LONGER_CHOICES = [30, 60];
+/** Why a shift was not good (D-310). */
+export const FEEDBACK_REASONS = ['wait', 'slow_restaurant', 'long_ways', 'weather', 'other'] as const;
+export type FeedbackReason = (typeof FEEDBACK_REASONS)[number];
+/** A notice to all drivers (D-302) is shown this long. */
+export const NOTICE_MS = 7 * 86_400_000;
+
+/**
+ * The limits of the Arbeitszeitgesetz for a shift of a driver (D-298), against his other confirmed shifts: at most 10 h
+ * on the day and at least 11 h rest to the shift of the day before and after. Exceptions of § 5 (2) are not modelled.
+ */
+export function lawBlockers(mine: Pick<ShiftWish, 'day' | 'confirmedFrom' | 'confirmedTo' | 'cancelledAt'>[], day: string, fromMin: number, toMin: number): string[] {
+  const out: string[] = [];
+  if (toMin - fromMin > LAW_MAX_SHIFT_MIN) out.push('Arbeitszeitgesetz: über 10 h');
+  const other = (d: string) => mine.find((w) => w.day === d && w.confirmedFrom != null && w.confirmedTo != null && w.cancelledAt == null);
+  const before = other(addDays(day, -1));
+  const after = other(addDays(day, 1));
+  if ((before && 1440 - (before.confirmedTo as number) + fromMin < LAW_MIN_REST_MIN) || (after && 1440 - toMin + (after.confirmedFrom as number) < LAW_MIN_REST_MIN))
+    out.push('Arbeitszeitgesetz: unter 11 h Ruhe');
+  return out;
+}
+
+/** How the shifts were (D-310): good, not good, and the reasons given. */
+export function feedbackSummary(rows: { good: boolean; reason: FeedbackReason | null }[]): { good: number; bad: number; reasons: Partial<Record<FeedbackReason, number>> } {
+  const reasons: Partial<Record<FeedbackReason, number>> = {};
+  for (const r of rows) if (!r.good && r.reason) reasons[r.reason] = (reasons[r.reason] ?? 0) + 1;
+  return { good: rows.filter((r) => r.good).length, bad: rows.filter((r) => !r.good).length, reasons };
+}
+export const FEEDBACK_TEXT: Record<FeedbackReason, string> = { wait: 'Warten', slow_restaurant: 'Restaurant langsam', long_ways: 'lange Wege', weather: 'Wetter', other: 'Sonstiges' };
+
+/** When the month reaches 90 % and 100 % of the free invocations at its pace so far (D-307); null: not this month. */
+export function budgetForecast(monthTotal: number, today: string): { day_90: string | null; day_100: string | null } {
+  const dom = Number(today.slice(8, 10));
+  const days = new Date(Date.UTC(Number(today.slice(0, 4)), Number(today.slice(5, 7)), 0)).getUTCDate();
+  const perDay = monthTotal / Math.max(1, dom);
+  const at = (share: number) => {
+    if (perDay <= 0) return null;
+    const d = Math.ceil((FREE_CALLS * share) / perDay);
+    return d > days ? null : `${today.slice(0, 8)}${String(Math.max(d, 1)).padStart(2, '0')}`;
+  };
+  return { day_90: at(SAVER_SHARE), day_100: at(1) };
+}
+
+/** What needs which column of the open migration (D-299): shown in the checklist while it is missing. */
+export const FEATURE_COLUMNS: { d: string; what: string; col: string }[] = [
+  { d: 'D-157', what: 'Zuschläge für offene Schichten', col: 'open_shifts.bonus_cents' },
+  { d: 'D-173', what: 'Knöpfe im Alarm-Push', col: 'alarm_actions' },
+  { d: 'D-187', what: 'Nacheinander fragen', col: 'open_shifts.ask_driver' },
+  { d: 'D-202', what: 'Obergrenze der Anfragen', col: 'plan_settings.ask_push_limit' },
+  { d: 'D-207', what: 'Ruhezeiten der Fahrer', col: 'driver_prefs.quiet_from_min' },
+  { d: 'D-212', what: 'Hinweise erst ab 9 Uhr', col: 'plan_settings.alarm_calm' },
+  { d: 'D-220', what: 'Warteliste', col: 'open_shifts.waitlist' },
+  { d: 'D-235', what: 'Mehr Fahrer bei Regen', col: 'plan_settings.rain_boost_pct' },
+  { d: 'D-236', what: '„Bin dabei“', col: 'shift_wishes.checked_in_at' },
+  { d: 'D-237', what: 'Aufrufe zählen, Sparmodus', col: 'fn_calls' },
+  { d: 'D-244', what: '„Jede Woche“ ausschreiben', col: 'plan_settings.repeat_open' },
+  { d: 'D-246', what: 'Pausenregel', col: 'plan_settings.break_min' },
+  { d: 'D-259', what: '„Komme später“', col: 'shift_wishes.late_min' },
+  { d: 'D-264', what: 'Push-Sprache der Fahrer', col: 'driver_lang' },
+  { d: 'D-277', what: 'Pause- und Feierabend-Erinnerung', col: 'shift_wishes.break_reminded_at' },
+  { d: 'D-286', what: '„Fährt gern bei Regen“', col: 'driver_prefs.rain_ok' },
+  { d: 'D-294', what: 'Alarm-Handy stumm (Urlaub)', col: 'ops_push.mute_until' },
+  { d: 'D-297', what: 'Nichterscheinen: Rest ausschreiben', col: 'plan_settings.noshow_open' },
+  { d: 'D-303', what: '„Mehr Stunden gewünscht“', col: 'driver_prefs.more_until' },
+  { d: 'D-310', what: 'Rückmeldung nach der Schicht', col: 'shift_feedback' },
+];
+
+/** The commit this function was deployed from (D-312): it is loaded from raw.githubusercontent.com by commit. */
+export function commitOf(url: string): string | null {
+  return /\/fcou1005\/liefo\/([0-9a-f]{7,40})\//.exec(url)?.[1] ?? null;
+}
+const COMMIT = commitOf(import.meta.url);
 /** From this many reminders in 30 days, who tapped "Bin dabei" less than half the time is asked later (D-256). */
 export const CHECKIN_MIN_REMINDED = 3;
 /** An open shift nobody took gets its next bonus step after this long (D-161). */
@@ -974,6 +1063,11 @@ export interface Db {
   /** The push for the break (D-277) and the one after the end of the shift (D-278) went out. */
   markBreakReminded(driverId: string, day: string): Promise<void>;
   markEndReminded(driverId: string, day: string): Promise<void>;
+  /** "Länger fahren" (D-304): a new end of the confirmed shift; the end push may come again. */
+  extendShift(driverId: string, day: string, toMin: number, wishToMin: number): Promise<void>;
+  /** How the shift was (D-310), one per driver and day, kept 90 days. */
+  logFeedback(f: { driverId: string; day: string; good: boolean; reason: FeedbackReason | null }): Promise<void>;
+  feedback(fromDay: string): Promise<{ driverId: string; day: string; good: boolean; reason: FeedbackReason | null }[]>;
   markCheckinAlarm(driverId: string, day: string): Promise<void>;
   /** Adds invocations to a day and returns the month's total (D-237). */
   countCalls(day: string, n: number, routes?: Partial<Record<CallRoute, number>>): Promise<number>;
@@ -1215,6 +1309,15 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
   const { db } = deps;
   // saving mode (D-280): the console, the driver app and calendar apps ask less often
   let saver = false;
+  // set by the invocations (D-280) or by hand (D-314)
+  let saverAuto = false;
+  let saverMode: 'on' | 'off' | null = null;
+  let saverModeAt = 0;
+  const applySaver = () => {
+    saver = saverMode === 'on' ? true : saverMode === 'off' ? false : saverAuto;
+  };
+  // 503 for a missing column since this worker started (D-299), by column
+  const misses: Record<string, number> = {};
   let lastPhotoPrune = 0;
   const vapid = () =>
     deps.vapid().catch((e) => {
@@ -1412,7 +1515,14 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
         ready_at: iso(o.readyAt),
         picked_up_at: iso(o.pickedUpAt),
         delivered_at: iso(o.deliveredAt),
-        driver: driver ? { first_name: driver.firstName, eta_at_restaurant: pickup && pickup.status === 'pending' ? iso(pickup.eta) : null } : null,
+        driver: driver
+          ? {
+              first_name: driver.firstName,
+              eta_at_restaurant: pickup && pickup.status === 'pending' ? iso(pickup.eta) : null,
+              // at the counter and waiting since (D-305)
+              waiting_since: pickup && pickup.status === 'arrived' && o.pickedUpAt == null ? iso(pickup.arrivedAt) : null,
+            }
+          : null,
         eta: o.currentEta ? { from: iso(eta.from), to: iso(eta.to) } : null,
         dropoff: o.dropoffMode ?? 'handover',
         distance_m: o.distanceM ?? null,
@@ -1536,6 +1646,9 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
         if (!half(from) || !half(to) || from < wish.fromMin || to > wish.toMin || to - from < 60)
           return problem(400, 'validation_failed', `Von/bis in halben Stunden innerhalb des Wunschs ${hhmm(wish.fromMin)}–${hhmm(wish.toMin)}, mindestens 1 h`);
         window = { fromMin: from, toMin: to };
+        // the Arbeitszeitgesetz (D-298): the dispatcher may still confirm with force
+        const law = lawBlockers((await db.wishes(addDays(day, -1), driverId)).filter((w) => w.day !== day), day, from, to);
+        if (law.length && body.force !== true) return problem(409, 'law', `${law.join(', ')}. Trotzdem bestätigen?`);
       } else if (wish.confirmedFrom == null) return problem(409, 'not_confirmed', 'Diese Schicht ist nicht bestätigt');
       await db.confirmWish(driverId, day, window);
       const when = window ? `${dayLabel(day)} ${hhmm(window.fromMin)}–${hhmm(window.toMin)}` : `${dayLabel(day)} ${hhmm(wish.confirmedFrom ?? 0)}–${hhmm(wish.confirmedTo ?? 0)}`;
@@ -1590,6 +1703,11 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
         integration_keys: (await db.integrationKeys()).length,
         selftest: selftestView(await db.lastSelftest().catch(() => null)),
         last_report: last?.day ?? null,
+        // what is switched off while the open migration is missing (D-299), and the 503 since this worker started
+        off: await featuresOff(),
+        misses,
+        // drivers whose last phone was turned away by the push service (D-300)
+        push_gone: Object.keys((await db.opsState().catch(() => null))?.pushGone ?? {}).length,
       });
     }
     if (path === '/console/driver-devices') {
@@ -1597,7 +1715,8 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
       const subs = await db.allSubscriptions();
       const counts = new Map<string, number>();
       for (const x of subs) counts.set(x.driverId, (counts.get(x.driverId) ?? 0) + 1);
-      return json(200, { devices: Object.fromEntries(counts) });
+      // turned away by the push service (D-300): since when, while he has no other phone
+      return json(200, { devices: Object.fromEntries(counts), gone: (await db.opsState().catch(() => null))?.pushGone ?? {} });
     }
     if (path === '/console/driver-test-push') {
       const driverId = String(body.driver_id ?? '');
@@ -1896,6 +2015,8 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
         throw new SchemaMissing('plan_settings.rain_bonus_cents');
       // "Komme später" offers the start of the shift (D-279)
       if (typeof body.late_open === 'boolean' && (await db.missingTables(['plan_settings.late_open']).catch(() => [])).length) throw new SchemaMissing('plan_settings.late_open');
+      // not come: the rest is offered by itself (D-297)
+      if (typeof body.noshow_open === 'boolean' && (await db.missingTables(['plan_settings.noshow_open']).catch(() => [])).length) throw new SchemaMissing('plan_settings.noshow_open');
       const next = {
         maxShiftMin,
         minRestMin,
@@ -1918,6 +2039,7 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
         ...('rain_bonus_cents' in body || cur.rainBonusCents !== undefined ? { rainBonusCents: rainBonus } : {}),
         ...('reliable_share_pct' in body || cur.reliableSharePct !== undefined ? { reliableSharePct: share } : {}),
         ...(typeof body.late_open === 'boolean' ? { lateOpen: body.late_open } : cur.lateOpen !== undefined ? { lateOpen: cur.lateOpen } : {}),
+        ...(typeof body.noshow_open === 'boolean' ? { noshowOpen: body.noshow_open } : cur.noshowOpen !== undefined ? { noshowOpen: cur.noshowOpen } : {}),
       };
       if ('rain_boost_pct' in body && (await db.missingTables(['plan_settings.rain_boost_pct']).catch(() => [])).length) throw new SchemaMissing('plan_settings.rain_boost_pct');
       if (typeof body.alarm_calm === 'boolean' && (await db.missingTables(['plan_settings.alarm_calm']).catch(() => [])).length) throw new SchemaMissing('plan_settings.alarm_calm');
@@ -2030,8 +2152,11 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
               routes_month: sumRoutes(calls.map((x) => x.routes ?? {})),
             }
           : null,
-        // saving mode (D-280)
-        saver: calls ? saverOn(month, today) : false,
+        // saving mode (D-280), or set by hand (D-314)
+        saver: saverMode === 'on' ? true : saverMode === 'off' ? false : calls ? saverOn(month, today) : false,
+        saver_mode: (await db.opsState().catch(() => null))?.saverMode ?? null,
+        // when 90 and 100 % are reached at this month's pace (D-307)
+        forecast: calls ? budgetForecast(month, today) : null,
         // jobs failing again and again (D-258)
         streaks: (await db.jobStreaks().catch(() => [])).map((x) => ({ job: x.job, message: x.message.slice(0, 200) })),
         jobs: jobs
@@ -2041,6 +2166,41 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
             }
           : null,
       });
+    }
+    if (path === '/console/saver') {
+      // saving mode by hand (D-314): on, off, or null for by the invocations again
+      const mode = body.mode === 'on' || body.mode === 'off' ? body.mode : body.mode === null ? null : undefined;
+      if (mode === undefined) return problem(400, 'validation_failed', 'mode: on, off oder null');
+      const ops = (await db.opsState()) ?? { alerted: false, at: 0 };
+      await db.putOpsState({ ...ops, saverMode: mode });
+      saverMode = mode;
+      saverModeAt = deps.now();
+      applySaver();
+      return json(200, { saver_mode: mode, saver });
+    }
+    if (path === '/console/notice') {
+      // a notice to all drivers (D-302): by push and in the app until read, a week long; a new one replaces the old
+      const ops = (await db.opsState()) ?? { alerted: false, at: 0 };
+      if (body.clear === true) {
+        await db.putOpsState({ ...ops, notice: null });
+        return json(200, { notice: null });
+      }
+      const text = String(body.text ?? '').replace(/[ \t]+/g, ' ').trim();
+      if (text.length < 3 || text.length > 500) return problem(400, 'validation_failed', 'Nachricht mit 3 bis 500 Zeichen');
+      const notice = { id: deps.now(), at: deps.now(), text, readBy: [] as string[] };
+      await db.putOpsState({ ...ops, notice });
+      const subs = await db.allSubscriptions();
+      const r = await pushDrivers(
+        subs,
+        (lang) => ({
+          title: { de: 'Liefo: Nachricht der Disposition', en: 'Liefo: Message from dispatch', tr: 'Liefo: Dispeçerden mesaj', ar: 'Liefo: رسالة من الإدارة' }[lang],
+          body: text.length > 180 ? `${text.slice(0, 177)}…` : text,
+          tag: 'liefo-notice',
+          url: `${deps.env.appUrl}#/driver?live=1`,
+        }),
+        NOTICE_MS / 1000,
+      );
+      return json(200, { notice: noticeView(notice, new Map()), push: r, drivers: new Set(subs.map((x) => x.driverId)).size });
     }
     if (path === '/console/alarm-phones') {
       // what each phone hears (D-226): all notices or only urgent ones; and when (D-248)
@@ -2180,6 +2340,8 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
             ...(w.bonusCents ? { bonusCents: w.bonusCents } : {}),
             // given back (D-172) is no calling off: counted on its own (D-179)
             ...(w.cancelReason === RETURN_REASON ? { returned: true } : {}),
+            // sick (D-296): neither, counted on its own
+            ...(w.cancelReason === SICK_REASON ? { sick: true } : {}),
           }));
         }
         // a day without orders (D-166) is kept only for its confirmed shifts
@@ -2579,7 +2741,48 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
       cover: coverGrid(reports, today),
       // "Bin dabei" per driver over 30 days (D-256); left out without the table
       ...(await checkinStats().then((x) => (x ? { checkin_30: x } : {}))),
+      // wants more hours until (D-303)
+      more: Object.fromEntries(prefRows.filter((x) => x.moreUntil != null && x.moreUntil >= today).map((x) => [x.driverId, x.moreUntil])),
+      // sick in the current month (D-296): shifts called off by "Krank", before today from the reports
+      sick_month: sickMonth(reports, list, today),
+      // the notice to all and who read it (D-302)
+      notice: opsNow?.notice && opsNow.notice.at > now - NOTICE_MS ? noticeView(opsNow.notice, await namesOf(opsNow.notice.readBy)) : null,
+      // how the shifts of 7 days were (D-310); left out without the table
+      ...(await db
+        .feedback(addDays(today, -7))
+        .then((f) => ({ feedback_7: feedbackSummary(f) }))
+        .catch(() => ({}))),
     };
+  }
+
+  async function namesOf(ids: string[]): Promise<Map<string, string>> {
+    if (!ids.length) return new Map();
+    return new Map((await db.rows('drivers', 'id', ids)).map((d) => [String(d.id), String(d.firstName ?? '')]));
+  }
+
+  function noticeView(n: NonNullable<OpsState['notice']>, names: Map<string, string>) {
+    return { id: n.id, at: n.at, text: n.text, read: n.readBy.length, read_names: n.readBy.map((id) => names.get(id) || id) };
+  }
+
+  /** Shifts called off sick per driver this month (D-296, D-313): days, by the reports and the current plan. */
+  function sickMonth(reports: { day: string; data: unknown }[], wishes: ShiftWish[], today: string): Record<string, string[]> {
+    const month = today.slice(0, 7);
+    const out: Record<string, string[]> = {};
+    const add = (id: string, day: string) => {
+      const list = (out[id] ??= []);
+      if (!list.includes(day)) list.push(day);
+    };
+    for (const r of reports.filter((x) => x.day.startsWith(month) && x.day < today))
+      for (const x of (obj(r.data).shiftPlan as { driverId?: string; sick?: boolean }[] | undefined) ?? []) if (x.driverId && x.sick) add(x.driverId, r.day);
+    for (const w of wishes) if (w.day.startsWith(month) && w.cancelReason === SICK_REASON) add(w.driverId, w.day);
+    for (const l of Object.values(out)) l.sort();
+    return out;
+  }
+
+  /** What is switched off while columns of the open migration are missing (D-299). */
+  async function featuresOff(): Promise<{ d: string; what: string; col: string }[]> {
+    const missing = new Set(await db.missingTables(FEATURE_COLUMNS.map((f) => f.col)).catch(() => [] as string[]));
+    return FEATURE_COLUMNS.filter((f) => missing.has(f.col));
   }
 
   /**
@@ -2592,13 +2795,18 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
    * started at all, called off. For the dispatcher's eye and as a tie-break in the proposal.
    */
   function reliability(reports: { day: string; data: unknown }[], today: string) {
-    const out: Record<string, { shifts: number; late: number; missed: number; cancelled: number; returned: number }> = {};
+    const out: Record<string, { shifts: number; late: number; missed: number; cancelled: number; returned: number; sick: number }> = {};
     for (const r of reports.filter((x) => x.day >= addDays(today, -30) && x.day < today)) {
       const d = obj(r.data);
       const rows = (d.driverRows as { driverId?: string; name?: string; firstStartMin?: number | null }[] | undefined) ?? [];
-      for (const x of (d.shiftPlan as { driverId?: string; name?: string; from?: number; cancelled?: boolean; returned?: boolean }[] | undefined) ?? []) {
+      for (const x of (d.shiftPlan as { driverId?: string; name?: string; from?: number; cancelled?: boolean; returned?: boolean; sick?: boolean }[] | undefined) ?? []) {
         if (!x.driverId || typeof x.from !== 'number') continue;
-        const e = (out[x.driverId] ??= { shifts: 0, late: 0, missed: 0, cancelled: 0, returned: 0 });
+        const e = (out[x.driverId] ??= { shifts: 0, late: 0, missed: 0, cancelled: 0, returned: 0, sick: 0 });
+        // sick (D-296) is neither a shift nor calling off
+        if (x.sick) {
+          e.sick++;
+          continue;
+        }
         // given back in time (D-172) is neither a shift nor calling off; shown on its own (D-179)
         if (x.returned) {
           e.returned++;
@@ -2750,18 +2958,34 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
     let failed = 0;
     // in the driver's language where the text has it (D-264, D-282)
     const langs = typeof text === 'function' ? await db.driverLangs([...new Set(subs.map((x) => x.driverId))]).catch(() => new Map<string, Lang>()) : null;
+    const gone = new Set<string>();
     for (const s of subs) {
       try {
         const t = typeof text === 'function' ? text(langs?.get(s.driverId) ?? 'de') : text;
         const status = await sendWebPush(s.subscription, t, keys, { fetch: deps.fetch, ttlSec, nowSec: Math.floor(deps.now() / 1000) });
-        if (status === 404 || status === 410) await db.deleteSubscription(s.endpoint);
+        if (status === 404 || status === 410) {
+          await db.deleteSubscription(s.endpoint);
+          gone.add(s.driverId);
+        }
         if (status >= 200 && status < 300) sent++;
         else failed++;
       } catch {
         failed++;
       }
     }
+    // the last phone of a driver turned away (D-300): the app asks him to switch notifications on again
+    if (gone.size) await notePushGone([...gone]).catch(() => undefined);
     return { sent, failed, ...extra };
+  }
+
+  async function notePushGone(ids: string[]) {
+    const left = new Set((await db.subscriptionsFor(ids)).map((x) => x.driverId));
+    const none = ids.filter((id) => !left.has(id));
+    if (!none.length) return;
+    const ops = (await db.opsState()) ?? { alerted: false, at: 0 };
+    const pushGone = { ...(ops.pushGone ?? {}) };
+    for (const id of none) pushGone[id] ??= deps.now();
+    await db.putOpsState({ ...ops, pushGone });
   }
 
   /** Drivers who got as many requests by push today as the limit allows (D-202); none without a limit or the table. */
@@ -2878,7 +3102,16 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
       // his own record (D-288) and the rain in his next shifts (D-293)
       ...(await myStats(driverId)),
       ...(await myRain(mine, today)),
+      // the push service turned his phone away (D-300), and the notice to all (D-302)
+      ...(await opsForDriver(driverId)),
     };
+  }
+
+  async function opsForDriver(driverId: string): Promise<{ push_gone?: number; notice?: { id: number; at: number; text: string; read: boolean } }> {
+    const ops = await db.opsState().catch(() => null);
+    const gone = ops?.pushGone?.[driverId];
+    const n = ops?.notice && ops.notice.at > deps.now() - NOTICE_MS ? ops.notice : null;
+    return { ...(gone ? { push_gone: gone } : {}), ...(n ? { notice: { id: n.id, at: n.at, text: n.text, read: n.readBy.includes(driverId) } } : {}) };
   }
 
   /** "Bin dabei", later and missed of the last 30 days (D-288), as the dispatcher sees them (D-256, D-163). */
@@ -3134,6 +3367,10 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
       }
     }
     const liked = new Set(prefer);
+    // wants more hours that week (D-303): right after those free today
+    const more = new Set(
+      (await db.prefs().catch(() => [] as DriverPrefs[])).filter((p) => p.moreUntil != null && p.moreUntil >= (day ?? today) && ids.includes(p.driverId)).map((p) => p.driverId),
+    );
     const total = (id: string) => (month[id]?.driven_min ?? 0) + (month[id]?.planned_min ?? 0);
     const rel = reliability(reports, today);
     const missed = (id: string) => {
@@ -3147,6 +3384,7 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
     return [...ids].sort(
       (a, b) =>
         Number(free.has(b)) - Number(free.has(a)) ||
+        Number(more.has(b)) - Number(more.has(a)) ||
         Number(liked.has(b)) - Number(liked.has(a)) ||
         Number(under.has(b)) - Number(under.has(a)) ||
         Number(quiet.has(a)) - Number(quiet.has(b)) ||
@@ -3985,6 +4223,8 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
       const after = mine.find((w) => w.day === addDays(day, 1));
       if ((before && 1440 - (before.confirmedTo as number) + fromMin < st.minRestMin) || (after && 1440 - toMin + (after.confirmedFrom as number) < st.minRestMin)) out.push('Ruhezeit');
     }
+    // the Arbeitszeitgesetz (D-298), whatever the dispatcher set
+    out.push(...lawBlockers(mine, day, fromMin, toMin));
     return out;
   }
 
@@ -4339,6 +4579,8 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
       rest_until: pref?.restUntil != null && pref.restUntil > deps.now() ? pref.restUntil : null,
       // D-286; left out without the column
       ...(pref?.rainOk !== undefined || !pref ? { rain_ok: pref?.rainOk ?? false } : {}),
+      // more hours wanted until (D-303); left out without the column
+      ...(pref?.moreUntil !== undefined || !pref ? { more_until: pref?.moreUntil != null && pref.moreUntil >= today ? pref.moreUntil : null } : {}),
     };
   }
 
@@ -4960,6 +5202,7 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
     const ds = new Map((await db.rows('drivers', 'id', todo.map((w) => w.driverId))).map((d) => [String(d.id), d]));
     let breaks = 0;
     let ends = 0;
+    let need: boolean | null = null;
     for (const w of todo) {
       const d = ds.get(w.driverId);
       if (!working(d)) continue;
@@ -4992,19 +5235,32 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
       if (endDue(w) && (status === 'idle' || status === 'returning') && !d?.routePlanId) {
         await db.markEndReminded(w.driverId, w.day);
         ends++;
+        // cash still to hand over (D-309), and "30 min länger" when drivers are needed now (D-304)
+        const c = await driverCash(w.driverId).catch(() => null);
+        const cash = c ? Math.max(0, c.collected_cents - c.handed_cents) : 0;
+        const longer = need === null ? (need = await needNow()) : need;
+        const lawOk = (w.confirmedTo as number) + 30 - (w.confirmedFrom as number) <= LAW_MAX_SHIFT_MIN && (w.confirmedTo as number) + 30 <= 1440;
         await pushDrivers(
           await db.subscriptionsFor([w.driverId]),
           (lang) => {
             const t =
               lang === 'de'
-                ? { title: 'Liefo: Schicht noch offen', body: `Deine Schicht ging bis ${hhmm(w.confirmedTo as number)}. Fertig für heute? Dann „Schicht beenden“.`, action: 'Schicht beenden' }
-                : endShiftText(lang, w.confirmedTo as number);
+                ? {
+                    title: 'Liefo: Schicht noch offen',
+                    body: `Deine Schicht ging bis ${hhmm(w.confirmedTo as number)}. Fertig für heute? Dann „Schicht beenden“.${cash > 0 ? ` Bitte ${euroText(cash)} Bargeld abgeben.` : ''}`,
+                    action: 'Schicht beenden',
+                    longer: '30 min länger',
+                  }
+                : endShiftText(lang, w.confirmedTo as number, cash);
             return {
               title: t.title,
               body: t.body,
               tag: `liefo-end-${w.day}`,
               url: `${deps.env.appUrl}#/driver?live=1`,
-              actions: [{ action: 'end', title: t.action, url: `${deps.env.appUrl}#/driver?live=1&end=1` }],
+              actions: [
+                { action: 'end', title: t.action, url: `${deps.env.appUrl}#/driver?live=1&end=1` },
+                ...(longer && lawOk ? [{ action: 'longer', title: t.longer, url: `${deps.env.appUrl}#/driver?live=1&longer=30` }] : []),
+              ],
             };
           },
           3600,
@@ -5012,6 +5268,20 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
       }
     }
     return { ...(breaks ? { break_reminders: breaks } : {}), ...(ends ? { end_reminders: ends } : {}) };
+  }
+
+  /**
+   * Are drivers needed right now (D-304)? The fleet is busy or over its load as the console last reported (5 minutes),
+   * or an open shift of today begins within the hour and nobody took it.
+   */
+  async function needNow(): Promise<boolean> {
+    const now = deps.now();
+    const state = await db.consoleState().catch(() => null);
+    const cap = state && now - state.updatedAt < 5 * 60_000 ? state.data.capacity : undefined;
+    if (cap && cap.level !== 'normal') return true;
+    const today = berlinDate(now);
+    const min = berlinHour(now) * 60;
+    return (await db.openShifts(today).catch(() => [] as OpenShift[])).some((o) => o.day === today && !o.takenBy && o.fromMin <= min + 60 && o.toMin > min);
   }
 
   /** 30 minutes before a confirmed shift (D-122): a reminder, unless the driver is already on shift. */
@@ -5215,12 +5485,25 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
     if (missing.length === 0) return json(200, { missing: [], sent: 0, failed: 0, asked: 0 });
     for (const w of missing) await db.updateWish(w.driverId, w.day, { noshowAt: now });
     const names = missing.map((w) => `${String(drivers.get(w.driverId)?.firstName ?? w.driverId)} (${hhmm(w.confirmedFrom)}–${hhmm(w.confirmedTo)})`);
+    // switched on (D-297): the rest of each shift from the next half hour is offered by itself, at least 1 h
+    const st = await db.planSettings().catch(() => NO_SETTINGS);
+    const restFrom = Math.ceil((minute + 1) / 30) * 30;
+    const opened: string[] = [];
+    if (st.noshowOpen)
+      for (const w of missing) {
+        if (w.confirmedTo - restFrom < 60) continue;
+        const o = await publishOpenShift(today, restFrom, w.confirmedTo, false, [w.driverId]).catch(() => null);
+        if (!o) continue;
+        const name = String(drivers.get(w.driverId)?.firstName ?? w.driverId);
+        opened.push(`${hhmm(restFrom)}–${hhmm(w.confirmedTo)}`);
+        await logAuto(`${name} nicht erschienen: ${hhmm(restFrom)}–${hhmm(w.confirmedTo)} ausgeschrieben`, { kind: 'close_open', ids: [o.id] });
+      }
     // one missing driver: a button offers the rest of his shift to all (D-173)
-    const rest = missing.length === 1 ? { from: Math.ceil((minute + 1) / 30) * 30, w: missing[0] as ShiftWish & { confirmedFrom: number; confirmedTo: number } } : null;
+    const rest = missing.length === 1 && !opened.length ? { from: restFrom, w: missing[0] as ShiftWish & { confirmedFrom: number; confirmedTo: number } } : null;
     const r = await alarm(
       {
         title: missing.length === 1 ? 'Liefo: Fahrer nicht erschienen' : `Liefo: ${missing.length} Fahrer nicht erschienen`,
-        body: `${names.join(', ')}: 15 min nach Schichtbeginn noch nicht gestartet. Fahrer außer Dienst werden gefragt.`,
+        body: `${names.join(', ')}: 15 min nach Schichtbeginn noch nicht gestartet. ${opened.length ? `Rest ausgeschrieben: ${opened.join(', ')}. ` : ''}Fahrer außer Dienst werden gefragt.`,
         tag: `liefo-noshow-${today}`,
       },
       rest && rest.w.confirmedTo - rest.from >= 60
@@ -5228,7 +5511,7 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
         : [],
     );
     const call = await callDrivers();
-    return json(200, { missing: missing.map((w) => w.driverId), ...r, asked: 'asked' in call ? call.asked : 0 });
+    return json(200, { missing: missing.map((w) => w.driverId), ...r, asked: 'asked' in call ? call.asked : 0, ...(opened.length ? { opened } : {}) });
   }
 
   /** Monday 9:00 (D-135): each driver gets the confirmed shifts of the coming seven days. */
@@ -5296,8 +5579,71 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
         .map(({ name, x }) => `${name} ${x.checked}/${x.reminded}${x.late ? ` (${x.late}× später)` : ''}`);
       text.body += ` Bin dabei 7 Tage: ${parts.join(', ')}.`;
     }
+    // when the free invocations run out at this pace (D-307)
+    if (calls) {
+      const today = berlinDate(now);
+      const f = budgetForecast(calls.filter((x) => x.day.slice(0, 7) === today.slice(0, 7)).reduce((a, x) => a + x.n, 0), today);
+      if (f.day_90) text.body += ` 90 % des Kontingents voraussichtlich am ${f.day_90.split('-').reverse().join('.')}.`;
+    }
+    // how the shifts of the week were (D-310)
+    const fb = await db.feedback(addDays(berlinDate(now), -7)).catch(() => null);
+    if (fb?.length) {
+      const sum = feedbackSummary(fb);
+      const why = Object.entries(sum.reasons)
+        .sort((a, b) => (b[1] ?? 0) - (a[1] ?? 0))
+        .map(([k, n]) => `${FEEDBACK_TEXT[k as FeedbackReason]} ${n}`);
+      text.body += ` Rückmeldungen 7 Tage: ${sum.good}× gut, ${sum.bad}× nicht gut${why.length ? ` (${why.join(', ')})` : ''}.`;
+    }
     const r = await alarm({ ...text, tag: 'liefo-weekly' }, [], { calm: true });
     return json(200, { ...r, summary });
+  }
+
+  /**
+   * Today's shifts for an alarm phone (D-308): who comes, who is late or missing, who is on the road. The phone
+   * proves itself by its push endpoint, which only it and the push service know; first names and times only.
+   */
+  async function alarmToday(req: Request): Promise<Response> {
+    const body = obj(await req.json().catch(() => null));
+    const endpoint = String(body.endpoint ?? '');
+    if (!/^https:\/\//.test(endpoint) || endpoint.length > 1000) return problem(400, 'validation_failed', 'endpoint fehlt');
+    if (!(await db.opsSubscriptions()).some((p) => p.endpoint === endpoint)) return problem(404, 'not_found', 'Dieses Handy ist nicht als Alarm-Handy gekoppelt.');
+    const now = deps.now();
+    const today = berlinDate(now);
+    const minute = berlinHour(now) * 60;
+    const list = (await db.wishes(today)).filter((w) => w.day === today && w.confirmedFrom != null && w.confirmedTo != null);
+    const ds = new Map((await db.rows('drivers', 'id', list.map((w) => w.driverId))).map((d) => [String(d.id), d]));
+    const shifts = list
+      .map((w) => {
+        const d = ds.get(w.driverId);
+        const b = obj(d?.breaks);
+        const onBreak = b.shiftId != null && b.shiftId === d?.currentShiftId && b.startedAt != null;
+        const state =
+          w.cancelledAt != null
+            ? w.cancelReason === SICK_REASON
+              ? 'krank'
+              : 'abgesagt'
+            : working(d)
+              ? onBreak
+                ? 'Pause'
+                : d?.status === 'idle'
+                  ? 'frei'
+                  : 'unterwegs'
+              : w.noshowAt != null
+                ? 'fehlt'
+                : (w.confirmedTo as number) <= minute
+                  ? 'fertig'
+                  : w.lateMin
+                    ? `kommt ${w.lateMin} min später`
+                    : w.checkedInAt != null
+                      ? 'dabei'
+                      : (w.confirmedFrom as number) <= minute + 30
+                        ? 'nicht gemeldet'
+                        : 'später';
+        return { first_name: String(d?.firstName ?? '') || 'Fahrer', from_min: w.confirmedFrom as number, to_min: w.confirmedTo as number, state };
+      })
+      .sort((a, b) => a.from_min - b.from_min || a.first_name.localeCompare(b.first_name, 'de'));
+    const open = (await db.openShifts(today).catch(() => [] as OpenShift[])).filter((o) => o.day === today && !o.takenBy && o.toMin > minute);
+    return json(200, { day: today, shifts, open: open.map((o) => ({ from_min: o.fromMin, to_min: o.toMin, bonus_cents: o.bonusCents })) });
   }
 
   /** A phone signs up for the offline alarm with a code from a console (D-97). */
@@ -5509,7 +5855,25 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
           if ((await db.missingTables(['driver_prefs.rain_ok']).catch(() => [])).length) throw new SchemaMissing('driver_prefs.rain_ok');
           rainOk = body.rain_ok;
         }
-        await db.setPrefs(session.driverId, { ...next, quietFromMin, quietDays, quietEndMin, restUntil: cur?.restUntil ?? null, ...(rainOk !== undefined ? { rainOk } : {}) });
+        // more hours this or next week (D-303): until its Sunday; null: no more
+        let moreUntil = cur?.moreUntil;
+        if ('more_until' in body) {
+          const today = berlinDate(deps.now());
+          const sunday = addDays(today, 7 - isoWeekday(today));
+          const v = body.more_until === null ? null : body.more_until === 'this' ? sunday : body.more_until === 'next' ? addDays(sunday, 7) : undefined;
+          if (v === undefined) return problem(400, 'validation_failed', 'more_until: "this", "next" oder null');
+          if ((await db.missingTables(['driver_prefs.more_until']).catch(() => [])).length) throw new SchemaMissing('driver_prefs.more_until');
+          moreUntil = v;
+        }
+        await db.setPrefs(session.driverId, {
+          ...next,
+          quietFromMin,
+          quietDays,
+          quietEndMin,
+          restUntil: cur?.restUntil ?? null,
+          ...(rainOk !== undefined ? { rainOk } : {}),
+          ...(moreUntil !== undefined ? { moreUntil } : {}),
+        });
         return json(200, await driverAway(session.driverId));
       }
       case '/driver/rest-today': {
@@ -5526,6 +5890,7 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
           quietEndMin: cur?.quietEndMin ?? null,
           restUntil,
           ...(cur?.rainOk !== undefined ? { rainOk: cur.rainOk } : {}),
+          ...(cur?.moreUntil !== undefined ? { moreUntil: cur.moreUntil } : {}),
         });
         return json(200, { ...(await driverAway(session.driverId)), ...(await driverWishes(session.driverId)) });
       }
@@ -5555,7 +5920,11 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
         }
         if (o.day === today && o.fromMin <= berlinHour(now) * 60) return problem(409, 'started', 'Die Schicht hat schon begonnen.');
         if (o.askDriver && o.askDriver !== session.driverId) return problem(409, 'asked_other', 'Gerade ist sie einem anderen Fahrer angeboten.');
-        if (activeShift((await db.wishes(today, session.driverId)).find((w) => w.day === o.day))) return problem(409, 'busy', 'Du hast an dem Tag schon eine Schicht.');
+        const mineAll = await db.wishes(addDays(today, -1), session.driverId);
+        if (activeShift(mineAll.find((w) => w.day === o.day))) return problem(409, 'busy', 'Du hast an dem Tag schon eine Schicht.');
+        // the Arbeitszeitgesetz (D-298): 11 h rest to the shift before and after
+        const lawNow = lawBlockers(mineAll, o.day, o.fromMin, o.toMin);
+        if (lawNow.length) return problem(409, 'law', `${lawNow.join(', ')}: diese Schicht geht für dich nicht.`);
         // for reliable drivers only (D-252)
         if (o.reliableOnly && (await unreliable()).has(session.driverId))
           return problem(409, 'reliable_only', 'Diese Schicht ist nur für Fahrer, die selten fehlen oder absagen.');
@@ -5939,6 +6308,87 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
       case '/driver/subscribe': {
         if (!isPushSubscription(body.subscription)) return problem(400, 'validation_failed', 'subscription fehlt');
         await db.saveSubscription(body.subscription.endpoint, session.driverId, body.subscription);
+        // switched on again (D-300)
+        const ops = await db.opsState().catch(() => null);
+        if (ops?.pushGone?.[session.driverId]) {
+          const { [session.driverId]: _gone, ...rest } = ops.pushGone;
+          await db.putOpsState({ ...ops, pushGone: rest }).catch(() => undefined);
+        }
+        return json(200, { ok: true });
+      }
+      case '/driver/sick': {
+        // "Krank" (D-296): away today (and tomorrow), shifts called off and offered at once; not against reliability
+        const days = Number(body.days ?? 1);
+        if (days !== 1 && days !== 2) return problem(400, 'validation_failed', 'days: 1 (heute) oder 2 (heute und morgen)');
+        const now = deps.now();
+        const today = berlinDate(now);
+        const last = addDays(today, days - 1);
+        const gone = await db.absences(session.driverId);
+        if (!gone.some((a) => a.fromDay <= today && a.toDay >= last)) await db.putAbsence({ driverId: session.driverId, fromDay: today, toDay: last });
+        const mine = (await db.wishes(today, session.driverId)).filter((w) => w.day >= today && w.day <= last);
+        for (const w of mine) if (w.confirmedFrom == null) await db.deleteWish(session.driverId, w.day);
+        const [me] = await db.rows('drivers', 'id', [session.driverId]);
+        const name = String(me?.firstName ?? session.driverId);
+        const parts: string[] = [];
+        let running = false;
+        const minute = berlinHour(now) * 60;
+        for (const w of mine.filter((x): x is ShiftWish & { confirmedFrom: number; confirmedTo: number } => activeShift(x)).sort((a, b) => a.day.localeCompare(b.day))) {
+          if (started(w)) {
+            running = true;
+            continue;
+          }
+          await db.updateWish(session.driverId, w.day, { cancelledAt: now, cancelReason: SICK_REASON, swapOfferedAt: null, swapTo: null });
+          const next = await fromWaitlist(session.driverId, w.day, w.confirmedFrom, w.confirmedTo);
+          const from = w.day === today ? Math.max(w.confirmedFrom, Math.ceil((minute + 1) / 30) * 30) : w.confirmedFrom;
+          const o = next || w.confirmedTo - from < 60 ? null : await publishOpenShift(w.day, from, w.confirmedTo, false, [session.driverId]).catch(() => null);
+          if (o) await logAuto(`${name} krank: ${dayLabel(w.day)} ${hhmm(from)}–${hhmm(w.confirmedTo)} ausgeschrieben`, { kind: 'close_open', ids: [o.id] });
+          parts.push(`${dayLabel(w.day)} ${hhmm(w.confirmedFrom)}–${hhmm(w.confirmedTo)}${next ? ` (übernimmt ${next.successor})` : o ? ' (ausgeschrieben)' : ''}`);
+        }
+        await alarm({
+          title: 'Liefo: Krankmeldung',
+          body: `${name} ist ${days === 1 ? 'heute' : 'heute und morgen'} krank.${parts.length ? ` Schichten: ${parts.join(', ')}.` : ' Keine Schicht betroffen.'}${running ? ' Die laufende Schicht beendet er in der App.' : ''}`,
+          tag: `liefo-sick-${session.driverId}-${today}`,
+        });
+        return json(200, { ...(await driverAway(session.driverId)), ...(await driverWishes(session.driverId)), running });
+      }
+      case '/driver/notice-read': {
+        // the notice to all was read (D-302)
+        const ops = await db.opsState();
+        if (!ops?.notice || ops.notice.id !== Number(body.id)) return problem(404, 'not_found', 'Diese Nachricht gibt es nicht mehr');
+        if (!ops.notice.readBy.includes(session.driverId)) await db.putOpsState({ ...ops, notice: { ...ops.notice, readBy: [...ops.notice.readBy, session.driverId] } });
+        return json(200, await driverWishes(session.driverId));
+      }
+      case '/driver/shift-longer': {
+        // "30 min länger" from the end push (D-304): today's shift ends later, within 24:00 and the law (D-298)
+        const minutes = Number(body.minutes ?? 30);
+        if (!LONGER_CHOICES.includes(minutes)) return problem(400, 'validation_failed', 'Länger um 30 oder 60 Minuten');
+        const now = deps.now();
+        const today = berlinDate(now);
+        const w = (await db.wishes(today, session.driverId)).find((x) => x.day === today);
+        if (!activeShift(w)) return problem(404, 'not_found', 'Keine bestätigte Schicht heute');
+        const minute = Math.floor(berlinHour(now) * 60);
+        if (minute < w.confirmedTo - 60) return problem(409, 'too_early', 'Länger fahren geht in der letzten Stunde der Schicht.');
+        const to = Math.max(w.confirmedTo, Math.round(minute / 15) * 15) + minutes;
+        if (to > 1440) return problem(409, 'too_late', 'Länger als bis 24:00 geht nicht.');
+        const law = lawBlockers((await db.wishes(addDays(today, -1), session.driverId)).filter((x) => x.day !== today), today, w.confirmedFrom, to);
+        if (law.length) return problem(409, 'law', `${law.join(', ')}: länger geht heute nicht.`);
+        await db.extendShift(session.driverId, today, to, Math.max(w.toMin, to));
+        const [me] = await db.rows('drivers', 'id', [session.driverId]);
+        await alarm({ title: 'Liefo: Fahrer bleibt länger', body: `${String(me?.firstName ?? session.driverId)} fährt bis ${hhmm(to)} statt ${hhmm(w.confirmedTo)}.`, tag: `liefo-longer-${session.driverId}-${today}` }, [], {
+          calm: true,
+        });
+        return json(200, await driverWishes(session.driverId));
+      }
+      case '/driver/shift-feedback': {
+        // how the shift was (D-310): good or not, with a reason; today or yesterday, once per day
+        const day = String(body.day ?? '');
+        const today = berlinDate(deps.now());
+        if (day !== today && day !== addDays(today, -1)) return problem(400, 'validation_failed', `Tag ${addDays(today, -1)} oder ${today}`);
+        if (typeof body.good !== 'boolean') return problem(400, 'validation_failed', 'good: true oder false');
+        const reason = body.good ? null : (FEEDBACK_REASONS as readonly string[]).includes(String(body.reason)) ? (String(body.reason) as FeedbackReason) : body.reason == null ? null : undefined;
+        if (reason === undefined) return problem(400, 'validation_failed', `reason: ${FEEDBACK_REASONS.join(', ')}`);
+        if ((await db.missingTables(['shift_feedback']).catch(() => [])).length) throw new SchemaMissing('shift_feedback');
+        await db.logFeedback({ driverId: session.driverId, day, good: body.good, reason });
         return json(200, { ok: true });
       }
     }
@@ -6169,10 +6619,17 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
   const tally = deps.countCalls ? callCounter(db, deps.now) : null;
   async function countCall(route: CallRoute) {
     try {
+      // the saving mode set by hand (D-314), read at most once a minute per worker
+      if (deps.now() - saverModeAt > 60_000) {
+        saverModeAt = deps.now();
+        saverMode = (await db.opsState().catch(() => null))?.saverMode ?? null;
+        applySaver();
+      }
       const total = await tally!(route);
       if (total == null) return;
       // saving mode (D-280), as this worker last counted
-      saver = saverOn(total, berlinDate(deps.now()));
+      saverAuto = saverOn(total, berlinDate(deps.now()));
+      applySaver();
       if (total < FREE_CALLS * CALL_WARN_SHARE) return;
       const month = berlinDate(deps.now()).slice(0, 7);
       const ops = (await db.opsState()) ?? { alerted: false, at: 0 };
@@ -6196,13 +6653,15 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
     try {
       if (path === '/health') {
         const clock = await clockInfo();
-        return json(200, { ok: true, console_online: clock.console_online, push_configured: !!(await vapid()) });
+        // the commit the function runs (D-312), to set against the page's
+        return json(200, { ok: true, console_online: clock.console_online, push_configured: !!(await vapid()), commit: COMMIT });
       }
       if (path.startsWith('/api/v1/')) return await api(req, path);
       if (path.startsWith('/console/')) return await consoleRoute(req, path);
       if (path === '/pair/claim') return await pairClaim(req);
       if (path === '/alarm/subscribe') return await alarmSubscribe(req);
       if (path === '/alarm/act' && req.method === 'POST') return await alarmAct(req);
+      if (path === '/alarm/today' && req.method === 'POST') return await alarmToday(req);
       if (path === '/cron/watch' && req.method === 'POST') return await cronWatch(req);
       if (path === '/cron/weekly' && req.method === 'POST') return await cronWeekly(req);
       if (path === '/cron/overload' && req.method === 'POST') return await cronOverload(req);
@@ -6234,6 +6693,7 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
       if (sink && req.method === 'POST') return await webhookSink(req, sink[1] as string);
       return problem(404, 'not_found', `keine Route für ${req.method} ${path}`);
     } catch (e) {
+      if (e instanceof SchemaMissing) misses[e.table] = (misses[e.table] ?? 0) + 1;
       if (e instanceof SchemaMissing)
         return problem(503, 'schema_missing', `Datenbank-Update fehlt (${e.table}). ${migrationsFor([e.table])} einmal im SQL-Editor von Supabase ausführen.`);
       console.error('[liefo]', e);

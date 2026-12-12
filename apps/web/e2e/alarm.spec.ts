@@ -18,3 +18,43 @@ test('the QR code of the console opens the alarm page with the code filled in (D
   await expect(page.getByTestId('alarm-code-input')).toHaveValue('482 913');
   await expect(page.getByTestId('alarm-enable')).toBeEnabled();
 });
+
+test("today's shifts on a paired alarm phone (D-308)", async ({ page }) => {
+  // the phone's push subscription, as a paired alarm phone has it
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'serviceWorker', {
+      configurable: true,
+      value: { ready: Promise.resolve({ pushManager: { getSubscription: async () => ({ endpoint: 'https://push.example.test/alarm-e2e' }) } }), register: async () => ({}) },
+    });
+  });
+  const sent: unknown[] = [];
+  await page.route('**/functions/v1/liefo/**', async (route) => {
+    const req = route.request();
+    const path = new URL(req.url()).pathname.replace(/.*\/liefo/, '');
+    if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': '*' } });
+    if (path === '/alarm/today') {
+      sent.push(JSON.parse(req.postData() ?? '{}'));
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        headers: { 'access-control-allow-origin': '*' },
+        body: JSON.stringify({
+          day: '2026-12-08',
+          shifts: [
+            { first_name: 'Lea', from_min: 660, to_min: 900, state: 'unterwegs' },
+            { first_name: 'Can', from_min: 1080, to_min: 1320, state: 'kommt 15 min später' },
+            { first_name: 'Ida', from_min: 1080, to_min: 1320, state: 'krank' },
+          ],
+          open: [{ from_min: 1080, to_min: 1320, bonus_cents: 300 }],
+        }),
+      });
+    }
+    return route.fulfill({ status: 200, contentType: 'application/json', headers: { 'access-control-allow-origin': '*' }, body: '{}' });
+  });
+  await page.goto('./#/alarm');
+  const today = page.getByTestId('alarm-today');
+  await expect(today.locator('tr')).toHaveText(['Lea11:00–15:00unterwegs', 'Can18:00–22:00kommt 15 min später', 'Ida18:00–22:00krank']);
+  await expect(today).toContainText('Offen: 18:00–22:00 (+3 €)');
+  expect(sent).toEqual([{ endpoint: 'https://push.example.test/alarm-e2e' }]);
+  await today.screenshot({ path: 'test-results/alarm-today.png' });
+});

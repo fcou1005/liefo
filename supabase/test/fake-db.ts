@@ -1,4 +1,4 @@
-import { alarmGroups, SchemaMissing, type AlarmKind, type AskAnswer, type CashHandover, type ConsoleState, type Db, type DriverAbsence, type DriverPrefs, type InboxEntry, type Lang, type OpenShift, type OpsState, type PlanSettings, type TimesheetAck, type Row, type RpcItem, type ServerState, type ShiftWish, type TemplateRow, type Uptime, type WishPattern } from '../functions/liefo/handler.ts';
+import { alarmGroups, SchemaMissing, type AlarmKind, type AskAnswer, type CashHandover, type ConsoleState, type Db, type DriverAbsence, type DriverPrefs, type FeedbackReason, type InboxEntry, type Lang, type OpenShift, type OpsState, type PlanSettings, type TimesheetAck, type Row, type RpcItem, type ServerState, type ShiftWish, type TemplateRow, type Uptime, type WishPattern } from '../functions/liefo/handler.ts';
 import type { DbTable } from '../functions/liefo/util.ts';
 import type { PushSubscriptionJson } from '../functions/liefo/webpush.ts';
 
@@ -666,6 +666,9 @@ export class FakeDb implements Db {
     // D-279
     if (this.missing.has('plan_settings.late_open')) delete out.lateOpen;
     else out.lateOpen = this.settings.lateOpen ?? false;
+    // D-297
+    if (this.missing.has('plan_settings.noshow_open')) delete out.noshowOpen;
+    else out.noshowOpen = this.settings.noshowOpen ?? false;
     return out;
   }
   async setPlanSettings(x: PlanSettings) {
@@ -714,6 +717,22 @@ export class FakeDb implements Db {
   async markEndReminded(driverId: string, day: string) {
     const w = this.wishRows.get(`${driverId}|${day}`);
     if (w) w.endRemindedAt = this.clock();
+  }
+  async extendShift(driverId: string, day: string, toMin: number, wishToMin: number) {
+    const w = this.wishRows.get(`${driverId}|${day}`);
+    if (!w) return;
+    w.confirmedTo = toMin;
+    w.toMin = wishToMin;
+    if (w.endRemindedAt !== undefined) w.endRemindedAt = null;
+  }
+  feedbackRows = new Map<string, { driverId: string; day: string; good: boolean; reason: FeedbackReason | null }>();
+  async logFeedback(f: { driverId: string; day: string; good: boolean; reason: FeedbackReason | null }) {
+    if (this.missing.has('shift_feedback')) throw new SchemaMissing('shift_feedback');
+    this.feedbackRows.set(`${f.driverId}|${f.day}`, { ...f });
+  }
+  async feedback(fromDay: string) {
+    if (this.missing.has('shift_feedback')) throw new SchemaMissing('shift_feedback');
+    return [...this.feedbackRows.values()].filter((x) => x.day >= fromDay);
   }
   async markCheckinAlarm(driverId: string, day: string) {
     const w = this.wishRows.get(`${driverId}|${day}`);
@@ -767,8 +786,19 @@ export class FakeDb implements Db {
       restUntil: this.missing.has('driver_prefs.rest_until') ? null : (p.restUntil ?? null),
       // D-286
       ...(this.missing.has('driver_prefs.rain_ok') ? {} : { rainOk: p.rainOk ?? this.prefRows.get(driverId)?.rainOk ?? false }),
+      // D-303
+      ...(this.missing.has('driver_prefs.more_until') ? {} : { moreUntil: p.moreUntil !== undefined ? p.moreUntil : (this.prefRows.get(driverId)?.moreUntil ?? null) }),
     };
-    if (row.maxWeekMin === null && row.minWeekMin === null && row.quietFromMin === null && !row.quietDays.length && row.quietEndMin === null && row.restUntil === null && !row.rainOk)
+    if (
+      row.maxWeekMin === null &&
+      row.minWeekMin === null &&
+      row.quietFromMin === null &&
+      !row.quietDays.length &&
+      row.quietEndMin === null &&
+      row.restUntil === null &&
+      !row.rainOk &&
+      (row.moreUntil ?? null) === null
+    )
       this.prefRows.delete(driverId);
     else this.prefRows.set(driverId, row);
   }

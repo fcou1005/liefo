@@ -43,7 +43,10 @@ describe('tablet reads from the stored state (D-99)', () => {
     expect(r.headers.get('X-Liefo-Console')).toBe('online');
     const fromDb = (await r.json()) as { orders: Record<string, unknown>[] };
     const fromEngine = JSON.parse(JSON.stringify(sim.api.listView(sim.store.must('restaurants', rid)))) as Record<string, unknown>[];
-    expect(fromDb.orders).toEqual(fromEngine);
+    // the waiting at the counter (D-305) is the live view's own
+    const strip = (o: Record<string, unknown>) => (o.driver ? { ...o, driver: (({ waiting_since: _w, ...d }) => d)(o.driver as Record<string, unknown>) } : o);
+    expect(fromDb.orders.map(strip)).toEqual(fromEngine);
+    expect(fromDb.orders.every((o) => !o.driver || 'waiting_since' in (o.driver as Record<string, unknown>))).toBe(true);
     // the comparison covers the interesting cases
     expect(fromEngine.length).toBeGreaterThan(5);
     expect(fromEngine.some((o) => o.driver !== null)).toBe(true);

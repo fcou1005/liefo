@@ -151,10 +151,27 @@ export function breakNowText(lang: Foreign, b: { since: number; afterMin: number
 }
 
 /** The shift is over but still running (D-278). */
-export function endShiftText(lang: Foreign, to: number) {
+export function endShiftText(lang: Foreign, to: number, cashCents = 0) {
+  // cash to hand over (D-309) and "30 min longer" (D-304)
+  const cash = cashCents > 0 ? euroIn(lang, cashCents) : '';
   return {
-    en: { title: 'Liefo: Shift still running', body: `Your shift was until ${hm(to)}. Done for today? Then “End shift”.`, action: 'End shift' },
-    tr: { title: 'Liefo: Vardiya hâlâ açık', body: `Vardiyanın bitişi: ${hm(to)}. Bugünlük bitti mi? O zaman „Vardiyayı bitir“.`, action: 'Vardiyayı bitir' },
-    ar: { title: 'Liefo: الوردية لا تزال مفتوحة', body: `كانت ورديتك حتى ${hm(to)}. هل انتهيت لهذا اليوم؟ إذن „إنهاء الوردية“.`, action: 'إنهاء الوردية' },
+    en: {
+      title: 'Liefo: Shift still running',
+      body: `Your shift was until ${hm(to)}. Done for today? Then “End shift”.${cash ? ` Please hand over ${cash} in cash.` : ''}`,
+      action: 'End shift',
+      longer: '30 min longer',
+    },
+    tr: {
+      title: 'Liefo: Vardiya hâlâ açık',
+      body: `Vardiyanın bitişi: ${hm(to)}. Bugünlük bitti mi? O zaman „Vardiyayı bitir“.${cash ? ` Lütfen ${cash} nakit teslim et.` : ''}`,
+      action: 'Vardiyayı bitir',
+      longer: '30 dk daha',
+    },
+    ar: {
+      title: 'Liefo: الوردية لا تزال مفتوحة',
+      body: `كانت ورديتك حتى ${hm(to)}. هل انتهيت لهذا اليوم؟ إذن „إنهاء الوردية“.${cash ? ` يرجى تسليم ${cash} نقدًا.` : ''}`,
+      action: 'إنهاء الوردية',
+      longer: '30 دقيقة إضافية',
+    },
   }[lang];
 }

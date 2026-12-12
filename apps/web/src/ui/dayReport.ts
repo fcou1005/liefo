@@ -41,6 +41,8 @@ export interface DayShiftPlan {
   noShow: boolean;
   /** Extra pay from an open shift (D-157), in cents; left out when none. */
   bonusCents?: number;
+  /** Called off by "Krank" (D-296); added by the function. */
+  sick?: boolean;
 }
 
 /** A start this many minutes after the confirmed one counts as late (D-132). */

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { DayDriver, DayReport } from './dayReport';
-import { ackText, breakCheck, payrollCsv, timesheet, timesheetCsv } from './timesheet';
+import { ackText, breakCheck, payrollCsv, sfnHours, sickHours, timesheet, timesheetCsv } from './timesheet';
 
 const row = (name: string, hours: number, more: Partial<DayDriver> = {}): DayDriver => ({
   driverId: `drv_${name.toLowerCase()}`,
@@ -75,12 +75,15 @@ describe('timesheet per driver and month (D-138)', () => {
 
   it('writes one payroll line per driver and day with the break rule (D-245, D-246)', () => {
     const csv = payrollCsv(timesheet(reports, '2026-12'), { break_after_min: 240, break_min: 30 }).split('\r\n');
-    expect(csv[0]).toBe('Datum;Fahrer;Fahrer-ID;geplant von;geplant bis;Std. gefahren;Pause Min.;Arbeitszeit Std.;Verdienst EUR (inkl. Trinkgeld);davon Trinkgeld EUR;Zuschlag EUR;Pausenregel');
-    expect(csv).toContain('08.12.2026;"Lea";drv_lea;11:00;15:00;4;30;3,5;56,00;2,00;0,00;erfüllt');
-    expect(csv).toContain('08.12.2026;"Can";drv_can;;;3;;3;42,00;2,00;0,00;');
-    expect(csv).toContain('09.12.2026;"Lea";drv_lea;18:00;21:00;2,5;15;2,3;35,00;2,00;5,00;');
+    expect(csv[0]).toBe(
+      'Datum;Fahrer;Fahrer-ID;geplant von;geplant bis;Std. gefahren;Pause Min.;Arbeitszeit Std.;Verdienst EUR (inkl. Trinkgeld);davon Trinkgeld EUR;Zuschlag EUR;Pausenregel;Std. ab 20 Uhr;Std. Sonntag;Std. Feiertag;Krank (Std. laut Plan)',
+    );
+    const line = (start: string) => csv.find((l) => l.startsWith(start));
+    expect(line('08.12.2026;"Lea";drv_lea;11:00;15:00;4;30;3,5;56,00;2,00;0,00;erfüllt;')).toBeDefined();
+    expect(line('08.12.2026;"Can";drv_can;;;3;;3;42,00;2,00;0,00;;')).toBeDefined();
+    expect(line('09.12.2026;"Lea";drv_lea;18:00;21:00;2,5;15;2,3;35,00;2,00;5,00;;')).toBeDefined();
     // missed: planned, nothing driven
-    expect(csv).toContain('08.12.2026;"Ida";drv_ida;11:00;15:00;0;;0;0,00;0,00;0,00;');
+    expect(line('08.12.2026;"Ida";drv_ida;11:00;15:00;0;;0;0,00;0,00;0,00;;0;0;0;0')).toBeDefined();
     expect(csv.at(-1)).toBe('');
     expect(breakCheck(6, 20, { break_after_min: 360, break_min: 30 })).toBe('zu kurz (20 von 30 min)');
     expect(breakCheck(6, null, { break_after_min: 360, break_min: 30 })).toBe('unbekannt');
@@ -98,7 +101,27 @@ describe('timesheet per driver and month (D-138)', () => {
     expect(tab[0]).toBe('Fahrer-ID\tStd. gefahren');
     expect(tab).toContain('drv_lea\t2,5');
     // without options: as before
-    expect(payrollCsv(t).split('\r\n')[0]?.split(';')).toHaveLength(12);
+    expect(payrollCsv(t).split('\r\n')[0]?.split(';')).toHaveLength(16);
+  });
+
+  it('counts hours from 20:00, on Sundays and holidays, and sick shifts by plan (D-306, D-313)', () => {
+    const plan = (from: number, to: number) => ({ from, to, status: 'on_time' as const, startMin: from });
+    // a Sunday evening 18:00 for 4 h: 2 h after 20:00, 4 h on Sunday
+    expect(sfnHours({ day: '2026-12-13', hours: 4, startMin: 1080, plan: plan(1080, 1320) })).toEqual({ night: 2, sunday: 4, holiday: 0 });
+    // Christmas Day (a Friday) from 11:00 for 3,5 h: holiday only
+    expect(sfnHours({ day: '2026-12-25', hours: 3.5, startMin: 660, plan: null })).toEqual({ night: 0, sunday: 0, holiday: 3.5 });
+    // past midnight is cut, without a start nothing
+    expect(sfnHours({ day: '2026-12-08', hours: 6, startMin: 1260, plan: null }).night).toBe(3);
+    expect(sfnHours({ day: '2026-12-08', hours: 6, startMin: null, plan: null })).toEqual({ night: 0, sunday: 0, holiday: 0 });
+    expect(sickHours({ sick: true, plan: { from: 1080, to: 1320, status: 'cancelled', startMin: null } })).toBe(4);
+    expect(sickHours({ plan: { from: 1080, to: 1320, status: 'cancelled', startMin: null } })).toBe(0);
+    const sickReport = {
+      day: '2026-12-10',
+      data: { ...(reports[0] as { data: DayReport }).data, day: '2026-12-10', driverRows: [], shiftPlan: [{ driverId: 'drv_ida', name: 'Ida', from: 1080, to: 1320, cancelled: true, noShow: false, sick: true }] },
+    };
+    const t = timesheet([sickReport], '2026-12');
+    expect(payrollCsv(t, undefined, { columns: ['date', 'name', 'sick'] }).split('\r\n')).toContain('10.12.2026;"Ida";4');
+    expect(payrollCsv(t, undefined, { columns: ['name', 'sick'], perMonth: true }).split('\r\n')).toContain('"Ida";1;4');
   });
 
   it('sums the month per driver when asked (D-291)', () => {

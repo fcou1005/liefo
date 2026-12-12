@@ -288,3 +288,40 @@ test('fleet load banner, today and yesterday for the restaurant and a test recei
   await page.clock.fastForward(61_000);
   await expect(page.getByTestId('tablet-load')).toContainText('neue Bestellungen über die Kasse werden gerade abgelehnt');
 });
+
+test('a driver waiting at the counter shows at the top (D-305)', async ({ page }) => {
+  const now = Date.now();
+  const order = (n: number, status: string, waiting: number | null) => ({
+    id: `ord_w${n}`,
+    external_id: `LIEFO-${n}`,
+    status,
+    assignment_status: 'driver_at_restaurant',
+    possible_duplicate_of: null,
+    duplicate_confirmed: false,
+    est_prep_min: 15,
+    ordered_at: new Date(now - 20 * 60_000).toISOString(),
+    ready_at: null,
+    accept_by: null,
+    driver: { first_name: n === 1 ? 'Lea' : 'Can', eta_at_restaurant: null, waiting_since: waiting === null ? null : new Date(now - waiting * 60_000).toISOString() },
+    dropoff: 'handover',
+    items: [{ name: 'Classic Burger', qty: 1 }],
+    customer_first_name: 'Mira',
+    total_cents: 1090,
+    paid: true,
+  });
+  await page.route('**/functions/v1/liefo/**', async (route) => {
+    const req = route.request();
+    const path = new URL(req.url()).pathname.replace(/.*\/liefo/, '');
+    if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': '*' } });
+    const json = (body: unknown) =>
+      route.fulfill({ status: 200, contentType: 'application/json', headers: { 'access-control-allow-origin': '*', 'access-control-expose-headers': 'x-liefo-console', 'x-liefo-console': 'online' }, body: JSON.stringify(body) });
+    if (path === '/api/v1/restaurant') return json({ id: 'rst_burgerwerk', name: 'Burgerwerk Rotebühl', paused_until: null, extra_prep_min: 0 });
+    if (path === '/api/v1/orders') return json({ orders: [order(1, 'preparing', 4), order(2, 'preparing', 1)] });
+    if (path === '/api/v1/today') return json({ orders: 0, delivered: 0, drivers_today: [], drivers_missing: [] });
+    return json({});
+  });
+  await page.goto('./#/tablet?key=lk_burgerwerk_fix_test');
+  await expect(page.getByTestId('tablet-waiting')).toHaveText('Fahrer Lea wartet seit 4 min an der Theke auf LIEFO-1.');
+  await expect(page.getByTestId('tablet-order-LIEFO-2')).toContainText('wartet seit 1 min an der Theke');
+  await page.getByTestId('tablet-waiting').screenshot({ path: 'test-results/tablet-waiting.png' });
+});

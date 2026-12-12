@@ -1,4 +1,5 @@
 import { planCheck, type DayReport } from './dayReport';
+import { holidayName } from './holidays';
 
 /** One day of a driver's timesheet (D-138). */
 export interface TimesheetDay {
@@ -14,6 +15,10 @@ export interface TimesheetDay {
   handedCents: number | null;
   /** Extra pay from an open shift that was driven (D-157); not for one called off or missed. */
   bonusCents: number;
+  /** First start of the day (D-132), minutes after midnight; null when not known. */
+  startMin?: number | null;
+  /** The shift was called off sick (D-296, D-313). */
+  sick?: boolean;
 }
 
 /** The driver's own confirmation of his month (D-149), as the console gets it. */
@@ -82,6 +87,8 @@ export function timesheet(reports: { day: string; data: DayReport }[], month: st
         cashCents: row?.cashCents ?? null,
         handedCents: row?.handedCents ?? null,
         bonusCents: c && (c.status === 'on_time' || c.status === 'late') ? (planned?.bonusCents ?? 0) : 0,
+        startMin: typeof row?.firstStartMin === 'number' ? row.firstStartMin : (c?.startMin ?? null),
+        ...(planned?.sick ? { sick: true } : {}),
       };
       by.set(name, [...(by.get(name) ?? []), entry]);
     }
@@ -164,7 +171,32 @@ export const PAYROLL_COLUMNS = [
   { key: 'tips', head: 'davon Trinkgeld EUR' },
   { key: 'bonus', head: 'Zuschlag EUR' },
   { key: 'rule', head: 'Pausenregel' },
+  // for the tax-free bonuses of § 3b EStG (D-306): hours from 20:00, on Sundays, on public holidays in Baden-Württemberg
+  { key: 'night', head: 'Std. ab 20 Uhr' },
+  { key: 'sunday', head: 'Std. Sonntag' },
+  { key: 'holiday', head: 'Std. Feiertag' },
+  // planned hours of shifts called off sick (D-313)
+  { key: 'sick', head: 'Krank (Std. laut Plan)' },
 ] as const;
+
+/**
+ * Hours of a day for the bonuses for night, Sunday and holiday work (D-306): from the first start for the driven hours,
+ * breaks included, until 24:00 at most. Without a known start none. A basis for the payroll, which decides the rates.
+ */
+export function sfnHours(d: Pick<TimesheetDay, 'day' | 'hours' | 'startMin' | 'plan'>): { night: number; sunday: number; holiday: number } {
+  const begin = d.startMin ?? d.plan?.startMin ?? null;
+  if (begin == null || d.hours <= 0) return { night: 0, sunday: 0, holiday: 0 };
+  const end = Math.min(1440, begin + Math.round(d.hours * 60));
+  const total = Math.max(0, end - begin) / 60;
+  const night = Math.max(0, end - Math.max(begin, 1200)) / 60;
+  const sunday = new Date(`${d.day}T12:00:00Z`).getUTCDay() === 0 ? total : 0;
+  return { night: round1(night), sunday: round1(sunday), holiday: holidayName(d.day) ? round1(total) : 0 };
+}
+
+/** Planned hours of a shift called off sick (D-313). */
+export function sickHours(d: Pick<TimesheetDay, 'sick' | 'plan'>): number {
+  return d.sick && d.plan ? round1((d.plan.to - d.plan.from) / 60) : 0;
+}
 export type PayrollColumn = (typeof PAYROLL_COLUMNS)[number]['key'];
 export type PayrollSep = ';' | ',' | '\t';
 
@@ -203,6 +235,10 @@ export function payrollCsv(
       tips: money(d.tipsCents),
       bonus: money(d.bonusCents),
       rule: quote(breakCheck(d.hours, d.breakMin, rule)),
+      night: n(sfnHours(d).night),
+      sunday: n(sfnHours(d).sunday),
+      holiday: n(sfnHours(d).holiday),
+      sick: n(sickHours(d)),
     };
     return pick.map((c) => cell[c.key]).join(sep);
   });
@@ -243,6 +279,10 @@ function payrollMonthCsv(rows: TimesheetRow[], rule: { break_after_min?: number 
         tips: money(sum((d) => d.tipsCents)),
         bonus: money(sum((d) => d.bonusCents)),
         rule: String(days.filter((d) => breakCheck(d.hours, d.breakMin, rule).startsWith('zu kurz')).length),
+        night: n(round1(sum((d) => sfnHours(d).night))),
+        sunday: n(round1(sum((d) => sfnHours(d).sunday))),
+        holiday: n(round1(sum((d) => sfnHours(d).holiday))),
+        sick: n(round1(sum((d) => sickHours(d)))),
       };
       const vals = pick.map((c) => cell[c.key]);
       return [...vals.slice(0, at), String(days.length), ...vals.slice(at)].join(sep);

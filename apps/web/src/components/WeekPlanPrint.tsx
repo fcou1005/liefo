@@ -1,9 +1,13 @@
 import { euro } from '../ui/format';
+import { tr, type Lang } from '../ui/lang';
 import { weekBoard, type BoardOpen, type BoardWish } from '../ui/weekBoard';
 import { QrCode } from './Qr';
 
 const hhmm = (min: number) => `${String(Math.floor(min / 60)).padStart(2, '0')}:${String(min % 60).padStart(2, '0')}`;
-export const dayHead = (day: string) => new Intl.DateTimeFormat('de-DE', { weekday: 'short', day: '2-digit', month: '2-digit', timeZone: 'UTC' }).format(Date.parse(`${day}T12:00:00Z`));
+const LOCALES: Record<Lang, string> = { de: 'de-DE', en: 'en-GB', tr: 'tr-TR', ar: 'ar-u-nu-latn' };
+/** "Mo., 14.12." in the reader's language (D-311). */
+export const dayHead = (day: string, lang: Lang = 'de') =>
+  new Intl.DateTimeFormat(LOCALES[lang], { weekday: 'short', day: '2-digit', month: '2-digit', timeZone: 'UTC' }).format(Date.parse(`${day}T12:00:00Z`));
 /** "12–15" for the rain hours of a day (D-273); several stretches with commas. */
 export function rainSpan(hours: number[]): string {
   const list = [...new Set(hours)].sort((a, b) => a - b);
@@ -19,17 +23,17 @@ export function rainSpan(hours: number[]): string {
 const hours = (min: number) => `${String(Math.round(min / 6) / 10).replace('.', ',')} h`;
 
 /** Drivers by days with their confirmed shifts, drivers on duty per day and the open shifts (D-158, D-165). */
-export function WeekBoardTable({ days, wishes, open, rain }: { days: string[]; wishes: BoardWish[]; open: BoardOpen[]; rain?: Record<string, number[]> }) {
+export function WeekBoardTable({ days, wishes, open, rain, lang = 'de' }: { days: string[]; wishes: BoardWish[]; open: BoardOpen[]; rain?: Record<string, number[]>; lang?: Lang }) {
   const b = weekBoard(days, wishes, open);
   const anyOpen = b.open.some((o) => o.length > 0);
   return (
     <table className="wk-grid">
       <thead>
         <tr>
-          <th>Fahrer</th>
+          <th>{tr('Fahrer', lang)}</th>
           {days.map((d) => (
             <th key={d}>
-              {dayHead(d)}
+              {dayHead(d, lang)}
               {/* rain hours (D-273) */}
               {rain?.[d]?.length ? (
                 <span className="wk-rain" title={`Regen um ${rain[d]?.map((h) => `${h} Uhr`).join(', ')}`} data-testid="weekplan-rain">
@@ -39,7 +43,7 @@ export function WeekBoardTable({ days, wishes, open, rain }: { days: string[]; w
               ) : null}
             </th>
           ))}
-          <th>Woche</th>
+          <th>{tr('Woche', lang)}</th>
         </tr>
       </thead>
       <tbody>
@@ -47,20 +51,23 @@ export function WeekBoardTable({ days, wishes, open, rain }: { days: string[]; w
           <tr key={r.driverId} data-testid="weekplan-row">
             <th>{r.name}</th>
             {r.cells.map((c, i) => (
-              <td key={days[i]}>{c ? `${hhmm(c.fromMin)}–${hhmm(c.toMin)}` : ''}</td>
+              // times stay left to right in Arabic (D-311)
+              <td key={days[i]}>{c ? <span dir="ltr">{`${hhmm(c.fromMin)}–${hhmm(c.toMin)}`}</span> : ''}</td>
             ))}
-            <td>{hours(r.minutes)}</td>
+            <td>
+              <span dir="ltr">{hours(r.minutes)}</span>
+            </td>
           </tr>
         ))}
         {b.rows.length === 0 && (
           <tr>
-            <td colSpan={days.length + 2}>Noch keine bestätigten Schichten.</td>
+            <td colSpan={days.length + 2}>{tr('Noch keine bestätigten Schichten.', lang)}</td>
           </tr>
         )}
       </tbody>
       <tfoot>
         <tr>
-          <th>Fahrer im Dienst</th>
+          <th>{tr('Fahrer im Dienst', lang)}</th>
           {b.perDay.map((n, i) => (
             <td key={days[i]}>{n}</td>
           ))}
@@ -68,11 +75,11 @@ export function WeekBoardTable({ days, wishes, open, rain }: { days: string[]; w
         </tr>
         {anyOpen && (
           <tr data-testid="weekplan-open">
-            <th>Noch offen</th>
+            <th>{tr('Noch offen', lang)}</th>
             {b.open.map((list, i) => (
               <td key={days[i]}>
                 {list.map((o) => (
-                  <div key={`${o.fromMin}-${o.toMin}`}>
+                  <div key={`${o.fromMin}-${o.toMin}`} dir="ltr">
                     {hhmm(o.fromMin)}–{hhmm(o.toMin)}
                     {o.bonusCents ? ` +${euro(o.bonusCents)}` : ''}
                     {o.taken ? ` (${o.taken}?)` : ''}

@@ -347,15 +347,39 @@ function PayrollColumns({ value, onChange }: { value: PayrollOpts; onChange: (v:
  * Function invocations this month against the free plan (D-237) and failed background jobs of 24 hours (D-238),
  * loaded when opened.
  */
+/** The commit this page was built from (D-312); "dev" outside the GitHub build. */
+export const PAGE_COMMIT: string = typeof __LIEFO_COMMIT__ === 'string' ? __LIEFO_COMMIT__ : 'dev';
+const dmyOf = (day: string) => day.split('-').reverse().join('.');
+export function commitsDiffer(fn: string | null, page: string): boolean {
+  return !!fn && page !== 'dev' && !fn.startsWith(page) && !page.startsWith(fn);
+}
+/** Function and page from the same commit (D-312), or which one to deploy again. */
+export function commitLine(fn: string | null, page: string): string {
+  const short = (c: string) => c.slice(0, 7);
+  if (!fn) return `Function: Commit unbekannt (nicht von GitHub geladen) · Seite: ${page === 'dev' ? 'lokal' : short(page)}.`;
+  if (page === 'dev') return `Function: ${short(fn)} · Seite: lokal gebaut.`;
+  return commitsDiffer(fn, page)
+    ? `Function läuft auf ${short(fn)}, die Seite auf ${short(page)}: Function veraltet, neu deployen (oder Seite neu laden, falls sie älter ist).`
+    : `Function und Seite auf demselben Stand (${short(page)}).`;
+}
+
 export function FunctionHealth() {
   const b = useBridge();
   const [view, setView] = useState<HealthView | null>(null);
   const [msg, setMsg] = useState('');
+  // the commit of the function against the page's (D-312)
+  const [fnCommit, setFnCommit] = useState<string | null | undefined>(undefined);
   const load = async () => {
     const r = await b.health();
     if ('error' in r) return setMsg(r.error);
     setView(r);
     setMsg('');
+    setFnCommit(await b.functionCommit());
+  };
+  const setMode = async (mode: 'on' | 'off' | null) => {
+    const r = await b.saverMode(mode);
+    if ('error' in r) return setMsg(r.error);
+    setView((v) => (v ? { ...v, saver: r.saver, saver_mode: r.saver_mode } : v));
   };
   const calls = view?.calls ? callsText(view.calls) : null;
   const failed = view?.jobs ? view.jobs.cron.length + view.jobs.http.length : 0;
@@ -377,6 +401,25 @@ export function FunctionHealth() {
         <p className="small muted" data-testid="fn-routes">
           Diesen Monat: {routesText(view.calls.routes_month)}
           {routesText(view.calls.routes_today) ? ` · heute: ${routesText(view.calls.routes_today)}` : ''}
+        </p>
+      )}
+      {view?.forecast?.day_90 && (
+        // at this month's pace (D-307)
+        <p className={`small ${view.forecast.day_100 ? 'err' : ''}`} data-testid="fn-forecast">
+          In diesem Tempo: 90 % am {dmyOf(view.forecast.day_90)}
+          {view.forecast.day_100 ? `, das ganze Kontingent am ${dmyOf(view.forecast.day_100)}` : ', das ganze Kontingent reicht bis Monatsende'}.
+        </p>
+      )}
+      {view && (
+        <p className="small" data-testid="fn-saver-mode">
+          <label>
+            Sparmodus{' '}
+            <select value={view.saver_mode ?? ''} onChange={(e) => void setMode(e.target.value === 'on' || e.target.value === 'off' ? e.target.value : null)} data-testid="saver-mode">
+              <option value="">automatisch (ab 90 % hochgerechnet)</option>
+              <option value="on">an</option>
+              <option value="off">aus</option>
+            </select>
+          </label>
         </p>
       )}
       {view?.saver && (
@@ -412,6 +455,11 @@ export function FunctionHealth() {
         </div>
       )}
       <p className="muted small">Gezählt von der Function selbst, in Paketen: was ein beendeter Worker noch nicht geschrieben hat, fehlt, die Zahl ist also eher zu niedrig.</p>
+      {fnCommit !== undefined && (
+        <p className={`small ${commitsDiffer(fnCommit, PAGE_COMMIT) ? 'err' : 'muted'}`} data-testid="fn-commit">
+          {commitLine(fnCommit, PAGE_COMMIT)}
+        </p>
+      )}
       {msg && <p className="err small">{msg}</p>}
     </details>
   );

@@ -68,6 +68,7 @@ export function AlarmPage() {
           {act.text}
         </p>
       )}
+      {supported && <TodayShifts />}
       <p>
         Fällt die Dispatcher-Konsole während der Öffnungszeit (11:00–23:30) länger als 2 Minuten aus, kommt hier eine Push-Nachricht. Sobald sie
         wieder läuft, kommt eine Entwarnung. Ein bewusst beendeter Live-Betrieb löst keinen Alarm aus.
@@ -105,5 +106,72 @@ export function AlarmPage() {
         <a href="#/">Zur Startseite</a>
       </p>
     </div>
+  );
+}
+
+interface TodayAlarm {
+  day: string;
+  shifts: { first_name: string; from_min: number; to_min: number; state: string }[];
+  open: { from_min: number; to_min: number; bonus_cents: number }[];
+}
+
+const hm = (m: number) => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
+
+/**
+ * Today's shifts on a paired alarm phone (D-308): who comes, who is late, missing or on the road, and the open shifts.
+ * The phone shows itself by its push endpoint; one call when opened and on "Neu laden".
+ */
+export function TodayShifts() {
+  const [view, setView] = useState<TodayAlarm | null>(null);
+  const [err, setErr] = useState('');
+  const load = async () => {
+    try {
+      const reg = await navigator.serviceWorker.ready;
+      const sub = await reg.pushManager.getSubscription();
+      if (!sub) return;
+      const r = await callFn<TodayAlarm>('/alarm/today', { body: { endpoint: sub.endpoint } });
+      if (r.status === 200) {
+        setView(r.body);
+        setErr('');
+      } else if (r.status !== 404) setErr(errorText(r));
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e));
+    }
+  };
+  useEffect(() => {
+    void load();
+  }, []);
+  if (!view && !err) return null;
+  return (
+    <section className="alarm-today" data-testid="alarm-today">
+      <h2>
+        Heute{' '}
+        <button className="btn small" onClick={() => void load()}>
+          Neu laden
+        </button>
+      </h2>
+      {err && <p className="err small">{err}</p>}
+      {view && view.shifts.length === 0 && <p className="muted">Heute keine Schichten bestätigt.</p>}
+      {view && view.shifts.length > 0 && (
+        <table className="small">
+          <tbody>
+            {view.shifts.map((x, i) => (
+              <tr key={i} className={x.state === 'fehlt' || x.state === 'nicht gemeldet' ? 'warn' : ''}>
+                <td>{x.first_name}</td>
+                <td>
+                  {hm(x.from_min)}–{hm(x.to_min)}
+                </td>
+                <td>{x.state}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+      {view && view.open.length > 0 && (
+        <p className="small">
+          Offen: {view.open.map((o) => `${hm(o.from_min)}–${hm(o.to_min)}${o.bonus_cents ? ` (+${(o.bonus_cents / 100).toFixed(0)} €)` : ''}`).join(', ')}
+        </p>
+      )}
+    </section>
   );
 }

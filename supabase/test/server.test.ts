@@ -3,7 +3,26 @@ import { describe, expect, it } from 'vitest';
 import { applyRestaurantSettings } from '../../apps/web/src/live/engine.ts';
 import { berlinMidnight, DeltaBuffer } from '../../apps/web/src/live/sync.ts';
 import { runServerConsole, type ConsoleApi } from '../../apps/web/src/server/console.ts';
-import { breakNote, callCounter, callRoute, createHandler, dayLabelEn, inQuiet, overloadText, phoneAwake, saverOn, SERVER_CONSOLE, type AlarmKind, type Deps, type Row } from '../functions/liefo/handler.ts';
+import {
+  breakNote,
+  budgetForecast,
+  callCounter,
+  callRoute,
+  commitOf,
+  createHandler,
+  dayLabelEn,
+  feedbackSummary,
+  inQuiet,
+  lawBlockers,
+  overloadText,
+  phoneAwake,
+  saverOn,
+  SERVER_CONSOLE,
+  SICK_REASON,
+  type AlarmKind,
+  type Deps,
+  type Row,
+} from '../functions/liefo/handler.ts';
 import { feedIcs } from '../functions/liefo/ics.ts';
 import { dayIn, openShiftText } from '../functions/liefo/i18n.ts';
 import { publicHoliday } from '../functions/liefo/holidays.ts';
@@ -34,6 +53,8 @@ async function setup(at = Date.UTC(2026, 11, 8, 12, 0, 0)) {
   const requests: { url: string; init: RequestInit }[] = [];
   // the forecast Open-Meteo would give (D-235): mm of rain by hour; null answers 500
   const weather: { mm: Record<number, number> | null; calls: string[] } = { mm: null, calls: [] };
+  // push endpoints the push service turns away with 410 (D-300)
+  const gone = new Set<string>();
   const pair = (await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign'])) as CryptoKeyPair;
   const pub = new Uint8Array(await crypto.subtle.exportKey('raw', pair.publicKey));
   const d = (await crypto.subtle.exportKey('jwk', pair.privateKey)).d as string;
@@ -52,7 +73,7 @@ async function setup(at = Date.UTC(2026, 11, 8, 12, 0, 0)) {
       }
       pushes.push(String(url));
       requests.push({ url: String(url), init });
-      return new Response(null, { status: 201 });
+      return new Response(null, { status: gone.has(String(url)) ? 410 : 201 });
     }) as unknown as typeof fetch,
     now: () => now.t,
     sleep: async (ms) => {
@@ -115,7 +136,7 @@ async function setup(at = Date.UTC(2026, 11, 8, 12, 0, 0)) {
   }
 
   const orders = () => [...(db.tables.get('orders')?.values() ?? [])];
-  return { now, db, handle, post, api, run, browserDay, kicks, pushes, requests, orders, weather, deps };
+  return { now, db, handle, post, api, run, browserDay, kicks, pushes, requests, orders, weather, deps, gone };
 }
 
 const order = (n: number, nowMs: number) => ({
@@ -1144,7 +1165,7 @@ describe('missing migration, weekly wishes, driver phones (D-136, D-139, D-140)'
       sub.endpoint = `https://push.example.test/${lea.id}/${n}`;
       await t.db.saveSubscription(sub.endpoint, lea.id, sub);
     }
-    expect(await (await t.post('/console/driver-devices', {})).json()).toEqual({ devices: { [lea.id]: 2 } });
+    expect(await (await t.post('/console/driver-devices', {})).json()).toEqual({ devices: { [lea.id]: 2 }, gone: {} });
     t.pushes.length = 0;
     expect(await (await t.post('/console/driver-test-push', { driver_id: lea.id })).json()).toEqual({ devices: 2, sent: 2, failed: 0 });
     expect(t.pushes).toHaveLength(2);
@@ -1218,14 +1239,14 @@ describe('setup checklist, absences, weekly hours, own month, plan message at 18
     expect(await cron('/cron/wish-reminder')).toMatchObject({ gaps: '12–14 Uhr', asked: 1, sent: 1 });
     expect(t.pushes).toEqual([`https://push.example.test/${can.id}`]);
     expect(await (await as(lea.id)('/driver/absence', { from_day: '2026-12-09', clear: true })).json()).toMatchObject({ absences: [], conflicts: [] });
-    expect(await (await as(lea.id)('/driver/absences', {})).json()).toEqual({ absences: [], max_week_min: null, min_week_min: null, quiet_from_min: null, quiet_days: [], quiet_end_min: null, rest_until: null, rain_ok: false });
+    expect(await (await as(lea.id)('/driver/absences', {})).json()).toEqual({ absences: [], max_week_min: null, min_week_min: null, quiet_from_min: null, quiet_days: [], quiet_end_min: null, rest_until: null, rain_ok: false, more_until: null });
   });
 
   it('keeps the hours per week a driver wants and the shifts of this week before today (D-144)', async () => {
     const { t, lea, can, as } = await twoDrivers();
     expect((await as(lea.id)('/driver/prefs', { max_week_min: 90 })).status).toBe(400);
     expect((await as(lea.id)('/driver/prefs', { max_week_min: 4260 })).status).toBe(400);
-    expect(await (await as(lea.id)('/driver/prefs', { max_week_min: 1200 })).json()).toEqual({ absences: [], max_week_min: 1200, min_week_min: null, quiet_from_min: null, quiet_days: [], quiet_end_min: null, rest_until: null, rain_ok: false });
+    expect(await (await as(lea.id)('/driver/prefs', { max_week_min: 1200 })).json()).toEqual({ absences: [], max_week_min: 1200, min_week_min: null, quiet_from_min: null, quiet_days: [], quiet_end_min: null, rest_until: null, rain_ok: false, more_until: null });
     // Monday 07.12. counts for this week (Tuesday 08.12.), Sunday 06.12. does not; called off and no-show neither
     await t.db.putReport('2026-12-07', {
       day: '2026-12-07',
@@ -1237,7 +1258,7 @@ describe('setup checklist, absences, weekly hours, own month, plan message at 18
     await t.db.putReport('2026-12-06', { day: '2026-12-06', shiftPlan: [{ driverId: lea.id, name: lea.firstName, from: 660, to: 1260, cancelled: false, noShow: false }] });
     const plan = await (await t.post('/console/wishes', {})).json();
     expect(plan).toMatchObject({ prefs: { [lea.id]: 1200 }, week_start: '2026-12-07', past_week_minutes: { [lea.id]: 240 } });
-    expect(await (await as(lea.id)('/driver/prefs', { max_week_min: null })).json()).toEqual({ absences: [], max_week_min: null, min_week_min: null, quiet_from_min: null, quiet_days: [], quiet_end_min: null, rest_until: null, rain_ok: false });
+    expect(await (await as(lea.id)('/driver/prefs', { max_week_min: null })).json()).toEqual({ absences: [], max_week_min: null, min_week_min: null, quiet_from_min: null, quiet_days: [], quiet_end_min: null, rest_until: null, rain_ok: false, more_until: null });
     expect((await (await t.post('/console/wishes', {})).json()).prefs).toEqual({});
   });
 
@@ -1386,15 +1407,15 @@ describe('open shifts, seen, timesheet confirmation, plan limits (D-146, D-147, 
 
   it('stores the dispatcher\'s limits for shift length and rest (D-150)', async () => {
     const { t } = await crew();
-    expect((await (await t.post('/console/wishes', {})).json()).settings).toEqual({ max_shift_min: null, min_rest_min: null, auto_open_cancel: false, auto_open_evening: false, auto_swap: false, auto_split: false, need_profile: null, special_bonus_cents: 0, auto_ask: false, special_auto_ask: false, special_bonus_days: {}, ask_push_limit: null, alarm_calm: false, rain_boost_pct: null, auto_bonus: false, repeat_open: [], break_after_min: null, break_min: null, rain_bonus_cents: 0, reliable_share_pct: 20, late_open: false });
+    expect((await (await t.post('/console/wishes', {})).json()).settings).toEqual({ max_shift_min: null, min_rest_min: null, auto_open_cancel: false, auto_open_evening: false, auto_swap: false, auto_split: false, need_profile: null, special_bonus_cents: 0, auto_ask: false, special_auto_ask: false, special_bonus_days: {}, ask_push_limit: null, alarm_calm: false, rain_boost_pct: null, auto_bonus: false, repeat_open: [], break_after_min: null, break_min: null, rain_bonus_cents: 0, reliable_share_pct: 20, late_open: false, noshow_open: false });
     expect((await t.post('/console/plan-settings', { max_shift_min: 45, min_rest_min: null })).status).toBe(400);
     expect((await t.post('/console/plan-settings', { max_shift_min: 600, min_rest_min: 1500 })).status).toBe(400);
     expect(await (await t.post('/console/plan-settings', { max_shift_min: 600, min_rest_min: 660 })).json()).toEqual({
-      settings: { max_shift_min: 600, min_rest_min: 660, auto_open_cancel: false, auto_open_evening: false, auto_swap: false, auto_split: false, need_profile: null, special_bonus_cents: 0, auto_ask: false, special_auto_ask: false, special_bonus_days: {}, ask_push_limit: null, alarm_calm: false, rain_boost_pct: null, auto_bonus: false, repeat_open: [], break_after_min: null, break_min: null, rain_bonus_cents: 0, reliable_share_pct: 20, late_open: false },
+      settings: { max_shift_min: 600, min_rest_min: 660, auto_open_cancel: false, auto_open_evening: false, auto_swap: false, auto_split: false, need_profile: null, special_bonus_cents: 0, auto_ask: false, special_auto_ask: false, special_bonus_days: {}, ask_push_limit: null, alarm_calm: false, rain_boost_pct: null, auto_bonus: false, repeat_open: [], break_after_min: null, break_min: null, rain_bonus_cents: 0, reliable_share_pct: 20, late_open: false, noshow_open: false },
     });
     // keys left out stay (D-151, D-154)
-    expect((await (await t.post('/console/plan-settings', { auto_open_cancel: true })).json()).settings).toEqual({ max_shift_min: 600, min_rest_min: 660, auto_open_cancel: true, auto_open_evening: false, auto_swap: false, auto_split: false, need_profile: null, special_bonus_cents: 0, auto_ask: false, special_auto_ask: false, special_bonus_days: {}, ask_push_limit: null, alarm_calm: false, rain_boost_pct: null, auto_bonus: false, repeat_open: [], break_after_min: null, break_min: null, rain_bonus_cents: 0, reliable_share_pct: 20, late_open: false });
-    expect((await (await t.post('/console/wishes', {})).json()).settings).toEqual({ max_shift_min: 600, min_rest_min: 660, auto_open_cancel: true, auto_open_evening: false, auto_swap: false, auto_split: false, need_profile: null, special_bonus_cents: 0, auto_ask: false, special_auto_ask: false, special_bonus_days: {}, ask_push_limit: null, alarm_calm: false, rain_boost_pct: null, auto_bonus: false, repeat_open: [], break_after_min: null, break_min: null, rain_bonus_cents: 0, reliable_share_pct: 20, late_open: false });
+    expect((await (await t.post('/console/plan-settings', { auto_open_cancel: true })).json()).settings).toEqual({ max_shift_min: 600, min_rest_min: 660, auto_open_cancel: true, auto_open_evening: false, auto_swap: false, auto_split: false, need_profile: null, special_bonus_cents: 0, auto_ask: false, special_auto_ask: false, special_bonus_days: {}, ask_push_limit: null, alarm_calm: false, rain_boost_pct: null, auto_bonus: false, repeat_open: [], break_after_min: null, break_min: null, rain_bonus_cents: 0, reliable_share_pct: 20, late_open: false, noshow_open: false });
+    expect((await (await t.post('/console/wishes', {})).json()).settings).toEqual({ max_shift_min: 600, min_rest_min: 660, auto_open_cancel: true, auto_open_evening: false, auto_swap: false, auto_split: false, need_profile: null, special_bonus_cents: 0, auto_ask: false, special_auto_ask: false, special_bonus_days: {}, ask_push_limit: null, alarm_calm: false, rain_boost_pct: null, auto_bonus: false, repeat_open: [], break_after_min: null, break_min: null, rain_bonus_cents: 0, reliable_share_pct: 20, late_open: false, noshow_open: false });
     // before the second migration the plan still loads
     t.db.missing.add('plan_settings');
     t.db.missing.add('open_shifts');
@@ -1711,9 +1732,9 @@ describe('rising bonus, last week, reliability, push buttons, week plan link (D-
     await t.db.putReport('2026-12-06', { day: '2026-12-06', shiftPlan: [{ driverId: ida.id, name: ida.firstName, from: 660, to: 900, cancelled: true, noShow: false }] });
     await t.db.putReport('2026-10-01', { day: '2026-10-01', shiftPlan: [{ driverId: lea.id, name: lea.firstName, from: 660, to: 900, cancelled: true, noShow: false }] });
     expect((await (await t.post('/console/wishes', {})).json()).reliability).toEqual({
-      [lea.id]: { shifts: 1, late: 1, missed: 0, cancelled: 0, returned: 0 },
-      [can.id]: { shifts: 1, late: 0, missed: 0, cancelled: 0, returned: 0 },
-      [ida.id]: { shifts: 2, late: 0, missed: 1, cancelled: 1, returned: 0 },
+      [lea.id]: { shifts: 1, late: 1, missed: 0, cancelled: 0, returned: 0, sick: 0 },
+      [can.id]: { shifts: 1, late: 0, missed: 0, cancelled: 0, returned: 0, sick: 0 },
+      [ida.id]: { shifts: 2, late: 0, missed: 1, cancelled: 1, returned: 0, sick: 0 },
     });
   });
 
@@ -2108,7 +2129,7 @@ describe('standard week button, bonus button, two waves, returns, need by hand a
     expect(plan.wishes.find((w: { day: string }) => w.day === '2026-12-11')).toMatchObject({ cancelled: true, cancel_reason: 'Einteilung zurückgegeben' });
     expect(plan.open_shifts.map((o: { day: string }) => o.day)).toEqual(['2026-12-10', '2026-12-11']);
     // the report's return is neither a shift nor calling off
-    expect(plan.reliability[lea.id]).toEqual({ shifts: 0, late: 0, missed: 0, cancelled: 0, returned: 1 });
+    expect(plan.reliability[lea.id]).toEqual({ shifts: 0, late: 0, missed: 0, cancelled: 0, returned: 1, sick: 0 });
   });
 
   it('sets the need from the reports against the one by hand, which can come first (D-180)', async () => {
@@ -2202,8 +2223,8 @@ describe('gaps from the preview, special days, open shifts in two waves, least h
 
   it('keeps the least hours a week a driver wants for the proposal (D-184)', async () => {
     const { t, lea, as } = await crew();
-    expect(await (await as(lea.id)('/driver/prefs', { min_week_min: 720 })).json()).toEqual({ absences: [], max_week_min: null, min_week_min: 720, quiet_from_min: null, quiet_days: [], quiet_end_min: null, rest_until: null, rain_ok: false });
-    expect(await (await as(lea.id)('/driver/prefs', { max_week_min: 1200 })).json()).toEqual({ absences: [], max_week_min: 1200, min_week_min: 720, quiet_from_min: null, quiet_days: [], quiet_end_min: null, rest_until: null, rain_ok: false });
+    expect(await (await as(lea.id)('/driver/prefs', { min_week_min: 720 })).json()).toEqual({ absences: [], max_week_min: null, min_week_min: 720, quiet_from_min: null, quiet_days: [], quiet_end_min: null, rest_until: null, rain_ok: false, more_until: null });
+    expect(await (await as(lea.id)('/driver/prefs', { max_week_min: 1200 })).json()).toEqual({ absences: [], max_week_min: 1200, min_week_min: 720, quiet_from_min: null, quiet_days: [], quiet_end_min: null, rest_until: null, rain_ok: false, more_until: null });
     expect((await as(lea.id)('/driver/prefs', { max_week_min: 600 })).status).toBe(400);
     expect((await as(lea.id)('/driver/prefs', { min_week_min: 90 })).status).toBe(400);
     expect((await (await t.post('/console/wishes', {})).json()).min_prefs).toEqual({ [lea.id]: 720 });
@@ -3149,6 +3170,8 @@ describe('check-in, budget, job health, undo, waiting list, rain, repeats, break
       },
       streaks: [],
       saver: false,
+      saver_mode: null,
+      forecast: { day_90: null, day_100: null },
     });
     // the function counts its own requests; at 400 000 the alarm phones hear of it once
     t.db.callRows.set('2026-12-01', 399_999 - 4_000);
@@ -3165,7 +3188,7 @@ describe('check-in, budget, job health, undo, waiting list, rain, repeats, break
     t.db.missing.add('liefo_job_health');
     t.now.t += 61_000;
     expect((await counted(new Request(`${LIEFO}/health`))).status).toBe(200);
-    expect(await (await t.post('/console/health', {})).json()).toEqual({ calls: null, jobs: null, streaks: [], saver: false });
+    expect(await (await t.post('/console/health', {})).json()).toEqual({ calls: null, jobs: null, streaks: [], saver: false, saver_mode: null, forecast: null });
   });
 
   it('takes back an open shift Liefo offered and a swap it approved, once and only while possible (D-239)', async () => {
@@ -3762,7 +3785,7 @@ describe('shift start, break and end pushes, coming later, saving mode, language
     await t.post('/console/open-shift', { day: '2026-12-11', from_min: 1080, to_min: 1320, ask: true });
     expect(t.db.openRows.at(-1)?.askDriver).toBe(ida.id);
     // with her hours in that week she is no longer first
-    await confirm(c, ida.id, '2026-12-09', 600, 1320);
+    await confirm(c, ida.id, '2026-12-09', 600, 1200);
     await t.post('/console/open-shift', { day: '2026-12-12', from_min: 1080, to_min: 1320, ask: true });
     expect([lea.id, can.id]).toContain(t.db.openRows.at(-1)?.askDriver);
   });
@@ -3820,3 +3843,255 @@ describe('shift start, break and end pushes, coming later, saving mode, language
   });
 });
 
+
+describe('sick, rest when not come, working hours law, migration list, lost phones, notice, more hours, longer, waiting, forecast, alarm today, feedback, saving by hand (D-296 to D-315)', () => {
+  const confirm = async (c: Awaited<ReturnType<typeof crew>>, driverId: string, day: string, from: number, to: number) => {
+    await c.as(driverId)('/driver/wish', { day, from_min: from, to_min: to });
+    return c.t.post('/console/shift-confirm', { driver_id: driverId, day, from_min: from, to_min: to });
+  };
+  const listen = async (c: Awaited<ReturnType<typeof crew>>, driverId: string) => {
+    const r = await readableSubscription(c.endpoint(driverId));
+    await c.t.db.saveSubscription(r.sub.endpoint, driverId, r.sub);
+    const from = c.t.requests.length;
+    return async () => Promise.all(c.t.requests.slice(from).filter((x) => x.url === r.sub.endpoint).map((x) => r.read(x.init.body as Bytes)));
+  };
+  const driverRow = (c: Awaited<ReturnType<typeof crew>>, id: string, extra: Record<string, unknown>) => Object.assign(c.t.db.tables.get('drivers')?.get(id) as object, extra);
+
+  it('reports sick for today and tomorrow: shifts called off and offered, not against reliability (D-296)', async () => {
+    const c = await crew();
+    const { t, lea, as } = c;
+    expect((await confirm(c, lea.id, '2026-12-08', 1080, 1320)).status).toBe(200);
+    expect((await confirm(c, lea.id, '2026-12-09', 1080, 1320)).status).toBe(200);
+    await as(lea.id)('/driver/wish', { day: '2026-12-10', from_min: 1080, to_min: 1320 });
+    expect((await as(lea.id)('/driver/sick', { days: 3 })).status).toBe(400);
+    const r = await (await as(lea.id)('/driver/sick', { days: 2 })).json();
+    expect(r.absences).toEqual([{ from_day: '2026-12-08', to_day: '2026-12-09' }]);
+    expect(r.running).toBe(false);
+    const mine = await t.db.wishes('2026-12-08', lea.id);
+    expect(mine.filter((w) => w.cancelReason === SICK_REASON).map((w) => w.day)).toEqual(['2026-12-08', '2026-12-09']);
+    // a wish after the sick days stays
+    expect(mine.some((w) => w.day === '2026-12-10')).toBe(true);
+    expect(t.db.openRows.map((o) => [o.day, o.fromMin, o.toMin])).toEqual([
+      ['2026-12-08', 1080, 1320],
+      ['2026-12-09', 1080, 1320],
+    ]);
+    expect(((await t.db.opsState())?.autoLog ?? []).map((x) => x.text)).toEqual([expect.stringContaining('krank: Di., 08.12. 18:00–22:00 ausgeschrieben'), expect.stringContaining('krank: Mi., 09.12.')]);
+    const plan = await (await t.post('/console/wishes', {})).json();
+    expect(plan.sick_month).toEqual({ [lea.id]: ['2026-12-08', '2026-12-09'] });
+    // in the day report it is sick, neither a shift nor calling off
+    t.now.t = Date.UTC(2026, 11, 9, 3, 30);
+    const res = await t.post('/console/report', { day: '2026-12-08', data: { day: '2026-12-08', orders: 0 } });
+    expect(res.status).toBe(200);
+    t.now.t = Date.UTC(2026, 11, 10, 12, 0);
+    const rel = (await (await t.post('/console/wishes', {})).json()).reliability;
+    expect(rel[lea.id]).toEqual({ shifts: 0, late: 0, missed: 0, cancelled: 0, returned: 0, sick: 1 });
+  });
+
+  it('offers the rest of a shift by itself when the driver does not come, with the setting (D-297)', async () => {
+    const c = await crew();
+    const { t, lea, cron } = c;
+    await confirm(c, lea.id, '2026-12-08', 1080, 1320);
+    driverRow(c, lea.id, { status: 'offline', manual: false });
+    t.db.missing.add('plan_settings.noshow_open');
+    expect((await t.post('/console/plan-settings', { noshow_open: true })).status).toBe(503);
+    t.db.missing.delete('plan_settings.noshow_open');
+    expect((await (await t.post('/console/plan-settings', { noshow_open: true })).json()).settings.noshow_open).toBe(true);
+    t.now.t = Date.UTC(2026, 11, 8, 17, 20);
+    const r = await (await cron('/cron/no-show')).json();
+    expect(r.opened).toEqual(['18:30–22:00']);
+    expect(t.db.openRows.map((o) => [o.fromMin, o.toMin])).toEqual([[1110, 1320]]);
+    // the button is not needed then
+    expect(kinds(t)).not.toContain('open');
+    expect(((await t.db.opsState())?.autoLog ?? []).at(-1)?.text).toContain('nicht erschienen: 18:30–22:00 ausgeschrieben');
+  });
+
+  it('keeps 10 hours a day and 11 hours of rest by the working hours law (D-298)', async () => {
+    expect(lawBlockers([], '2026-12-09', 600, 1260)).toEqual(['Arbeitszeitgesetz: über 10 h']);
+    expect(lawBlockers([{ day: '2026-12-08', confirmedFrom: 1080, confirmedTo: 1440, cancelledAt: null }], '2026-12-09', 600, 840)).toEqual(['Arbeitszeitgesetz: unter 11 h Ruhe']);
+    expect(lawBlockers([{ day: '2026-12-08', confirmedFrom: 1080, confirmedTo: 1440, cancelledAt: 1 }], '2026-12-09', 600, 840)).toEqual([]);
+    expect(lawBlockers([{ day: '2026-12-10', confirmedFrom: 600, confirmedTo: 900, cancelledAt: null }], '2026-12-09', 1080, 1440)).toEqual(['Arbeitszeitgesetz: unter 11 h Ruhe']);
+    const c = await crew();
+    const { t, lea, can, as } = c;
+    expect((await confirm(c, lea.id, '2026-12-08', 1080, 1440)).status).toBe(200);
+    const r = await confirm(c, lea.id, '2026-12-09', 600, 840);
+    expect(r.status).toBe(409);
+    expect((await r.json()).error.code).toBe('law');
+    expect((await t.post('/console/shift-confirm', { driver_id: lea.id, day: '2026-12-09', from_min: 600, to_min: 840, force: true })).status).toBe(200);
+    // an open shift Can cannot take by the law: 10 h after his shift till midnight
+    await t.post('/console/open-shift', { day: '2026-12-09', from_min: 1140, to_min: 1440 });
+    await confirm(c, can.id, '2026-12-08', 1140, 1320);
+    const id = t.db.openRows.at(-1)!.id;
+    const taken = await as(can.id)('/driver/open-take', { id });
+    expect(taken.status).toBe(200);
+    await t.post('/console/open-shift', { day: '2026-12-10', from_min: 600, to_min: 840 });
+    const id2 = t.db.openRows.at(-1)!.id;
+    const no = await as(can.id)('/driver/open-take', { id: id2 });
+    expect(no.status).toBe(409);
+    expect((await no.json()).error.message).toContain('11 h Ruhe');
+    void lea;
+  });
+
+  it('lists what is off without the migration and the 503 since start (D-299), and the commit (D-312)', async () => {
+    const { t, as, lea } = await crew();
+    t.db.missing.add('driver_prefs.more_until');
+    t.db.missing.add('shift_feedback');
+    expect((await as(lea.id)('/driver/prefs', { more_until: 'this' })).status).toBe(503);
+    const setup = await (await t.post('/console/setup', {})).json();
+    expect(setup.off).toEqual([
+      { d: 'D-303', what: '„Mehr Stunden gewünscht“', col: 'driver_prefs.more_until' },
+      { d: 'D-310', what: 'Rückmeldung nach der Schicht', col: 'shift_feedback' },
+    ]);
+    expect(setup.misses).toEqual({ 'driver_prefs.more_until': 1 });
+    expect(commitOf('https://raw.githubusercontent.com/fcou1005/liefo/807025a774d8874a626cf9f2d424b7f5c010faaa/supabase/functions/liefo/handler.ts')).toBe('807025a774d8874a626cf9f2d424b7f5c010faaa');
+    expect(commitOf('file:///home/x/supabase/functions/liefo/handler.ts')).toBeNull();
+    expect(await (await t.handle(new Request(`${LIEFO}/health`))).json()).toMatchObject({ ok: true, commit: null });
+  });
+
+  it('notes a phone the push service turned away and asks the driver to switch on again (D-300)', async () => {
+    const c = await crew();
+    const { t, lea, as } = c;
+    t.gone.add(c.endpoint(lea.id));
+    await t.post('/console/driver-test-push', { driver_id: lea.id });
+    const gone = (await (await t.post('/console/driver-devices', {})).json()).gone;
+    expect(gone[lea.id]).toBe(t.now.t);
+    expect((await (await as(lea.id)('/driver/wishes', {})).json()).push_gone).toBe(t.now.t);
+    expect((await (await t.post('/console/setup', {})).json()).push_gone).toBe(1);
+    const sub = await opsSubscription();
+    await as(lea.id)('/driver/subscribe', { subscription: sub });
+    expect((await (await as(lea.id)('/driver/wishes', {})).json()).push_gone).toBeUndefined();
+  });
+
+  it('sends a notice to all drivers and counts who read it (D-302)', async () => {
+    const c = await crew();
+    const { t, lea, can, as } = c;
+    expect((await t.post('/console/notice', { text: 'x' })).status).toBe(400);
+    await as(can.id)('/driver/lang', { lang: 'en' });
+    const hear = await listen(c, can.id);
+    const r = await (await t.post('/console/notice', { text: 'Ab Montag neue Abholtheke am Burgerwerk.' })).json();
+    expect(r.push.sent).toBeGreaterThanOrEqual(3);
+    expect((await hear())[0]).toMatchObject({ title: 'Liefo: Message from dispatch', body: 'Ab Montag neue Abholtheke am Burgerwerk.' });
+    const w = await (await as(lea.id)('/driver/wishes', {})).json();
+    expect(w.notice).toMatchObject({ text: 'Ab Montag neue Abholtheke am Burgerwerk.', read: false });
+    expect((await as(lea.id)('/driver/notice-read', { id: 1 })).status).toBe(404);
+    expect((await (await as(lea.id)('/driver/notice-read', { id: w.notice.id })).json()).notice.read).toBe(true);
+    await as(lea.id)('/driver/notice-read', { id: w.notice.id });
+    expect((await (await t.post('/console/wishes', {})).json()).notice).toMatchObject({ read: 1, read_names: [lea.firstName] });
+    // a week later it is gone
+    t.now.t += 8 * 86_400_000;
+    expect((await (await as(lea.id)('/driver/wishes', {})).json()).notice).toBeUndefined();
+    expect((await (await t.post('/console/notice', { clear: true })).json()).notice).toBeNull();
+  });
+
+  it('asks drivers who want more hours right after those free today (D-303)', async () => {
+    const c = await crew();
+    const { t, can, ida, as } = c;
+    expect((await as(ida.id)('/driver/prefs', { more_until: 'soon' })).status).toBe(400);
+    expect((await (await as(ida.id)('/driver/prefs', { more_until: 'this' })).json()).more_until).toBe('2026-12-13');
+    await confirm(c, ida.id, '2026-12-09', 1080, 1320);
+    await t.post('/console/open-shift', { day: '2026-12-11', from_min: 1080, to_min: 1320, ask: true });
+    expect(t.db.openRows.at(-1)?.askDriver).toBe(ida.id);
+    // next week is past this Sunday
+    await t.post('/console/open-shift', { day: '2026-12-15', from_min: 1080, to_min: 1320, ask: true });
+    expect(t.db.openRows.at(-1)?.askDriver).not.toBe(ida.id);
+    expect((await (await as(ida.id)('/driver/prefs', { more_until: 'next' })).json()).more_until).toBe('2026-12-20');
+    expect((await (await t.post('/console/wishes', {})).json()).more).toEqual({ [ida.id]: '2026-12-20' });
+    expect((await (await as(ida.id)('/driver/prefs', { more_until: null })).json()).more_until).toBeNull();
+    void can;
+  });
+
+  it('offers 30 minutes longer in the end push when drivers are needed, with the cash to hand over (D-304, D-309)', async () => {
+    const c = await crew();
+    const { t, lea, as } = c;
+    await confirm(c, lea.id, '2026-12-08', 660, 1080);
+    driverRow(c, lea.id, { status: 'idle', manual: true, currentShiftId: `sh-${lea.id}`, routePlanId: null });
+    const hear = await listen(c, lea.id);
+    // an open shift starts within the hour
+    await t.post('/console/open-shift', { day: '2026-12-08', from_min: 1110, to_min: 1320 });
+    t.now.t = Date.UTC(2026, 11, 8, 17, 16);
+    expect(await (await c.cron('/cron/shift-reminders')).json()).toMatchObject({ end_reminders: 1 });
+    const end = (await hear()).at(-1) as { body: string; actions: { action: string; url: string }[] };
+    expect(end.actions.map((a) => a.action)).toEqual(['end', 'longer']);
+    expect(end.actions[1]?.url).toContain('&longer=30');
+    expect((await as(lea.id)('/driver/shift-longer', { minutes: 45 })).status).toBe(400);
+    const w = await (await as(lea.id)('/driver/shift-longer', { minutes: 30 })).json();
+    expect(w.wishes.find((x: { day: string }) => x.day === '2026-12-08')).toMatchObject({ confirmed_to: 1125 });
+    // the end push may come again after the new end
+    t.now.t = Date.UTC(2026, 11, 8, 17, 50);
+    expect(await (await c.cron('/cron/shift-reminders')).json()).not.toHaveProperty('end_reminders');
+    t.now.t = Date.UTC(2026, 11, 8, 18, 1);
+    expect(await (await c.cron('/cron/shift-reminders')).json()).toMatchObject({ end_reminders: 1 });
+    // not beyond 24:00, not in the first hours
+    t.now.t = Date.UTC(2026, 11, 8, 12, 0);
+    expect((await as(lea.id)('/driver/shift-longer', { minutes: 30 })).status).toBe(409);
+  });
+
+  it('shows how long a driver waits at the counter on the tablet (D-305)', async () => {
+    const t = await setup();
+    await t.browserDay({ minutes: 60 });
+    const stops = [...(t.db.tables.get('route_stops')?.values() ?? [])] as unknown as { orderId: string; kind: string; status: string; routePlanId: string; arrivedAt: number | null }[];
+    const asgs = [...(t.db.tables.get('assignments')?.values() ?? [])] as unknown as { orderId: string; driverId: string | null; status: string; routePlanId: string | null }[];
+    const asg = asgs.find((a) => a.driverId && a.status !== 'offered' && a.routePlanId && stops.some((s) => s.orderId === a.orderId && s.kind === 'pickup' && s.routePlanId === a.routePlanId));
+    expect(asg).toBeDefined();
+    if (!asg) return;
+    const order = t.db.tables.get('orders')?.get(asg.orderId) as Record<string, unknown>;
+    order.pickedUpAt = null;
+    const stop = stops.find((s) => s.orderId === asg.orderId && s.kind === 'pickup' && s.routePlanId === asg.routePlanId)!;
+    stop.status = 'arrived';
+    stop.arrivedAt = 100;
+    const rid = String(order.restaurantId);
+    await t.db.setApiKeys([{ keyHash: await sha256Hex('lk_wait'), restaurantId: rid }]);
+    const r = await (await t.handle(new Request(`${LIEFO}/api/v1/orders`, { headers: { 'X-Api-Key': 'lk_wait' } }))).json();
+    const v = r.orders.find((o: { id: string }) => o.id === asg.orderId);
+    expect(v.driver.waiting_since).toBe('2026-12-07T23:01:40.000Z');
+  });
+
+  it('forecasts the day of 90 % and sets the saving mode by hand (D-307, D-314)', async () => {
+    expect(budgetForecast(150_000, '2026-12-10')).toEqual({ day_90: '2026-12-30', day_100: null });
+    expect(budgetForecast(200_000, '2026-12-10')).toEqual({ day_90: '2026-12-23', day_100: '2026-12-25' });
+    expect(budgetForecast(0, '2026-12-10')).toEqual({ day_90: null, day_100: null });
+    const { t, as, lea } = await crew();
+    expect((await t.post('/console/saver', { mode: 'maybe' })).status).toBe(400);
+    expect(await (await t.post('/console/saver', { mode: 'on' })).json()).toEqual({ saver_mode: 'on', saver: true });
+    expect((await (await as(lea.id)('/driver/state', {})).json()).saver).toBe(true);
+    expect((await (await t.post('/console/health', {})).json()).saver_mode).toBe('on');
+    expect(await (await t.post('/console/saver', { mode: null })).json()).toEqual({ saver_mode: null, saver: false });
+    expect((await (await as(lea.id)('/driver/state', {})).json()).saver).toBeUndefined();
+  });
+
+  it("lists today's shifts for a paired alarm phone only (D-308)", async () => {
+    const c = await crew();
+    const { t, lea, can, ida, as, phone } = c;
+    await confirm(c, lea.id, '2026-12-08', 780, 1080);
+    await confirm(c, can.id, '2026-12-08', 1080, 1320);
+    await confirm(c, ida.id, '2026-12-08', 1080, 1320);
+    driverRow(c, lea.id, { status: 'idle', manual: true });
+    await as(ida.id)('/driver/sick', { days: 1 });
+    const post = (endpoint: string) => t.handle(new Request(`${LIEFO}/alarm/today`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ endpoint }) }));
+    expect((await post('https://push.example.test/unknown')).status).toBe(404);
+    const r = await (await post(phone.endpoint)).json();
+    expect(r.shifts.map((x: { first_name: string; state: string }) => [x.first_name, x.state])).toEqual([
+      [lea.firstName, 'frei'],
+      ...[
+        [can.firstName, 'später'],
+        [ida.firstName, 'krank'],
+      ].sort((a, b) => a[0]!.localeCompare(b[0]!, 'de')),
+    ]);
+    expect(r.open).toEqual([{ from_min: 1080, to_min: 1320, bonus_cents: 0 }]);
+  });
+
+  it('keeps how the shift was and sums the week (D-310)', async () => {
+    const { t, lea, can, as, cron } = await crew();
+    expect((await as(lea.id)('/driver/shift-feedback', { day: '2026-12-01', good: true })).status).toBe(400);
+    expect((await as(lea.id)('/driver/shift-feedback', { day: '2026-12-08', good: false, reason: 'boring' })).status).toBe(400);
+    await as(lea.id)('/driver/shift-feedback', { day: '2026-12-08', good: false, reason: 'wait' });
+    await as(can.id)('/driver/shift-feedback', { day: '2026-12-08', good: true });
+    expect((await (await t.post('/console/wishes', {})).json()).feedback_7).toEqual({ good: 1, bad: 1, reasons: { wait: 1 } });
+    expect(feedbackSummary([{ good: false, reason: null }])).toEqual({ good: 0, bad: 1, reasons: {} });
+    await t.post('/console/plan-settings', { alarm_calm: true });
+    t.now.t = Date.UTC(2026, 11, 14, 3, 0);
+    await cron('/cron/weekly');
+    expect(JSON.stringify((await t.db.opsState())?.calmQueue ?? [])).toContain('Rückmeldungen 7 Tage: 1× gut, 1× nicht gut (Warten 1)');
+    t.db.missing.add('shift_feedback');
+    expect((await as(lea.id)('/driver/shift-feedback', { day: '2026-12-14', good: true })).status).toBe(503);
+  });
+});

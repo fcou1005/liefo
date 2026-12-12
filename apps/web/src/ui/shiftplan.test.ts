@@ -387,3 +387,15 @@ describe('round 28 helpers (D-276 to D-295)', () => {
   });
 });
 
+
+describe('sick and more hours on the driver card (D-296, D-303)', () => {
+  it('names sick shifts and more hours, and counts sick apart from reliability', () => {
+    expect(driverCardLines({ drivenMin: 600, plannedMin: 0, sickDays: ['2026-12-08', '2026-12-09'], moreUntil: '2026-12-20' })).toEqual([
+      'Monat: 10 h gefahren, 0 h noch geplant',
+      'Krank diesen Monat: 2 Schichten (08.12., 09.12.)',
+      'Will mehr Stunden bis 20.12.',
+    ]);
+    expect(reliabilityText({ shifts: 0, late: 0, missed: 0, cancelled: 0, sick: 1 })).toBe('0 Schichten in 30 Tagen · 1× krank');
+    expect(reliabilityText({ shifts: 2, late: 0, missed: 0, cancelled: 0, sick: 1 })).toBe('2 Schichten in 30 Tagen · alle wie geplant · 1× krank');
+  });
+});

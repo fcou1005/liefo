@@ -53,6 +53,35 @@ const OUTBOX_ACTIONS = new Set<DriverAction['action']>(['arrive', 'pickup', 'dro
 const OUTBOX_KEY = 'liefo-outbox';
 const OUTBOX_MAX = 20;
 const OUTBOX_RETRY_MS = 10_000;
+/** Calls about the own shift that may wait for the network too (D-301): they say what was, not what to do now. */
+export const PLAN_OUTBOX_PATHS = new Set(['/driver/shift-checkin', '/driver/shift-late', '/driver/shift-seen', '/driver/shift-feedback', '/driver/notice-read']);
+const PLAN_OUTBOX_KEY = 'liefo-plan-outbox';
+const PLAN_OUTBOX_MAX = 10;
+export type PlanOutboxItem = { path: string; body: Record<string, unknown>; at: number };
+
+/** Appends a call; the same call for the same day replaces the older one (D-301). */
+export function planOutboxAdd(items: PlanOutboxItem[], item: PlanOutboxItem): PlanOutboxItem[] {
+  const same = (x: PlanOutboxItem) => x.path === item.path && String(x.body.day ?? x.body.id ?? '') === String(item.body.day ?? item.body.id ?? '');
+  return [...items.filter((x) => !same(x)), item].slice(-PLAN_OUTBOX_MAX);
+}
+
+function loadPlanOutbox(): PlanOutboxItem[] {
+  try {
+    const v = JSON.parse(localStorage.getItem(PLAN_OUTBOX_KEY) ?? '[]') as unknown;
+    return Array.isArray(v) ? (v as PlanOutboxItem[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function savePlanOutbox(items: PlanOutboxItem[]) {
+  try {
+    if (items.length) localStorage.setItem(PLAN_OUTBOX_KEY, JSON.stringify(items));
+    else localStorage.removeItem(PLAN_OUTBOX_KEY);
+  } catch {
+    /* private mode */
+  }
+}
 
 /** Appends an action; only the latest position is kept, and at most OUTBOX_MAX items. */
 export function outboxAdd(items: { action: DriverAction; at: number }[], action: DriverAction, at: number) {
@@ -274,8 +303,12 @@ class Remote {
     return { ok: false, error: 'queued' };
   }
 
+  /** Calls about the own shift sent without network (D-301), sent again when it is back. */
+  planOutbox: PlanOutboxItem[] = loadPlanOutbox();
+
   async flushOutbox() {
     const s = this.session;
+    if (s && this.planOutbox.length && !this.flushing) await this.flushPlanOutbox(s.token);
     if (!s || this.flushing || this.outbox.length === 0) return;
     this.flushing = true;
     try {
@@ -293,6 +326,18 @@ class Remote {
       this.bump();
       void this.refresh();
     }
+  }
+
+  private async flushPlanOutbox(token: string) {
+    while (this.planOutbox.length) {
+      const item = this.planOutbox[0] as PlanOutboxItem;
+      const r = await callFn(item.path, { body: item.body, headers: { 'X-Driver-Token': token } });
+      if (r.status === 0) break;
+      this.planOutbox = this.planOutbox.slice(1);
+      savePlanOutbox(this.planOutbox);
+      if (r.status !== 200) this.outboxError = `Nachgesendet, aber abgelehnt: ${errorText(r)}`;
+    }
+    this.bump();
   }
 
   /** Uploads the delivery photo; the function stores it, hashes it and asks the console to deliver (D-44). */
@@ -436,6 +481,8 @@ class Remote {
     quiet_end_min?: number | null;
     /** Likes to ride in the rain (D-286). */
     rain_ok?: boolean;
+    /** More hours this or next week (D-303). */
+    more_until?: 'this' | 'next' | null;
   }): Promise<DriverAway | { error: string }> {
     return this.planCall<DriverAway>('/driver/prefs', patch);
   }
@@ -475,6 +522,26 @@ class Remote {
     return this.planCall('/driver/shift-late', { day, minutes });
   }
 
+  /** "Krank" (D-296): today, or today and tomorrow. */
+  async sick(days: 1 | 2): Promise<(DriverAway & DriverPlan & { running: boolean }) | { error: string }> {
+    return this.planCall('/driver/sick', { days });
+  }
+
+  /** The notice to all was read (D-302). */
+  async noticeRead(id: number): Promise<DriverPlan | { error: string }> {
+    return this.planCall('/driver/notice-read', { id });
+  }
+
+  /** "30 min länger" from the end push (D-304). */
+  async shiftLonger(minutes = 30): Promise<DriverPlan | { error: string }> {
+    return this.planCall('/driver/shift-longer', { minutes });
+  }
+
+  /** How the shift was (D-310). */
+  async shiftFeedback(day: string, good: boolean, reason?: string): Promise<{ ok: true } | { error: string }> {
+    return this.planCall<{ ok: true }>('/driver/shift-feedback', { day, good, ...(reason ? { reason } : {}) });
+  }
+
   /** The language of the pushes (D-264, D-282); errors are ignored, the app keeps its own choice. */
   async setLang(lang: Lang): Promise<void> {
     await this.planCall('/driver/lang', { lang }).catch(() => undefined);
@@ -500,6 +567,13 @@ class Remote {
     if (!s) return { error: 'nicht angemeldet' };
     const r = await callFn<T>(path, { body, headers: { 'X-Driver-Token': s.token } });
     if (r.status === 200) return r.body;
+    // without network: kept and sent later (D-301)
+    if (r.status === 0 && PLAN_OUTBOX_PATHS.has(path)) {
+      this.planOutbox = planOutboxAdd(this.planOutbox, { path, body: body as Record<string, unknown>, at: Date.now() });
+      savePlanOutbox(this.planOutbox);
+      this.bump();
+      return { error: tr('Ohne Netz gespeichert, wird nachgesendet.') };
+    }
     // a refusal the driver can act on (confirmed day, taken offer, started shift): the plain sentence
     const message = (r.body as unknown as { error?: { message?: string } } | null)?.error?.message;
     // in the driver's language where the refusal is a fixed one (D-283)
@@ -602,6 +676,8 @@ export interface DriverAway {
   rest_until?: number | null;
   /** Asked first for rain gaps (D-286). */
   rain_ok?: boolean;
+  /** Wants more hours until this Sunday (D-303). */
+  more_until?: string | null;
 }
 
 /** The driver's own rows of the day reports (D-143), shaped like the reports so the timesheet reads them. */
@@ -644,6 +720,8 @@ export interface DriverPlan {
   rest_until?: number | null;
   /** Asked first for rain gaps (D-286). */
   rain_ok?: boolean;
+  /** Wants more hours until this Sunday (D-303). */
+  more_until?: string | null;
   /** Said to be free today until then (D-159), minutes after midnight. */
   free_until?: number | null;
   /** Special days within 60 days, open for wishes beyond the week (D-191), and their bonus (D-203), cents by day. */
@@ -663,6 +741,10 @@ export interface DriverPlan {
   my_stats?: { reminded: number; checked: number; late: number; shifts: number; missed: number; cancelled: number };
   /** Rain hours in his next shifts (D-293). */
   my_rain?: Record<string, number[]>;
+  /** The push service turned this phone away (D-300): since when. */
+  push_gone?: number;
+  /** The notice to all drivers (D-302). */
+  notice?: { id: number; at: number; text: string; read: boolean };
 }
 
 /** Cash taken for orders paid on delivery and what the dispatcher received (D-123). */

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { isOffline, outboxAdd } from './remote';
+import { isOffline, outboxAdd, PLAN_OUTBOX_PATHS, planOutboxAdd } from './remote';
 
 describe('offline outbox of the driver app (D-66)', () => {
   it('keeps the order of steps, only the newest position and at most 20 items', () => {
@@ -19,5 +19,21 @@ describe('offline outbox of the driver app (D-66)', () => {
     expect(isOffline({ status: 503, body: { error: { code: 'console_offline' } } })).toBe(true);
     expect(isOffline({ status: 504, body: { error: { code: 'console_timeout' } } })).toBe(false);
     expect(isOffline({ status: 200, body: { ok: false, error: 'wrong_code' } })).toBe(false);
+  });
+});
+
+describe('offline calls about the own shift (D-301)', () => {
+  it('keeps one call per path and day, at most 10, and only those that say what was', () => {
+    let q = planOutboxAdd([], { path: '/driver/shift-checkin', body: { day: '2026-12-08' }, at: 1 });
+    q = planOutboxAdd(q, { path: '/driver/shift-late', body: { day: '2026-12-08', minutes: 15 }, at: 2 });
+    q = planOutboxAdd(q, { path: '/driver/shift-late', body: { day: '2026-12-08', minutes: 30 }, at: 3 });
+    expect(q.map((x) => [x.path, x.body.minutes ?? null])).toEqual([
+      ['/driver/shift-checkin', null],
+      ['/driver/shift-late', 30],
+    ]);
+    for (let i = 0; i < 12; i++) q = planOutboxAdd(q, { path: '/driver/notice-read', body: { id: i }, at: 10 + i });
+    expect(q).toHaveLength(10);
+    expect(PLAN_OUTBOX_PATHS.has('/driver/open-take')).toBe(false);
+    expect(PLAN_OUTBOX_PATHS.has('/driver/shift-feedback')).toBe(true);
   });
 });

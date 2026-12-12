@@ -364,6 +364,25 @@ function SetupChecklist() {
             </li>
           ))}
         </ul>
+        {state.off && state.off.length > 0 && (
+          // what the open migration switches on (D-299), with the refusals since the function started
+          <div className="small" data-testid="setup-off">
+            <b>Bis zum Datenbank-Update aus ({state.off.length}):</b>
+            <ul>
+              {state.off.map((f) => (
+                <li key={f.col}>
+                  {f.d} {f.what}
+                  {state.misses?.[f.col] ? <span className="muted"> · {state.misses[f.col]}× abgelehnt seit Start der Function</span> : null}
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+        {state.push_gone ? (
+          <p className="small warn" data-testid="setup-push-gone">
+            {state.push_gone} {state.push_gone === 1 ? 'Fahrer-Handy bekommt' : 'Fahrer-Handys bekommen'} keine Pushes mehr (vom Push-Dienst abgelehnt); die Fahrer-App bittet um Neu-Aktivieren.
+          </p>
+        ) : null}
       </details>
     </>
   );
