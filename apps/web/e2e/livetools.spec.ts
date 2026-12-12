@@ -2368,6 +2368,7 @@ test('live tab: the law on confirming, rest when not come, notice to all, sick a
   await fh.getByTestId('saver-mode').selectOption('on');
   await expect(fh.getByTestId('fn-saver')).toBeVisible();
   expect(calls.filter((c) => c.path === '/console/saver').map((c) => c.body.mode)).toEqual(['on']);
-  await expect(fh.getByTestId('fn-commit')).toContainText('Function: 807025a');
+  // the page's own commit differs between a local build ("lokal") and CI (GITHUB_SHA)
+  await expect(fh.getByTestId('fn-commit')).toContainText(/807025a.*(lokal gebaut|Function veraltet)/);
   await fh.screenshot({ path: 'test-results/fn-forecast.png' });
 });
