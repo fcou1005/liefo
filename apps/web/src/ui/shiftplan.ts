@@ -319,12 +319,35 @@ const WD = ['So', 'Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa'];
 const wd = (day: string) => `${WD[new Date(`${day}T12:00:00Z`).getUTCDay()]}.`;
 
 /** Who an open shift would reach now (D-217), with when those in their quiet time hear of it. */
-export function previewText(p: { drivers: number; reach: number; quiet: number; over: number; catch_up_at: number | null }, at: (ms: number) => string): string {
+export function previewText(
+  p: { drivers: number; reach: number; quiet: number; over: number; catch_up_at: number | null; quiet_names?: string[]; over_names?: string[] },
+  at: (ms: number) => string,
+): string {
   if (!p.drivers) return 'Niemand ohne Schicht an dem Tag.';
+  // with first names (D-253)
+  const who = (names: string[] | undefined) => (names?.length ? ` (${names.join(', ')})` : '');
   const parts = [`Erreicht jetzt ${p.reach} von ${p.drivers} ${p.drivers === 1 ? 'Fahrer' : 'Fahrern'}`];
-  if (p.quiet) parts.push(`${p.quiet} in Ruhezeit${p.catch_up_at ? `, ${p.quiet === 1 ? 'hört' : 'hören'} ${at(p.catch_up_at)} davon` : ''}`);
-  if (p.over) parts.push(`${p.over} an der Tagesgrenze`);
+  if (p.quiet) parts.push(`${p.quiet} in Ruhezeit${who(p.quiet_names)}${p.catch_up_at ? `, ${p.quiet === 1 ? 'hört' : 'hören'} ${at(p.catch_up_at)} davon` : ''}`);
+  if (p.over) parts.push(`${p.over} an der Tagesgrenze${who(p.over_names)}`);
   return parts.join(' · ');
+}
+
+/** Invocations this month against the free plan (D-237): "Diesen Monat 104 000 Aufrufe, hochgerechnet 403 000 von 500 000 (81 %)". */
+export function callsText(c: { today: number; month: number; projection: number; limit: number; warn_share: number }): { text: string; warn: boolean } {
+  const n = (x: number) => x.toLocaleString('de-DE');
+  const pct = Math.round((c.projection / c.limit) * 100);
+  return {
+    text: `Function-Aufrufe: heute ${n(c.today)}, diesen Monat ${n(c.month)}, hochgerechnet ${n(c.projection)} von ${n(c.limit)} im Free-Plan (${pct} %)`,
+    warn: c.month >= c.limit * c.warn_share || c.projection > c.limit,
+  };
+}
+
+/** The cells of the cover grid (D-249): short of the need by at least half a driver, or comfortably above. */
+export function coverCell(c: { planned: number; needed: number }): 'short' | 'ok' | 'over' | 'none' {
+  if (c.needed === 0 && c.planned === 0) return 'none';
+  if (c.planned + 0.5 <= c.needed) return 'short';
+  if (c.planned >= c.needed + 1) return 'over';
+  return 'ok';
 }
 
 /** How fast open shifts went with which bonus (D-230): "ohne Zuschlag nach 95 min (6×) · +5 € nach 40 min (3×)". */

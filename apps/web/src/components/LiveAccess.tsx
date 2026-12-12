@@ -1,7 +1,7 @@
 import { RESTAURANTS, type Id } from '@liefo/engine';
 import { Fragment, useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { useBridge, type AlarmLogRow } from '../live/bridge';
+import { useBridge, type AlarmLogRow, type HealthView } from '../live/bridge';
 import { appUrl, FUNCTION_URL } from '../live/config';
 import { integrationSnippets } from '../ui/integration';
 import { useMirror } from '../state/mirror';
@@ -13,7 +13,8 @@ import { Copy } from './Copy';
 import { DayTrend } from './DayTrend';
 import { MonthStatement } from './MonthStatement';
 import { TimesheetPrint } from './TimesheetPrint';
-import { timesheet, timesheetCsv, type TimesheetAckView } from '../ui/timesheet';
+import { payrollCsv, timesheet, timesheetCsv, type TimesheetAckView } from '../ui/timesheet';
+import { callsText } from '../ui/shiftplan';
 import { QrCode, QrToggle } from './Qr';
 
 /** This browser has no working token yet: redeem a code from a registered console (D-70). */
@@ -88,8 +89,9 @@ export function OfflineAlarm() {
   const b = useBridge();
   const [code, setCode] = useState<{ code: string; expiresAt: string } | null>(null);
   const [phones, setPhones] = useState<string[] | null>(null);
-  // what each phone hears (D-226)
+  // what each phone hears (D-226) and when (D-248)
   const [roles, setRoles] = useState<Record<string, 'all' | 'urgent'>>({});
+  const [hours, setHours] = useState<Record<string, { from_min: number; to_min: number } | null> | undefined>(undefined);
   const [msg, setMsg] = useState('');
   const create = async () => {
     const r = await b.alarmCode();
@@ -104,7 +106,15 @@ export function OfflineAlarm() {
     else {
       setPhones(r.phones);
       setRoles(r.roles);
+      setHours(r.hours);
     }
+  };
+  const setWindow = async (label: string, value: string) => {
+    const [from, to] = value ? value.split('-').map(Number) : [null, null];
+    const r = await b.alarmPhoneHours(label, from ?? null, to ?? null);
+    if ('error' in r) return setMsg(r.error);
+    setHours(r.hours);
+    setMsg(value ? `${label} hört Alarme nur ${hhmmOf(from as number)}–${hhmmOf(to as number)} Uhr; ist kein Handy wach, bekommen alle den Alarm.` : `${label} hört Alarme rund um die Uhr.`);
   };
   const setRole = async (label: string, role: 'all' | 'urgent') => {
     const r = await b.alarmPhoneRole(label, role);
@@ -146,6 +156,25 @@ export function OfflineAlarm() {
                 <option value="all">alle Hinweise</option>
                 <option value="urgent">nur Dringendes</option>
               </select>
+              {hours !== undefined && (
+                <select
+                  value={hours[p] ? `${hours[p]?.from_min}-${hours[p]?.to_min}` : ''}
+                  onChange={(e) => void setWindow(p, e.target.value)}
+                  aria-label={`${p}: wann`}
+                  data-testid={`alarm-hours-${i}`}
+                >
+                  {PHONE_WINDOWS.map(([v, text]) => (
+                    <option key={v} value={v}>
+                      {text}
+                    </option>
+                  ))}
+                  {hours[p] && !PHONE_WINDOWS.some(([v]) => v === `${hours[p]?.from_min}-${hours[p]?.to_min}`) && (
+                    <option value={`${hours[p]?.from_min}-${hours[p]?.to_min}`}>
+                      {hhmmOf(hours[p]?.from_min ?? 0)}–{hhmmOf(hours[p]?.to_min ?? 0)} Uhr
+                    </option>
+                  )}
+                </select>
+              )}
             </label>
           ))}
         </p>
@@ -165,6 +194,73 @@ export function OfflineAlarm() {
   );
 }
 
+const hhmmOf = (m: number) => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
+/** Hours an alarm phone hears alarms (D-248). */
+const PHONE_WINDOWS: [string, string][] = [
+  ['', 'rund um die Uhr'],
+  ['600-1380', '10–23 Uhr'],
+  ['540-1440', '9–24 Uhr'],
+  ['1020-120', '17–2 Uhr'],
+  ['420-1320', '7–22 Uhr'],
+];
+
+/**
+ * Function invocations this month against the free plan (D-237) and failed background jobs of 24 hours (D-238),
+ * loaded when opened.
+ */
+export function FunctionHealth() {
+  const b = useBridge();
+  const [view, setView] = useState<HealthView | null>(null);
+  const [msg, setMsg] = useState('');
+  const load = async () => {
+    const r = await b.health();
+    if ('error' in r) return setMsg(r.error);
+    setView(r);
+    setMsg('');
+  };
+  const calls = view?.calls ? callsText(view.calls) : null;
+  const failed = view?.jobs ? view.jobs.cron.length + view.jobs.http.length : 0;
+  const at = (ms: number) => new Date(ms).toLocaleString('de-DE', { timeZone: 'Europe/Berlin', weekday: 'short', hour: '2-digit', minute: '2-digit' });
+  return (
+    <details className="alarm" data-testid="fn-health" onToggle={(e) => (e.currentTarget.open ? void load() : undefined)}>
+      <summary>
+        <b>Hintergrund und Kontingent</b>
+        {view && <span className="muted small"> · {failed ? `${failed} Fehler in 24 h` : 'keine Fehler in 24 h'}</span>}
+      </summary>
+      {view && !view.calls && !view.jobs && <p className="muted small">Kommt mit der nächsten Migration.</p>}
+      {calls && (
+        <p className={`small ${calls.warn ? 'err' : ''}`} data-testid="fn-calls">
+          {calls.text}
+          {calls.warn ? ' – bald am Limit, die Alarm-Handys hören bei 80 % einmal davon.' : ''}
+        </p>
+      )}
+      {view?.jobs && (
+        <div className="small" data-testid="fn-jobs">
+          {failed === 0 ? (
+            <p className="muted">Alle Hintergrundjobs (pg_cron) und ihre Aufrufe der Function liefen in den letzten 24 Stunden ohne Fehler.</p>
+          ) : (
+            <ul>
+              {view.jobs.cron.map((x) => (
+                <li key={`c${x.at}`}>
+                  {at(x.at)} · Job {x.job}: {x.message || 'fehlgeschlagen'}
+                </li>
+              ))}
+              {view.jobs.http.map((x) => (
+                <li key={`h${x.at}`}>
+                  {at(x.at)} · Aufruf der Function: {x.status ? `HTTP ${x.status}` : ''}
+                  {x.error ? `${x.status ? ', ' : ''}${x.error}` : ''}
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+      <p className="muted small">Gezählt von der Function selbst, in Paketen: was ein beendeter Worker noch nicht geschrieben hat, fehlt, die Zahl ist also eher zu niedrig.</p>
+      {msg && <p className="err small">{msg}</p>}
+    </details>
+  );
+}
+
 const ALARM_KINDS: Record<string, string> = {
   call: 'Um Einspringen bitten',
   open: 'Rest ausschreiben',
@@ -175,6 +271,7 @@ const ALARM_KINDS: Record<string, string> = {
   unseen: 'Neu ausschreiben',
   remind: 'Nochmal erinnern',
   propose: 'Vorschlag bestätigen',
+  rain: 'Regenlücken ausschreiben',
 };
 
 /**
@@ -442,6 +539,18 @@ export function DayReports() {
           </button>{' '}
           <button className="btn small" onClick={() => setPrint({ month, at: Date.now(), what: 'timesheet' })} data-testid="timesheet-print-btn">
             Drucken / PDF
+          </button>{' '}
+          <button
+            className="btn small"
+            title="Eine Zeile je Fahrer und Tag: geplant, gefahren, Pause, Arbeitszeit, Verdienst, Zuschlag und die eigene Pausenregel der Disposition"
+            onClick={async () => {
+              // the break rule from the shift plan's settings (D-246); without it the column stays empty
+              const p = await b.wishes();
+              downloadCsv(`liefo-lohn-${month}.csv`, payrollCsv(timesheet(list, month, acks), 'error' in p ? undefined : p.settings));
+            }}
+            data-testid="payroll-csv"
+          >
+            Lohn-CSV je Tag
           </button>{' '}
           <span className="muted">Stunden geplant und gefahren, Verdienst nach Tarif, bar; Grundlage für die Lohnabrechnung.</span>
         </p>

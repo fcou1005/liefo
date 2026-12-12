@@ -273,3 +273,54 @@ export function takeStats(takes: { createdAt: number; takenAt: number; bonusCent
     by_bonus: [...by.entries()].sort((a, b) => a[0] - b[0]).map(([bonus_cents, xs]) => ({ bonus_cents, n: xs.length, median_min: Math.round(median(xs)) })),
   };
 }
+
+/**
+ * The bonus Liefo gives a shift it offers by itself (D-241): the smallest one that was taken within the time the
+ * shift has, as median of at least 3 takes in 60 days (a third of the minutes to its start, at least 30); without such
+ * a bonus the quickest of them; null without 3 takes for any bonus. Never above 20 €.
+ */
+export function bonusFromTakes(takes: { createdAt: number; takenAt: number; bonusCents: number }[], leadMin: number): number | null {
+  const rows = takeStats(takes, 0).by_bonus.filter((b) => b.n >= 3 && b.bonus_cents <= 2000);
+  if (!rows.length) return null;
+  const within = Math.max(30, Math.floor(leadMin / 3));
+  const fit = rows.find((b) => b.median_min <= within);
+  if (fit) return fit.bonus_cents;
+  return [...rows].sort((a, b) => a.median_min - b.median_min || a.bonus_cents - b.bonus_cents)[0].bonus_cents;
+}
+
+export interface CoverCell {
+  hour: number;
+  /** Mean drivers planned in this hour (confirmed, not called off), one decimal. */
+  planned: number;
+  /** Mean drivers the orders needed (D-64), one decimal. */
+  needed: number;
+}
+
+/**
+ * Planned against needed drivers per ISO weekday and hour 11–22 over the day reports of the last 28 days (D-249):
+ * only days with hours; weekdays without a report are left out.
+ */
+export function coverGrid(reports: ReportLike[], today: string): { weekday: number; days: number; hours: CoverCell[] }[] {
+  const from = dayMs(today) - 28 * 86_400_000;
+  const used = reports.filter((r) => r.day < today && dayMs(r.day) >= from && hoursOf(r.data));
+  const out: { weekday: number; days: number; hours: CoverCell[] }[] = [];
+  for (let wd = 1; wd <= 7; wd++) {
+    const days = used.filter((r) => ((new Date(dayMs(r.day)).getUTCDay() + 6) % 7) + 1 === wd);
+    if (!days.length) continue;
+    const hours: CoverCell[] = [];
+    for (let hour = NEED.fromHour; hour < NEED.toHour; hour++) {
+      let planned = 0;
+      let needed = 0;
+      for (const r of days) {
+        const plan = ((r.data as { shiftPlan?: { from?: number; to?: number; cancelled?: boolean; returned?: boolean }[] }).shiftPlan ?? []).filter(
+          (p) => typeof p.from === 'number' && typeof p.to === 'number' && !p.cancelled && !p.returned,
+        );
+        planned += plan.filter((p) => (p.from as number) < (hour + 1) * 60 && (p.to as number) > hour * 60).length;
+        needed += driversFor(hoursOf(r.data)?.find((x) => x.hour === hour)?.orders ?? 0);
+      }
+      hours.push({ hour, planned: Math.round((planned / days.length) * 10) / 10, needed: Math.round((needed / days.length) * 10) / 10 });
+    }
+    out.push({ weekday: wd, days: days.length, hours });
+  }
+  return out;
+}

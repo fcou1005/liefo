@@ -10,6 +10,7 @@ import { appUrl } from '../live/config';
 import {
   bonusExperience,
   cellStatus,
+  coverCell,
   hourCounts,
   needDiff,
   plannedFactor,
@@ -326,6 +327,11 @@ function WishRow({ w, plan, onDone }: { w: ShiftWishRow; plan: Plan; onDone: (r:
               {w.seen_at ? `· gesehen ${timeBerlin(w.seen_at)} ` : '· noch nicht gesehen '}
               {!w.seen_at && w.seen_reminded_at ? `· erinnert ${timeBerlin(w.seen_reminded_at)} ` : ''}
             </span>
+            {w.checked_in_at ? (
+              <span className="muted" data-testid="shift-checkin-state">
+                · „Bin dabei“ {timeBerlin(w.checked_in_at)}{' '}
+              </span>
+            ) : null}
             {w.no_show && (
               <span className="err" data-testid="shift-noshow">
                 · ⚠ nicht erschienen{' '}
@@ -563,6 +569,7 @@ export function ShiftPlan() {
         />
       )}
       {plan && <MonthHours plan={plan} />}
+      {plan && <CoverGrid plan={plan} />}
       {plan && <PlanLink />}
       {plan && <Patterns plan={plan} />}
       {plan && <Rules plan={plan} onChange={(settings) => setPlan({ ...plan, settings })} />}
@@ -932,6 +939,8 @@ function OpenShifts({
   const [to, setTo] = useState(840);
   const [approval, setApproval] = useState(false);
   const [ask, setAsk] = useState(false);
+  // only for drivers who rarely miss or call off (D-252)
+  const [reliable, setReliable] = useState(false);
   const [bonus, setBonus] = useState(0);
   // a special day starts with the special-day bonus (D-192); back to none when another day is picked
   // the day's own bonus first (D-198)
@@ -970,21 +979,21 @@ function OpenShifts({
   useEffect(() => {
     if (!open || !day) return;
     let alive = true;
-    void b.openShiftPreview(day).then((r) => {
+    void b.openShiftPreview(day, reliable).then((r) => {
       if (alive) setPreview('error' in r ? '' : previewText(r, (ms) => new Date(ms).toLocaleString('de-DE', { timeZone: 'Europe/Berlin', weekday: 'short', hour: '2-digit', minute: '2-digit' })));
     });
     return () => {
       alive = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, day, plan.open_shifts?.length]);
+  }, [open, day, reliable, plan.open_shifts?.length]);
   const experience = bonusExperience(plan.take_stats?.by_bonus ?? []);
   const pushed = (r: { push: { sent: number; capped?: number; quiet?: number } }) =>
     `${r.push.sent ? `${r.push.sent} ${r.push.sent === 1 ? 'Push' : 'Pushes'} zugestellt` : 'kein Push zugestellt'}${r.push.capped ? `, ${r.push.capped} über ihrer Tagesgrenze nicht benachrichtigt` : ''}${
       r.push.quiet ? `, ${r.push.quiet} in ihrer Ruhezeit nicht benachrichtigt` : ''
     }`;
   const create = async () => {
-    const r = await b.openShift(day, from, Math.max(to, from + 60), approval, bonus, step ? { stepCents: step, maxCents: maxShown } : undefined, ask);
+    const r = await b.openShift(day, from, Math.max(to, from + 60), approval, bonus, step ? { stepCents: step, maxCents: maxShown } : undefined, ask, reliable);
     if ('error' in r) setErr(r.error);
     else {
       setErr('');
@@ -1018,6 +1027,7 @@ function OpenShifts({
     ask_push_limit: plan.settings?.ask_push_limit ?? null,
     alarm_calm: !!plan.settings?.alarm_calm,
     rain_boost_pct: plan.settings?.rain_boost_pct ?? null,
+    auto_bonus: !!plan.settings?.auto_bonus,
   });
   const auto = async (patch: {
     auto_open_cancel?: boolean;
@@ -1029,6 +1039,7 @@ function OpenShifts({
     ask_push_limit?: number | null;
     alarm_calm?: boolean;
     rain_boost_pct?: number | null;
+    auto_bonus?: boolean;
   }) => {
     const before = flags;
     setFlags({ ...flags, ...patch });
@@ -1104,6 +1115,9 @@ function OpenShifts({
         </label>
         <label className="toggle" title="Ab 2 Stunden vor Beginn: höchstens 5 Fahrer nacheinander, je 20 Minuten, wer die wenigsten Stunden im Monat hat zuerst; danach alle">
           <input type="checkbox" checked={ask} onChange={(e) => setAsk(e.target.checked)} data-testid="open-ask" /> nacheinander fragen
+        </label>
+        <label className="toggle" title="Nicht an Fahrer, die in 30 Tagen bei mindestens 3 Schichten mehr als jede fünfte verpasst oder abgesagt haben">
+          <input type="checkbox" checked={reliable} onChange={(e) => setReliable(e.target.checked)} data-testid="open-reliable" /> nur zuverlässige
         </label>
         <button className="btn small btn-primary" onClick={() => void create()} data-testid="open-create">
           Ausschreiben
@@ -1192,8 +1206,12 @@ function OpenShifts({
               </option>
             ))}
           </select>
+        </label>{' '}
+        <label className="toggle" title="Der kleinste Zuschlag, der in 60 Tagen mindestens 3-mal schnell genug übernommen wurde (Median höchstens ein Drittel der Zeit bis Beginn, mindestens 30 min); nie unter dem Sondertag, höchstens 20 €">
+          <input type="checkbox" checked={flags.auto_bonus} onChange={(e) => void auto({ auto_bonus: e.target.checked })} data-testid="auto-bonus" /> Zuschlag aus Erfahrung
         </label>
       </p>
+      <RepeatOpen plan={plan} onSettings={onSettings} />
       {list.length > 0 && (
         <table className="keys small">
           <tbody>
@@ -1203,6 +1221,12 @@ function OpenShifts({
                 <td>
                   {hhmm(o.from_min)}–{hhmm(o.to_min)}
                   {o.bonus_cents ? <b data-testid="open-row-bonus"> +{euro(o.bonus_cents)}</b> : null}
+                  {o.reliable_only ? (
+                    <span className="muted" data-testid="open-row-reliable">
+                      {' '}
+                      · nur zuverlässige
+                    </span>
+                  ) : null}
                   {o.split_from ? (
                     <span className="muted" data-testid="open-row-half">
                       {' '}
@@ -1289,6 +1313,13 @@ function AutoActivity({ plan, onDone }: { plan: Plan; onDone: (r: Plan, note: st
   const [err, setErr] = useState('');
   const log = plan.auto_log ?? [];
   const queue = plan.calm_queue ?? [];
+  // "Rückgängig" (D-239)
+  const undo = async (at: number) => {
+    const r = await b.autoUndo(at);
+    if ('error' in r) return setErr(r.error);
+    setErr('');
+    onDone(r, `${r.done}.`);
+  };
   const week = weekAskText(plan.ask_week, plan.take_stats?.week);
   if (!log.length && !queue.length && !week) return null;
   const clock = (ms: number) => new Date(ms).toLocaleString('de-DE', { timeZone: 'Europe/Berlin', weekday: 'short', hour: '2-digit', minute: '2-digit' });
@@ -1322,6 +1353,15 @@ function AutoActivity({ plan, onDone }: { plan: Plan; onDone: (r: Plan, note: st
             {[...log].reverse().map((x) => (
               <li key={`${x.at}-${x.text}`}>
                 <span className="muted">{clock(x.at)}</span> {x.text}
+                {x.can_undo && (
+                  <>
+                    {' '}
+                    <button className="btn small" onClick={() => void undo(x.at)} data-testid="auto-undo">
+                      Rückgängig
+                    </button>
+                  </>
+                )}
+                {x.undone ? <span className="muted"> · zurückgenommen {clock(x.undone)}</span> : null}
               </li>
             ))}
           </ul>
@@ -1329,6 +1369,120 @@ function AutoActivity({ plan, onDone }: { plan: Plan; onDone: (r: Plan, note: st
       )}
       {err && <p className="err">{err}</p>}
     </div>
+  );
+}
+
+/**
+ * Open shifts Liefo offers every week (D-244), two days ahead at 18 Uhr, unless confirmed shifts already give each
+ * of its hours the drivers the need asks for, at least one, or an open shift lies there already.
+ */
+function RepeatOpen({ plan, onSettings }: { plan: Plan; onSettings: (s: NonNullable<Plan['settings']>) => void }) {
+  const b = useBridge();
+  const [err, setErr] = useState('');
+  const [weekday, setWeekday] = useState(6);
+  const [from, setFrom] = useState(1080);
+  const [to, setTo] = useState(1320);
+  const list = plan.settings?.repeat_open ?? [];
+  const save = async (next: { weekday: number; from_min: number; to_min: number }[]) => {
+    const r = await b.planSettings({ repeat_open: next });
+    if ('error' in r) return setErr(r.error);
+    setErr('');
+    onSettings(r.settings);
+  };
+  const slots = Array.from({ length: 29 }, (_, i) => 600 + i * 30);
+  return (
+    <div className="small" data-testid="repeat-open">
+      <p className="row-btns">
+        Jede Woche ausschreiben, wenn unbesetzt:{' '}
+        {list.map((r, i) => (
+          <span key={`${r.weekday}-${r.from_min}`} className="pill" data-testid="repeat-open-row">
+            {WEEKDAYS[r.weekday - 1]} {hhmm(r.from_min)}–{hhmm(r.to_min)}{' '}
+            <button className="btn small" onClick={() => void save(list.filter((_, j) => j !== i))} aria-label="entfernen" data-testid={`repeat-open-remove-${i}`}>
+              ✕
+            </button>
+          </span>
+        ))}{' '}
+        {list.length < 7 && (
+          <>
+            <select value={weekday} onChange={(e) => setWeekday(Number(e.target.value))} aria-label="Wochentag" data-testid="repeat-open-day">
+              {WEEKDAYS.map((d, i) => (
+                <option key={d} value={i + 1}>
+                  {d}
+                </option>
+              ))}
+            </select>
+            <select value={from} onChange={(e) => setFrom(Number(e.target.value))} aria-label="jede Woche von" data-testid="repeat-open-from">
+              {slots.filter((m) => m <= 1380).map((m) => (
+                <option key={m} value={m}>
+                  {hhmm(m)}
+                </option>
+              ))}
+            </select>
+            –
+            <select value={Math.max(to, from + 60)} onChange={(e) => setTo(Number(e.target.value))} aria-label="jede Woche bis" data-testid="repeat-open-to">
+              {slots.filter((m) => m >= from + 60).map((m) => (
+                <option key={m} value={m}>
+                  {hhmm(m)}
+                </option>
+              ))}
+            </select>{' '}
+            <button className="btn small" onClick={() => void save([...list, { weekday, from_min: from, to_min: Math.max(to, from + 60) }])} data-testid="repeat-open-add">
+              Hinzufügen
+            </button>
+          </>
+        )}
+      </p>
+      <p className="muted">
+        Zwei Tage vorher um 18 Uhr, mit den Einstellungen oben (nacheinander fragen, Zuschlag); nicht, wenn bestätigte Schichten jede Stunde mit so vielen Fahrern decken, wie der Bedarf verlangt (mindestens einem),
+        oder dort schon eine offene Schicht liegt. Im Protokoll „Liefo hat selbst erledigt“ zurückzunehmen.
+      </p>
+      {err && <p className="err">{err}</p>}
+    </div>
+  );
+}
+
+/**
+ * Planned against needed drivers per weekday and hour over the day reports of 4 weeks (D-249): where the plan
+ * usually falls short, before the week is planned.
+ */
+function CoverGrid({ plan }: { plan: Plan }) {
+  const rows = plan.cover ?? [];
+  if (!rows.length) return null;
+  const hours = rows[0]?.hours.map((h) => h.hour) ?? [];
+  const short = rows.flatMap((r) => r.hours.filter((h) => coverCell(h) === 'short').map((h) => `${WEEKDAYS[r.weekday - 1]} ${h.hour}`)).length;
+  const num = (v: number) => String(v).replace('.', ',');
+  return (
+    <details className="limits" data-testid="cover-grid">
+      <summary>Geplant gegen Bedarf, 4 Wochen{short ? ` (${short} Stunden zu dünn)` : ''}</summary>
+      <table className="keys small cover-grid">
+        <thead>
+          <tr>
+            <th>Tag</th>
+            {hours.map((h) => (
+              <th key={h}>{h}</th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((r) => (
+            <tr key={r.weekday}>
+              <td>
+                {WEEKDAYS[r.weekday - 1]} <span className="muted">({r.days})</span>
+              </td>
+              {r.hours.map((h) => (
+                <td key={h.hour} className={`cover-${coverCell(h)}`} title={`geplant ${num(h.planned)}, Bedarf ${num(h.needed)}`} data-testid={`cover-${r.weekday}-${h.hour}`}>
+                  {coverCell(h) === 'none' ? '' : `${num(h.planned)}/${num(h.needed)}`}
+                </td>
+              ))}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <p className="muted small">
+        Je Zelle: Fahrer im Schnitt geplant / gebraucht (aus den Bestellungen), über die Tagesberichte der letzten 28 Tage; in Klammern, wie viele Tage es gab. Rot: mindestens ein halber Fahrer zu wenig, grün:
+        einer oder mehr darüber.
+      </p>
+    </details>
   );
 }
 
@@ -2154,12 +2308,31 @@ function PlanLink() {
 }
 
 /** The dispatcher's own limits for shift length and rest between two shifts (D-150); Liefo knows no legal values. */
+/** Break rules to pick (D-246): shift length and break in minutes; the dispatcher's, not legal values. */
+const BREAK_RULES: [number, number][] = [
+  [240, 30],
+  [300, 15],
+  [360, 30],
+  [360, 45],
+  [540, 45],
+];
+
 function Rules({ plan, onChange }: { plan: Plan; onChange: (s: NonNullable<Plan['settings']>) => void }) {
   const b = useBridge();
   const [err, setErr] = useState('');
   const cur = plan.settings ?? { max_shift_min: null, min_rest_min: null };
   const save = async (next: NonNullable<Plan['settings']>) => {
     const r = await b.planSettings({ max_shift_min: next.max_shift_min, min_rest_min: next.min_rest_min });
+    if ('error' in r) setErr(r.error);
+    else {
+      setErr('');
+      onChange(r.settings);
+    }
+  };
+  // the break rule (D-246): "ab 6 h Schicht 30 min Pause", both or none
+  const saveBreak = async (value: string) => {
+    const [after, min] = value ? value.split('/').map(Number) : [null, null];
+    const r = await b.planSettings({ break_after_min: after ?? null, break_min: min ?? null });
     if ('error' in r) setErr(r.error);
     else {
       setErr('');
@@ -2176,13 +2349,31 @@ function Rules({ plan, onChange }: { plan: Plan; onChange: (s: NonNullable<Plan[
       ))}
     </select>
   );
-  const set = [cur.max_shift_min, cur.min_rest_min].filter((v) => v !== null).length;
+  const set = [cur.max_shift_min, cur.min_rest_min, cur.break_min ?? null].filter((v) => v !== null).length;
+  const breakValue = cur.break_after_min && cur.break_min ? `${cur.break_after_min}/${cur.break_min}` : '';
   return (
     <details className="limits" data-testid="plan-rules">
-      <summary>Schichtlänge und Ruhezeit{set ? ` (${set} eingestellt)` : ''}</summary>
+      <summary>Schichtlänge, Ruhezeit und Pause{set ? ` (${set} eingestellt)` : ''}</summary>
       <p className="row-btns small">
         Schicht höchstens {pick(cur.max_shift_min, [4, 5, 6, 7, 8, 9, 10, 11, 12], 'Schicht höchstens', 'rule-max', (v) => void save({ ...cur, max_shift_min: v }))} · Ruhe zwischen zwei Schichten mindestens{' '}
         {pick(cur.min_rest_min, [8, 9, 10, 11, 12, 13, 14], 'Ruhe mindestens', 'rule-rest', (v) => void save({ ...cur, min_rest_min: v }))}
+      </p>
+      <p className="row-btns small">
+        Pause{' '}
+        <select value={breakValue} onChange={(e) => void saveBreak(e.target.value)} aria-label="Pausenregel" data-testid="rule-break">
+          <option value="">keine Vorgabe</option>
+          {BREAK_RULES.map(([after, min]) => (
+            <option key={`${after}/${min}`} value={`${after}/${min}`}>
+              ab {after / 60} h Schicht {min} min
+            </option>
+          ))}
+          {breakValue && !BREAK_RULES.some(([a, m]) => `${a}/${m}` === breakValue) && (
+            <option value={breakValue}>
+              ab {String((cur.break_after_min as number) / 60).replace('.', ',')} h Schicht {cur.break_min} min
+            </option>
+          )}
+        </select>{' '}
+        <span className="muted">steht in der Erinnerung 30 min vor Beginn und in der Lohn-CSV (Reiter „Live“, Tagesberichte).</span>
       </p>
       <p className="muted small">Eigene Vorgaben der Disposition: Liefo warnt beim Bestätigen und lässt solche Schichten im Vorschlag aus, kennt aber keine gesetzlichen Werte. Ruhe zählt zur Schicht am Vortag und am Folgetag.</p>
       {err && <p className="err small">{err}</p>}

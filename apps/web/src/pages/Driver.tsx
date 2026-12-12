@@ -31,6 +31,7 @@ import type { CallResult, DriverAction } from '../sim/protocol';
 import { useMeta, useMirror } from '../state/mirror';
 import { clock, DRIVER_COLORS, DRIVER_LABELS, euro, VEHICLE_ICONS, VEHICLE_LABELS } from '../ui/format';
 import { DEMO_DRIVERS, DEMO_PINS } from '../ui/demo';
+import { setLang, tr, useLang } from '../ui/lang';
 
 const KEY = 'liefo-driver';
 
@@ -137,7 +138,7 @@ function Login({ onLogin }: { onLogin(id: Id): void }) {
   };
   return (
     <div className="drv-login">
-      <h1>Fahrer-App</h1>
+      <h1>{tr('Fahrer-App')}</h1>
       <p className="muted">
         {isLive() ? 'Live-Modus: Anmeldung über das Backend.' : 'Demo-Login mit PIN.'} Die PINs der {DEMO_DRIVERS} Demo-Fahrer lauten {DEMO_PINS.replace('–', ' bis ')}.
       </p>
@@ -494,7 +495,7 @@ function Tour({ driver }: { driver: Driver }) {
   const current = data.find((x) => x.st.status === 'pending' || x.st.status === 'arrived');
   return (
     <div className="drv-tour">
-      <h2>Deine Tour</h2>
+      <h2>{tr('Deine Tour')}</h2>
       <ol className="stops" data-testid="stops">
         {data.map(({ st, label, note, ext }) => (
           <li key={st.id} className={`${st.status} ${current?.st.id === st.id ? 'current' : ''}`}>
@@ -539,6 +540,8 @@ function LiveStatus() {
 }
 
 export function DriverPage() {
+  // English or German (D-247); every component below reads it through tr()
+  const lang = useLang();
   const [localDriverId, setDriverId] = useState<Id | null>(storedDriver());
   const live = useRemote();
   // live: the backend session decides who is logged in (it can expire)
@@ -571,7 +574,7 @@ export function DriverPage() {
   if (isLive() && driverId && !data) {
     return (
       <div className="drv">
-        <p className="pad muted">Lade Fahrerdaten …</p>
+        <p className="pad muted">{tr('Lade Fahrerdaten …')}</p>
         <LiveStatus />
       </div>
     );
@@ -607,11 +610,14 @@ export function DriverPage() {
           <b>{d.firstName}</b> <span className="muted">{vehicle ? `${VEHICLE_ICONS[vehicle.type]} ${VEHICLE_LABELS[vehicle.type]}` : ''}</span>
         </div>
         <span className="pill" style={{ background: DRIVER_COLORS[d.status] }}>
-          {meta && d.breaks?.until != null && d.breaks.until > meta.now && d.breaks.shiftId === d.currentShiftId ? 'Pause' : DRIVER_LABELS[d.status]}
+          {meta && d.breaks?.until != null && d.breaks.until > meta.now && d.breaks.shiftId === d.currentShiftId ? tr('Pause') : DRIVER_LABELS[d.status]}
         </span>
         <span className="clock-sm">{meta ? clock(meta.now) : ''}</span>
+        <button className="btn small" onClick={() => setLang(lang === 'en' ? 'de' : 'en')} aria-label={lang === 'en' ? 'Deutsch' : 'English'} data-testid="lang-toggle">
+          {lang === 'en' ? 'DE' : 'EN'}
+        </button>
         <button className="btn small" onClick={() => void logout()}>
-          Abmelden
+          {tr('Abmelden')}
         </button>
       </header>
       {isLive() && <LiveStatus />}
@@ -630,16 +636,18 @@ export function DriverPage() {
       )}
       {d.status === 'offline' && (
         <button className="btn-big ok" onClick={() => void driverCall({ action: 'start_shift', driverId: d.id })} data-testid="start-shift">
-          Schicht starten
+          {tr('Schicht starten')}
         </button>
       )}
       <BreakPanel driver={d} canStart={(d.status === 'idle' || d.status === 'returning') && !offer && !d.routePlanId} />
       {d.routePlanId && <Tour driver={d} />}
       {(d.status === 'idle' || d.status === 'returning') && !offer && (
         <div className="drv-wait">
-          <p>Warte auf Aufträge … {d.gps ? 'Position kommt vom GPS des Handys.' : 'Die Position wird simuliert, solange GPS aus ist.'}</p>
+          <p>
+            {tr('Warte auf Aufträge …')} {d.gps ? 'Position kommt vom GPS des Handys.' : 'Die Position wird simuliert, solange GPS aus ist.'}
+          </p>
           <button className="btn small" onClick={() => void driverCall({ action: 'end_shift', driverId: d.id })}>
-            Schicht beenden
+            {tr('Schicht beenden')}
           </button>
         </div>
       )}
@@ -716,11 +724,12 @@ function ConfirmedShift({ w, label, apply }: { w: ShiftWish & { confirmed_from: 
   const canReturn = !!w.assigned && !w.return_asked && minutesAhead >= 12 * 60;
   return (
     <li className="drv-confirmed" data-testid="confirmed-shift">
-      {label}: <b>Schicht {hhmm(w.confirmed_from)}–{hhmm(w.confirmed_to)} bestätigt</b>
+      {label}: <b>{tr('Schicht')} {hhmm(w.confirmed_from)}–{hhmm(w.confirmed_to)} {tr('bestätigt')}</b>
       {w.bonus_cents ? <span data-testid="shift-bonus"> · +{euro(w.bonus_cents)} Zuschlag</span> : null}
       {w.confirmed_from !== w.from_min || w.confirmed_to !== w.to_min ? ` (Wunsch ${hhmm(w.from_min)}–${hhmm(w.to_min)})` : ''}
       {w.swap_offered && <span className="muted"> · {w.swap_to ? 'ein Kollege will tauschen, wartet auf Freigabe' : 'zum Tausch angeboten'}</span>}
       {w.seen_at ? <span className="muted" data-testid="shift-seen-done"> · ✓ gesehen</span> : null}
+      {w.checked_in_at ? <span className="muted" data-testid="shift-checked-in"> · {tr('✓ dabei')}</span> : null}
       {w.assigned && (
         <span className="muted" data-testid="shift-assigned">
           {' '}
@@ -736,26 +745,32 @@ function ConfirmedShift({ w, label, apply }: { w: ShiftWish & { confirmed_from: 
       <span className="row-btns drv-shift-btns">
         {canReturn && (
           <button className="btn small" onClick={() => void remote.returnShift(w.day).then(apply)} data-testid="shift-return">
-            Zurückgeben
+            {tr('Zurückgeben')}
+          </button>
+        )}
+        {/* today, before the start: "Bin dabei" (D-236); null only with the column */}
+        {w.day === today && w.checked_in_at === null && minutesAhead > 0 && (
+          <button className="btn small btn-primary" onClick={() => void remote.shiftCheckin(w.day).then(apply)} data-testid="shift-checkin">
+            {tr('Bin dabei')}
           </button>
         )}
         {!w.seen_at && (
           <button className="btn small btn-primary" onClick={() => void remote.shiftSeen(w.day).then(apply)} data-testid="shift-seen">
-            Gesehen
+            {tr('Gesehen')}
           </button>
         )}
         {w.swap_offered ? (
           <button className="btn small" onClick={() => void remote.offerSwap(w.day, true).then(apply)} data-testid="swap-withdraw">
-            Angebot zurückziehen
+            {tr('Angebot zurückziehen')}
           </button>
         ) : (
           <button className="btn small" onClick={() => void remote.offerSwap(w.day).then(apply)} data-testid="swap-offer">
-            Zum Tausch anbieten
+            {tr('Zum Tausch anbieten')}
           </button>
         )}
         {!cancel && (
           <button className="btn small" onClick={() => setCancel(true)} data-testid="shift-cancel">
-            Absagen
+            {tr('Absagen')}
           </button>
         )}
       </span>
@@ -802,20 +817,28 @@ function ShiftWishes() {
       const decline = q.get('decline');
       // "Heute nicht mehr" on a request (D-219)
       const rest = q.get('rest');
+      // "Bin dabei" on the reminder (D-236)
+      const checkin = q.get('checkin');
       // the push asking who can work on a special day (D-191) picks that day
       const asked = q.get('day');
       if (asked && /^\d{4}-\d{2}-\d{2}$/.test(asked)) setDay(asked);
-      if (take === null && free === null && decline === null && rest === null) return;
+      if (take === null && free === null && decline === null && rest === null && checkin === null) return;
       q.delete('take');
       q.delete('free');
       q.delete('decline');
       q.delete('rest');
+      q.delete('checkin');
       history.replaceState(null, '', `${location.pathname}${location.search}#${path ?? '/driver'}?${q.toString()}`);
       if (take !== null && /^\d{1,9}$/.test(take)) {
         const id = Number(take);
         void remote.openTake(id).then((r) => {
           apply(r);
           setAction('error' in r ? `Nicht übernommen: ${r.error}` : r.open_shifts?.some((o) => o.id === id && o.mine) ? 'Zugesagt, wartet auf Freigabe der Disposition.' : 'Schicht übernommen.');
+        });
+      } else if (checkin !== null && /^\d{4}-\d{2}-\d{2}$/.test(checkin)) {
+        void remote.shiftCheckin(checkin).then((r) => {
+          apply(r);
+          setAction('error' in r ? `Nicht gemeldet: ${r.error}` : 'Danke, die Disposition weiß, dass du kommst.');
         });
       } else if (rest !== null) {
         void remote.restToday(true).then((r) => {
@@ -863,7 +886,7 @@ function ShiftWishes() {
     <>
     {coming.length > 0 && (
       <div className="drv-special" data-testid="driver-special">
-        <b>Kommende Sondertage</b> <span className="muted small">– die Disposition plant sie besonders, eintragen geht bis 60 Tage voraus</span>
+        <b>{tr('Kommende Sondertage')}</b> <span className="muted small">– die Disposition plant sie besonders, eintragen geht bis 60 Tage voraus</span>
         <ul>
           {coming.map((d) => (
             <li key={d}>
@@ -878,7 +901,7 @@ function ShiftWishes() {
       </div>
     )}
     <details ref={box} className="drv-wishes" open={wishLink()} onToggle={(e) => (e.currentTarget.open && !list ? void remote.wishes().then(apply) : undefined)} data-testid="driver-wishes">
-      <summary>Wann kannst du in den nächsten Tagen?</summary>
+      <summary>{tr('Wann kannst du in den nächsten Tagen?')}</summary>
       {action && (
         <p className="drv-cash-hint" data-testid="push-action">
           {action}
@@ -913,10 +936,10 @@ function ShiftWishes() {
           ))}
         </select>
         <button className="btn small" onClick={() => void remote.setWish({ day, from_min: from, to_min: Math.max(to, from + 60) }).then(apply)} data-testid="wish-save">
-          Eintragen
+          {tr('Eintragen')}
         </button>
       </p>
-      {list && list.length === 0 && <p className="muted small">Noch nichts eingetragen.</p>}
+      {list && list.length === 0 && <p className="muted small">{tr('Noch nichts eingetragen.')}</p>}
       {list && list.length > 0 && (
         <ul className="small" data-testid="wish-list">
           {list.map((w) =>
@@ -968,14 +991,32 @@ function ShiftWishes() {
             }
             data-testid="rest-today"
           >
-            {plan.asks.rest_until ? 'Wieder Anfragen bekommen' : 'Heute keine Anfragen mehr'}
+            {plan.asks.rest_until ? tr('Wieder Anfragen bekommen') : tr('Heute keine Anfragen mehr')}
           </button>
+          {plan.month_asks && (
+            <span data-testid="month-asks">
+              {' '}
+              · 30 Tage: {plan.month_asks.asked} {plan.month_asks.asked === 1 ? 'Anfrage' : 'Anfragen'}, {plan.month_asks.taken} übernommen
+            </span>
+          )}
         </p>
+      )}
+      {plan?.waitlist && plan.waitlist.length > 0 && (
+        <ul className="small" data-testid="driver-waitlist">
+          {plan.waitlist.map((x) => (
+            <li key={x.id}>
+              {tr('Warteliste')}: {label(x.day)} {hhmm(x.from_min)}–{hhmm(x.to_min)}, {tr('Platz')} {x.place}{' '}
+              <button className="btn small" onClick={() => void remote.waitlistLeave(x.id).then(apply)} data-testid={`waitlist-leave-${x.id}`}>
+                {tr('austragen')}
+              </button>
+            </li>
+          ))}
+        </ul>
       )}
       {plan?.open_shifts && plan.open_shifts.length > 0 && (
         <>
           <p className="small">
-            <b>Von der Disposition ausgeschrieben</b>
+            <b>{tr('Von der Disposition ausgeschrieben')}</b>
           </p>
           <ul className="small" data-testid="open-shifts">
             {/* offered to him alone first, then what fits his week (D-187, D-189) */}
@@ -1000,14 +1041,15 @@ function ShiftWishes() {
                   ) : (
                     <>
                       <button className="btn small btn-primary" onClick={() => void remote.openTake(o.id).then(apply)} data-testid="open-take">
-                        Übernehmen
+                        {tr('Übernehmen')}
                       </button>
-                      {!o.needs_approval && o.to_min - o.from_min >= 120 && <PartTake o={o} onTake={(part) => void remote.openTake(o.id, part).then(apply)} />}
+                      {/* also with approval (D-251) */}
+                      {o.to_min - o.from_min >= 120 && <PartTake o={o} onTake={(part) => void remote.openTake(o.id, part).then(apply)} />}
                       {o.asked_until ? (
                         <>
                           {' '}
                           <button className="btn small" onClick={() => void remote.openDecline(o.id).then(apply)} data-testid="open-decline">
-                            Nein danke
+                            {tr('Nein danke')}
                           </button>
                         </>
                       ) : null}
@@ -1021,7 +1063,7 @@ function ShiftWishes() {
       {plan?.offers && plan.offers.length > 0 && (
         <>
           <p className="small">
-            <b>Schichten zu vergeben</b>
+            <b>{tr('Schichten zu vergeben')}</b>
           </p>
           <ul className="small" data-testid="swap-offers">
             {plan.offers.map((o) => (
@@ -1278,7 +1320,10 @@ function MyMonth() {
   const STATUS = { on_time: 'pünktlich', late: 'später', missing: 'nicht erschienen', cancelled: 'abgesagt' } as const;
   return (
     <details className="drv-wishes" open={!!linked || undefined} onToggle={(e) => (e.currentTarget.open && !data && !linked ? load() : undefined)} data-testid="driver-month">
-      <summary>Mein Monat{data ? `: ${monthName(data.month)}` : ''}</summary>
+      <summary>
+        {tr('Mein Monat')}
+        {data ? `: ${monthName(data.month)}` : ''}
+      </summary>
       {data && (
         <p className="row-btns small">
           {data.months.map((m) => (
@@ -1605,7 +1650,7 @@ function PartTake({ o, onTake }: { o: { from_min: number; to_min: number }; onTa
       <>
         {' '}
         <button className="btn small" onClick={() => setOpen(true)} data-testid="open-part">
-          Nur einen Teil
+          {tr('Nur einen Teil')}
         </button>
       </>
     );
@@ -1628,7 +1673,7 @@ function PartTake({ o, onTake }: { o: { from_min: number; to_min: number }; onTa
         ))}
       </select>{' '}
       <button className="btn small btn-primary" onClick={() => onTake({ fromMin: from, toMin: end })} data-testid="open-part-take">
-        Teil übernehmen
+        {tr('Teil übernehmen')}
       </button>
     </span>
   );
@@ -1809,7 +1854,7 @@ function MyWeek({ week }: { week: NonNullable<DriverPlan['week']> }) {
   return (
     <div className="small" data-testid="my-week">
       <p>
-        <b>Meine Woche:</b> {h(minutes)} h{min != null ? ` · gern mindestens ${h(min)} h` : ''}
+        <b>{tr('Meine Woche:')}</b> {h(minutes)} h{min != null ? ` · gern mindestens ${h(min)} h` : ''}
         {max != null ? ` · höchstens ${h(max)} h` : ''} – {note}.
       </p>
       <div className="week-bar" aria-hidden="true">

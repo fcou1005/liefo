@@ -5,9 +5,11 @@
 -- button link per alarm phone, the bonus on special days, asking one after the other by itself, the reminder of a shift
 -- not looked at, asking about special days by itself, a bonus per special day, the alarm about a shift still not looked
 -- at, the answers when asked alone, the limit of requests per driver and day, "Nochmal erinnern", the drivers' quiet
--- times, requests after the quiet time, notices that wait for the day, the proposal by button (DECISIONS D-157,
--- D-159 to D-161, D-166 to D-168, D-170 to D-174, D-176 to D-179, D-181, D-183 to D-185, D-187, D-190, D-192 to D-194,
--- D-196, D-198 to D-200, D-202, D-204, D-207, D-211 to D-213, D-219, D-220, D-226, D-229, D-231, D-232, D-234, D-235).
+-- times, requests after the quiet time, notices that wait for the day, the proposal by button, "Bin dabei", the
+-- invocation count, failed jobs, rain today, open shifts every week, the break rule, alarm phone hours, takes per
+-- driver, shifts for reliable drivers only (DECISIONS D-157, D-159 to D-161, D-166 to D-168, D-170 to D-174, D-176 to
+-- D-179, D-181, D-183 to D-185, D-187, D-190, D-192 to D-194, D-196, D-198 to D-200, D-202, D-204, D-207, D-211 to
+-- D-213, D-219, D-220, D-226, D-229, D-231, D-232, D-234 to D-238, D-241, D-242, D-244, D-246, D-248, D-250, D-252).
 --
 -- open_shifts.bonus_cents: what the dispatcher adds on top of the tariff for taking the shift (D-157); it moves to
 -- shift_wishes.bonus_cents when the shift is confirmed and from there into the day report.
@@ -62,6 +64,14 @@
 -- ops_push.role: 'urgent' phones hear only what cannot wait (D-226). open_takes: when open shifts were offered and
 -- taken, with the bonus, 90 days (D-229). ask_pushes kept 31 days for the counts of 7 and 30 days (D-231, D-234).
 -- plan_settings.rain_boost_pct: more drivers in hours with rain, 10/20/30 % (D-235).
+-- shift_wishes.checked_in_at / checkin_alarm_at: "Bin dabei" on the reminder, and the alarm when neither that came nor
+-- the driver is online 10 minutes before (D-236); liefo-watch calls /cron/shift-reminders for it.
+-- fn_calls with liefo_count_calls(): invocations per day, written by the function in batches (D-237), 62 days.
+-- liefo_job_health(): failed pg_cron runs and pg_net calls of 24 hours for the console (D-238), service_role only.
+-- plan_settings.auto_bonus (D-241), repeat_open (D-244), break_after_min / break_min (D-246, the dispatcher's own
+-- values). liefo-watch calls /cron/rain-check at 10:30 and 14:30 with the rain setting (D-242, alarm_actions kind rain).
+-- ops_push.active_from / active_to: when a phone hears alarms (D-248). open_takes.driver_id: who took it (D-250).
+-- open_shifts.reliable_only: only for drivers who rarely miss or call off (D-252).
 -- Only the Edge Function reads and writes (RLS without policies, as everywhere).
 alter table public.open_shifts add column bonus_cents integer not null default 0 check (bonus_cents between 0 and 10000);
 alter table public.shift_wishes add column bonus_cents integer not null default 0 check (bonus_cents between 0 and 10000);
@@ -105,7 +115,7 @@ alter table public.shift_wishes add column assigned_at timestamptz;
 -- buttons on an alarm push (D-173): one tap, one action, within 2 hours
 create table public.alarm_actions (
   token_hash text primary key,
-  kind text not null check (kind in ('call', 'open', 'template', 'bonus', 'return', 'gaps', 'unseen', 'remind', 'propose')),
+  kind text not null check (kind in ('call', 'open', 'template', 'bonus', 'return', 'gaps', 'unseen', 'remind', 'propose', 'rain')),
   title text,
   payload jsonb not null default '{}'::jsonb,
   result text,
@@ -190,7 +200,8 @@ create table public.open_takes (
   day date not null,
   offered_at timestamptz not null,
   taken_at timestamptz not null,
-  bonus_cents integer not null default 0 check (bonus_cents >= 0)
+  bonus_cents integer not null default 0 check (bonus_cents >= 0),
+  driver_id text
 );
 alter table public.open_takes enable row level security;
 create index open_takes_taken_at on public.open_takes (taken_at);
@@ -201,9 +212,76 @@ create table public.ask_pushes (
 );
 alter table public.ask_pushes enable row level security;
 create index ask_pushes_at on public.ask_pushes (at);
+-- "Bin dabei" (D-236)
+alter table public.shift_wishes add column checked_in_at timestamptz, add column checkin_alarm_at timestamptz;
+-- the bonus from experience (D-241), open shifts every week (D-244), the break rule (D-246)
+alter table public.plan_settings
+  add column auto_bonus boolean not null default false,
+  add column repeat_open jsonb not null default '[]'::jsonb check (jsonb_typeof(repeat_open) = 'array' and jsonb_array_length(repeat_open) <= 7),
+  add column break_after_min smallint check (break_after_min is null or (break_after_min between 120 and 720 and break_after_min % 30 = 0)),
+  add column break_min smallint check (break_min is null or break_min in (15, 30, 45, 60)),
+  add constraint plan_settings_break_both check ((break_after_min is null) = (break_min is null));
+-- when a phone hears alarms (D-248), minutes after midnight in half hours; both empty for always
+alter table public.ops_push
+  add column active_from smallint check (active_from is null or (active_from between 0 and 1440 and active_from % 30 = 0)),
+  add column active_to smallint check (active_to is null or (active_to between 0 and 1440 and active_to % 30 = 0)),
+  add constraint ops_push_active_both check ((active_from is null) = (active_to is null) and (active_from is null or active_from <> active_to));
+-- only for reliable drivers (D-252)
+alter table public.open_shifts add column reliable_only boolean not null default false;
+
+-- invocations per day (D-237): the function adds them in batches and gets the month's total back
+create table public.fn_calls (
+  day date primary key,
+  n bigint not null default 0 check (n >= 0)
+);
+alter table public.fn_calls enable row level security;
+create or replace function public.liefo_count_calls(p_day date, p_n integer)
+returns bigint
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  total bigint;
+begin
+  insert into public.fn_calls (day, n) values (p_day, greatest(p_n, 0))
+  on conflict (day) do update set n = public.fn_calls.n + excluded.n;
+  select coalesce(sum(n), 0) into total from public.fn_calls
+   where day >= date_trunc('month', p_day)::date and day < (date_trunc('month', p_day) + interval '1 month')::date;
+  return total;
+end;
+$$;
+revoke execute on function public.liefo_count_calls(date, integer) from public, anon, authenticated;
+grant execute on function public.liefo_count_calls(date, integer) to service_role;
+
+-- failed background jobs of 24 hours (D-238): pg_cron runs and calls by pg_net, at most 20 each, messages shortened
+create or replace function public.liefo_job_health()
+returns jsonb
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  return jsonb_build_object(
+    'cron', coalesce((
+      select jsonb_agg(x) from (
+        select j.jobname as job, d.start_time as at, left(coalesce(d.return_message, ''), 200) as message
+          from cron.job_run_details d join cron.job j on j.jobid = d.jobid
+         where d.status = 'failed' and d.start_time > now() - interval '24 hours'
+         order by d.start_time desc limit 20) x), '[]'::jsonb),
+    'http', coalesce((
+      select jsonb_agg(y) from (
+        select r.created as at, r.status_code as status, left(coalesce(r.error_msg, case when r.timed_out then 'timeout' end), 200) as error
+          from net._http_response r
+         where r.created > now() - interval '24 hours' and (r.status_code >= 400 or r.error_msg is not null or r.timed_out)
+         order by r.created desc limit 20) y), '[]'::jsonb));
+end;
+$$;
+revoke execute on function public.liefo_job_health() from public, anon, authenticated;
+grant execute on function public.liefo_job_health() to service_role;
 
 -- the daily retention job also forgets yesterday's "free today", old alarm buttons, answers older than 60 days,
--- requests by push older than 31 days and taken open shifts older than 90 days
+-- requests by push older than 31 days, taken open shifts older than 90 days and invocation counts older than 62 days
 create or replace function public.liefo_retention()
 returns void
 language plpgsql
@@ -228,6 +306,7 @@ begin
   delete from public.ask_answers where at < now() - interval '60 days';
   delete from public.ask_pushes where at < now() - interval '31 days';
   delete from public.open_takes where taken_at < now() - interval '90 days';
+  delete from public.fn_calls where day < (now() at time zone 'Europe/Berlin')::date - 62;
   insert into public.shift_wishes (driver_id, day, from_min, to_min)
   select p.driver_id, (now() at time zone 'Europe/Berlin')::date + 7, p.from_min, p.to_min
     from public.wish_patterns p
@@ -250,8 +329,8 @@ $$;
 
 -- liefo-watch as in open_shifts_seen, plus open shifts: rising bonus (D-161), unfilled (D-167), split (D-168), warned 2
 -- hours before (D-177), its second wave (D-183), the next driver asked (D-187), the drivers out of their quiet time
--- (D-211), the Sunday preview (D-174), the second wave of a request to step in (D-178) and the notices that waited for
--- the day (D-212)
+-- (D-211), the Sunday preview (D-174), the second wave of a request to step in (D-178), the notices that waited for
+-- the day (D-212), the alarm without "Bin dabei" (D-236) and the rain check (D-242)
 create or replace function public.liefo_watch()
 returns void
 language plpgsql
@@ -287,6 +366,7 @@ declare
   preview boolean;
   callwave boolean;
   calmflush boolean;
+  raincheck boolean;
   tok text;
 begin
   select data, updated_at into st from public.engine_state where id = 'main';
@@ -367,7 +447,12 @@ begin
     select 1 from public.shift_wishes w
      where w.day >= berlin::date and w.confirmed_from is not null and w.cancelled_at is null and w.seen_at is null
        and w.seen_reminded_at < now() - interval '6 hours' and w.unseen_alarm_at is null
-       and w.day + make_interval(mins => w.confirmed_from) between berlin and berlin + interval '24 hours')));
+       and w.day + make_interval(mins => w.confirmed_from) between berlin and berlin + interval '24 hours'))
+    -- reminded, but neither "Bin dabei" nor online 10 minutes before the start (D-236)
+    or (phones and exists (
+    select 1 from public.shift_wishes w
+     where w.day = berlin::date and w.confirmed_from is not null and w.cancelled_at is null and w.reminded_at is not null
+       and w.checked_in_at is null and w.checkin_alarm_at is null and w.confirmed_from > now_min and w.confirmed_from <= now_min + 10)));
   -- 23:45: cash for orders paid on delivery that nobody handed over yet (D-127), once a day
   cashcheck := live and h >= 23.75 and phones and coalesce(ops ->> 'cashCheck', '') <> day
     and exists (select 1 from public.orders o where o.status = 'delivered' and o.data ->> 'paid' = 'false');
@@ -405,7 +490,11 @@ begin
     and (ops -> 'callWave' ->> 'at')::bigint < now_ms - 5 * 60000;
   -- 9 to 20 h: the notices that waited (D-212)
   calmflush := h >= 9 and h < 20 and phones and jsonb_typeof(ops -> 'calmQueue') = 'array' and jsonb_array_length(ops -> 'calmQueue') > 0;
-  if not (alarm or weekly or overload or wishrem or shiftrem or cashcheck or noshow or weekplan or monthack or openshifts or preview or callwave or calmflush) then
+  -- 10:30 and 14:30 with the rain setting: a fresh forecast against today's shifts (D-242), each slot once
+  raincheck := live and phones and ((h >= 10.5 and h < 11.5) or (h >= 14.5 and h < 15.5))
+    and coalesce(ops ->> 'rainCheck', '') <> (day || case when h >= 14.5 then ' 14' else ' 10' end)
+    and exists (select 1 from public.plan_settings s where s.id = 1 and s.rain_boost_pct is not null);
+  if not (alarm or weekly or overload or wishrem or shiftrem or cashcheck or noshow or weekplan or monthack or openshifts or preview or callwave or calmflush or raincheck) then
     return;
   end if;
   select decrypted_secret into tok from vault.decrypted_secrets where name = 'liefo_cron';
@@ -509,6 +598,14 @@ begin
   if calmflush then
     perform net.http_post(
       url := 'https://ypzqwdewnzuebpzjokcz.supabase.co/functions/v1/liefo/cron/calm-flush',
+      body := '{}'::jsonb,
+      headers := jsonb_build_object('Content-Type', 'application/json', 'X-Cron-Token', tok),
+      timeout_milliseconds := 15000
+    );
+  end if;
+  if raincheck then
+    perform net.http_post(
+      url := 'https://ypzqwdewnzuebpzjokcz.supabase.co/functions/v1/liefo/cron/rain-check',
       body := '{}'::jsonb,
       headers := jsonb_build_object('Content-Type', 'application/json', 'X-Cron-Token', tok),
       timeout_milliseconds := 15000

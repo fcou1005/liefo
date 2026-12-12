@@ -479,7 +479,7 @@ test('live tab: open shift from a gap, approval, seen, limits for length and res
   // own limits (D-150): 8 h at most, so Ida's 11:00–21:00 warns
   await page.getByTestId('plan-rules').locator('summary').click();
   await page.getByTestId('rule-max').selectOption({ label: '8 h' });
-  await expect(page.getByTestId('plan-rules').locator('summary')).toHaveText('Schichtlänge und Ruhezeit (1 eingestellt)');
+  await expect(page.getByTestId('plan-rules').locator('summary')).toHaveText('Schichtlänge, Ruhezeit und Pause (1 eingestellt)');
   expect(calls.find((c) => c.path === '/console/plan-settings')?.body).toMatchObject({ max_shift_min: 480, min_rest_min: null });
   await expect(page.getByTestId('rule-warning')).toHaveText('⚠ Ida: Schicht 10 h, eingestellt höchstens 8 h.');
 
@@ -1692,4 +1692,173 @@ test('live tab: who an open shift reaches, how fast shifts go, what Liefo did, r
   await al.getByTestId('alarm-role-1').selectOption('urgent');
   await expect(al.getByTestId('alarm-console-msg')).toHaveText('Tablet Küche hört nur noch Dringendes (Ausfall, unbesetzt, nicht erschienen, Absage).');
   await al.getByTestId('alarm-roles').screenshot({ path: 'test-results/alarm-roles.png' });
+});
+
+test('live tab: check-in, budget and failed jobs, undo, repeats, break rule, phone hours, cover, reliable drivers, payroll CSV (D-236 to D-253)', async ({ page }) => {
+  let settings: Record<string, unknown> = {
+    max_shift_min: null,
+    min_rest_min: null,
+    auto_open_cancel: true,
+    auto_open_evening: false,
+    auto_swap: true,
+    auto_split: false,
+    need_profile: null,
+    special_bonus_cents: 0,
+    special_bonus_days: {},
+    ask_push_limit: 4,
+    alarm_calm: true,
+    rain_boost_pct: null,
+    auto_bonus: false,
+    repeat_open: [],
+    break_after_min: null,
+    break_min: null,
+  };
+  let undone: number | null = null;
+  const swapAt = Date.UTC(2026, 11, 8, 9, 30);
+  const cover = [1, 2, 3, 4, 5, 6, 7].map((weekday) => ({
+    weekday,
+    days: 4,
+    hours: Array.from({ length: 12 }, (_, i) => ({ hour: 11 + i, planned: weekday === 6 && i >= 7 ? 1 : 2, needed: weekday === 6 && i >= 7 ? 3 : i >= 7 ? 2 : 1 })),
+  }));
+  const plan = () => ({
+    today: '2026-12-08',
+    wishes: [
+      { day: '2026-12-08', driver_id: 'drv_01', first_name: 'Lea', from_min: 1080, to_min: 1320, confirmed_from: 1080, confirmed_to: 1320, cancelled: false, seen_at: Date.UTC(2026, 11, 8, 8), checked_in_at: Date.UTC(2026, 11, 8, 16, 32) },
+    ],
+    need: null,
+    week: Array.from({ length: 7 }, (_, i) => ({ day: `2026-12-${String(8 + i).padStart(2, '0')}`, need: null })),
+    limits: {},
+    earnings: {},
+    fleet_rate_cents_per_h: null,
+    patterns: [],
+    absences: [],
+    prefs: {},
+    open_shifts: [{ id: 7, day: '2026-12-12', from_min: 1080, to_min: 1320, needs_approval: false, bonus_cents: 300, taken_by: null, taken_name: null, reliable_only: true }],
+    auto_log: [
+      { at: Date.UTC(2026, 11, 7, 17, 0), text: 'Jede Woche ausgeschrieben, Do., 10.12.: 18:00–22:00', can_undo: true, undone: null },
+      { at: swapAt, text: 'Tausch freigegeben: Ida übernimmt die Schicht von Can: Do., 10.12. 11:00–15:00', can_undo: undone === null, undone },
+    ],
+    cover,
+    settings,
+  });
+  let hours: Record<string, { from_min: number; to_min: number } | null> = { Handy: null, 'Tablet Küche': null };
+  const calls = await mockFunction(page, (path, body) => {
+    if (path === '/console/wishes') return plan();
+    if (path === '/console/open-shift-preview')
+      return body.reliable_only
+        ? { drivers: 3, reach: 2, quiet: 1, over: 0, catch_up_at: Date.UTC(2026, 11, 9, 7, 0), quiet_names: ['Aylin'], over_names: [] }
+        : { drivers: 4, reach: 2, quiet: 1, over: 1, catch_up_at: Date.UTC(2026, 11, 9, 7, 0), quiet_names: ['Aylin'], over_names: ['Jonas'] };
+    if (path === '/console/open-shift') return { ...plan(), push: { sent: 2, failed: 0 }, asked: 2 };
+    if (path === '/console/plan-settings') {
+      const { consoleId: _c, ...patch } = body;
+      settings = { ...settings, ...patch };
+      return { settings };
+    }
+    if (path === '/console/auto-undo') {
+      undone = Date.UTC(2026, 11, 8, 15, 1);
+      return { ...plan(), done: 'Tausch Do., 10.12. 11:00–15:00 zurückgenommen' };
+    }
+    if (path === '/console/alarm-phones') return { phones: ['Handy', 'Tablet Küche'], roles: { Handy: 'all', 'Tablet Küche': 'all' }, hours };
+    if (path === '/console/alarm-phone-hours') {
+      hours = { ...hours, [String(body.label)]: body.from_min === null ? null : { from_min: Number(body.from_min), to_min: Number(body.to_min) } };
+      return { phones: ['Handy', 'Tablet Küche'], roles: { Handy: 'all', 'Tablet Küche': 'all' }, hours };
+    }
+    if (path === '/console/alarm-log') return { log: [] };
+    if (path === '/console/health')
+      return {
+        calls: { today: 4_210, month: 98_400, projection: 381_300, limit: 500_000, warn_share: 0.8 },
+        jobs: { cron: [{ job: 'liefo-watch', at: Date.UTC(2026, 11, 8, 13, 12), message: 'ERROR: canceling statement due to statement timeout' }], http: [{ at: Date.UTC(2026, 11, 8, 14, 2), status: 546, error: null }] },
+      };
+    if (path === '/console/reports')
+      return {
+        reports: [
+          {
+            day: '2026-12-07',
+            data: {
+              day: '2026-12-07',
+              driverRows: [{ driverId: 'drv_01', name: 'Lea', hours: 6.5, breakMin: 20, delivered: 14, payCents: 9100, tipsCents: 600, firstStartMin: 660 }],
+              shiftPlan: [{ driverId: 'drv_01', name: 'Lea', from: 660, to: 1050, cancelled: false, noShow: false }],
+            },
+          },
+        ],
+        acks: [],
+      };
+    return undefined;
+  });
+  await page.clock.install({ time: new Date('2026-12-08T15:00:00Z') });
+  await startLive(page);
+  await expect(page.getByTestId('live-status')).toHaveText('live');
+  await page.getByTestId('wishes-load').click();
+
+  // "Bin dabei" in the plan (D-236)
+  await expect(page.getByTestId('shift-checkin-state')).toHaveText('· „Bin dabei“ Di., 17:32 ');
+
+  // open shift for reliable drivers, the preview with names (D-252, D-253)
+  const os = page.getByTestId('open-shifts');
+  await expect(os.getByTestId('open-row-reliable')).toHaveText(' · nur zuverlässige');
+  await expect(os.getByTestId('open-preview')).toContainText('Erreicht jetzt 2 von 4 Fahrern · 1 in Ruhezeit (Aylin), hört Mi., 08:00 davon · 1 an der Tagesgrenze (Jonas)');
+  await os.getByTestId('open-reliable').check();
+  await expect(os.getByTestId('open-preview')).toContainText('Erreicht jetzt 2 von 3 Fahrern · 1 in Ruhezeit (Aylin)');
+  await os.getByTestId('open-create').click();
+  await expect.poll(() => calls.find((c) => c.path === '/console/open-shift')?.body).toMatchObject({ reliable_only: true });
+
+  // the bonus from experience, every week (D-241, D-244)
+  await os.getByTestId('auto-bonus').check();
+  await os.getByTestId('repeat-open-day').selectOption('6');
+  await os.getByTestId('repeat-open-from').selectOption('1080');
+  await os.getByTestId('repeat-open-to').selectOption('1320');
+  await os.getByTestId('repeat-open-add').click();
+  await expect(os.getByTestId('repeat-open-row')).toHaveText('Sa 18:00–22:00 ✕');
+  expect(calls.filter((c) => c.path === '/console/plan-settings').map((c) => c.body)).toMatchObject([{ auto_bonus: true }, { repeat_open: [{ weekday: 6, from_min: 1080, to_min: 1320 }] }]);
+  await os.getByTestId('repeat-open').screenshot({ path: 'test-results/repeat-open.png' });
+
+  // take back what Liefo did (D-239)
+  const act = page.getByTestId('auto-activity');
+  await act.getByTestId('auto-log').locator('summary').click();
+  await expect(act.getByTestId('auto-undo')).toHaveCount(2);
+  await act.screenshot({ path: 'test-results/auto-undo.png' });
+  await act.getByTestId('auto-undo').first().click();
+  await expect(page.getByTestId('shift-note')).toHaveText('Tausch Do., 10.12. 11:00–15:00 zurückgenommen.');
+  expect(calls.find((c) => c.path === '/console/auto-undo')?.body.at).toBe(swapAt);
+  await expect(act.getByTestId('auto-undo')).toHaveCount(1);
+  await expect(act.getByTestId('auto-log')).toContainText('zurückgenommen Di., 16:01');
+
+  // planned against needed over 4 weeks (D-249)
+  const cg = page.getByTestId('cover-grid');
+  await expect(cg.locator('> summary')).toHaveText('Geplant gegen Bedarf, 4 Wochen (5 Stunden zu dünn)');
+  await cg.locator('> summary').click();
+  await expect(cg.getByTestId('cover-6-18')).toHaveText('1/3');
+  await expect(cg.getByTestId('cover-6-18')).toHaveClass(/cover-short/);
+  await expect(cg.getByTestId('cover-1-11')).toHaveClass(/cover-over/);
+  await cg.screenshot({ path: 'test-results/cover-grid.png' });
+
+  // the break rule (D-246)
+  const rules = page.getByTestId('plan-rules');
+  await rules.locator('> summary').click();
+  await rules.getByTestId('rule-break').selectOption('360/30');
+  await expect(rules.locator('> summary')).toHaveText('Schichtlänge, Ruhezeit und Pause (1 eingestellt)');
+  expect(calls.filter((c) => c.path === '/console/plan-settings').at(-1)?.body).toMatchObject({ break_after_min: 360, break_min: 30 });
+
+  // phone hours (D-248), budget and failed jobs (D-237, D-238)
+  const al = page.getByTestId('offline-alarm');
+  await al.locator('> summary').click();
+  await al.getByTestId('alarm-hours-1').selectOption('600-1380');
+  await expect(al.getByTestId('alarm-console-msg')).toHaveText('Tablet Küche hört Alarme nur 10:00–23:00 Uhr; ist kein Handy wach, bekommen alle den Alarm.');
+  await al.getByTestId('alarm-roles').screenshot({ path: 'test-results/alarm-hours.png' });
+  const h = page.getByTestId('fn-health');
+  await h.locator('> summary').click();
+  await expect(h.getByTestId('fn-calls')).toHaveText('Function-Aufrufe: heute 4.210, diesen Monat 98.400, hochgerechnet 381.300 von 500.000 im Free-Plan (76 %)');
+  await expect(h.getByTestId('fn-jobs')).toContainText('Job liefo-watch: ERROR: canceling statement due to statement timeout');
+  await expect(h.getByTestId('fn-jobs')).toContainText('Aufruf der Function: HTTP 546');
+  await expect(h.locator('> summary')).toContainText('2 Fehler in 24 h');
+  await h.screenshot({ path: 'test-results/fn-health.png' });
+
+  // one payroll line per driver and day, with the break rule (D-245, D-246)
+  await page.getByTestId('reports-load').click();
+  const dl = page.waitForEvent('download');
+  await page.getByTestId('payroll-csv').click();
+  const file = await dl;
+  expect(file.suggestedFilename()).toBe('liefo-lohn-2026-12.csv');
+  const csv = await (await file.createReadStream()).toArray().then((b) => Buffer.concat(b).toString('utf8'));
+  expect(csv).toContain('07.12.2026;"Lea";drv_01;11:00;17:30;6,5;20;6,2;91,00;6,00;0,00;zu kurz (20 von 30 min)');
 });

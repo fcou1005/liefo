@@ -1,6 +1,6 @@
 import { Store, type Shift } from '@liefo/engine';
 import { describe, expect, it } from 'vitest';
-import { asksText, bonusExperience, cellStatus, plannedFactor, previewText, rainText, weekAskText, confirmedExtra, hourCounts, needDiff, projectedPay, proposePlan, quietAnswers, reliabilityText, ruleProblems, specialGapText, unreliable, weekMinutes, weekStartOf, type PlanWish } from './shiftplan';
+import { asksText, bonusExperience, callsText, coverCell, cellStatus, plannedFactor, previewText, rainText, weekAskText, confirmedExtra, hourCounts, needDiff, projectedPay, proposePlan, quietAnswers, reliabilityText, ruleProblems, specialGapText, unreliable, weekMinutes, weekStartOf, type PlanWish } from './shiftplan';
 
 const wish = (driver_id: string, from_min: number, to_min: number, more: Partial<PlanWish> = {}): PlanWish => ({
   day: '2026-12-10',
@@ -243,6 +243,8 @@ describe('texts for open shifts, requests, rain and special days (D-217, D-228, 
   it('previews who an open shift reaches', () => {
     expect(previewText({ drivers: 0, reach: 0, quiet: 0, over: 0, catch_up_at: null }, () => '')).toBe('Niemand ohne Schicht an dem Tag.');
     expect(previewText({ drivers: 5, reach: 2, quiet: 2, over: 1, catch_up_at: 1 }, () => 'Mi., 08:00')).toBe('Erreicht jetzt 2 von 5 Fahrern · 2 in Ruhezeit, hören Mi., 08:00 davon · 1 an der Tagesgrenze');
+    // with names (D-253)
+    expect(previewText({ drivers: 3, reach: 1, quiet: 1, over: 1, catch_up_at: null, quiet_names: ['Lena'], over_names: ['Jonas'] }, () => '')).toBe('Erreicht jetzt 1 von 3 Fahrern · 1 in Ruhezeit (Lena) · 1 an der Tagesgrenze (Jonas)');
     expect(previewText({ drivers: 1, reach: 0, quiet: 1, over: 0, catch_up_at: null }, () => '')).toBe('Erreicht jetzt 0 von 1 Fahrer · 1 in Ruhezeit');
   });
   it('tells how fast open shifts went by bonus and in the week', () => {
@@ -256,5 +258,18 @@ describe('texts for open shifts, requests, rain and special days (D-217, D-228, 
     expect(rainText([{ day: '2026-12-09', rain: [17] }], null)).toBe('');
     expect(plannedFactor([2, 4], [1, 2])).toBe(2);
     expect(plannedFactor([1], [0])).toBeNull();
+  });
+
+  it('says the invocations against the free plan and marks the cells of the cover grid (D-237, D-249)', () => {
+    expect(callsText({ today: 4000, month: 104000, projection: 403000, limit: 500000, warn_share: 0.8 })).toEqual({
+      text: 'Function-Aufrufe: heute 4.000, diesen Monat 104.000, hochgerechnet 403.000 von 500.000 im Free-Plan (81 %)',
+      warn: false,
+    });
+    expect(callsText({ today: 1, month: 100000, projection: 520000, limit: 500000, warn_share: 0.8 }).warn).toBe(true);
+    expect(callsText({ today: 1, month: 400000, projection: 450000, limit: 500000, warn_share: 0.8 }).warn).toBe(true);
+    expect(coverCell({ planned: 0, needed: 0 })).toBe('none');
+    expect(coverCell({ planned: 1, needed: 1.5 })).toBe('short');
+    expect(coverCell({ planned: 1.2, needed: 1.5 })).toBe('ok');
+    expect(coverCell({ planned: 3, needed: 2 })).toBe('over');
   });
 });

@@ -225,6 +225,11 @@ test('fleet load banner, today and yesterday for the restaurant and a test recei
         on_time_share: 0.833,
         revenue_cents: 41250,
         cash_cents: 8990,
+        // who drives today (D-254)
+        drivers_today: [
+          { first_name: 'Lea', from_min: 660, to_min: 900 },
+          { first_name: 'Can', from_min: 1080, to_min: 1320 },
+        ],
       });
     }
     return json({ orders: [] });
@@ -240,6 +245,8 @@ test('fleet load banner, today and yesterday for the restaurant and a test recei
   await expect(today).toContainText('Ø Zubereitung13,4 min');
   await expect(today).toContainText('pünktlich83 %');
   await expect(today).toContainText('Umsatz zugestellt412,50 €');
+  await expect(today.getByTestId('today-drivers')).toHaveText('Heute im Dienst: Lea 11:00–15:00 · Can 18:00–22:00');
+  await today.screenshot({ path: 'test-results/tablet-today-drivers.png' });
   expect(todayCalls).toBe(1);
 
   await page.getByTestId('tablet-testprint').click();

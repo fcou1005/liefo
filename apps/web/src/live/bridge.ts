@@ -265,14 +265,32 @@ class LiveBridge {
     return r.status === 200 ? { code: r.body.code, expiresAt: r.body.expires_at, phones: r.body.phones } : { error: errorText(r) };
   }
 
-  async alarmPhones(): Promise<{ phones: string[]; roles: Record<string, 'all' | 'urgent'> } | { error: string }> {
-    const r = await this.post<{ phones: string[]; roles?: Record<string, 'all' | 'urgent'> }>('/console/alarm-phones', {});
-    return r.status === 200 ? { phones: r.body.phones, roles: r.body.roles ?? {} } : { error: errorText(r) };
+  async alarmPhones(): Promise<AlarmPhonesView | { error: string }> {
+    const r = await this.post<{ phones: string[]; roles?: Record<string, 'all' | 'urgent'>; hours?: AlarmPhonesView['hours'] }>('/console/alarm-phones', {});
+    return r.status === 200 ? { phones: r.body.phones, roles: r.body.roles ?? {}, ...(r.body.hours ? { hours: r.body.hours } : {}) } : { error: errorText(r) };
   }
 
   /** What an alarm phone hears (D-226): all notices or only urgent ones. */
-  async alarmPhoneRole(label: string, role: 'all' | 'urgent'): Promise<{ phones: string[]; roles: Record<string, 'all' | 'urgent'> } | { error: string }> {
-    const r = await this.post<{ phones: string[]; roles: Record<string, 'all' | 'urgent'> }>('/console/alarm-phone-role', { label, role });
+  async alarmPhoneRole(label: string, role: 'all' | 'urgent'): Promise<AlarmPhonesView | { error: string }> {
+    const r = await this.post<AlarmPhonesView>('/console/alarm-phone-role', { label, role });
+    return r.status === 200 ? r.body : { error: errorText(r) };
+  }
+
+  /** When an alarm phone hears alarms (D-248), minutes after midnight; both null for always. */
+  async alarmPhoneHours(label: string, fromMin: number | null, toMin: number | null): Promise<AlarmPhonesView | { error: string }> {
+    const r = await this.post<AlarmPhonesView>('/console/alarm-phone-hours', { label, from_min: fromMin, to_min: toMin });
+    return r.status === 200 ? r.body : { error: errorText(r) };
+  }
+
+  /** Invocations against the free plan (D-237) and failed background jobs (D-238). */
+  async health(): Promise<HealthView | { error: string }> {
+    const r = await this.post<HealthView>('/console/health', {});
+    return r.status === 200 ? r.body : { error: errorText(r) };
+  }
+
+  /** Takes back what Liefo did by itself (D-239). */
+  async autoUndo(at: number): Promise<(ShiftPlan & { done: string }) | { error: string }> {
+    const r = await this.post<ShiftPlan & { done: string }>('/console/auto-undo', { at });
     return r.status === 200 ? r.body : { error: errorText(r) };
   }
 
@@ -283,8 +301,8 @@ class LiveBridge {
   }
 
   /** Who an open shift on that day would reach now (D-217). */
-  async openShiftPreview(day: string): Promise<{ drivers: number; reach: number; quiet: number; over: number; catch_up_at: number | null } | { error: string }> {
-    const r = await this.post<{ drivers: number; reach: number; quiet: number; over: number; catch_up_at: number | null }>('/console/open-shift-preview', { day });
+  async openShiftPreview(day: string, reliableOnly = false): Promise<OpenPreview | { error: string }> {
+    const r = await this.post<OpenPreview>('/console/open-shift-preview', { day, ...(reliableOnly ? { reliable_only: true } : {}) });
     return r.status === 200 ? r.body : { error: errorText(r) };
   }
 
@@ -367,6 +385,7 @@ class LiveBridge {
     bonusCents = 0,
     rise?: { stepCents: number; maxCents: number },
     ask = false,
+    reliableOnly = false,
   ): Promise<(ShiftPlan & { push: { sent: number; failed: number; capped?: number; quiet?: number }; asked: number; later?: number; ask?: { first_name: string; left: number } }) | { error: string }> {
     const r = await this.post<ShiftPlan & { push: { sent: number; failed: number }; asked: number; later?: number; ask?: { first_name: string; left: number } }>('/console/open-shift', {
       day,
@@ -377,6 +396,8 @@ class LiveBridge {
       ...(rise?.stepCents ? { bonus_step_cents: rise.stepCents, bonus_max_cents: rise.maxCents } : {}),
       // one driver after the other (D-187)
       ...(ask ? { ask: true } : {}),
+      // only reliable drivers (D-252)
+      ...(reliableOnly ? { reliable_only: true } : {}),
     });
     return r.status === 200 ? r.body : { error: errorText(r) };
   }
@@ -1102,6 +1123,8 @@ export interface ShiftWishRow {
   /** When the driver tapped "Gesehen" (D-147), ms; when Liefo reminded him after 12 hours without (D-194). */
   seen_at?: number | null;
   seen_reminded_at?: number | null;
+  /** "Bin dabei" on the reminder (D-236), ms. */
+  checked_in_at?: number | null;
   /** Extra pay for a shift taken from the open ones (D-157), in cents. */
   bonus_cents?: number;
   /** Planned without a wish (D-162); the driver asked to give it back beyond the free returns (D-179). */
@@ -1136,6 +1159,46 @@ export interface OpenShiftRow {
   quiet_left?: number;
   quiet_due_at?: number | null;
   waitlist?: string[];
+  /** Only for drivers who rarely miss or call off (D-252). */
+  reliable_only?: boolean;
+}
+
+/** Who an open shift would reach now (D-217), with first names (D-253). */
+export interface OpenPreview {
+  drivers: number;
+  reach: number;
+  quiet: number;
+  over: number;
+  catch_up_at: number | null;
+  quiet_names?: string[];
+  over_names?: string[];
+}
+
+/** The alarm phones, what each hears (D-226) and when (D-248). */
+export interface AlarmPhonesView {
+  phones: string[];
+  roles: Record<string, 'all' | 'urgent'>;
+  hours?: Record<string, { from_min: number; to_min: number } | null>;
+}
+
+/** Invocations this month (D-237) and failed background jobs of 24 hours (D-238); null without the migration. */
+export interface HealthView {
+  calls: { today: number; month: number; projection: number; limit: number; warn_share: number } | null;
+  jobs: { cron: { job: string; at: number; message: string }[]; http: { at: number; status: number | null; error: string | null }[] } | null;
+}
+
+/** An open shift Liefo offers every week (D-244), ISO weekday 1 to 7. */
+export interface RepeatOpenView {
+  weekday: number;
+  from_min: number;
+  to_min: number;
+}
+
+/** Planned against needed drivers per weekday and hour, 4 weeks (D-249). */
+export interface CoverView {
+  weekday: number;
+  days: number;
+  hours: { hour: number; planned: number; needed: number }[];
 }
 
 export interface PlanSettingsView {
@@ -1162,6 +1225,13 @@ export interface PlanSettingsView {
   alarm_calm?: boolean;
   /** More drivers in hours with rain today to the day after tomorrow (D-235): 10, 20 or 30; null: off. */
   rain_boost_pct?: number | null;
+  /** Shifts Liefo offers by itself get the bonus taken in time before (D-241). */
+  auto_bonus?: boolean;
+  /** Open shifts every week (D-244). */
+  repeat_open?: RepeatOpenView[];
+  /** The dispatcher's break rule (D-246): from this shift length, this many minutes; null: none. */
+  break_after_min?: number | null;
+  break_min?: number | null;
   /** Drivers per hour 11–22 by weekday "1" (Monday) to "7", set by hand (D-171); `use: "always"` before the reports (D-180). */
   need_profile?: NeedProfileView | null;
 }
@@ -1224,7 +1294,10 @@ export interface ShiftPlan {
   take_stats?: { week: { n: number; median_min: number | null }; by_bonus: { bonus_cents: number; n: number; median_min: number }[] };
   /** Notices waiting for 9 o'clock (D-222) and what Liefo did by itself in 24 h (D-218). */
   calm_queue?: { title: string; at: number }[];
-  auto_log?: { at: number; text: string }[];
+  /** With whether it can still be taken back (D-239). */
+  auto_log?: { at: number; text: string; can_undo?: boolean; undone?: number | null }[];
+  /** Planned against needed drivers per weekday and hour, 4 weeks (D-249). */
+  cover?: CoverView[];
   /** Special days of the last 31 days against their day report (D-210). */
   special_review?: { day: string; planned: number; needed: number; base: number | null; factor_used: number | null; factor_next: number | null }[];
   /** The need from the day reports by weekday, and from how many reports (D-180); null with fewer than three. */

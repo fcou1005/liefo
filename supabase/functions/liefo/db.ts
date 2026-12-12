@@ -60,7 +60,7 @@ export function supabaseDb(url: string, serviceKey: string): Db {
     }
   }
   const OPEN_BASE = 'id, day, from_min, to_min, needs_approval, taken_by, taken_at, approved_at, closed_at, created_at';
-  const OPEN_OPT = ['bonus_cents', 'bonus_step_cents', 'bonus_max_cents', 'bonus_raised_at', 'split_from', 'warned_at', 'wave_due_at', 'wave_skip', 'ask_driver', 'ask_until', 'ask_queue', 'quiet_skip', 'quiet_due_at', 'waitlist'];
+  const OPEN_OPT = ['bonus_cents', 'bonus_step_cents', 'bonus_max_cents', 'bonus_raised_at', 'split_from', 'warned_at', 'wave_due_at', 'wave_skip', 'ask_driver', 'ask_until', 'ask_queue', 'quiet_skip', 'quiet_due_at', 'waitlist', 'reliable_only'];
   const openFrom = (x: Record<string, unknown>): OpenShift => ({
     id: Number(x.id),
     day: String(x.day),
@@ -85,6 +85,8 @@ export function supabaseDb(url: string, serviceKey: string): Db {
     quietDueAt: x.quiet_due_at ? Date.parse(String(x.quiet_due_at)) : null,
     // who waits for it once taken (D-220); undefined without the column
     ...('waitlist' in x ? { waitlist: Array.isArray(x.waitlist) ? (x.waitlist as unknown[]).map(String) : [] } : {}),
+    // for reliable drivers only (D-252)
+    ...(x.reliable_only === true ? { reliableOnly: true } : {}),
     takenBy: (x.taken_by as string | null) ?? null,
     takenAt: x.taken_at ? Date.parse(String(x.taken_at)) : null,
     approvedAt: x.approved_at ? Date.parse(String(x.approved_at)) : null,
@@ -328,7 +330,7 @@ export function supabaseDb(url: string, serviceKey: string): Db {
     },
     async wishes(from, driverId) {
       const cols = 'driver_id, day, from_min, to_min, confirmed_from, confirmed_to, confirmed_at, reminded_at, cancelled_at, cancel_reason, swap_offered_at, swap_to, noshow_at';
-      const res = await selectOpt('shift_wishes', cols, ['seen_at', 'bonus_cents', 'assigned_at', 'return_asked_at', 'seen_reminded_at', 'unseen_alarm_at'], (c) => {
+      const res = await selectOpt('shift_wishes', cols, ['seen_at', 'bonus_cents', 'assigned_at', 'return_asked_at', 'seen_reminded_at', 'unseen_alarm_at', 'checked_in_at', 'checkin_alarm_at'], (c) => {
         let q = sb.from('shift_wishes').select(c).gte('day', from).order('day').order('from_min');
         if (driverId) q = q.eq('driver_id', driverId);
         return q as unknown as PromiseLike<Res>;
@@ -353,6 +355,8 @@ export function supabaseDb(url: string, serviceKey: string): Db {
         return_asked_at?: string | null;
         seen_reminded_at?: string | null;
         unseen_alarm_at?: string | null;
+        checked_in_at?: string | null;
+        checkin_alarm_at?: string | null;
       }[];
       return r.map(
         (x): ShiftWish => ({
@@ -377,6 +381,9 @@ export function supabaseDb(url: string, serviceKey: string): Db {
           ...('seen_reminded_at' in x ? { seenRemindedAt: x.seen_reminded_at ? Date.parse(x.seen_reminded_at) : null } : {}),
           // likewise the alarm to the dispatcher (D-199)
           ...('unseen_alarm_at' in x ? { unseenAlarmAt: x.unseen_alarm_at ? Date.parse(x.unseen_alarm_at) : null } : {}),
+          // "Bin dabei" and the early alarm (D-236)
+          ...('checked_in_at' in x ? { checkedInAt: x.checked_in_at ? Date.parse(x.checked_in_at) : null } : {}),
+          ...('checkin_alarm_at' in x ? { checkinAlarmAt: x.checkin_alarm_at ? Date.parse(x.checkin_alarm_at) : null } : {}),
         }),
       );
     },
@@ -396,6 +403,15 @@ export function supabaseDb(url: string, serviceKey: string): Db {
           'id, day, from_min, to_min, needs_approval, taken_by, taken_at, approved_at, closed_at, created_at',
           ['bonus_cents', 'bonus_step_cents', 'bonus_max_cents', 'bonus_raised_at', 'split_from', 'warned_at', 'wave_due_at', 'wave_skip', 'ask_driver', 'ask_until', 'ask_queue', 'quiet_skip', 'quiet_due_at', 'waitlist'],
           (c) => sb.from('open_shifts').select(c).gte('day', fromDay).is('closed_at', null).order('day').order('from_min') as unknown as PromiseLike<Res>,
+        ),
+      ) as Record<string, unknown>[];
+      return r.map(openFrom);
+    },
+    async waitlisted(driverId, fromDay) {
+      // rows whose waiting list holds the driver (D-240); the column comes with the same migration
+      const r = check(
+        await selectOpt('open_shifts', OPEN_BASE, OPEN_OPT, (c) =>
+          sb.from('open_shifts').select(c).gte('day', fromDay).contains('waitlist', [driverId]).order('day').order('from_min') as unknown as PromiseLike<Res>,
         ),
       ) as Record<string, unknown>[];
       return r.map(openFrom);
@@ -421,14 +437,16 @@ export function supabaseDb(url: string, serviceKey: string): Db {
           offered_at: new Date(t.createdAt).toISOString(),
           taken_at: new Date(t.takenAt).toISOString(),
           bonus_cents: t.bonusCents,
+          // who took it (D-250)
+          driver_id: t.driverId ?? null,
         }),
       );
     },
     async takes(sinceMs) {
       const r = check(
-        await sb.from('open_takes').select('day, offered_at, taken_at, bonus_cents').gte('taken_at', new Date(sinceMs).toISOString()).order('taken_at'),
-      ) as { day: string; offered_at: string; taken_at: string; bonus_cents: number }[];
-      return r.map((x) => ({ day: x.day, createdAt: Date.parse(x.offered_at), takenAt: Date.parse(x.taken_at), bonusCents: x.bonus_cents }));
+        await sb.from('open_takes').select('day, offered_at, taken_at, bonus_cents, driver_id').gte('taken_at', new Date(sinceMs).toISOString()).order('taken_at'),
+      ) as { day: string; offered_at: string; taken_at: string; bonus_cents: number; driver_id: string | null }[];
+      return r.map((x) => ({ day: x.day, createdAt: Date.parse(x.offered_at), takenAt: Date.parse(x.taken_at), bonusCents: x.bonus_cents, driverId: x.driver_id }));
     },
     async addOpenShift(o) {
       const r = check(
@@ -446,8 +464,9 @@ export function supabaseDb(url: string, serviceKey: string): Db {
             ...(o.waveDueAt ? { wave_due_at: new Date(o.waveDueAt).toISOString() } : {}),
             ...(o.waveSkip?.length ? { wave_skip: o.waveSkip } : {}),
             ...(o.askDriver ? { ask_driver: o.askDriver, ask_until: new Date(o.askUntil ?? Date.now()).toISOString(), ask_queue: o.askQueue ?? [] } : {}),
+            ...(o.reliableOnly ? { reliable_only: true } : {}),
           },
-          ['bonus_cents', 'bonus_step_cents', 'bonus_max_cents', 'split_from', 'wave_due_at', 'wave_skip', 'ask_driver', 'ask_until', 'ask_queue'],
+          ['bonus_cents', 'bonus_step_cents', 'bonus_max_cents', 'split_from', 'wave_due_at', 'wave_skip', 'ask_driver', 'ask_until', 'ask_queue', 'reliable_only'],
           (row) => sb.from('open_shifts').insert(row).select('id').single() as unknown as PromiseLike<Res>,
         ),
       ) as { id: number };
@@ -503,7 +522,7 @@ export function supabaseDb(url: string, serviceKey: string): Db {
     },
     async planSettings() {
       const r = check(
-        await selectOpt('plan_settings', 'max_shift_min, min_rest_min, auto_open_cancel, auto_open_evening', ['auto_swap', 'auto_split', 'need_profile', 'special_bonus_cents', 'auto_ask', 'special_auto_ask', 'special_bonus_days', 'ask_push_limit', 'alarm_calm', 'rain_boost_pct'], (c) =>
+        await selectOpt('plan_settings', 'max_shift_min, min_rest_min, auto_open_cancel, auto_open_evening', ['auto_swap', 'auto_split', 'need_profile', 'special_bonus_cents', 'auto_ask', 'special_auto_ask', 'special_bonus_days', 'ask_push_limit', 'alarm_calm', 'rain_boost_pct', 'auto_bonus', 'repeat_open', 'break_after_min', 'break_min'], (c) =>
           sb.from('plan_settings').select(c).eq('id', 1).maybeSingle() as unknown as PromiseLike<Res>,
         ),
       ) as {
@@ -521,6 +540,10 @@ export function supabaseDb(url: string, serviceKey: string): Db {
         ask_push_limit?: number | null;
         alarm_calm?: boolean;
         rain_boost_pct?: number | null;
+        auto_bonus?: boolean;
+        repeat_open?: { weekday: number; from_min: number; to_min: number }[] | null;
+        break_after_min?: number | null;
+        break_min?: number | null;
       } | null;
       return {
         maxShiftMin: r?.max_shift_min ?? null,
@@ -541,6 +564,10 @@ export function supabaseDb(url: string, serviceKey: string): Db {
         ...(r && 'alarm_calm' in r ? { alarmCalm: r.alarm_calm === true } : {}),
         // more drivers with rain (D-235)
         ...(r && 'rain_boost_pct' in r ? { rainBoostPct: r.rain_boost_pct ?? null } : {}),
+        // the bonus from experience (D-241), open shifts every week (D-244), the break rule (D-246)
+        ...(r && 'auto_bonus' in r ? { autoBonus: r.auto_bonus === true } : {}),
+        ...(r && 'repeat_open' in r ? { repeatOpen: (r.repeat_open ?? []).map((x) => ({ weekday: x.weekday, fromMin: x.from_min, toMin: x.to_min })) } : {}),
+        ...(r && 'break_min' in r ? { breakAfterMin: r.break_after_min ?? null, breakMin: r.break_min ?? null } : {}),
       };
     },
     async setPlanSettings(x) {
@@ -564,9 +591,12 @@ export function supabaseDb(url: string, serviceKey: string): Db {
             ...(x.askPushLimit !== undefined ? { ask_push_limit: x.askPushLimit } : {}),
             ...(x.alarmCalm !== undefined ? { alarm_calm: x.alarmCalm } : {}),
             ...(x.rainBoostPct !== undefined ? { rain_boost_pct: x.rainBoostPct } : {}),
+            ...(x.autoBonus !== undefined ? { auto_bonus: x.autoBonus } : {}),
+            ...(x.repeatOpen !== undefined ? { repeat_open: x.repeatOpen.map((r) => ({ weekday: r.weekday, from_min: r.fromMin, to_min: r.toMin })) } : {}),
+            ...(x.breakMin !== undefined ? { break_after_min: x.breakAfterMin ?? null, break_min: x.breakMin } : {}),
             updated_at: nowIso(),
           },
-          ['auto_swap', 'auto_split', 'need_profile', 'special_bonus_cents', 'auto_ask', 'special_auto_ask', 'special_bonus_days', 'ask_push_limit', 'alarm_calm', 'rain_boost_pct'],
+          ['auto_swap', 'auto_split', 'need_profile', 'special_bonus_cents', 'auto_ask', 'special_auto_ask', 'special_bonus_days', 'ask_push_limit', 'alarm_calm', 'rain_boost_pct', 'auto_bonus', 'repeat_open', 'break_after_min', 'break_min'],
           (row) => sb.from('plan_settings').upsert(row) as unknown as PromiseLike<Res>,
         ),
       );
@@ -672,10 +702,12 @@ export function supabaseDb(url: string, serviceKey: string): Db {
         seen_at: null,
         seen_reminded_at: null,
         unseen_alarm_at: null,
+        checked_in_at: null,
+        checkin_alarm_at: null,
         updated_at: nowIso(),
       };
       check(
-        await writeOpt('shift_wishes', row, ['seen_at', 'seen_reminded_at', 'unseen_alarm_at'], (x) =>
+        await writeOpt('shift_wishes', row, ['seen_at', 'seen_reminded_at', 'unseen_alarm_at', 'checked_in_at', 'checkin_alarm_at'], (x) =>
           sb.from('shift_wishes').update(x).eq('driver_id', driverId).eq('day', day) as unknown as PromiseLike<Res>,
         ),
       );
@@ -809,6 +841,12 @@ export function supabaseDb(url: string, serviceKey: string): Db {
     },
     async markUnseenAlarm(driverId, day) {
       check(await sb.from('shift_wishes').update({ unseen_alarm_at: nowIso() }).eq('driver_id', driverId).eq('day', day));
+    },
+    async markCheckedIn(driverId, day) {
+      check(await sb.from('shift_wishes').update({ checked_in_at: nowIso() }).eq('driver_id', driverId).eq('day', day));
+    },
+    async markCheckinAlarm(driverId, day) {
+      check(await sb.from('shift_wishes').update({ checkin_alarm_at: nowIso() }).eq('driver_id', driverId).eq('day', day));
     },
     async logAskAnswer(driverId, openShiftId, answer) {
       check(await sb.from('ask_answers').insert({ driver_id: driverId, open_shift_id: openShiftId, answer }));
@@ -956,17 +994,43 @@ export function supabaseDb(url: string, serviceKey: string): Db {
     async opsSubscriptions() {
       // the role (D-226) comes with the migration; without it every phone hears everything
       const r = check(
-        await selectOpt('ops_push', 'endpoint, subscription, label', ['role'], (c) => sb.from('ops_push').select(c).order('created_at') as unknown as PromiseLike<Res>),
+        await selectOpt('ops_push', 'endpoint, subscription, label', ['role', 'active_from', 'active_to'], (c) =>
+          sb.from('ops_push').select(c).order('created_at') as unknown as PromiseLike<Res>,
+        ),
       ) as {
         endpoint: string;
         subscription: PushSubscriptionJson;
         label: string;
         role?: 'all' | 'urgent';
+        active_from?: number | null;
+        active_to?: number | null;
       }[];
-      return r;
+      // the hours (D-248) undefined without the column
+      return r.map(({ active_from, active_to, ...x }) => ({ ...x, ...(active_from !== undefined ? { activeFrom: active_from, activeTo: active_to ?? null } : {}) }));
     },
     async setOpsRole(label, role) {
       check(await sb.from('ops_push').update({ role }).eq('label', label));
+    },
+    async setOpsHours(label, fromMin, toMin) {
+      check(await sb.from('ops_push').update({ active_from: fromMin, active_to: toMin }).eq('label', label));
+    },
+    async countCalls(day, n) {
+      const r = check(await sb.rpc('liefo_count_calls', { p_day: day, p_n: n })) as number | string;
+      return Number(r);
+    },
+    async fnCalls(fromDay) {
+      const r = check(await sb.from('fn_calls').select('day, n').gte('day', fromDay).order('day')) as { day: string; n: number }[];
+      return r.map((x) => ({ day: x.day, n: Number(x.n) }));
+    },
+    async jobHealth() {
+      const r = check(await sb.rpc('liefo_job_health')) as {
+        cron?: { job: string; at: string; message: string | null }[];
+        http?: { at: string; status: number | null; error: string | null }[];
+      } | null;
+      return {
+        cron: (r?.cron ?? []).map((x) => ({ job: x.job, at: Date.parse(x.at), message: x.message ?? '' })),
+        http: (r?.http ?? []).map((x) => ({ at: Date.parse(x.at), status: x.status, error: x.error })),
+      };
     },
     async deleteOpsSubscription(endpoint) {
       check(await sb.from('ops_push').delete().eq('endpoint', endpoint));

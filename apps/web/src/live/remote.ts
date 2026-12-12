@@ -455,6 +455,16 @@ class Remote {
     return this.planCall('/driver/shift-seen', { day });
   }
 
+  /** "Bin dabei" on today's shift (D-236), also from the button on the reminder. */
+  async shiftCheckin(day: string): Promise<DriverPlan | { error: string }> {
+    return this.planCall('/driver/shift-checkin', { day });
+  }
+
+  /** Off the waiting list of a taken shift (D-240). */
+  async waitlistLeave(id: number): Promise<DriverPlan | { error: string }> {
+    return this.planCall('/driver/waitlist-leave', { id });
+  }
+
   /** Confirms or disputes the month (D-149). */
   async timesheetAck(month: string, status: 'ok' | 'disputed', reason?: string): Promise<{ ack: NonNullable<DriverMonth['ack']> } | { error: string }> {
     return this.planCall('/driver/timesheet-ack', { month, status, ...(reason ? { reason } : {}) });
@@ -534,6 +544,8 @@ export interface ShiftWish {
   swap_to?: string | null;
   /** When the driver tapped "Gesehen" (D-147), ms. */
   seen_at?: number | null;
+  /** "Bin dabei" (D-236), ms. */
+  checked_in_at?: number | null;
   /** Extra pay from an open shift (D-157), in cents. */
   bonus_cents?: number;
   /** Planned by the dispatcher without a wish (D-162, D-170). */
@@ -611,6 +623,10 @@ export interface DriverPlan {
   special_bonus?: Record<string, number>;
   /** Requests by push today, the daily limit and the quiet time today (D-215); missing before the migration. */
   asks?: { today: number; limit: number | null; quiet_from_min: number | null; quiet_today: boolean; rest_until?: number | null };
+  /** Asked by push and open shifts taken in 30 days (D-250). */
+  month_asks?: { asked: number; taken: number };
+  /** Taken shifts he waits for, with his place (D-240). */
+  waitlist?: { id: number; day: string; from_min: number; to_min: number; place: number }[];
 }
 
 /** Cash taken for orders paid on delivery and what the dispatcher received (D-123). */

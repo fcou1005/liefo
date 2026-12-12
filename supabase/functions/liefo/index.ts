@@ -38,6 +38,8 @@ async function broadcast(topics: string[], event: string): Promise<void> {
 
 Deno.serve(
   createHandler({
+    // every request here is one invocation (D-237)
+    countCalls: true,
     db,
     env: { dispatchToken: env('DISPATCH_TOKEN'), appUrl, selfUrl: `${url}/functions/v1/liefo` },
     vapid,

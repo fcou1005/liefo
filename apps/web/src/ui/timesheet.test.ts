@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { DayDriver, DayReport } from './dayReport';
-import { ackText, timesheet, timesheetCsv } from './timesheet';
+import { ackText, breakCheck, payrollCsv, timesheet, timesheetCsv } from './timesheet';
 
 const row = (name: string, hours: number, more: Partial<DayDriver> = {}): DayDriver => ({
   driverId: `drv_${name.toLowerCase()}`,
@@ -71,5 +71,20 @@ describe('timesheet per driver and month (D-138)', () => {
     expect(ackText(t.find((r) => r.name === 'Can')!)).toBe('Einwand 09.12.2026: Am 08.12. fehlt eine Stunde (damals 30,00 EUR, 2 h; seitdem geändert)');
     expect(ackText(t.find((r) => r.name === 'Ida')!)).toBe('offen');
     expect(timesheetCsv(t).split('\r\n')[3]).toBe('"Lea";2;7;6,5;1;0;13;91,00;4,00;42,50;40,00;"bestätigt 09.12.2026";0,8;5,00');
+  });
+
+  it('writes one payroll line per driver and day with the break rule (D-245, D-246)', () => {
+    const csv = payrollCsv(timesheet(reports, '2026-12'), { break_after_min: 240, break_min: 30 }).split('\r\n');
+    expect(csv[0]).toBe('Datum;Fahrer;Fahrer-ID;geplant von;geplant bis;Std. gefahren;Pause Min.;Arbeitszeit Std.;Verdienst EUR (inkl. Trinkgeld);davon Trinkgeld EUR;Zuschlag EUR;Pausenregel');
+    expect(csv).toContain('08.12.2026;"Lea";drv_lea;11:00;15:00;4;30;3,5;56,00;2,00;0,00;erfüllt');
+    expect(csv).toContain('08.12.2026;"Can";drv_can;;;3;;3;42,00;2,00;0,00;');
+    expect(csv).toContain('09.12.2026;"Lea";drv_lea;18:00;21:00;2,5;15;2,3;35,00;2,00;5,00;');
+    // missed: planned, nothing driven
+    expect(csv).toContain('08.12.2026;"Ida";drv_ida;11:00;15:00;0;;0;0,00;0,00;0,00;');
+    expect(csv.at(-1)).toBe('');
+    expect(breakCheck(6, 20, { break_after_min: 360, break_min: 30 })).toBe('zu kurz (20 von 30 min)');
+    expect(breakCheck(6, null, { break_after_min: 360, break_min: 30 })).toBe('unbekannt');
+    expect(breakCheck(5, 0, { break_after_min: 360, break_min: 30 })).toBe('');
+    expect(breakCheck(8, 0, undefined)).toBe('');
   });
 });

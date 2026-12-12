@@ -2315,3 +2315,15 @@ details.setup {
 .drv-special li {
   margin: 4px 0;
 }
+
+/* planned against needed drivers per weekday and hour (D-249) */
+.cover-grid td {
+  text-align: center;
+  white-space: nowrap;
+}
+.cover-grid td.cover-short {
+  background: #fbe0dd;
+}
+.cover-grid td.cover-over {
+  background: #def2e3;
+}

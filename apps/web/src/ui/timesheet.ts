@@ -143,6 +143,43 @@ export function timesheetCsv(rows: TimesheetRow[]): string {
   return [head, ...lines].join('\r\n') + '\r\n';
 }
 
+/** The dispatcher's break rule (D-246) for one day: empty without the rule or below its shift length. */
+export function breakCheck(hours: number, breakMin: number | null, rule: { break_after_min?: number | null; break_min?: number | null } | undefined): string {
+  if (!rule?.break_after_min || !rule.break_min || hours * 60 < rule.break_after_min) return '';
+  if (breakMin === null) return 'unbekannt';
+  return breakMin >= rule.break_min ? 'erfüllt' : `zu kurz (${breakMin} von ${rule.break_min} min)`;
+}
+
+/**
+ * One line per driver and day for the payroll (D-245): planned times, driven hours, break, work time, pay, tips and
+ * bonus, and the dispatcher's break rule (D-246). Semicolons and decimal commas as the other exports (D-118).
+ */
+export function payrollCsv(rows: TimesheetRow[], rule?: { break_after_min?: number | null; break_min?: number | null }): string {
+  const head = 'Datum;Fahrer;Fahrer-ID;geplant von;geplant bis;Std. gefahren;Pause Min.;Arbeitszeit Std.;Verdienst EUR (inkl. Trinkgeld);davon Trinkgeld EUR;Zuschlag EUR;Pausenregel';
+  const hm = (m: number) => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
+  const lines = rows.flatMap((r) =>
+    r.perDay
+      .filter((d) => d.hours > 0 || d.plan)
+      .map((d) =>
+        [
+          d.day.split('-').reverse().join('.'),
+          `"${r.name.replace(/"/g, '""')}"`,
+          r.driverId ?? '',
+          d.plan ? hm(d.plan.from) : '',
+          d.plan ? hm(d.plan.to) : '',
+          num(round1(d.hours)),
+          d.breakMin ?? '',
+          num(round1(d.hours - (d.breakMin ?? 0) / 60)),
+          eur(d.payCents),
+          eur(d.tipsCents),
+          eur(d.bonusCents),
+          breakCheck(d.hours, d.breakMin, rule),
+        ].join(';'),
+      ),
+  );
+  return [head, ...lines.sort()].join('\r\n') + '\r\n';
+}
+
 const dmy = (ms: number) => new Intl.DateTimeFormat('de-DE', { timeZone: 'Europe/Berlin', day: '2-digit', month: '2-digit', year: 'numeric' }).format(ms);
 
 /** The driver's confirmation in words (D-149): "bestätigt 02.01.2027", "Einwand …", "offen". */

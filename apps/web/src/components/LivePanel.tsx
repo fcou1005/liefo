@@ -7,7 +7,7 @@ import { appUrl, FUNCTION_URL } from '../live/config';
 import { callFn } from '../live/http';
 import { useMeta, useMirror } from '../state/mirror';
 import { Copy } from './Copy';
-import { AvailabilityStrip, availabilityText, DayReports, FixedKeys, OfflineAlarm, PairAnother, PairWithCode } from './LiveAccess';
+import { AvailabilityStrip, availabilityText, DayReports, FixedKeys, FunctionHealth, OfflineAlarm, PairAnother, PairWithCode } from './LiveAccess';
 import { CashPanel } from './CashPanel';
 import { ShiftPlan } from './ShiftPlan';
 import { setWakeLock, useWakeLockState, wakeLockSupported } from '../ui/wakeLock';
@@ -190,6 +190,7 @@ export function LivePanel() {
           {b.status === 'on' && <KeepAwake />}
           {b.status === 'on' && <PairAnother />}
           {b.status === 'on' && <OfflineAlarm />}
+          {b.status === 'on' && <FunctionHealth />}
         </>
       )}
 

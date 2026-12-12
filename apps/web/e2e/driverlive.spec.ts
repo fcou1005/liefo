@@ -807,3 +807,77 @@ test('driver app live: no more requests today, quiet until 9, part of a shift, t
   await page.getByTestId('quiet-end').selectOption('540');
   await expect(page.getByTestId('quiet-end')).toHaveValue('540');
 });
+
+test('driver app live: "Bin dabei", the waiting list, requests of 30 days, a part with approval, English (D-236, D-240, D-247, D-250, D-251)', async ({ page }) => {
+  let checkedIn: number | null = null;
+  let waitlist = [{ id: 9, day: '2026-12-11', from_min: 1080, to_min: 1320, place: 2 }];
+  const takes: Record<string, unknown>[] = [];
+  const plan = () => ({
+    wishes: [{ day: '2026-12-08', from_min: 1080, to_min: 1320, confirmed_from: 1080, confirmed_to: 1320, seen_at: Date.UTC(2026, 11, 8, 8), checked_in_at: checkedIn }],
+    offers: [],
+    open_shifts: [{ id: 7, day: '2026-12-10', from_min: 660, to_min: 1080, needs_approval: true, mine: false }],
+    asks: { today: 1, limit: 4, quiet_from_min: null, quiet_today: false, rest_until: null },
+    month_asks: { asked: 12, taken: 3 },
+    waitlist,
+  });
+  await page.route('**/functions/v1/liefo/**', async (route) => {
+    const req = route.request();
+    const path = new URL(req.url()).pathname.replace(/.*\/liefo/, '');
+    if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': '*' } });
+    const body = (req.postData() ? JSON.parse(req.postData() as string) : {}) as Record<string, unknown>;
+    const json = (b: unknown, status = 200) => route.fulfill({ status, contentType: 'application/json', headers: { 'access-control-allow-origin': '*' }, body: JSON.stringify(b) });
+    if (path === '/driver/login') return json({ token: 'drv-token-e2e', driver_id: 'drv_lea', topic: 'drv-e2e' });
+    if (path === '/driver/state')
+      return json({ now: 50_000, epoch_ms: Date.UTC(2026, 11, 8, 11), console_online: true, tables: { drivers: [driver], vehicles: [{ id: 'veh_lea', type: 'bike', speedFactor: 1, capacity: 2 }] } });
+    if (path === '/driver/cash') return json({ day: '2026-12-08', collected_cents: 0, shift_cents: 0, handed_cents: 0 });
+    if (path === '/driver/shift-checkin') {
+      expect(body.day).toBe('2026-12-08');
+      checkedIn = Date.UTC(2026, 11, 8, 16, 32);
+      return json(plan());
+    }
+    if (path === '/driver/waitlist-leave') {
+      waitlist = waitlist.filter((x) => x.id !== body.id);
+      return json(plan());
+    }
+    if (path === '/driver/open-take') {
+      takes.push(body);
+      return json({ ...plan(), open_shifts: [{ ...plan().open_shifts[0], mine: true, from_min: 660, to_min: 840 }] });
+    }
+    return json(plan());
+  });
+  await page.clock.install({ time: new Date('2026-12-08T16:30:00Z') });
+  // the button on the reminder (D-236)
+  await page.goto('./#/driver?live=1&wish=1&checkin=2026-12-08');
+  for (const k of '1001') await page.getByRole('button', { name: k, exact: true }).click();
+  await expect(page.getByTestId('push-action')).toHaveText('Danke, die Disposition weiß, dass du kommst.');
+  await expect(page.getByTestId('shift-checked-in')).toHaveText(' · ✓ dabei');
+  await expect(page.getByTestId('shift-checkin')).toHaveCount(0);
+
+  // requests of 30 days (D-250) and the waiting list (D-240)
+  await expect(page.getByTestId('month-asks')).toHaveText(' · 30 Tage: 12 Anfragen, 3 übernommen');
+  const wl = page.getByTestId('driver-waitlist');
+  await expect(wl).toContainText('Warteliste: Fr., 11.12. 18:00–22:00, Platz 2');
+  await page.getByTestId('driver-wishes').screenshot({ path: 'test-results/driver-round26.png' });
+  await wl.getByTestId('waitlist-leave-9').click();
+  await expect(page.getByTestId('driver-waitlist')).toHaveCount(0);
+
+  // a part also of a shift with approval (D-251)
+  const o = page.getByTestId('open-shift').first();
+  await o.getByTestId('open-part').click();
+  await o.getByTestId('open-part-to').selectOption('840');
+  await o.getByTestId('open-part-take').click();
+  await expect.poll(() => takes[0]).toMatchObject({ id: 7, from_min: 660, to_min: 840 });
+  await expect(o).toContainText('zugesagt, wartet auf Freigabe');
+
+  // English (D-247), kept on the phone
+  await page.getByTestId('lang-toggle').click();
+  await expect(page.getByTestId('lang-toggle')).toHaveText('DE');
+  await expect(page.getByTestId('driver-wishes').locator('summary').first()).toHaveText('When can you work in the next days?');
+  await expect(page.getByTestId('confirmed-shift')).toContainText('Shift 18:00–22:00 confirmed');
+  await expect(page.getByTestId('rest-today')).toHaveText('No more requests today');
+  await page.screenshot({ path: 'test-results/driver-english.png', fullPage: true });
+  await page.reload();
+  await expect(page.getByTestId('lang-toggle')).toHaveText('DE');
+  await page.getByTestId('lang-toggle').click();
+  await expect(page.getByTestId('rest-today')).toHaveText('Heute keine Anfragen mehr');
+});

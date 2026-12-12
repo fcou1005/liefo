@@ -1,5 +1,5 @@
 import { supabaseDb } from './db.ts';
-import { createHandler } from './handler.ts';
+import { callCounter, createHandler } from './handler.ts';
 import { createTicker } from './ticker.ts';
 import { randomToken } from './util.ts';
 import { vapidLoader } from './vapid.ts';
@@ -69,8 +69,9 @@ async function loadRouter(): Promise<{ router?: unknown; cpuMs: number }> {
   }
 }
 
-Deno.serve(
-  createTicker({
+// every run of liefo-tick is one invocation too (D-237); the console calls inside it are not
+const tally = callCounter(db, () => Date.now());
+const ticker = createTicker({
     db,
     handler,
     dispatchToken,
@@ -83,5 +84,8 @@ Deno.serve(
     workerStart,
     stopping: () => stopping,
     randomId: () => `run_${randomToken(9)}`,
-  }),
-);
+});
+Deno.serve(async (req) => {
+  await tally().catch(() => null);
+  return await ticker(req);
+});
