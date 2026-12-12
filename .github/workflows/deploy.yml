@@ -52,7 +52,10 @@ jobs:
           pnpm lint:api
           pnpm docs:api
       - name: Install Playwright Chromium
-        run: pnpm --filter @liefo/web exec playwright install --with-deps chromium
+        run: |
+          # the runner's own Microsoft apt source answered 403 on 12.12.2026 and broke apt; Chromium's packages do not need it
+          sudo grep -ls packages.microsoft.com /etc/apt/sources.list.d/* | xargs -r sudo rm -f
+          pnpm --filter @liefo/web exec playwright install --with-deps chromium
       - name: Smoke test under ${{ env.VITE_BASE }}
         run: pnpm e2e
         env:
