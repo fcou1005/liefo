@@ -121,6 +121,9 @@ const hm = (m: number) => `${String(Math.floor(m / 60)).padStart(2, '0')}:${Stri
  * Today's shifts on a paired alarm phone (D-308): who comes, who is late, missing or on the road, and the open shifts.
  * The phone shows itself by its push endpoint; one call when opened and on "Neu laden".
  */
+/** "Heute" on the alarm phone is loaded again this often while open (D-332). */
+export const TODAY_REFRESH_MS = 2 * 60_000;
+
 export function TodayShifts() {
   const [view, setView] = useState<TodayAlarm | null>(null);
   const [err, setErr] = useState('');
@@ -138,18 +141,34 @@ export function TodayShifts() {
       setErr(e instanceof Error ? e.message : String(e));
     }
   };
+  // fresh every 2 minutes while the page is open and shown, and at once when it comes back (D-332)
+  const [at, setAt] = useState<number | null>(null);
   useEffect(() => {
-    void load();
+    const run = () => void load().then(() => setAt(Date.now()));
+    run();
+    const t = window.setInterval(() => {
+      if (document.visibilityState === 'visible') run();
+    }, TODAY_REFRESH_MS);
+    const vis = () => (document.visibilityState === 'visible' ? run() : undefined);
+    document.addEventListener('visibilitychange', vis);
+    return () => {
+      window.clearInterval(t);
+      document.removeEventListener('visibilitychange', vis);
+    };
   }, []);
   if (!view && !err) return null;
   return (
     <section className="alarm-today" data-testid="alarm-today">
       <h2>
         Heute{' '}
-        <button className="btn small" onClick={() => void load()}>
+        <button className="btn small" onClick={() => void load().then(() => setAt(Date.now()))}>
           Neu laden
         </button>
       </h2>
+      <p className="muted small" data-testid="alarm-today-at">
+        {at ? `Stand ${new Date(at).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' })}, lädt alle 2 Minuten neu. ` : ''}
+        <a href="#/dispatch?live=1">Zur Konsole</a>
+      </p>
       {err && <p className="err small">{err}</p>}
       {view && view.shifts.length === 0 && <p className="muted">Heute keine Schichten bestätigt.</p>}
       {view && view.shifts.length > 0 && (

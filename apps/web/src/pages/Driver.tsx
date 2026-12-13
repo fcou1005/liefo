@@ -38,6 +38,9 @@ const KEY = 'liefo-driver';
 /** Phone in live mode (#/driver?live=1): actions go to the Edge Function instead of the local simulation. */
 const isLive = () => remote.kind === 'driver';
 const berlinToday = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Berlin' }).format(Date.now());
+const addDaysTo = (day: string, n: number) => new Date(Date.parse(`${day}T12:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10);
+const dayText = (d: string) => new Date(`${d}T12:00:00Z`).toLocaleDateString('de-DE', { weekday: 'short', day: '2-digit', month: '2-digit', timeZone: 'Europe/Berlin' });
+const clockText = (min: number) => `${String(Math.floor(min / 60)).padStart(2, '0')}:${String(min % 60).padStart(2, '0')}`;
 /** The shift plan last loaded below (break rule for the end of the shift, D-268). */
 let lastPlan: DriverPlan | null = null;
 /** Radius around the delivery area for "Bin dabei" by position (D-275), km. */
@@ -50,6 +53,49 @@ function switchMode(e: { currentTarget: HTMLAnchorElement; preventDefault(): voi
   location.hash = e.currentTarget.getAttribute('href') ?? '#/driver';
   location.reload();
 }
+
+/** The restaurants of today's pickups (D-330), for "Restaurant langsam" after the shift. */
+const RESTAURANTS_KEY = 'liefo-driver-restaurants';
+function rememberRestaurant(id: string, name: string) {
+  try {
+    const day = berlinToday();
+    const v = JSON.parse(localStorage.getItem(RESTAURANTS_KEY) ?? 'null') as { day: string; list: { id: string; name: string }[] } | null;
+    const list = v?.day === day ? v.list : [];
+    if (list.some((x) => x.id === id)) return;
+    localStorage.setItem(RESTAURANTS_KEY, JSON.stringify({ day, list: [...list, { id, name }].slice(-12) }));
+  } catch {
+    /* private mode */
+  }
+}
+function todaysRestaurants(): { id: string; name: string }[] {
+  try {
+    const v = JSON.parse(localStorage.getItem(RESTAURANTS_KEY) ?? 'null') as { day: string; list: { id: string; name: string }[] } | null;
+    return v?.day === berlinToday() ? v.list : [];
+  } catch {
+    return [];
+  }
+}
+function clockOf(ms: number): string {
+  return new Date(ms).toLocaleTimeString('de-DE', { timeZone: 'Europe/Berlin', hour: '2-digit', minute: '2-digit' });
+}
+/** What a call waiting for the network is (D-333). */
+const OUTBOX_LABELS: Record<string, string> = {
+  '/driver/shift-checkin': 'Bin dabei',
+  '/driver/shift-late': 'Komme später',
+  '/driver/shift-seen': 'Schicht gesehen',
+  '/driver/shift-feedback': 'Rückmeldung',
+  '/driver/notice-read': 'Nachricht gelesen',
+  '/driver/message-read': 'Nachricht gelesen',
+};
+const STEP_LABELS: Record<string, string> = {
+  arrive: 'Angekommen',
+  pickup: 'Abgeholt',
+  dropoff: 'Zugestellt',
+  report_not_ready: 'Nicht fertig gemeldet',
+  abandon_pickup: 'Abholung abgebrochen',
+  start_break: 'Pause begonnen',
+  end_break: 'Pause beendet',
+};
 
 function storedDriver(): Id | null {
   if (isLive()) return remote.session?.driverId ?? null;
@@ -400,8 +446,20 @@ function StopAction({ driver, stop, car }: { driver: Driver; stop: RouteStop; ca
     setMsg(r.ok ? '' : `Nicht möglich: ${errText((r as { error: string }).error)}`);
   };
   const order = info.order;
+  // the restaurant said "gleich fertig" (D-324)
+  const live = useRemote();
+  const soon = stop.kind === 'pickup' && order ? live.soon[order.id] : undefined;
+  useEffect(() => {
+    if (stop.kind === 'pickup' && info.restaurant) rememberRestaurant(info.restaurant.id, info.restaurant.name);
+  }, [stop.kind, info.restaurant?.id]);
   return (
     <div className="drv-action" data-testid="stop-action">
+      {soon && (
+        <p className="drv-soon" data-testid="soon-note">
+          🍳 {trf('{place}: in ca. {n} min fertig', { place: info.restaurant?.name ?? tr('Restaurant'), n: soon.minutes })}{' '}
+          <span className="muted small">({clockOf(soon.at)})</span>
+        </p>
+      )}
       <div className="links">
         {navLinks(stop.location, car).map((l) => (
           <a key={l.label} href={l.href} target="_blank" rel="noreferrer">
@@ -527,10 +585,28 @@ function LiveStatus() {
     <div className="drv-live" data-testid="live-status">
       {!r.consoleOnline && <p className="hint warn">Dispatcher-Konsole offline – neue Aufträge kommen erst, wenn sie wieder läuft.</p>}
       {r.outbox.length + r.planOutbox.length > 0 && (
-        // steps at a stop (D-66) and "Bin dabei", "Komme später", "Gesehen", the feedback (D-301)
-        <p className="hint warn" data-testid="outbox">
-          {trf('Offline: {n} wartet auf Netz und wird automatisch nachgesendet.', { n: r.outbox.length + r.planOutbox.length })}
-        </p>
+        // steps at a stop (D-66) and "Bin dabei", "Komme später", "Gesehen", the feedback (D-301); as a list (D-333)
+        <details className="hint warn" data-testid="outbox">
+          <summary>{trf('Offline: {n} wartet auf Netz und wird automatisch nachgesendet.', { n: r.outbox.length + r.planOutbox.length })}</summary>
+          <ul className="drv-outbox">
+            {r.outbox
+              .filter((x) => x.action.action !== 'position')
+              .map((x, i) => (
+                <li key={`s${i}`} data-testid="outbox-step">
+                  {clockOf(x.at)} {tr(STEP_LABELS[x.action.action] ?? x.action.action)}
+                </li>
+              ))}
+            {r.planOutbox.map((x, i) => (
+              <li key={`p${i}`} data-testid="outbox-plan">
+                {clockOf(x.at)} {tr(OUTBOX_LABELS[x.path] ?? x.path)}
+                {typeof x.body.day === 'string' ? ` · ${dayText(x.body.day)}` : ''}{' '}
+                <button className="btn small" onClick={() => r.planOutboxDrop(i)} data-testid={`outbox-drop-${i}`}>
+                  {tr('Verwerfen')}
+                </button>
+              </li>
+            ))}
+          </ul>
+        </details>
       )}
       {r.outboxError && <p className="muted small">{r.outboxError}</p>}
       {r.error && <p className="err">{r.error}</p>}
@@ -686,6 +762,7 @@ export function DriverPage() {
           {tr('Abmelden')}
         </button>
       </header>
+      {isLive() && <PinnedNotes />}
       {isLive() && <LiveStatus />}
       <GpsToggle driver={d} />
       {meta && meta.speed > 1 && <p className="hint">Zeitraffer {meta.speed}×: 45 s Angebotszeit vergehen in {Math.round(45 / meta.speed)} s. Für die Fahrer-App 1× einstellen.</p>}
@@ -749,18 +826,34 @@ export function DriverPage() {
  * "Krank" (D-296): away today or today and tomorrow; the shifts in it are called off and offered at once. Only the
  * fact, no reason; it does not count as calling off.
  */
-function SickButton({ apply }: { apply: (r: DriverPlan | { error: string }) => void }) {
+function SickButton({ apply, away }: { apply: (r: DriverPlan | { error: string }) => void; away: boolean }) {
   const [open, setOpen] = useState(false);
   const [note, setNote] = useState('');
-  const send = (days: 1 | 2) =>
+  const send = (days: number) =>
     void remote.sick(days).then((r) => {
       apply(r);
       setOpen(false);
       setNote('error' in r ? `${tr('Nicht gemeldet:')} ${r.error}` : r.running ? tr('Krank gemeldet. Bitte die laufende Schicht beenden.') : tr('Krank gemeldet. Gute Besserung!'));
     });
+  // up to 7 days, "voraussichtlich bis" (D-319)
+  const until = Array.from({ length: 5 }, (_, i) => i + 3).map((n) => ({ n, day: addDaysTo(berlinToday(), n - 1) }));
   return (
     <div className="drv-sick" data-testid="sick">
-      {!open ? (
+      {away && !open ? (
+        // back earlier (D-319)
+        <button
+          className="btn small"
+          onClick={() =>
+            void remote.well().then((r) => {
+              apply(r);
+              setNote('error' in r ? r.error : tr('Wieder gesund gemeldet. Schön, dass du wieder da bist!'));
+            })
+          }
+          data-testid="well"
+        >
+          💪 {tr('Wieder gesund')}
+        </button>
+      ) : !open ? (
         <button className="btn small" onClick={() => setOpen(true)} data-testid="sick-open">
           🤒 {tr('Krank melden')}
         </button>
@@ -773,6 +866,20 @@ function SickButton({ apply }: { apply: (r: DriverPlan | { error: string }) => v
           <button className="btn small" onClick={() => send(2)} data-testid="sick-2">
             {tr('heute und morgen')}
           </button>{' '}
+          <select
+            className="btn small"
+            value=""
+            onChange={(e) => (e.target.value ? send(Number(e.target.value)) : undefined)}
+            aria-label={tr('voraussichtlich bis')}
+            data-testid="sick-until"
+          >
+            <option value="">{tr('voraussichtlich bis …')}</option>
+            {until.map((x) => (
+              <option key={x.n} value={x.n}>
+                {dayText(x.day)}
+              </option>
+            ))}
+          </select>{' '}
           <button className="btn small" onClick={() => setOpen(false)}>
             {tr('Abbrechen')}
           </button>
@@ -796,10 +903,12 @@ const FEEDBACK_CHOICES: [string, string][] = [
   ['other', 'Sonstiges'],
 ];
 function ShiftFeedback() {
-  const [step, setStep] = useState<'ask' | 'why' | 'done'>('ask');
+  const [step, setStep] = useState<'ask' | 'why' | 'where' | 'done'>('ask');
   const [err, setErr] = useState('');
-  const send = (good: boolean, reason?: string) =>
-    void remote.shiftFeedback(berlinToday(), good, reason).then((r) => {
+  // which restaurant was slow (D-330): one of today's pickups
+  const places = todaysRestaurants();
+  const send = (good: boolean, reason?: string, restaurantId?: string) =>
+    void remote.shiftFeedback(berlinToday(), good, reason, restaurantId).then((r) => {
       setStep('done');
       setErr('error' in r ? r.error : '');
     });
@@ -821,16 +930,97 @@ function ShiftFeedback() {
             👎
           </button>
         </p>
+      ) : step === 'where' ? (
+        <p className="row-btns small">
+          {tr('Welches Restaurant?')}{' '}
+          {places.map((x) => (
+            <button key={x.id} className="btn small" onClick={() => send(false, 'slow_restaurant', x.id)} data-testid={`feedback-place-${x.id}`}>
+              {x.name}
+            </button>
+          ))}{' '}
+          <button className="btn small" onClick={() => send(false, 'slow_restaurant')} data-testid="feedback-place-none">
+            {tr('egal')}
+          </button>
+        </p>
       ) : (
         <p className="row-btns small">
           {tr('Was war nicht gut?')}{' '}
           {FEEDBACK_CHOICES.map(([k, label]) => (
-            <button key={k} className="btn small" onClick={() => send(false, k)} data-testid={`feedback-${k}`}>
+            <button key={k} className="btn small" onClick={() => (k === 'slow_restaurant' && places.length ? setStep('where') : send(false, k))} data-testid={`feedback-${k}`}>
               {tr(label)}
             </button>
           ))}
         </p>
       )}
+    </div>
+  );
+}
+
+/**
+ * Notes pinned under the header until read (D-323): the notice to all (D-302) or a group (D-322), a message to him
+ * alone (D-321), the lost push (D-300) and "Früher anfangen" (D-326). The plan comes from the shift list below.
+ */
+function PinnedNotes() {
+  const lang = useLang();
+  const [plan, setPlan] = useState<DriverPlan | null>(lastPlan);
+  const [note, setNote] = useState('');
+  useEffect(() => {
+    const on = (e: Event) => setPlan((e as CustomEvent<DriverPlan | null>).detail);
+    window.addEventListener('liefo-plan', on);
+    return () => window.removeEventListener('liefo-plan', on);
+  }, []);
+  const apply = (r: DriverPlan | { error: string }) => {
+    window.dispatchEvent(new CustomEvent('liefo-plan-set', { detail: r }));
+    setNote('error' in r ? r.error : '');
+  };
+  if (!plan) return null;
+  const notice = plan.notice && !plan.notice.read ? plan.notice : null;
+  const message = plan.message && !plan.message.read ? plan.message : null;
+  const earlier = plan.earlier_offer;
+  if (!notice && !message && !earlier && !(plan.push_gone != null && remote.push !== 'on') && !note) return null;
+  return (
+    <div className="drv-pinned" data-testid="pinned">
+      {message && (
+        <div className="drv-notice drv-message" data-testid="driver-message">
+          <b>{tr('Nachricht an dich')}</b> <span className="muted small">{clockOf(message.at)}</span>
+          <p>{message.text}</p>
+          {lang !== 'de' && <p className="muted small">{tr('Originaltext auf Deutsch.')}</p>}
+          <button className="btn small" onClick={() => void remote.messageRead(message.id).then(apply)} data-testid="message-read">
+            {tr('Gelesen')}
+          </button>
+        </div>
+      )}
+      {notice && (
+        // the notice to all drivers (D-302), in the dispatcher's words
+        <div className="drv-notice" data-testid="driver-notice">
+          <b>{tr('Nachricht der Disposition')}</b>
+          <p>{notice.text}</p>
+          {lang !== 'de' && <p className="muted small">{tr('Originaltext auf Deutsch.')}</p>}
+          <button className="btn small" onClick={() => void remote.noticeRead(notice.id).then(apply)} data-testid="notice-read">
+            {tr('Gelesen')}
+          </button>
+        </div>
+      )}
+      {earlier && (
+        <p className="drv-cash-hint" data-testid="earlier-offer">
+          {trf('Gerade werden Fahrer gebraucht. Heute früher anfangen statt {at}?', { at: clockText(earlier.from_min) })}{' '}
+          {earlier.choices.map((m) => (
+            <button key={m} className="btn small" onClick={() => void remote.shiftEarlier(m).then(apply)} data-testid={`earlier-${m}`}>
+              {trf('ab {at}', { at: clockText(earlier.from_min - m) })}
+            </button>
+          ))}
+        </p>
+      )}
+      {plan.push_gone != null && remote.push !== 'on' && (
+        // the push service turned the phone away (D-300)
+        <p className="hint warn" data-testid="push-gone">
+          {tr('Dein Handy bekommt keine Benachrichtigungen mehr. Bitte neu aktivieren.')}{' '}
+          <button className="btn small" onClick={() => void remote.enablePush().then(() => remote.wishes().then(apply))} data-testid="push-again">
+            {tr('Neu aktivieren')}
+          </button>
+        </p>
+      )}
+      {note && <p className="err small">{note}</p>}
     </div>
   );
 }
@@ -1025,7 +1215,14 @@ function ShiftWishes() {
   };
   useEffect(() => {
     lastPlan = plan;
+    // the notes pinned at the top read it (D-323)
+    window.dispatchEvent(new CustomEvent('liefo-plan', { detail: plan }));
   }, [plan]);
+  useEffect(() => {
+    const set = (e: Event) => apply((e as CustomEvent<DriverPlan | { error: string }>).detail);
+    window.addEventListener('liefo-plan-set', set);
+    return () => window.removeEventListener('liefo-plan-set', set);
+  });
   // "Bin dabei" by position (D-275): GPS on, near the area, at most 15 minutes before today's shift, once
   const gpsDone = useRef('');
   useEffect(() => {
@@ -1145,27 +1342,7 @@ function ShiftWishes() {
   };
   return (
     <>
-    {plan?.notice && !plan.notice.read && (
-      // the notice to all drivers (D-302), in the dispatcher's words
-      <div className="drv-notice" data-testid="driver-notice">
-        <b>{tr('Nachricht der Disposition')}</b>
-        <p>{plan.notice.text}</p>
-        {lang !== 'de' && <p className="muted small">{tr('Originaltext auf Deutsch.')}</p>}
-        <button className="btn small" onClick={() => void remote.noticeRead(plan.notice!.id).then(apply)} data-testid="notice-read">
-          {tr('Gelesen')}
-        </button>
-      </div>
-    )}
-    {plan?.push_gone != null && remote.push !== 'on' && (
-      // the push service turned the phone away (D-300)
-      <p className="hint warn" data-testid="push-gone">
-        {tr('Dein Handy bekommt keine Benachrichtigungen mehr. Bitte neu aktivieren.')}{' '}
-        <button className="btn small" onClick={() => void remote.enablePush().then(() => remote.wishes().then(apply))} data-testid="push-again">
-          {tr('Neu aktivieren')}
-        </button>
-      </p>
-    )}
-    <SickButton apply={apply} />
+    <SickButton apply={apply} away={!!plan?.away_today} />
     {coming.length > 0 && (
       <div className="drv-special" data-testid="driver-special">
         <b>{tr('Kommende Sondertage')}</b> <span className="muted small">– die Disposition plant sie besonders, eintragen geht bis 60 Tage voraus</span>

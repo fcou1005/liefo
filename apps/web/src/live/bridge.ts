@@ -583,10 +583,39 @@ class LiveBridge {
     return r.status === 200 ? { devices: r.body.devices ?? {}, gone: r.body.gone ?? {} } : { error: errorText(r) };
   }
 
-  /** A notice to all drivers (D-302), or none. */
-  async notice(text: string | null): Promise<{ notice: NoticeView | null; push?: { sent: number; failed: number }; drivers?: number } | { error: string }> {
-    const r = await this.post<{ notice: NoticeView | null; push?: { sent: number; failed: number }; drivers?: number }>('/console/notice', text === null ? { clear: true } : { text });
+  /** A notice to all drivers (D-302) or a group (D-322), or none. */
+  async notice(text: string | null, to: NoticeTo = 'all'): Promise<{ notice: NoticeView | null; push?: { sent: number; failed: number }; drivers?: number } | { error: string }> {
+    const r = await this.post<{ notice: NoticeView | null; push?: { sent: number; failed: number }; drivers?: number }>(
+      '/console/notice',
+      text === null ? { clear: true } : { text, ...(to !== 'all' ? { to } : {}) },
+    );
     return r.status === 200 ? r.body : { error: errorText(r) };
+  }
+
+  /** A message to one driver (D-321), or with null none. */
+  async driverMessage(driverId: string, text: string | null): Promise<{ message: DirectMessage | null; push?: { sent: number; failed: number } } | { error: string }> {
+    const r = await this.post<{ message: DirectMessage | null; push?: { sent: number; failed: number } }>('/console/driver-message', text === null ? { driver_id: driverId, clear: true } : { driver_id: driverId, text });
+    return r.status === 200 ? r.body : { error: errorText(r) };
+  }
+
+  /** Sundays and long weeks of one driver this year (D-327). */
+  async driverYear(driverId: string): Promise<DriverYear | { error: string }> {
+    const r = await this.post<DriverYear>('/console/driver-year', { driver_id: driverId });
+    return r.status === 200 ? r.body : { error: errorText(r) };
+  }
+
+  /** What Liefo keeps about one driver (D-328), as JSON. */
+  async driverExport(driverId: string): Promise<Record<string, unknown> | { error: string }> {
+    const r = await this.post<Record<string, unknown>>('/console/driver-export', { driver_id: driverId });
+    return r.status === 200 ? r.body : { error: errorText(r) };
+  }
+
+  /** Deletes what Liefo keeps about a driver who left (D-328); the first name confirms. */
+  async driverForget(driverId: string, confirm: string): Promise<{ deleted: string[]; kept: string[]; hint: string } | { error: string }> {
+    const r = await this.post<{ deleted: string[]; kept: string[]; hint: string }>('/console/driver-forget', { driver_id: driverId, confirm });
+    if (r.status === 200) return r.body;
+    const message = (r.body as unknown as { error?: { message?: string } } | null)?.error?.message;
+    return { error: r.status >= 400 && r.status < 500 && message ? message : errorText(r) };
   }
 
   /** Saving mode by hand (D-314): on, off, or null for by the invocations. */
@@ -1272,6 +1301,8 @@ export interface HealthView {
   /** Saving mode (D-280), and set by hand (D-314). */
   saver?: boolean;
   saver_mode?: 'on' | 'off' | null;
+  /** The step (D-335): 1 from 75 % (calendar feeds every 2 hours), 2 the full saving mode. */
+  saver_level?: number;
   /** When 90 and 100 % are reached at this month's pace (D-307). */
   forecast?: { day_90: string | null; day_100: string | null } | null;
 }
@@ -1335,6 +1366,8 @@ export interface PlanSettingsView {
   late_open?: boolean;
   /** Not come: the rest offered by itself (D-297). */
   noshow_open?: boolean;
+  /** The least rest by law (D-318): 660, or 600 for restaurants. */
+  law_rest_min?: number;
   /** Drivers per hour 11–22 by weekday "1" (Monday) to "7", set by hand (D-171); `use: "always"` before the reports (D-180). */
   need_profile?: NeedProfileView | null;
 }
@@ -1418,6 +1451,35 @@ export interface ShiftPlan {
   notice?: NoticeView | null;
   /** How the shifts of 7 days were (D-310). */
   feedback_7?: { good: number; bad: number; reasons: Record<string, number> };
+  /** "Restaurant langsam" by restaurant over 30 days (D-330). */
+  feedback_restaurants?: { restaurant_id: string; name: string; n: number }[];
+  /** Three or more times "nicht gut" in a row (D-331). */
+  feedback_streak?: Record<string, { n: number; reason: string | null }>;
+  /** The message to each single driver and whether he read it (D-321). */
+  direct_messages?: Record<string, DirectMessage>;
+  /** Over 48 hours this week or next (D-327): minutes by week start, by driver. */
+  week_over?: Record<string, Record<string, number>>;
+}
+
+export interface DirectMessage {
+  id: number;
+  at: number;
+  text: string;
+  read: boolean;
+}
+
+/** To whom a notice goes (D-322). */
+export type NoticeTo = 'all' | 'today' | 'tomorrow' | 'de' | 'en' | 'tr' | 'ar';
+
+/** A driver's year (D-327): Sundays against the 15 free ones, weeks over 48 hours. */
+export interface DriverYear {
+  driver_id: string;
+  year: string;
+  sundays_year: number;
+  sundays_worked: number;
+  sundays_planned: number;
+  sundays_free_min: number;
+  weeks_over: { week_start: string; minutes: number }[];
 }
 
 export interface NoticeView {
@@ -1426,6 +1488,9 @@ export interface NoticeView {
   text: string;
   read: number;
   read_names: string[];
+  /** To whom (D-322) and how many that were. */
+  to?: NoticeTo;
+  targets?: number;
 }
 
 /** A button of an alarm push and what came of it (D-185). */
@@ -1476,6 +1541,8 @@ export interface SetupState {
   misses?: Record<string, number>;
   /** Drivers whose last phone the push service turned away (D-300). */
   push_gone?: number;
+  /** Alarm phones the push service turned away (D-317). */
+  alarm_gone?: { label: string; at: string }[];
 }
 
 export interface CashDay {

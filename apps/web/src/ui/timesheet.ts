@@ -179,6 +179,13 @@ export const PAYROLL_COLUMNS = [
   { key: 'sick', head: 'Krank (Std. laut Plan)' },
 ] as const;
 
+/** The columns that can carry a wage type number of the payroll program (D-329): amounts and hours, not who and when. */
+export const WAGE_TYPE_COLUMNS: readonly PayrollColumn[] = ['hours', 'break', 'work', 'pay', 'tips', 'bonus', 'night', 'sunday', 'holiday', 'sick'];
+/** A wage type number as the payroll program knows it: letters and digits, at most 10. */
+export function cleanWageType(v: string): string {
+  return v.replace(/[^0-9A-Za-z]/g, '').slice(0, 10);
+}
+
 /**
  * Hours of a day for the bonuses for night, Sunday and holiday work (D-306): from the first start for the driven hours,
  * breaks included, until 24:00 at most. Without a known start none. A basis for the payroll, which decides the rates.
@@ -209,10 +216,10 @@ export type PayrollSep = ';' | ',' | '\t';
 export function payrollCsv(
   rows: TimesheetRow[],
   rule?: { break_after_min?: number | null; break_min?: number | null },
-  opts?: { columns?: readonly PayrollColumn[]; sep?: PayrollSep; perMonth?: boolean },
+  opts?: { columns?: readonly PayrollColumn[]; sep?: PayrollSep; perMonth?: boolean; codes?: Partial<Record<PayrollColumn, string>> },
 ): string {
   const sep = opts?.sep ?? ';';
-  if (opts?.perMonth) return payrollMonthCsv(rows, rule, sep, opts.columns);
+  if (opts?.perMonth) return payrollMonthCsv(rows, rule, sep, opts.columns, opts.codes);
   const pick = PAYROLL_COLUMNS.filter((c) => !opts?.columns || opts.columns.includes(c.key));
   const n = (x: number) => (sep === ',' ? String(x) : num(x));
   const money = (c: number) => (sep === ',' ? eur(c).replace(',', '.') : eur(c));
@@ -242,14 +249,22 @@ export function payrollCsv(
     };
     return pick.map((c) => cell[c.key]).join(sep);
   });
-  return [pick.map((c) => quote(c.head)).join(sep), ...lines].join('\r\n') + '\r\n';
+  // a wage type number (D-329) is the column title
+  const title = (c: (typeof PAYROLL_COLUMNS)[number]) => (WAGE_TYPE_COLUMNS.includes(c.key) && opts?.codes?.[c.key]) || c.head;
+  return [pick.map((c) => quote(title(c))).join(sep), ...lines].join('\r\n') + '\r\n';
 }
 
 /**
  * The payroll as one line per driver for the month (D-291): days worked, hours, break, work time, pay, tips, bonus and
  * the days the break rule was not met; the same columns as per day, without the planned times.
  */
-function payrollMonthCsv(rows: TimesheetRow[], rule: { break_after_min?: number | null; break_min?: number | null } | undefined, sep: PayrollSep, columns?: readonly PayrollColumn[]): string {
+function payrollMonthCsv(
+  rows: TimesheetRow[],
+  rule: { break_after_min?: number | null; break_min?: number | null } | undefined,
+  sep: PayrollSep,
+  columns?: readonly PayrollColumn[],
+  codes?: Partial<Record<PayrollColumn, string>>,
+): string {
   const pick = PAYROLL_COLUMNS.filter((c) => c.key !== 'from' && c.key !== 'to' && (!columns || columns.includes(c.key)));
   const n = (x: number) => (sep === ',' ? String(x) : num(x));
   const money = (c: number) => (sep === ',' ? eur(c).replace(',', '.') : eur(c));
@@ -287,7 +302,7 @@ function payrollMonthCsv(rows: TimesheetRow[], rule: { break_after_min?: number 
       const vals = pick.map((c) => cell[c.key]);
       return [...vals.slice(0, at), String(days.length), ...vals.slice(at)].join(sep);
     });
-  const head = pick.map((c) => quote(heads[c.key] ?? c.head));
+  const head = pick.map((c) => quote((WAGE_TYPE_COLUMNS.includes(c.key) && codes?.[c.key]) || heads[c.key] || c.head));
   return [[...head.slice(0, at), 'Tage', ...head.slice(at)].join(sep), ...lines].join('\r\n') + '\r\n';
 }
 

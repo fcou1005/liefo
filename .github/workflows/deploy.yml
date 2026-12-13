@@ -71,6 +71,45 @@ jobs:
         with:
           path: apps/web/dist
 
+  # D-316: both Edge Functions at the commit the page is built from, once the tests passed; skipped without the
+  # GitHub secret SUPABASE_ACCESS_TOKEN (a personal access token of the Supabase account, set by hand).
+  functions:
+    needs: build
+    runs-on: ubuntu-latest
+    env:
+      SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+      PROJECT_REF: ypzqwdewnzuebpzjokcz
+    steps:
+      - name: Without token
+        if: env.SUPABASE_ACCESS_TOKEN == ''
+        run: echo "::notice::GitHub-Secret SUPABASE_ACCESS_TOKEN fehlt – Edge Functions nicht deployt (D-316)."
+      - uses: supabase/setup-cli@v1
+        if: env.SUPABASE_ACCESS_TOKEN != ''
+        with:
+          version: latest
+      - name: Deploy liefo and liefo-tick at ${{ github.sha }}
+        if: env.SUPABASE_ACCESS_TOKEN != ''
+        run: |
+          mkdir -p fn && cd fn
+          supabase init --force > /dev/null
+          raw="https://raw.githubusercontent.com/${{ github.repository }}/${{ github.sha }}/supabase/functions/liefo"
+          mkdir -p supabase/functions/liefo supabase/functions/liefo-tick
+          echo "import '$raw/index.ts';" > supabase/functions/liefo/index.ts
+          echo "import '$raw/tick.ts';" > supabase/functions/liefo-tick/index.ts
+          for f in liefo liefo-tick; do
+            supabase functions deploy "$f" --project-ref "$PROJECT_REF" --no-verify-jwt --use-api
+          done
+          { echo '### Edge Functions'; echo "liefo und liefo-tick auf ${{ github.sha }} deployt."; } >> "$GITHUB_STEP_SUMMARY"
+      - name: Check /health
+        if: env.SUPABASE_ACCESS_TOKEN != ''
+        run: |
+          for i in 1 2 3 4 5 6; do
+            c=$(curl -fsS "https://$PROJECT_REF.supabase.co/functions/v1/liefo/health" | sed -n 's/.*"commit":"\([0-9a-f]*\)".*/\1/p' || true)
+            [ "$c" = "${{ github.sha }}" ] && echo "Function läuft auf $c" && exit 0
+            sleep 10
+          done
+          echo "::warning::/health meldet ${c:-nichts} statt ${{ github.sha }}"
+
   deploy:
     needs: build
     runs-on: ubuntu-latest

@@ -13,7 +13,7 @@ import { Copy } from './Copy';
 import { DayTrend } from './DayTrend';
 import { MonthStatement } from './MonthStatement';
 import { TimesheetPrint } from './TimesheetPrint';
-import { PAYROLL_COLUMNS, payrollCsv, timesheet, timesheetCsv, type PayrollColumn, type PayrollSep, type TimesheetAckView } from '../ui/timesheet';
+import { cleanWageType, PAYROLL_COLUMNS, payrollCsv, timesheet, timesheetCsv, WAGE_TYPE_COLUMNS, type PayrollColumn, type PayrollSep, type TimesheetAckView } from '../ui/timesheet';
 import { callsText, routesText } from '../ui/shiftplan';
 import { QrCode, QrToggle } from './Qr';
 
@@ -286,13 +286,20 @@ interface PayrollOpts {
   sep: PayrollSep;
   /** One line per driver for the month (D-291). */
   perMonth?: boolean;
+  /** Wage type numbers of the payroll program as column titles (D-329). */
+  codes?: Partial<Record<PayrollColumn, string>>;
 }
 function loadPayrollOpts(): PayrollOpts {
   const all = PAYROLL_COLUMNS.map((c) => c.key) as PayrollColumn[];
   try {
     const v = JSON.parse(localStorage.getItem(PAYROLL_KEY) ?? 'null') as Partial<PayrollOpts> | null;
     const columns = (v?.columns ?? all).filter((c) => all.includes(c));
-    return { columns: columns.length ? columns : all, sep: v?.sep === ',' || v?.sep === '\t' ? v.sep : ';', perMonth: v?.perMonth === true };
+    const codes = Object.fromEntries(
+      Object.entries(v?.codes ?? {})
+        .filter(([k, x]) => WAGE_TYPE_COLUMNS.includes(k as PayrollColumn) && typeof x === 'string' && cleanWageType(x))
+        .map(([k, x]) => [k, cleanWageType(x as string)]),
+    ) as Partial<Record<PayrollColumn, string>>;
+    return { columns: columns.length ? columns : all, sep: v?.sep === ',' || v?.sep === '\t' ? v.sep : ';', perMonth: v?.perMonth === true, codes };
   } catch {
     return { columns: all, sep: ';' };
   }
@@ -339,6 +346,25 @@ function PayrollColumns({ value, onChange }: { value: PayrollOpts; onChange: (v:
           <option value={'\t'}>Tabulator, Dezimalkomma</option>
         </select>
       </span>
+      <details className="inline-details" data-testid="payroll-codes">
+        <summary>Lohnarten ({Object.values(value.codes ?? {}).filter(Boolean).length} gesetzt)</summary>
+        <span className="row-btns small">
+          {PAYROLL_COLUMNS.filter((c) => WAGE_TYPE_COLUMNS.includes(c.key) && value.columns.includes(c.key)).map((c) => (
+            <label key={c.key}>
+              {c.head}{' '}
+              <input
+                size={6}
+                value={value.codes?.[c.key] ?? ''}
+                onChange={(e) => set({ ...value, codes: { ...(value.codes ?? {}), [c.key]: cleanWageType(e.target.value) } })}
+                placeholder="Nr."
+                aria-label={`Lohnart ${c.head}`}
+                data-testid={`payroll-code-${c.key}`}
+              />
+            </label>
+          ))}
+        </span>
+        <span className="muted small"> Mit Nummer steht sie statt des Titels über der Spalte, so wie das Lohnprogramm sie beim Import erwartet.</span>
+      </details>
     </details>
   );
 }
@@ -415,11 +441,17 @@ export function FunctionHealth() {
           <label>
             Sparmodus{' '}
             <select value={view.saver_mode ?? ''} onChange={(e) => void setMode(e.target.value === 'on' || e.target.value === 'off' ? e.target.value : null)} data-testid="saver-mode">
-              <option value="">automatisch (ab 90 % hochgerechnet)</option>
+              <option value="">automatisch (ab 75 % Kalender seltener, ab 90 % alles)</option>
               <option value="on">an</option>
               <option value="off">aus</option>
             </select>
           </label>
+        </p>
+      )}
+      {!view?.saver && view?.saver_level === 1 && (
+        // the first step (D-335)
+        <p className="small hint" data-testid="fn-saver-soft">
+          Sparstufe 1: hochgerechnet über 75 % der Function-Aufrufe. Kalender-Abos fragen alle 2 statt 1 Stunde, sonst alles wie gewohnt.
         </p>
       )}
       {view?.saver && (

@@ -777,6 +777,11 @@ test('week plan link: the drivers see the week without signing in (D-165)', asyn
   await expect(page.getByTestId('weekplan-open')).toContainText(/18:00–21:00 \+5,00\s€/);
   await expect(page.getByTestId('weekplan-rain')).toHaveText(' 🌧 12–15, 19');
   await page.screenshot({ path: 'test-results/week-link.png', fullPage: true });
+  // the own row (D-334)
+  await page.getByTestId('week-me').selectOption('p1');
+  await expect(page.getByTestId('weekplan-me')).toContainText('Lea');
+  await expect(page.getByTestId('weekplan-row')).toHaveCount(1);
+  await page.screenshot({ path: 'test-results/week-me.png', fullPage: true });
   // in the driver's language from the link (D-311)
   await page.goto(`./#/week?t=${token}&lang=tr`);
   await page.reload();
@@ -2028,11 +2033,11 @@ test('live tab: late and check-in markers, cover click, rain bonus, reliable thr
   // payroll columns and separator (D-274), kept on this browser
   await page.getByTestId('reports-load').click();
   const pc = page.getByTestId('payroll-columns');
-  await pc.locator('summary').click();
+  await pc.locator('> summary').click();
   // the columns for night, Sunday, holiday and sick (D-306, D-313) are off here too
   for (const k of ['id', 'from', 'to', 'tips', 'bonus', 'night', 'sunday', 'holiday', 'sick']) await pc.getByTestId(`payroll-col-${k}`).uncheck();
   await pc.getByTestId('payroll-sep').selectOption(',');
-  await expect(pc.locator('summary')).toHaveText('Spalten (7/16, Komma)');
+  await expect(pc.locator('> summary')).toHaveText('Spalten (7/16, Komma)');
   await page.getByTestId('timesheet').screenshot({ path: 'test-results/payroll-columns.png' });
   const dl = page.waitForEvent('download');
   await page.getByTestId('payroll-csv').click();
@@ -2043,6 +2048,8 @@ test('live tab: late and check-in markers, cover click, rain bonus, reliable thr
     columns: ['date', 'name', 'hours', 'break', 'work', 'pay', 'rule'],
     sep: ',',
     perMonth: false,
+    // the wage type numbers (D-329), none set
+    codes: {},
   });
 });
 
@@ -2219,7 +2226,7 @@ test('live tab: shift start bar, late start offered, holidays, all red cells, dr
   // the payroll per month (D-291)
   await page.getByTestId('reports-load').click();
   const pc = page.getByTestId('payroll-columns');
-  await pc.locator('summary').click();
+  await pc.locator('> summary').click();
   await pc.getByTestId('payroll-per').selectOption('month');
   await expect(page.getByTestId('payroll-csv')).toHaveText('Lohn-CSV Monat');
   const dl = page.waitForEvent('download');
@@ -2371,4 +2378,141 @@ test('live tab: the law on confirming, rest when not come, notice to all, sick a
   // the page's own commit differs between a local build ("lokal") and CI (GITHUB_SHA)
   await expect(fh.getByTestId('fn-commit')).toContainText(/807025a.*(lokal gebaut|Function veraltet)/);
   await fh.screenshot({ path: 'test-results/fn-forecast.png' });
+});
+
+test('live tab: lost alarm phone, 10 h rest, notice to a group with templates, message to one driver, 48 h and Sundays, export and delete, slow restaurants, bad in a row, saving step (D-317, D-318, D-321, D-322, D-327, D-328, D-330, D-331, D-335)', async ({ page }) => {
+  let settings: Record<string, unknown> = { max_shift_min: null, min_rest_min: null, auto_open_cancel: false, auto_open_evening: false, auto_swap: false, auto_split: false, need_profile: null, law_rest_min: 660 };
+  let notice: Record<string, unknown> | null = null;
+  let message: Record<string, unknown> | null = null;
+  const plan = () => ({
+    today: '2026-12-08',
+    wishes: [],
+    need: null,
+    week: Array.from({ length: 7 }, (_, i) => ({ day: `2026-12-${String(8 + i).padStart(2, '0')}`, need: null })),
+    limits: {},
+    patterns: [],
+    absences: [],
+    prefs: {},
+    open_shifts: [],
+    month_minutes: { drv_01: { driven_min: 2400, planned_min: 900 }, drv_02: { driven_min: 300, planned_min: 0 } },
+    feedback_7: { good: 3, bad: 4, reasons: { slow_restaurant: 3, weather: 1 } },
+    feedback_restaurants: [
+      { restaurant_id: 'rst_burgerwerk', name: 'Burgerwerk', n: 3 },
+      { restaurant_id: 'rst_pizza', name: 'Pizza Napoli', n: 1 },
+    ],
+    feedback_streak: { drv_02: { n: 3, reason: 'weather' } },
+    week_over: { drv_01: { '2026-12-07': 3000 } },
+    direct_messages: message ? { drv_02: message } : {},
+    notice,
+    settings,
+  });
+  const calls = await mockFunction(page, (path, body) => {
+    if (path === '/console/wishes') return plan();
+    if (path === '/console/plan-settings') {
+      const { consoleId: _c, ...patch } = body;
+      settings = { ...settings, ...patch };
+      return { settings };
+    }
+    if (path === '/console/notice') {
+      notice = body.clear ? null : { id: 1, at: Date.UTC(2026, 11, 8, 15), text: body.text, read: 0, read_names: [], to: body.to ?? 'all', ...(body.to ? { targets: 2 } : {}) };
+      return { notice, push: { sent: 2, failed: 0 }, drivers: 2 };
+    }
+    if (path === '/console/driver-message') {
+      message = { id: 5, at: Date.UTC(2026, 11, 8, 15, 5), text: body.text, read: false };
+      return { message, push: { sent: 1, failed: 0 } };
+    }
+    if (path === '/console/driver-year')
+      return { driver_id: body.driver_id, year: '2026', sundays_year: 52, sundays_worked: 30, sundays_planned: 2, sundays_free_min: 15, weeks_over: [{ week_start: '2026-12-07', minutes: 3000 }] };
+    if (path === '/console/driver-export') return { exported_at: '2026-12-08T15:00:00.000Z', driver: { id: body.driver_id, first_name: 'Can' }, tables: { shift_feedback: [] } };
+    if (path === '/console/driver-forget') return { deleted: ['shift_wishes', 'driver_prefs'], kept: ['timesheet_acks', 'cash_handovers'], hint: 'In der Konsole den Fahrer noch entfernen.' };
+    if (path === '/console/setup')
+      return {
+        missing: [],
+        migration: '',
+        push_configured: true,
+        alarm_phones: 1,
+        driver_devices: { drv_01: 1 },
+        integration_keys: 1,
+        selftest: null,
+        last_report: '2026-12-07',
+        alarm_gone: [{ label: 'Küche', at: '2026-12-08T09:10:00.000Z' }],
+      };
+    if (path === '/console/health')
+      return {
+        calls: { today: 9_000, month: 100_000, projection: 400_000, limit: 500_000, warn_share: 0.8, routes_today: {}, routes_month: {} },
+        jobs: { cron: [], http: [] },
+        streaks: [],
+        saver: false,
+        saver_mode: null,
+        saver_level: 1,
+        forecast: { day_90: null, day_100: null },
+      };
+    return undefined;
+  });
+  await page.clock.install({ time: new Date('2026-12-08T15:00:00Z') });
+  await startLive(page);
+  await expect(page.getByTestId('live-status')).toHaveText('live');
+  // a lost alarm phone (D-317)
+  await page.getByTestId('setup').locator('> summary').click();
+  await expect(page.getByTestId('setup-alarm')).toContainText('„Küche“ bekommt keine Alarme mehr');
+  await expect(page.getByTestId('setup-alarm')).toContainText('Noch 1 Handy aktiv.');
+
+  await page.getByTestId('wishes-load').click();
+  // slow restaurants over 30 days (D-330)
+  await expect(page.getByTestId('feedback-restaurants')).toHaveText('Restaurant langsam (30 Tage): Burgerwerk 3×, Pizza Napoli 1×');
+  // 48 hours (D-327), bad in a row (D-331)
+  const mh = page.getByTestId('month-hours');
+  await mh.locator('> summary').click();
+  await expect(mh.getByTestId('month-hours-48')).toHaveCount(1);
+  await expect(mh.getByTestId('month-hours-streak')).toHaveText(' · 3× 👎');
+  // the card of the driver with the fewest hours (listed first): message, Sundays, export, delete (D-321, D-327, D-328)
+  await mh.getByTestId('month-hours-name').first().click();
+  const ex = mh.getByTestId('driver-extras');
+  await expect(ex.getByTestId('driver-streak')).toContainText('3× in Folge „nicht gut“ (zuletzt: Wetter)');
+  await ex.getByTestId('driver-message-text').fill('Bitte heute die rote Tasche mitnehmen.');
+  await ex.getByTestId('driver-message-send').click();
+  await expect(ex.getByTestId('driver-message-state')).toContainText('noch nicht gelesen');
+  expect(calls.find((c) => c.path === '/console/driver-message')?.body).toMatchObject({ driver_id: 'drv_02', text: 'Bitte heute die rote Tasche mitnehmen.' });
+  await ex.getByTestId('driver-year').click();
+  await expect(ex.getByTestId('driver-year-text')).toContainText('2026: 30 Sonntage gearbeitet, 2 geplant; frei bleiben müssen 15 von 52 (noch 5 möglich) · Wochen über 48 h: 1');
+  await ex.getByTestId('driver-gdpr').locator('summary').click();
+  const download = page.waitForEvent('download');
+  await ex.getByTestId('driver-export').click();
+  expect((await download).suggestedFilename()).toMatch(/^liefo-fahrer-.+\.json$/);
+  await expect(ex.getByTestId('driver-forget')).toBeDisabled();
+  const name = (await mh.getByTestId('month-hours-name').first().textContent()) ?? '';
+  await ex.getByTestId('driver-forget-confirm').fill(name);
+  await ex.getByTestId('driver-forget').click();
+  await expect(ex.getByTestId('driver-extras-msg')).toContainText('Gelöscht: 2 Tabellen. Behalten: Stundenzettel und Bargeld-Belege');
+  expect(calls.find((c) => c.path === '/console/driver-forget')?.body).toMatchObject({ confirm: name });
+  await mh.screenshot({ path: 'test-results/driver-extras.png' });
+  // the card of the other one: over 48 h
+  await mh.getByTestId('month-hours-name').nth(1).click();
+  await expect(mh.getByTestId('driver-48')).toContainText('Über 48 h: Woche ab 07.12. 50 h');
+
+  // a notice to those driving today, saved as a template (D-322)
+  const nb = page.getByTestId('notice-box');
+  await nb.locator('> summary').click();
+  await nb.getByTestId('notice-to').selectOption('today');
+  await nb.getByTestId('notice-text').fill('Heute Abend Glatteis, bitte langsam fahren.');
+  await nb.getByTestId('notice-save-template').click();
+  await nb.getByTestId('notice-send').click();
+  await expect(nb.getByTestId('notice-current')).toContainText('an heute Eingeteilte (2)');
+  expect(calls.find((c) => c.path === '/console/notice')?.body).toMatchObject({ text: 'Heute Abend Glatteis, bitte langsam fahren.', to: 'today' });
+  await nb.getByTestId('notice-template').selectOption({ index: 1 });
+  await expect(nb.getByTestId('notice-text')).toHaveValue('Heute Abend Glatteis, bitte langsam fahren.');
+  await nb.screenshot({ path: 'test-results/notice-group.png' });
+
+  // 10 hours of rest for restaurants (D-318)
+  const rules = page.getByTestId('plan-rules');
+  await rules.locator('> summary').click();
+  // a controlled box: checked once the function answered
+  await rules.getByTestId('rule-law-rest').click();
+  await expect(rules.getByTestId('rule-law-rest')).toBeChecked();
+  expect(calls.filter((c) => c.path === '/console/plan-settings').map((c) => c.body)).toMatchObject([{ law_rest_min: 600 }]);
+
+  // the first saving step (D-335)
+  const fh = page.getByTestId('fn-health');
+  await fh.locator('> summary').click();
+  await expect(fh.getByTestId('fn-saver-soft')).toContainText('Kalender-Abos fragen alle 2 statt 1 Stunde');
 });

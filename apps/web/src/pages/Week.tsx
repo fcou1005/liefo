@@ -13,6 +13,19 @@ interface WeekFeed {
   rain?: Record<string, number[]>;
 }
 
+const ME_KEY = 'liefo-week-me';
+function storedMe(): string {
+  try {
+    const own = localStorage.getItem(ME_KEY);
+    if (own) return own;
+    // the driver logged in on this phone (live driver app)
+    const s = JSON.parse(localStorage.getItem('liefo-live-driver') ?? 'null') as { driverId?: string } | null;
+    return s?.driverId ?? '';
+  } catch {
+    return '';
+  }
+}
+
 /**
  * The week plan behind the read-only link the dispatcher shares (#/week?t=…, D-165): confirmed shifts of the next
  * seven days with first names, and the open ones. Nothing to sign in, nothing to change here.
@@ -27,6 +40,8 @@ export function WeekPage() {
   }, [asked]);
   const lang = useLang();
   const [feed, setFeed] = useState<WeekFeed | null>(null);
+  // the own row (D-334): chosen here, else the driver logged in on this phone
+  const [me, setMe] = useState<string>(storedMe);
   const [err, setErr] = useState('');
   useEffect(() => {
     if (!/^[A-Za-z0-9_-]{32,64}$/.test(token)) {
@@ -57,8 +72,34 @@ export function WeekPage() {
       {err && <p className="err">{err}</p>}
       {feed && (
         <>
+          <p className="row-btns small">
+            <label>
+              {tr('Ich bin')}{' '}
+              <select
+                value={me}
+                onChange={(e) => {
+                  setMe(e.target.value);
+                  try {
+                    localStorage.setItem(ME_KEY, e.target.value);
+                  } catch {
+                    /* private mode */
+                  }
+                }}
+                data-testid="week-me"
+              >
+                <option value="">–</option>
+                {[...new Map(feed.wishes.map((w) => [w.driver_id, w.first_name])).entries()]
+                  .sort((a, b) => a[1].localeCompare(b[1], 'de'))
+                  .map(([id, name]) => (
+                    <option key={id} value={id}>
+                      {name}
+                    </option>
+                  ))}
+              </select>
+            </label>
+          </p>
           <div className="week-scroll">
-            <WeekBoardTable days={feed.days} wishes={feed.wishes} open={feed.open_shifts} rain={feed.rain} lang={lang} />
+            <WeekBoardTable days={feed.days} wishes={feed.wishes} open={feed.open_shifts} rain={feed.rain} lang={lang} me={me || null} />
           </div>
           <p className="muted small">
             {tr('Stand')} {new Date(feed.generated_at).toLocaleString('de-DE', { timeZone: 'Europe/Berlin', dateStyle: 'short', timeStyle: 'short' })}.{' '}

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { DayDriver, DayReport } from './dayReport';
-import { ackText, breakCheck, payrollCsv, sfnHours, sickHours, timesheet, timesheetCsv } from './timesheet';
+import { ackText, breakCheck, cleanWageType, payrollCsv, sfnHours, sickHours, timesheet, timesheetCsv } from './timesheet';
 
 const row = (name: string, hours: number, more: Partial<DayDriver> = {}): DayDriver => ({
   driverId: `drv_${name.toLowerCase()}`,
@@ -102,6 +102,16 @@ describe('timesheet per driver and month (D-138)', () => {
     expect(tab).toContain('drv_lea\t2,5');
     // without options: as before
     expect(payrollCsv(t).split('\r\n')[0]?.split(';')).toHaveLength(16);
+  });
+
+  it('puts the wage type numbers over the amount columns (D-329)', () => {
+    const t = timesheet(reports, '2026-12');
+    // a number for the name column is ignored: only amounts and hours carry one
+    const codes = { work: '1000', pay: '2000', name: '9' } as const;
+    expect(payrollCsv(t, undefined, { columns: ['date', 'name', 'work', 'pay'], codes }).split('\r\n')[0]).toBe('Datum;Fahrer;1000;2000');
+    expect(payrollCsv(t, undefined, { columns: ['name', 'work', 'pay'], codes, perMonth: true }).split('\r\n')[0]).toBe('Fahrer;Tage;1000;2000');
+    expect(cleanWageType(' LA 12/34 ')).toBe('LA1234');
+    expect(cleanWageType('12345678901')).toBe('1234567890');
   });
 
   it('counts hours from 20:00, on Sundays and holidays, and sick shifts by plan (D-306, D-313)', () => {

@@ -2448,3 +2448,75 @@ details.setup {
   padding: 4px 6px;
   border-bottom: 1px solid #e5e7eb;
 }
+/* pinned at the top of the driver app (D-323), a message to him alone (D-321), "gleich fertig" (D-324) */
+.drv-pinned {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  background: var(--bg, #fff);
+  padding-bottom: 2px;
+}
+.drv-message {
+  background: #e8f1ff;
+  border-color: #9cc0f5;
+}
+.drv-soon {
+  margin: 6px 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: #e9f8ee;
+  border: 1px solid #93d3a8;
+  font-weight: 600;
+}
+/* the offline list (D-333) */
+.drv-outbox {
+  margin: 6px 0 0;
+  padding-left: 1.1rem;
+}
+.drv-outbox li {
+  margin: 3px 0;
+}
+/* more on one driver (D-321, D-327, D-328, D-331) */
+.driver-extras {
+  margin: 0 0 0.5rem 1.1rem;
+  /* the hours table can be wider than the panel: the card stays readable without scrolling */
+  max-width: 21rem;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.driver-extras p {
+  margin: 4px 0;
+}
+.driver-extras input {
+  width: 100%;
+  max-width: 13rem;
+}
+[data-testid='month-hours-48'] {
+  white-space: nowrap;
+}
+.driver-extras .warn {
+  color: #9a3412;
+}
+/* ready soon on the tablet (D-324), long waits at the counter in the console (D-325) */
+.tab-soon {
+  display: inline-flex;
+  gap: 4px;
+  margin-left: 6px;
+}
+.counter-wait {
+  margin: 6px 0;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: #fff1e6;
+  border: 1px solid #f5b98a;
+}
+/* the own row on the week plan link (D-334) */
+.wk-me td,
+.wk-me th {
+  background: #fff3c4 !important;
+  font-weight: 700;
+}
+.drv-pinned > .drv-cash-hint,
+.drv-pinned > .hint {
+  margin: 6px 12px;
+}

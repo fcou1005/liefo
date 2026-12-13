@@ -40,6 +40,8 @@ interface StateResponse {
   tables: Record<string, unknown[]>;
   /** Saving mode (D-280). */
   saver?: boolean;
+  /** "Gleich fertig" from the restaurant (D-324), by order. */
+  soon?: Record<string, { at: number; minutes: number }>;
 }
 
 interface Session {
@@ -54,7 +56,7 @@ const OUTBOX_KEY = 'liefo-outbox';
 const OUTBOX_MAX = 20;
 const OUTBOX_RETRY_MS = 10_000;
 /** Calls about the own shift that may wait for the network too (D-301): they say what was, not what to do now. */
-export const PLAN_OUTBOX_PATHS = new Set(['/driver/shift-checkin', '/driver/shift-late', '/driver/shift-seen', '/driver/shift-feedback', '/driver/notice-read']);
+export const PLAN_OUTBOX_PATHS = new Set(['/driver/shift-checkin', '/driver/shift-late', '/driver/shift-seen', '/driver/shift-feedback', '/driver/notice-read', '/driver/message-read']);
 const PLAN_OUTBOX_KEY = 'liefo-plan-outbox';
 const PLAN_OUTBOX_MAX = 10;
 export type PlanOutboxItem = { path: string; body: Record<string, unknown>; at: number };
@@ -139,6 +141,8 @@ class Remote {
   error = '';
   /** Saving mode of the function (D-280): asks less often. */
   saver = false;
+  /** "Gleich fertig" from the restaurant (D-324), by order id: wall-clock time and minutes. */
+  soon: Record<string, { at: number; minutes: number }> = {};
   realtime = false;
   push: 'unsupported' | 'off' | 'on' | 'denied' | 'busy' = 'off';
   private version = 0;
@@ -245,6 +249,7 @@ class Remote {
       }
       this.error = '';
       this.saver = r.body.saver === true;
+      this.soon = r.body.soon ?? {};
       this.consoleOnline = r.body.console_online;
       this.epochMs = r.body.epoch_ms ?? 0;
       this.serverNow = r.body.now;
@@ -326,6 +331,13 @@ class Remote {
       this.bump();
       void this.refresh();
     }
+  }
+
+  /** Drops a waiting call by hand (D-333), e.g. one that no longer fits. */
+  planOutboxDrop(index: number) {
+    this.planOutbox = this.planOutbox.filter((_, i) => i !== index);
+    savePlanOutbox(this.planOutbox);
+    this.bump();
   }
 
   private async flushPlanOutbox(token: string) {
@@ -522,9 +534,24 @@ class Remote {
     return this.planCall('/driver/shift-late', { day, minutes });
   }
 
-  /** "Krank" (D-296): today, or today and tomorrow. */
-  async sick(days: 1 | 2): Promise<(DriverAway & DriverPlan & { running: boolean }) | { error: string }> {
+  /** "Krank" (D-296): today, or up to 7 days (D-319). */
+  async sick(days: number): Promise<(DriverAway & DriverPlan & { running: boolean }) | { error: string }> {
     return this.planCall('/driver/sick', { days });
+  }
+
+  /** "Wieder gesund" (D-319): the absence ends yesterday. */
+  async well(): Promise<(DriverAway & DriverPlan) | { error: string }> {
+    return this.planCall('/driver/well', {});
+  }
+
+  /** His own message was read (D-321). */
+  async messageRead(id: number): Promise<DriverPlan | { error: string }> {
+    return this.planCall('/driver/message-read', { id });
+  }
+
+  /** "Früher anfangen" (D-326). */
+  async shiftEarlier(minutes: number): Promise<DriverPlan | { error: string }> {
+    return this.planCall('/driver/shift-earlier', { minutes });
   }
 
   /** The notice to all was read (D-302). */
@@ -538,8 +565,8 @@ class Remote {
   }
 
   /** How the shift was (D-310). */
-  async shiftFeedback(day: string, good: boolean, reason?: string): Promise<{ ok: true } | { error: string }> {
-    return this.planCall<{ ok: true }>('/driver/shift-feedback', { day, good, ...(reason ? { reason } : {}) });
+  async shiftFeedback(day: string, good: boolean, reason?: string, restaurantId?: string): Promise<{ ok: true } | { error: string }> {
+    return this.planCall<{ ok: true }>('/driver/shift-feedback', { day, good, ...(reason ? { reason } : {}), ...(restaurantId ? { restaurant_id: restaurantId } : {}) });
   }
 
   /** The language of the pushes (D-264, D-282); errors are ignored, the app keeps its own choice. */
@@ -745,6 +772,12 @@ export interface DriverPlan {
   push_gone?: number;
   /** The notice to all drivers (D-302). */
   notice?: { id: number; at: number; text: string; read: boolean };
+  /** A message to him alone (D-321). */
+  message?: { id: number; at: number; text: string; read: boolean };
+  /** "Früher anfangen" (D-326): today's start and the minutes it may move. */
+  earlier_offer?: { day: string; from_min: number; choices: number[] };
+  /** Away today (D-319): "Wieder gesund" instead of "Krank melden". */
+  away_today?: boolean;
 }
 
 /** Cash taken for orders paid on delivery and what the dispatcher received (D-123). */

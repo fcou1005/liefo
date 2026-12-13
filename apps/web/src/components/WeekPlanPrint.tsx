@@ -23,7 +23,22 @@ export function rainSpan(hours: number[]): string {
 const hours = (min: number) => `${String(Math.round(min / 6) / 10).replace('.', ',')} h`;
 
 /** Drivers by days with their confirmed shifts, drivers on duty per day and the open shifts (D-158, D-165). */
-export function WeekBoardTable({ days, wishes, open, rain, lang = 'de' }: { days: string[]; wishes: BoardWish[]; open: BoardOpen[]; rain?: Record<string, number[]>; lang?: Lang }) {
+export function WeekBoardTable({
+  days,
+  wishes,
+  open,
+  rain,
+  lang = 'de',
+  me,
+}: {
+  days: string[];
+  wishes: BoardWish[];
+  open: BoardOpen[];
+  rain?: Record<string, number[]>;
+  lang?: Lang;
+  /** The reader's own row, highlighted (D-334). */
+  me?: string | null;
+}) {
   const b = weekBoard(days, wishes, open);
   const anyOpen = b.open.some((o) => o.length > 0);
   return (
@@ -48,7 +63,7 @@ export function WeekBoardTable({ days, wishes, open, rain, lang = 'de' }: { days
       </thead>
       <tbody>
         {b.rows.map((r) => (
-          <tr key={r.driverId} data-testid="weekplan-row">
+          <tr key={r.driverId} className={me && r.driverId === me ? 'wk-me' : undefined} data-testid={me && r.driverId === me ? 'weekplan-me' : 'weekplan-row'}>
             <th>{r.name}</th>
             {r.cells.map((c, i) => (
               // times stay left to right in Arabic (D-311)

@@ -89,7 +89,8 @@
 -- calls by pg_net failing 3 times in a row (D-281). driver_prefs.rain_ok (D-286). shift_checkins.late_min (D-287).
 -- ops_push.mute_until: a phone on leave (D-294). plan_settings.noshow_open: the rest of a shift offered when the driver
 -- does not come (D-297). driver_prefs.more_until: more hours wanted until that Sunday (D-303). shift_feedback: how the
--- shift was per driver and day, 90 days (D-310).
+-- shift was per driver and day, 90 days (D-310). plan_settings.law_rest_min: 10 h rest for restaurants (D-318).
+-- shift_feedback.restaurant_id: which restaurant was slow (D-330).
 -- Only the Edge Function reads and writes (RLS without policies, as everywhere).
 alter table public.open_shifts add column bonus_cents integer not null default 0 check (bonus_cents between 0 and 10000);
 alter table public.shift_wishes add column bonus_cents integer not null default 0 check (bonus_cents between 0 and 10000);
@@ -296,6 +297,10 @@ create table public.shift_feedback (
   check (not good or reason is null)
 );
 alter table public.shift_feedback enable row level security;
+-- the least rest by law (D-318): 11 h, or 10 h under § 5 (2) ArbZG for restaurants
+alter table public.plan_settings add column law_rest_min smallint not null default 660 check (law_rest_min in (600, 660));
+-- which restaurant was slow (D-330); only with that reason
+alter table public.shift_feedback add column restaurant_id text check (restaurant_id is null or char_length(restaurant_id) between 1 and 80);
 
 -- invocations per day (D-237): the function adds them in batches and gets the month's total back
 create table public.fn_calls (

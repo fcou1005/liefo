@@ -89,6 +89,7 @@ export function LivePanel() {
       </div>
       {b.message && <p className={b.status === 'error' || b.status === 'conflict' ? 'err' : 'muted small'}>{b.message}</p>}
       {role === 'leader' && b.status === 'on' && <SetupChecklist />}
+      {b.status === 'on' && <CounterWaits />}
       <p className="muted small">
         Echte Bestell-API, Fahrer-Handys mit Web Push und signierte Webhooks über Supabase. Der Dispatch-Takt läuft in diesem Tab; ist er zu,
         übernimmt der Server-Notbetrieb (wenn an), sonst antwortet die API mit 503.
@@ -297,8 +298,13 @@ export function setupItems(s: SetupState, drivers: string[], today: string): { k
     {
       key: 'alarm',
       label: 'Alarm-Handy gekoppelt',
-      ok: s.alarm_phones > 0,
-      text: s.alarm_phones ? `${s.alarm_phones} ${s.alarm_phones === 1 ? 'Handy' : 'Handys'}` : '„Offline-Alarm aufs Handy“ öffnen, QR-Code mit dem Handy scannen, dann „Test-Alarm senden“.',
+      // a phone turned away by the push service (D-317) has to be coupled again
+      ok: s.alarm_phones > 0 && !s.alarm_gone?.length,
+      text: s.alarm_gone?.length
+        ? `${s.alarm_gone.map((g) => `„${g.label}“`).join(', ')} bekommt keine Alarme mehr (vom Push-Dienst abgelehnt, ${new Date(s.alarm_gone[0]!.at).toLocaleDateString('de-DE')}): in „Offline-Alarm aufs Handy“ neu koppeln, gleicher Name.${s.alarm_phones ? ` Noch ${s.alarm_phones} ${s.alarm_phones === 1 ? 'Handy' : 'Handys'} aktiv.` : ''}`
+        : s.alarm_phones
+          ? `${s.alarm_phones} ${s.alarm_phones === 1 ? 'Handy' : 'Handys'}`
+          : '„Offline-Alarm aufs Handy“ öffnen, QR-Code mit dem Handy scannen, dann „Test-Alarm senden“.',
     },
     {
       key: 'drivers',
@@ -385,6 +391,31 @@ function SetupChecklist() {
         ) : null}
       </details>
     </>
+  );
+}
+
+/** Long waits at the counter (D-325): a driver arrived at a pickup over 10 minutes ago and the food is not handed over. */
+const COUNTER_WAIT_SEC = 10 * 60;
+export function CounterWaits() {
+  const meta = useMeta();
+  const now = meta?.now ?? 0;
+  const list = useMirror(
+    (m) =>
+      m.store
+        .all('routeStops')
+        .filter((st) => st.kind === 'pickup' && st.status === 'arrived' && st.arrivedAt != null)
+        .map((st) => {
+          const plan = m.store.all('routePlans').find((p) => p.id === st.routePlanId);
+          const d = plan ? m.store.get('drivers', plan.driverId) : undefined;
+          return { id: st.id, since: st.arrivedAt as number, driver: d?.firstName ?? 'Fahrer', place: m.store.get('restaurants', st.restaurantId)?.name ?? 'Restaurant' };
+        }),
+    [],
+  ).filter((x) => now - x.since >= COUNTER_WAIT_SEC);
+  if (!list.length) return null;
+  return (
+    <p className="counter-wait small" data-testid="counter-waits">
+      Lange an der Theke: {list.map((x) => `${x.driver} bei ${x.place} seit ${Math.floor((now - x.since) / 60)} min`).join(' · ')}. Restaurant anrufen oder die Bestellung umplanen.
+    </p>
   );
 }
 

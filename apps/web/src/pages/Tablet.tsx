@@ -412,6 +412,18 @@ function OrderCard({
           Fahrer {o.driver.first_name}
           {o.driver.eta_at_restaurant ? `, kommt gegen ${hhmm(o.driver.eta_at_restaurant)}` : ''}
           {o.driver.waiting_since ? `, wartet seit ${Math.max(0, Math.floor((now - Date.parse(o.driver.waiting_since)) / 60_000))} min an der Theke` : ''}
+          {/* "Gleich fertig" for the driver (D-324): only while the food is not handed over */}
+          {(o.status === 'accepted' || o.status === 'preparing' || o.status === 'ready') && (
+            <span className="tab-soon" data-testid="tablet-soon">
+              {' '}
+              Gleich fertig:
+              {[2, 5, 10].map((m) => (
+                <button key={m} className="btn small" onClick={() => void act('POST', `${base}/soon`, { minutes: m }, `${o.driver?.first_name ?? 'Fahrer'} weiß Bescheid: in ${m} min fertig.`)} data-testid={`tablet-soon-${m}`}>
+                  {m} min
+                </button>
+              ))}
+            </span>
+          )}
         </p>
       )}
     </div>

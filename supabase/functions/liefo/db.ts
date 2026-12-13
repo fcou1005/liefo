@@ -533,7 +533,7 @@ export function supabaseDb(url: string, serviceKey: string): Db {
     },
     async planSettings() {
       const r = check(
-        await selectOpt('plan_settings', 'max_shift_min, min_rest_min, auto_open_cancel, auto_open_evening', ['auto_swap', 'auto_split', 'need_profile', 'special_bonus_cents', 'auto_ask', 'special_auto_ask', 'special_bonus_days', 'ask_push_limit', 'alarm_calm', 'rain_boost_pct', 'auto_bonus', 'repeat_open', 'break_after_min', 'break_min', 'rain_bonus_cents', 'reliable_share_pct', 'late_open', 'noshow_open'], (c) =>
+        await selectOpt('plan_settings', 'max_shift_min, min_rest_min, auto_open_cancel, auto_open_evening', ['auto_swap', 'auto_split', 'need_profile', 'special_bonus_cents', 'auto_ask', 'special_auto_ask', 'special_bonus_days', 'ask_push_limit', 'alarm_calm', 'rain_boost_pct', 'auto_bonus', 'repeat_open', 'break_after_min', 'break_min', 'rain_bonus_cents', 'reliable_share_pct', 'late_open', 'noshow_open', 'law_rest_min'], (c) =>
           sb.from('plan_settings').select(c).eq('id', 1).maybeSingle() as unknown as PromiseLike<Res>,
         ),
       ) as {
@@ -556,6 +556,7 @@ export function supabaseDb(url: string, serviceKey: string): Db {
         rain_bonus_cents?: number;
         late_open?: boolean;
         noshow_open?: boolean;
+        law_rest_min?: number | null;
         reliable_share_pct?: number;
         break_after_min?: number | null;
         break_min?: number | null;
@@ -600,6 +601,8 @@ export function supabaseDb(url: string, serviceKey: string): Db {
         ...(r && 'late_open' in r ? { lateOpen: r.late_open === true } : {}),
         // not come: the rest offered (D-297)
         ...(r && 'noshow_open' in r ? { noshowOpen: r.noshow_open === true } : {}),
+        // 10 h rest for restaurants (D-318)
+        ...(r && 'law_rest_min' in r ? { lawRestMin: r.law_rest_min ?? 660 } : {}),
       };
     },
     async setPlanSettings(x) {
@@ -640,10 +643,11 @@ export function supabaseDb(url: string, serviceKey: string): Db {
             ...(x.reliableSharePct !== undefined ? { reliable_share_pct: x.reliableSharePct } : {}),
             ...(x.lateOpen !== undefined ? { late_open: x.lateOpen } : {}),
             ...(x.noshowOpen !== undefined ? { noshow_open: x.noshowOpen } : {}),
+            ...(x.lawRestMin !== undefined ? { law_rest_min: x.lawRestMin } : {}),
             ...(x.breakMin !== undefined ? { break_after_min: x.breakAfterMin ?? null, break_min: x.breakMin } : {}),
             updated_at: nowIso(),
           },
-          ['auto_swap', 'auto_split', 'need_profile', 'special_bonus_cents', 'auto_ask', 'special_auto_ask', 'special_bonus_days', 'ask_push_limit', 'alarm_calm', 'rain_boost_pct', 'auto_bonus', 'repeat_open', 'break_after_min', 'break_min', 'rain_bonus_cents', 'reliable_share_pct', 'late_open', 'noshow_open'],
+          ['auto_swap', 'auto_split', 'need_profile', 'special_bonus_cents', 'auto_ask', 'special_auto_ask', 'special_bonus_days', 'ask_push_limit', 'alarm_calm', 'rain_boost_pct', 'auto_bonus', 'repeat_open', 'break_after_min', 'break_min', 'rain_bonus_cents', 'reliable_share_pct', 'late_open', 'noshow_open', 'law_rest_min'],
           (row) => sb.from('plan_settings').upsert(row) as unknown as PromiseLike<Res>,
         ),
       );
@@ -942,11 +946,53 @@ export function supabaseDb(url: string, serviceKey: string): Db {
       );
     },
     async logFeedback(f) {
-      check(await sb.from('shift_feedback').upsert({ driver_id: f.driverId, day: f.day, good: f.good, reason: f.reason, at: nowIso() }, { onConflict: 'driver_id,day' }));
+      // the restaurant (D-330) only while its column is there
+      check(
+        await writeOpt(
+          'shift_feedback',
+          { driver_id: f.driverId, day: f.day, good: f.good, reason: f.reason, ...(f.restaurantId !== undefined ? { restaurant_id: f.restaurantId } : {}), at: nowIso() },
+          ['restaurant_id'],
+          (x) => sb.from('shift_feedback').upsert(x, { onConflict: 'driver_id,day' }) as unknown as PromiseLike<Res>,
+        ),
+      );
     },
     async feedback(fromDay) {
-      const r = check(await sb.from('shift_feedback').select('driver_id, day, good, reason').gte('day', fromDay)) as { driver_id: string; day: string; good: boolean; reason: string | null }[];
-      return r.map((x) => ({ driverId: x.driver_id, day: x.day, good: x.good, reason: (x.reason as FeedbackReason | null) ?? null }));
+      const r = check(
+        await selectOpt('shift_feedback', 'driver_id, day, good, reason', ['restaurant_id'], (c) => sb.from('shift_feedback').select(c).gte('day', fromDay) as unknown as PromiseLike<Res>),
+      ) as { driver_id: string; day: string; good: boolean; reason: string | null; restaurant_id?: string | null }[];
+      return r.map((x) => ({
+        driverId: x.driver_id,
+        day: x.day,
+        good: x.good,
+        reason: (x.reason as FeedbackReason | null) ?? null,
+        ...('restaurant_id' in x ? { restaurantId: x.restaurant_id ?? null } : {}),
+      }));
+    },
+    async startEarlier(driverId, day, fromMin, wishFromMin) {
+      check(await sb.from('shift_wishes').update({ confirmed_from: fromMin, from_min: wishFromMin, updated_at: nowIso() }).eq('driver_id', driverId).eq('day', day));
+    },
+    async driverData(driverId, tables) {
+      const out: Record<string, Record<string, unknown>[]> = {};
+      for (const t of tables) {
+        try {
+          out[t] = check(await sb.from(t).select('*').eq('driver_id', driverId)) as Record<string, unknown>[];
+        } catch (e) {
+          if (!(e instanceof SchemaMissing)) throw e;
+        }
+      }
+      return out;
+    },
+    async forgetDriver(driverId, tables) {
+      const found: string[] = [];
+      for (const t of tables) {
+        try {
+          check(await sb.from(t).delete().eq('driver_id', driverId));
+          found.push(t);
+        } catch (e) {
+          if (!(e instanceof SchemaMissing)) throw e;
+        }
+      }
+      return found;
     },
     async markBreakReminded(driverId, day) {
       check(await sb.from('shift_wishes').update({ break_reminded_at: nowIso() }).eq('driver_id', driverId).eq('day', day));

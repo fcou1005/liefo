@@ -669,6 +669,9 @@ export class FakeDb implements Db {
     // D-297
     if (this.missing.has('plan_settings.noshow_open')) delete out.noshowOpen;
     else out.noshowOpen = this.settings.noshowOpen ?? false;
+    // D-318
+    if (this.missing.has('plan_settings.law_rest_min')) delete out.lawRestMin;
+    else out.lawRestMin = this.settings.lawRestMin ?? 660;
     return out;
   }
   async setPlanSettings(x: PlanSettings) {
@@ -725,14 +728,68 @@ export class FakeDb implements Db {
     w.toMin = wishToMin;
     if (w.endRemindedAt !== undefined) w.endRemindedAt = null;
   }
-  feedbackRows = new Map<string, { driverId: string; day: string; good: boolean; reason: FeedbackReason | null }>();
-  async logFeedback(f: { driverId: string; day: string; good: boolean; reason: FeedbackReason | null }) {
+  feedbackRows = new Map<string, { driverId: string; day: string; good: boolean; reason: FeedbackReason | null; restaurantId?: string | null }>();
+  async logFeedback(f: { driverId: string; day: string; good: boolean; reason: FeedbackReason | null; restaurantId?: string | null }) {
     if (this.missing.has('shift_feedback')) throw new SchemaMissing('shift_feedback');
-    this.feedbackRows.set(`${f.driverId}|${f.day}`, { ...f });
+    const { restaurantId, ...rest } = f;
+    this.feedbackRows.set(`${f.driverId}|${f.day}`, { ...rest, ...(restaurantId !== undefined && !this.missing.has('shift_feedback.restaurant_id') ? { restaurantId } : {}) });
   }
   async feedback(fromDay: string) {
     if (this.missing.has('shift_feedback')) throw new SchemaMissing('shift_feedback');
-    return [...this.feedbackRows.values()].filter((x) => x.day >= fromDay);
+    const col = !this.missing.has('shift_feedback.restaurant_id');
+    return [...this.feedbackRows.values()].filter((x) => x.day >= fromDay).map((x) => (col ? { ...x, restaurantId: x.restaurantId ?? null } : x));
+  }
+  async startEarlier(driverId: string, day: string, fromMin: number, wishFromMin: number) {
+    const w = this.wishRows.get(`${driverId}|${day}`);
+    if (!w) return;
+    w.confirmedFrom = fromMin;
+    w.fromMin = wishFromMin;
+  }
+  /** The fake's stores by table, for D-328. */
+  private driverStores(): Record<string, { list: () => Record<string, unknown>[]; drop: () => void }> {
+    const byKey = <T>(m: Map<string, T>, id: string) => ({
+      list: () =>
+        [...m.entries()].filter(([k]) => k === id || k.startsWith(`${id}|`)).map(([k, v]) => ({ key: k, ...(typeof v === 'object' && v ? (v as Record<string, unknown>) : { value: v }) })),
+      drop: () => {
+        for (const k of [...m.keys()]) if (k === id || k.startsWith(`${id}|`)) m.delete(k);
+      },
+    });
+    return {
+      shift_wishes: { list: () => [...this.wishRows.values()].filter((w) => w.driverId === this.forgetId) as unknown as Record<string, unknown>[], drop: () => byKey(this.wishRows, this.forgetId).drop() },
+      driver_prefs: byKey(this.prefRows, this.forgetId),
+      driver_lang: byKey(this.langRows, this.forgetId),
+      shift_feedback: byKey(this.feedbackRows, this.forgetId),
+      driver_absences: byKey(this.absenceRows, this.forgetId),
+      wish_patterns: byKey(this.patternRows, this.forgetId),
+      driver_limits: byKey(this.limitRows, this.forgetId),
+      shift_checkins: byKey(this.checkinRows, this.forgetId),
+      push_subscriptions: {
+        list: () => [...this.subs.values()].filter((x) => x.driverId === this.forgetId).map((x) => ({ endpoint: x.endpoint })),
+        drop: () => {
+          for (const [k, v] of [...this.subs]) if (v.driverId === this.forgetId) this.subs.delete(k);
+        },
+      },
+      driver_sessions: {
+        list: () => [...this.sessions.values()].filter((x) => x.driverId === this.forgetId).map((x) => ({ created_at: x.createdAt })),
+        drop: () => {
+          for (const [k, v] of [...this.sessions]) if (v.driverId === this.forgetId) this.sessions.delete(k);
+        },
+      },
+      timesheet_acks: byKey(this.ackRows, this.forgetId),
+    };
+  }
+  private forgetId = '';
+  async driverData(driverId: string, tables: string[]) {
+    this.forgetId = driverId;
+    const st = this.driverStores();
+    return Object.fromEntries(tables.filter((t) => st[t] && !this.missing.has(t)).map((t) => [t, st[t]!.list()]));
+  }
+  async forgetDriver(driverId: string, tables: string[]) {
+    this.forgetId = driverId;
+    const st = this.driverStores();
+    const found = tables.filter((t) => !this.missing.has(t));
+    for (const t of found) st[t]?.drop();
+    return found;
   }
   async markCheckinAlarm(driverId: string, day: string) {
     const w = this.wishRows.get(`${driverId}|${day}`);

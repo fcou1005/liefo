@@ -2,7 +2,18 @@ import { expected, FORECAST } from '@liefo/engine';
 import { Fragment, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { addDaysIso, upcomingHolidays } from '../ui/holidays';
-import { useBridge, type NeedProfileView, type NeedView, type NoticeView, type ShiftPlan as Plan, type ShiftWishRow, type TemplateRowView } from '../live/bridge';
+import {
+  useBridge,
+  type DirectMessage,
+  type DriverYear,
+  type NeedProfileView,
+  type NeedView,
+  type NoticeTo,
+  type NoticeView,
+  type ShiftPlan as Plan,
+  type ShiftWishRow,
+  type TemplateRowView,
+} from '../live/bridge';
 import { useMirror } from '../state/mirror';
 import { berlinDay } from '../ui/day';
 import { berlinMinutes } from '../live/sync';
@@ -609,6 +620,12 @@ export function ShiftPlan() {
             : ''}
         </p>
       )}
+      {plan?.feedback_restaurants?.length ? (
+        // "Restaurant langsam" by restaurant, 30 days (D-330)
+        <p className="small" data-testid="feedback-restaurants">
+          Restaurant langsam (30 Tage): {plan.feedback_restaurants.map((x) => `${x.name} ${x.n}×`).join(', ')}
+        </p>
+      ) : null}
       {plan && <NoticeBox plan={plan} onDone={(notice) => setPlan({ ...plan, notice })} />}
       {plan && (
         <CoverGrid
@@ -920,12 +937,41 @@ function Patterns({ plan }: { plan: Plan }) {
 const FEEDBACK_LABEL: Record<string, string> = { wait: 'Warten', slow_restaurant: 'Restaurant langsam', long_ways: 'lange Wege', weather: 'Wetter', other: 'Sonstiges' };
 
 /** A notice to all drivers (D-302): by push and in the app until read; who read it. */
+const NOTICE_GROUPS: [NoticeTo, string][] = [
+  ['all', 'alle Fahrer'],
+  ['today', 'heute Eingeteilte'],
+  ['tomorrow', 'morgen Eingeteilte'],
+  ['de', 'Sprache Deutsch'],
+  ['en', 'Sprache Englisch'],
+  ['tr', 'Sprache Türkisch'],
+  ['ar', 'Sprache Arabisch'],
+];
+const NOTICE_TEMPLATES_KEY = 'liefo-notice-templates';
+function loadTemplates(): string[] {
+  try {
+    const v = JSON.parse(localStorage.getItem(NOTICE_TEMPLATES_KEY) ?? '[]') as unknown;
+    return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+function saveTemplates(list: string[]) {
+  try {
+    localStorage.setItem(NOTICE_TEMPLATES_KEY, JSON.stringify(list.slice(0, 12)));
+  } catch {
+    /* private mode */
+  }
+}
+
 function NoticeBox({ plan, onDone }: { plan: Plan; onDone: (n: NoticeView | null) => void }) {
   const b = useBridge();
   const [text, setText] = useState('');
   const [msg, setMsg] = useState('');
+  // to a group (D-322), texts kept on this computer as templates
+  const [to, setTo] = useState<NoticeTo>('all');
+  const [templates, setTemplates] = useState(loadTemplates);
   const send = async (t: string | null) => {
-    const r = await b.notice(t);
+    const r = await b.notice(t, to);
     if ('error' in r) setMsg(r.error);
     else {
       onDone(r.notice);
@@ -939,19 +985,55 @@ function NoticeBox({ plan, onDone }: { plan: Plan; onDone: (n: NoticeView | null
       <summary>Nachricht an alle Fahrer{n ? ` · ${n.read} gelesen` : ''}</summary>
       {n && (
         <p className="small" data-testid="notice-current">
-          „{n.text}“ ({timeBerlin(n.at)}) · gelesen: {n.read_names.length ? n.read_names.join(', ') : 'noch niemand'}{' '}
+          „{n.text}“ ({timeBerlin(n.at)}){n.to && n.to !== 'all' ? ` an ${NOTICE_GROUPS.find(([k]) => k === n.to)?.[1] ?? n.to} (${n.targets ?? 0})` : ''} · gelesen:{' '}
+          {n.read_names.length ? n.read_names.join(', ') : 'noch niemand'}{' '}
           <button className="btn small" onClick={() => void send(null)} data-testid="notice-clear">
             Zurücknehmen
           </button>
         </p>
       )}
+      <p className="row-btns small">
+        An{' '}
+        <select value={to} onChange={(e) => setTo(e.target.value as NoticeTo)} aria-label="Empfänger" data-testid="notice-to">
+          {NOTICE_GROUPS.map(([k, label]) => (
+            <option key={k} value={k}>
+              {label}
+            </option>
+          ))}
+        </select>{' '}
+        {templates.length > 0 && (
+          <select value="" onChange={(e) => (e.target.value ? setText(e.target.value) : undefined)} aria-label="Vorlage" data-testid="notice-template">
+            <option value="">Vorlage …</option>
+            {templates.map((x) => (
+              <option key={x} value={x}>
+                {x.length > 50 ? `${x.slice(0, 49)}…` : x}
+              </option>
+            ))}
+          </select>
+        )}
+      </p>
       <p className="row-btns">
         <textarea rows={2} maxLength={500} value={text} onChange={(e) => setText(e.target.value)} placeholder="z. B. Ab Montag neue Abholtheke im Burgerwerk." data-testid="notice-text" />
         <button className="btn small" disabled={text.trim().length < 3} onClick={() => void send(text)} data-testid="notice-send">
           Senden
+        </button>{' '}
+        <button
+          className="btn small"
+          disabled={text.trim().length < 3 || templates.includes(text.trim())}
+          onClick={() => {
+            const next = [text.trim(), ...templates.filter((x) => x !== text.trim())];
+            setTemplates(next);
+            saveTemplates(next);
+          }}
+          data-testid="notice-save-template"
+        >
+          Als Vorlage
         </button>
       </p>
-      <p className="muted small">Kommt per Push und steht 7 Tage in der Fahrer-App, bis der Fahrer „Gelesen“ tippt. Eine neue Nachricht ersetzt die alte.</p>
+      <p className="muted small">
+        Kommt per Push und steht 7 Tage oben in der Fahrer-App, bis der Fahrer „Gelesen“ tippt. Eine neue Nachricht ersetzt die alte. Nach Sprache: wer diese Sprache in der App gewählt hat. Vorlagen bleiben
+        auf diesem Rechner. An einen einzelnen Fahrer: in „Stunden diesen Monat“ auf seinen Namen tippen.
+      </p>
       {msg && <p className="small">{msg}</p>}
     </details>
   );
@@ -2524,6 +2606,20 @@ function MonthHours({ plan }: { plan: Plan }) {
                     · krank {plan.sick_month[r.id]!.length}
                   </span>
                 ) : null}
+                {/* over 48 hours this or next week (D-327), unhappy three times in a row (D-331), an unread message (D-321) */}
+                {plan.week_over?.[r.id] && (
+                  <span className="pill warn" title="über 48 Stunden in einer Woche" data-testid="month-hours-48">
+                    {' '}
+                    &gt;48 h
+                  </span>
+                )}
+                {plan.feedback_streak?.[r.id] && (
+                  <span className="muted" title="die letzten Schichten nicht gut" data-testid="month-hours-streak">
+                    {' '}
+                    · {plan.feedback_streak[r.id]!.n}× 👎
+                  </span>
+                )}
+                {plan.direct_messages?.[r.id] && !plan.direct_messages[r.id]!.read && <span className="muted"> · ✉</span>}
               </td>
               <td>{h(r.driven_min)}</td>
               <td>{h(r.planned_min)}</td>
@@ -2556,6 +2652,7 @@ function MonthHours({ plan }: { plan: Plan }) {
                       <li key={l}>{l}</li>
                     ))}
                   </ul>
+                  <DriverExtras plan={plan} driverId={r.id} name={r.name} />
                 </td>
               </tr>
             )}
@@ -2569,6 +2666,126 @@ function MonthHours({ plan }: { plan: Plan }) {
         bei offenen Schichten ebenfalls später gefragt.
       </p>
     </details>
+  );
+}
+
+const FEEDBACK_REASON: Record<string, string> = { wait: 'Warten', slow_restaurant: 'Restaurant langsam', long_ways: 'lange Wege', weather: 'Wetter', other: 'Sonstiges' };
+
+/**
+ * More on one driver in his card: a message to him alone (D-321), 48 hours and Sundays (D-327), bad shifts in a row
+ * (D-331), and what Liefo keeps about him, to export or delete when he leaves (D-328).
+ */
+function DriverExtras({ plan, driverId, name }: { plan: Plan; driverId: string; name: string }) {
+  const b = useBridge();
+  const [text, setText] = useState('');
+  const [sent, setSent] = useState<DirectMessage | null>(plan.direct_messages?.[driverId] ?? null);
+  const [year, setYear] = useState<DriverYear | null>(null);
+  const [confirm, setConfirm] = useState('');
+  const [msg, setMsg] = useState('');
+  const h = (min: number) => `${String(Math.round(min / 6) / 10).replace('.', ',')} h`;
+  const streak = plan.feedback_streak?.[driverId];
+  const over = plan.week_over?.[driverId];
+  return (
+    <div className="driver-extras small" data-testid="driver-extras">
+      {streak && (
+        <p className="warn" data-testid="driver-streak">
+          {streak.n}× in Folge „nicht gut“{streak.reason ? ` (zuletzt: ${FEEDBACK_REASON[streak.reason] ?? streak.reason})` : ''} – vielleicht kurz sprechen.
+        </p>
+      )}
+      {over && (
+        <p className="warn" data-testid="driver-48">
+          Über 48 h: {Object.entries(over).map(([week, m]) => `Woche ab ${new Date(`${week}T12:00:00Z`).toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit' })} ${h(m)}`).join(', ')} – nur im Schnitt von 6 Monaten erlaubt (§ 3 ArbZG).
+        </p>
+      )}
+      <p className="row-btns">
+        <button
+          className="btn small"
+          onClick={() =>
+            void b.driverYear(driverId).then((r) => {
+              if ('error' in r) setMsg(r.error);
+              else setYear(r);
+            })
+          }
+          data-testid="driver-year"
+        >
+          Sonntage und lange Wochen
+        </button>
+        {year && (
+          <span data-testid="driver-year-text">
+            {' '}
+            {year.year}: {year.sundays_worked} Sonntage gearbeitet, {year.sundays_planned} geplant; frei bleiben müssen {year.sundays_free_min} von {year.sundays_year}
+            {year.sundays_worked + year.sundays_planned > year.sundays_year - year.sundays_free_min ? ' – zu viele!' : ` (noch ${year.sundays_year - year.sundays_free_min - year.sundays_worked - year.sundays_planned} möglich)`}
+            {year.weeks_over.length ? ` · Wochen über 48 h: ${year.weeks_over.length}` : ' · keine Woche über 48 h'}
+          </span>
+        )}
+      </p>
+      <p className="row-btns">
+        <input value={text} maxLength={500} onChange={(e) => setText(e.target.value)} placeholder={`Nachricht nur an ${name}`} aria-label="Nachricht an den Fahrer" data-testid="driver-message-text" />{' '}
+        <button
+          className="btn small"
+          disabled={text.trim().length < 2}
+          onClick={() =>
+            void b.driverMessage(driverId, text.trim()).then((r) => {
+              if ('error' in r) setMsg(r.error);
+              else {
+                setSent(r.message);
+                setText('');
+                setMsg(r.push ? `Gesendet, ${r.push.sent} Push zugestellt.` : '');
+              }
+            })
+          }
+          data-testid="driver-message-send"
+        >
+          Senden
+        </button>
+        {sent && (
+          <span className="muted" data-testid="driver-message-state">
+            {' '}
+            „{sent.text.length > 40 ? `${sent.text.slice(0, 39)}…` : sent.text}“ · {sent.read ? 'gelesen ✓' : 'noch nicht gelesen'}
+          </span>
+        )}
+      </p>
+      <details data-testid="driver-gdpr">
+        <summary>Daten des Fahrers (DSGVO)</summary>
+        <p className="row-btns">
+          <button
+            className="btn small"
+            onClick={() =>
+              void b.driverExport(driverId).then((r) => {
+                if ('error' in r) return setMsg(String(r.error));
+                const url = URL.createObjectURL(new Blob([JSON.stringify(r, null, 2)], { type: 'application/json' }));
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = `liefo-fahrer-${driverId}.json`;
+                a.click();
+                setTimeout(() => URL.revokeObjectURL(url), 1000);
+                setMsg('Auskunft als JSON heruntergeladen.');
+              })
+            }
+            data-testid="driver-export"
+          >
+            Auskunft exportieren
+          </button>
+        </p>
+        <p className="row-btns">
+          <input value={confirm} onChange={(e) => setConfirm(e.target.value)} placeholder={`Vorname „${name}“ zur Bestätigung`} aria-label="Vorname zur Bestätigung" data-testid="driver-forget-confirm" />{' '}
+          <button
+            className="btn small danger"
+            disabled={confirm.trim().toLowerCase() !== name.toLowerCase()}
+            onClick={() =>
+              void b.driverForget(driverId, confirm.trim()).then((r) => {
+                setMsg('error' in r ? r.error : `Gelöscht: ${r.deleted.length} Tabellen. Behalten: Stundenzettel und Bargeld-Belege (Aufbewahrungspflicht). ${r.hint}`);
+              })
+            }
+            data-testid="driver-forget"
+          >
+            Daten löschen
+          </button>
+        </p>
+        <p className="muted">Für Fahrer, die gehen. Geht nur ohne kommende Schichten und ohne offenes Bargeld. Die Tagesberichte bleiben.</p>
+      </details>
+      {msg && <p data-testid="driver-extras-msg">{msg}</p>}
+    </div>
   );
 }
 
@@ -2708,7 +2925,29 @@ function Rules({ plan, onChange }: { plan: Plan; onChange: (s: NonNullable<Plan[
         </select>{' '}
         <span className="muted">steht in der Erinnerung 30 min vor Beginn und in der Lohn-CSV (Reiter „Live“, Tagesberichte).</span>
       </p>
-      <p className="muted small">Eigene Vorgaben der Disposition: Liefo warnt beim Bestätigen und lässt solche Schichten im Vorschlag aus, kennt aber keine gesetzlichen Werte. Ruhe zählt zur Schicht am Vortag und am Folgetag.</p>
+      <p className="row-btns small">
+        <label>
+          <input
+            type="checkbox"
+            checked={cur.law_rest_min === 600}
+            onChange={(e) =>
+              void b.planSettings({ law_rest_min: e.target.checked ? 600 : 660 }).then((r) => {
+                if ('error' in r) setErr(r.error);
+                else {
+                  setErr('');
+                  onChange(r.settings);
+                }
+              })
+            }
+            data-testid="rule-law-rest"
+          />{' '}
+          Gaststätten-Ausnahme: 10 statt 11 h gesetzliche Ruhe (§ 5 Abs. 2 ArbZG, verkürzte Ruhe innerhalb eines Monats ausgleichen)
+        </label>
+      </p>
+      <p className="muted small">
+        Eigene Vorgaben der Disposition: Liefo warnt beim Bestätigen und lässt solche Schichten im Vorschlag aus. Dazu gilt immer das Arbeitszeitgesetz (höchstens 10 h, Ruhe 11 h oder mit der Ausnahme 10 h). Ruhe
+        zählt zur Schicht am Vortag und am Folgetag.
+      </p>
       {err && <p className="err small">{err}</p>}
     </details>
   );

@@ -19,7 +19,8 @@ test('the QR code of the console opens the alarm page with the code filled in (D
   await expect(page.getByTestId('alarm-enable')).toBeEnabled();
 });
 
-test("today's shifts on a paired alarm phone (D-308)", async ({ page }) => {
+test("today's shifts on a paired alarm phone, fresh every 2 minutes (D-308, D-332)", async ({ page }) => {
+  await page.clock.install({ time: new Date('2026-12-08T15:00:00Z') });
   // the phone's push subscription, as a paired alarm phone has it
   await page.addInitScript(() => {
     Object.defineProperty(navigator, 'serviceWorker', {
@@ -57,4 +58,9 @@ test("today's shifts on a paired alarm phone (D-308)", async ({ page }) => {
   await expect(today).toContainText('Offen: 18:00–22:00 (+3 €)');
   expect(sent).toEqual([{ endpoint: 'https://push.example.test/alarm-e2e' }]);
   await today.screenshot({ path: 'test-results/alarm-today.png' });
+  // fresh every 2 minutes while open (D-332), with the way to the console
+  await expect(today.getByTestId('alarm-today-at')).toContainText('lädt alle 2 Minuten neu');
+  await expect(today.getByRole('link', { name: 'Zur Konsole' })).toHaveAttribute('href', '#/dispatch?live=1');
+  await page.clock.fastForward(121_000);
+  await expect.poll(() => sent.length).toBe(2);
 });

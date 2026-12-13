@@ -1111,7 +1111,7 @@ test('driver app live: sick, the notice to all, a lost phone, more hours, 30 min
   // "Bin dabei" without network waits (D-301)
   await page.evaluate(() => (location.hash = '#/driver?live=1&checkin=2026-12-08'));
   await expect(page.getByTestId('push-action')).toContainText('Ohne Netz gespeichert, wird nachgesendet.');
-  await expect(page.getByTestId('outbox')).toHaveText('Offline: 1 wartet auf Netz und wird automatisch nachgesendet.');
+  await expect(page.getByTestId('outbox').locator('summary')).toHaveText('Offline: 1 wartet auf Netz und wird automatisch nachgesendet.');
   // big buttons (D-315)
   await page.getByTestId('big-toggle').click();
   await expect(page.getByTestId('driver-app')).toHaveClass(/\bbig\b/);
@@ -1122,4 +1122,121 @@ test('driver app live: sick, the notice to all, a lost phone, more hours, 30 min
   await page.getByTestId('feedback-wait').click();
   await expect(page.getByTestId('feedback-done')).toHaveText('Danke für die Rückmeldung.');
   expect(calls.find((c) => c.path === '/driver/shift-feedback')?.body).toEqual({ day: '2026-12-08', good: false, reason: 'wait' });
+});
+
+test('driver app live: pinned message and notice, start earlier, sick until, well again, ready soon at the counter, slow restaurant, offline list (D-319, D-321 to D-324, D-326, D-330, D-333)', async ({ page }) => {
+  const calls: { path: string; body: Record<string, unknown> }[] = [];
+  let ended = false;
+  let toured = false;
+  let away = false;
+  let messageRead = false;
+  let from = 1080;
+  const onTour = () =>
+    ended
+      ? { ...driver, status: 'offline', manual: true, currentShiftId: null }
+      : toured
+        ? { ...driver, status: 'idle', manual: true, currentShiftId: 'sh_lea' }
+        : { ...driver, status: 'to_pickup', manual: true, currentShiftId: 'sh_lea', routePlanId: 'rp_1' };
+  const tables = () =>
+    ended || toured
+      ? { drivers: [onTour()], vehicles: [{ id: 'veh_lea', type: 'bike', speedFactor: 1, capacity: 2 }] }
+      : {
+          drivers: [onTour()],
+          vehicles: [{ id: 'veh_lea', type: 'bike', speedFactor: 1, capacity: 2 }],
+          routePlans: [{ id: 'rp_1', driverId: 'drv_lea', bundleId: null, orderIds: ['ord_1'], status: 'active', createdAt: 0, stopIds: ['st_1', 'st_2'], futureCoords: [], mergeInto: null, mergeSequence: [] }],
+          routeStops: [
+            { id: 'st_1', routePlanId: 'rp_1', seq: 0, kind: 'pickup', orderId: 'ord_1', restaurantId: 'rst_burgerwerk', location: [9.171, 48.771], eta: 50_300, arrivedAt: null, doneAt: null, status: 'pending' },
+            { id: 'st_2', routePlanId: 'rp_1', seq: 1, kind: 'dropoff', orderId: 'ord_1', restaurantId: 'rst_burgerwerk', location: [9.18, 48.78], eta: 51_200, arrivedAt: null, doneAt: null, status: 'pending' },
+          ],
+          orders: [{ id: 'ord_1', externalId: 'LIEFO-17', restaurantId: 'rst_burgerwerk', customerId: 'cus_1', status: 'preparing', pickedUpAt: null, items: [] }],
+          restaurants: [{ id: 'rst_burgerwerk', name: 'Burgerwerk', location: [9.171, 48.771] }],
+        };
+  const plan = () => ({
+    wishes: [{ day: '2026-12-08', from_min: from, to_min: 1320, confirmed_from: from, confirmed_to: 1320, seen_at: 1, checked_in_at: null, checkin_via: null, late_min: null }],
+    offers: [],
+    open_shifts: [],
+    notice: { id: 77, at: Date.UTC(2026, 11, 8, 10), text: 'Heute Abend Glatteis, bitte langsam fahren.', read: false },
+    ...(messageRead ? {} : { message: { id: 88, at: Date.UTC(2026, 11, 8, 15, 40), text: 'Bitte heute die rote Tasche mitnehmen.', read: false } }),
+    ...(from === 1080 ? { earlier_offer: { day: '2026-12-08', from_min: 1080, choices: [30, 60] } } : {}),
+    ...(away ? { away_today: true } : {}),
+  });
+  await page.route('**/functions/v1/liefo/**', async (route) => {
+    const req = route.request();
+    const path = new URL(req.url()).pathname.replace(/.*\/liefo/, '');
+    if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': '*' } });
+    const body = (req.postData() ? JSON.parse(req.postData() as string) : {}) as Record<string, unknown>;
+    const json = (b: unknown, status = 200) => route.fulfill({ status, contentType: 'application/json', headers: { 'access-control-allow-origin': '*' }, body: JSON.stringify(b) });
+    if (path === '/driver/login') return json({ token: 'drv-token-e2e', driver_id: 'drv_lea', topic: 'drv-e2e' });
+    if (path === '/driver/state')
+      return json({ now: 50_000, epoch_ms: Date.UTC(2026, 11, 8, 11), console_online: true, tables: tables(), ...(ended || toured ? {} : { soon: { ord_1: { at: Date.UTC(2026, 11, 8, 15, 44), minutes: 2 } } }) });
+    if (path === '/driver/cash') return json({ day: '2026-12-08', collected_cents: 0, shift_cents: 0, handed_cents: 0 });
+    // no network for "Bin dabei" (D-301)
+    if (path === '/driver/shift-checkin') return route.abort('internetdisconnected');
+    calls.push({ path, body });
+    if (path === '/driver/act') {
+      if (body.action === 'end_shift') ended = true;
+      return json({ ok: true });
+    }
+    if (path === '/driver/message-read') {
+      messageRead = true;
+      return json(plan());
+    }
+    if (path === '/driver/shift-earlier') {
+      from = 1080 - (body.minutes as number);
+      return json(plan());
+    }
+    const awayView = () => ({ absences: away ? [{ from_day: '2026-12-08', to_day: '2026-12-12' }] : [], max_week_min: null, min_week_min: null, quiet_from_min: null, quiet_days: [], quiet_end_min: null, rest_until: null, rain_ok: false, more_until: null });
+    if (path === '/driver/sick') {
+      away = true;
+      return json({ ...awayView(), ...plan(), running: false });
+    }
+    if (path === '/driver/well') {
+      away = false;
+      return json({ ...awayView(), ...plan() });
+    }
+    if (path === '/driver/shift-feedback') return json({ ok: true });
+    return json(plan());
+  });
+  await page.clock.install({ time: new Date('2026-12-08T15:45:00Z') });
+  await page.goto('./#/driver?live=1');
+  for (const k of '1001') await page.getByRole('button', { name: k, exact: true }).click();
+  // pinned at the top (D-321, D-323), "Früher anfangen" (D-326)
+  const pinned = page.getByTestId('pinned');
+  await expect(pinned.getByTestId('driver-message')).toContainText('Bitte heute die rote Tasche mitnehmen.');
+  await expect(pinned.getByTestId('driver-notice')).toContainText('Heute Abend Glatteis');
+  await expect(pinned.getByTestId('earlier-offer')).toContainText('Heute früher anfangen statt 18:00?');
+  // "gleich fertig" from the restaurant at the pickup (D-324)
+  await expect(page.getByTestId('soon-note')).toContainText('Burgerwerk: in ca. 2 min fertig');
+  await page.screenshot({ path: 'test-results/driver-pinned.png', fullPage: true });
+  await pinned.getByTestId('message-read').click();
+  await expect(pinned.getByTestId('driver-message')).toHaveCount(0);
+  expect(calls.find((c) => c.path === '/driver/message-read')?.body).toEqual({ id: 88 });
+  await pinned.getByTestId('earlier-30').click();
+  await expect(pinned.getByTestId('earlier-offer')).toHaveCount(0);
+  expect(calls.find((c) => c.path === '/driver/shift-earlier')?.body).toEqual({ minutes: 30 });
+  // sick until Saturday (D-319), then well again
+  await page.getByTestId('sick-open').click();
+  await page.getByTestId('sick-until').selectOption('5');
+  await expect(page.getByTestId('sick-note')).toHaveText('Krank gemeldet. Gute Besserung!');
+  expect(calls.find((c) => c.path === '/driver/sick')?.body).toEqual({ days: 5 });
+  await page.getByTestId('well').click();
+  await expect(page.getByTestId('sick-note')).toHaveText('Wieder gesund gemeldet. Schön, dass du wieder da bist!');
+  await expect(page.getByTestId('sick-open')).toBeVisible();
+  // the offline list (D-333): "Bin dabei" waits, and can be dropped
+  await page.evaluate(() => (location.hash = '#/driver?live=1&checkin=2026-12-08'));
+  const outbox = page.getByTestId('outbox');
+  await expect(outbox.locator('summary')).toHaveText('Offline: 1 wartet auf Netz und wird automatisch nachgesendet.');
+  await outbox.locator('summary').click();
+  await expect(outbox.getByTestId('outbox-plan')).toContainText('16:45 Bin dabei · Di., 08.12.');
+  await outbox.screenshot({ path: 'test-results/driver-outbox.png' });
+  await outbox.getByTestId('outbox-drop-0').click();
+  await expect(page.getByTestId('outbox')).toHaveCount(0);
+  // the slow restaurant after the shift (D-330): today's pickups to choose from
+  toured = true;
+  await page.getByRole('button', { name: 'Schicht beenden' }).click();
+  await page.getByTestId('feedback-bad').click();
+  await page.getByTestId('feedback-slow_restaurant').click();
+  await page.getByTestId('feedback-place-rst_burgerwerk').click();
+  await expect(page.getByTestId('feedback-done')).toHaveText('Danke für die Rückmeldung.');
+  expect(calls.find((c) => c.path === '/driver/shift-feedback')?.body).toEqual({ day: '2026-12-08', good: false, reason: 'slow_restaurant', restaurant_id: 'rst_burgerwerk' });
 });
