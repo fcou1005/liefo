@@ -941,6 +941,8 @@ const NOTICE_GROUPS: [NoticeTo, string][] = [
   ['all', 'alle Fahrer'],
   ['today', 'heute Eingeteilte'],
   ['tomorrow', 'morgen Eingeteilte'],
+  ['week', 'Eingeteilte diese Woche'],
+  ['weekend', 'Eingeteilte am Wochenende'],
   ['de', 'Sprache Deutsch'],
   ['en', 'Sprache Englisch'],
   ['tr', 'Sprache Türkisch'],
@@ -986,7 +988,24 @@ function NoticeBox({ plan, onDone }: { plan: Plan; onDone: (n: NoticeView | null
       {n && (
         <p className="small" data-testid="notice-current">
           „{n.text}“ ({timeBerlin(n.at)}){n.to && n.to !== 'all' ? ` an ${NOTICE_GROUPS.find(([k]) => k === n.to)?.[1] ?? n.to} (${n.targets ?? 0})` : ''} · gelesen:{' '}
-          {n.read_names.length ? n.read_names.join(', ') : 'noch niemand'}{' '}
+          {n.read_names.length ? n.read_names.join(', ') : 'noch niemand'}
+          {n.reminded_at ? ` · erinnert ${timeBerlin(n.reminded_at)}` : ''}{' '}
+          {/* once more to those who did not read it (D-340) */}
+          <button
+            className="btn small"
+            onClick={() =>
+              void b.noticeRemind().then((r) => {
+                if ('error' in r) setMsg(r.error);
+                else {
+                  onDone(r.notice);
+                  setMsg(`Erinnert: ${r.drivers} Fahrer, ${r.sent} Pushes zugestellt.`);
+                }
+              })
+            }
+            data-testid="notice-remind"
+          >
+            Erinnern
+          </button>{' '}
           <button className="btn small" onClick={() => void send(null)} data-testid="notice-clear">
             Zurücknehmen
           </button>
@@ -1031,7 +1050,7 @@ function NoticeBox({ plan, onDone }: { plan: Plan; onDone: (n: NoticeView | null
         </button>
       </p>
       <p className="muted small">
-        Kommt per Push und steht 7 Tage oben in der Fahrer-App, bis der Fahrer „Gelesen“ tippt. Eine neue Nachricht ersetzt die alte. Nach Sprache: wer diese Sprache in der App gewählt hat. Vorlagen bleiben
+        Kommt per Push und steht 7 Tage oben in der Fahrer-App, bis der Fahrer „Gelesen“ tippt; wer sie nach einem Tag nicht gelesen hat, bekommt sie um 18 Uhr noch einmal. Eine neue Nachricht ersetzt die alte. Nach Sprache: wer diese Sprache in der App gewählt hat. Vorlagen bleiben
         auf diesem Rechner. An einen einzelnen Fahrer: in „Stunden diesen Monat“ auf seinen Namen tippen.
       </p>
       {msg && <p className="small">{msg}</p>}
@@ -2620,6 +2639,13 @@ function MonthHours({ plan }: { plan: Plan }) {
                   </span>
                 )}
                 {plan.direct_messages?.[r.id] && !plan.direct_messages[r.id]!.read && <span className="muted"> · ✉</span>}
+                {/* shortened rests not made up (D-337) */}
+                {plan.rest_short?.[r.id] && (
+                  <span className="pill warn" title="verkürzte Ruhe noch nicht ausgeglichen" data-testid="month-hours-rest">
+                    {' '}
+                    Ruhe
+                  </span>
+                )}
               </td>
               <td>{h(r.driven_min)}</td>
               <td>{h(r.planned_min)}</td>
@@ -2680,16 +2706,24 @@ function DriverExtras({ plan, driverId, name }: { plan: Plan; driverId: string; 
   const [text, setText] = useState('');
   const [sent, setSent] = useState<DirectMessage | null>(plan.direct_messages?.[driverId] ?? null);
   const [year, setYear] = useState<DriverYear | null>(null);
-  const [confirm, setConfirm] = useState('');
   const [msg, setMsg] = useState('');
   const h = (min: number) => `${String(Math.round(min / 6) / 10).replace('.', ',')} h`;
   const streak = plan.feedback_streak?.[driverId];
   const over = plan.week_over?.[driverId];
+  const rest = plan.rest_short?.[driverId];
+  // personnel number (D-336), the message log (D-347)
+  const [pno, setPno] = useState(plan.personnel_no?.[driverId] ?? '');
+  const [log, setLog] = useState<DirectMessage[] | null>(null);
   return (
     <div className="driver-extras small" data-testid="driver-extras">
       {streak && (
         <p className="warn" data-testid="driver-streak">
           {streak.n}× in Folge „nicht gut“{streak.reason ? ` (zuletzt: ${FEEDBACK_REASON[streak.reason] ?? streak.reason})` : ''} – vielleicht kurz sprechen.
+        </p>
+      )}
+      {rest && (
+        <p className="warn" data-testid="driver-rest">
+          Diesen Monat {rest.short}× unter 11 h Ruhe, erst {rest.long}× 12 h und mehr: bis Monatsende ausgleichen (§ 5 Abs. 2 ArbZG).
         </p>
       )}
       {over && (
@@ -2716,6 +2750,7 @@ function DriverExtras({ plan, driverId, name }: { plan: Plan; driverId: string; 
             {year.year}: {year.sundays_worked} Sonntage gearbeitet, {year.sundays_planned} geplant; frei bleiben müssen {year.sundays_free_min} von {year.sundays_year}
             {year.sundays_worked + year.sundays_planned > year.sundays_year - year.sundays_free_min ? ' – zu viele!' : ` (noch ${year.sundays_year - year.sundays_free_min - year.sundays_worked - year.sundays_planned} möglich)`}
             {year.weeks_over.length ? ` · Wochen über 48 h: ${year.weeks_over.length}` : ' · keine Woche über 48 h'}
+            {year.avg_24w_min != null ? ` · Ø 24 Wochen ${h(year.avg_24w_min)}${year.avg_24w_min > 48 * 60 ? ' – über 48 h!' : ''}` : ''}
           </span>
         )}
       </p>
@@ -2742,52 +2777,105 @@ function DriverExtras({ plan, driverId, name }: { plan: Plan; driverId: string; 
           <span className="muted" data-testid="driver-message-state">
             {' '}
             „{sent.text.length > 40 ? `${sent.text.slice(0, 39)}…` : sent.text}“ · {sent.read ? 'gelesen ✓' : 'noch nicht gelesen'}
+            {sent.reply ? ` · Antwort: „${REPLY_LABEL[sent.reply]}“` : ''}
           </span>
-        )}
+        )}{' '}
+        <button
+          className="btn small"
+          onClick={() =>
+            void b.driverMessages(driverId).then((r) => {
+              if ('error' in r) setMsg(r.error);
+              else setLog(r.messages);
+            })
+          }
+          data-testid="driver-message-log"
+        >
+          Verlauf
+        </button>
       </p>
-      <details data-testid="driver-gdpr">
-        <summary>Daten des Fahrers (DSGVO)</summary>
-        <p className="row-btns">
-          <button
-            className="btn small"
-            onClick={() =>
-              void b.driverExport(driverId).then((r) => {
-                if ('error' in r) return setMsg(String(r.error));
-                const url = URL.createObjectURL(new Blob([JSON.stringify(r, null, 2)], { type: 'application/json' }));
-                const a = document.createElement('a');
-                a.href = url;
-                a.download = `liefo-fahrer-${driverId}.json`;
-                a.click();
-                setTimeout(() => URL.revokeObjectURL(url), 1000);
-                setMsg('Auskunft als JSON heruntergeladen.');
-              })
-            }
-            data-testid="driver-export"
-          >
-            Auskunft exportieren
-          </button>
-        </p>
-        <p className="row-btns">
-          <input value={confirm} onChange={(e) => setConfirm(e.target.value)} placeholder={`Vorname „${name}“ zur Bestätigung`} aria-label="Vorname zur Bestätigung" data-testid="driver-forget-confirm" />{' '}
-          <button
-            className="btn small danger"
-            disabled={confirm.trim().toLowerCase() !== name.toLowerCase()}
-            onClick={() =>
-              void b.driverForget(driverId, confirm.trim()).then((r) => {
-                setMsg('error' in r ? r.error : `Gelöscht: ${r.deleted.length} Tabellen. Behalten: Stundenzettel und Bargeld-Belege (Aufbewahrungspflicht). ${r.hint}`);
-              })
-            }
-            data-testid="driver-forget"
-          >
-            Daten löschen
-          </button>
-        </p>
-        <p className="muted">Für Fahrer, die gehen. Geht nur ohne kommende Schichten und ohne offenes Bargeld. Die Tagesberichte bleiben.</p>
-      </details>
+      {log && (
+        <ul data-testid="driver-message-list">
+          {log.length === 0 && <li className="muted">Keine Nachrichten in 30 Tagen.</li>}
+          {log.map((m) => (
+            <li key={m.id}>
+              {timeBerlin(m.at)} „{m.text}“ · {m.read ? 'gelesen' : 'ungelesen'}
+              {m.reply ? ` · „${REPLY_LABEL[m.reply]}“` : ''}
+            </li>
+          ))}
+        </ul>
+      )}
+      <p className="row-btns">
+        <label>
+          Personalnummer{' '}
+          <input value={pno} maxLength={20} onChange={(e) => setPno(e.target.value)} placeholder="z. B. 1001" style={{ width: '7rem' }} data-testid="driver-pno" />
+        </label>{' '}
+        <button
+          className="btn small"
+          disabled={pno.trim() === (plan.personnel_no?.[driverId] ?? '')}
+          onClick={() =>
+            void b.personnelNo(driverId, pno.trim() ? pno.trim() : null).then((r) => setMsg('error' in r ? r.error : 'Personalnummer gespeichert, sie steht in der Lohn-CSV.'))
+          }
+          data-testid="driver-pno-save"
+        >
+          Speichern
+        </button>
+      </p>
+      <DriverGdpr driverId={driverId} name={name} onMessage={setMsg} />
       {msg && <p data-testid="driver-extras-msg">{msg}</p>}
     </div>
   );
 }
+
+
+/** What Liefo keeps about one driver (D-328): export and delete; also for former drivers (D-349). */
+export function DriverGdpr({ driverId, name, onMessage }: { driverId: string; name: string; onMessage: (m: string) => void }) {
+  const b = useBridge();
+  const [confirm, setConfirm] = useState('');
+  const setMsg = onMessage;
+  return (
+    <details data-testid="driver-gdpr">
+      <summary>Daten des Fahrers (DSGVO)</summary>
+      <p className="row-btns">
+        <button
+          className="btn small"
+          onClick={() =>
+            void b.driverExport(driverId).then((r) => {
+              if ('error' in r) return setMsg(String(r.error));
+              const url = URL.createObjectURL(new Blob([JSON.stringify(r, null, 2)], { type: 'application/json' }));
+              const a = document.createElement('a');
+              a.href = url;
+              a.download = `liefo-fahrer-${driverId}.json`;
+              a.click();
+              setTimeout(() => URL.revokeObjectURL(url), 1000);
+              setMsg('Auskunft als JSON heruntergeladen.');
+            })
+          }
+          data-testid="driver-export"
+        >
+          Auskunft exportieren
+        </button>
+      </p>
+      <p className="row-btns">
+        <input value={confirm} onChange={(e) => setConfirm(e.target.value)} placeholder={`Vorname „${name}“ zur Bestätigung`} aria-label="Vorname zur Bestätigung" data-testid="driver-forget-confirm" />{' '}
+        <button
+          className="btn small danger"
+          disabled={confirm.trim().toLowerCase() !== name.toLowerCase()}
+          onClick={() =>
+            void b.driverForget(driverId, confirm.trim()).then((r) => {
+              setMsg('error' in r ? r.error : `Gelöscht: ${r.deleted.length} Tabellen. Behalten: Stundenzettel und Bargeld-Belege (Aufbewahrungspflicht). ${r.hint}`);
+            })
+          }
+          data-testid="driver-forget"
+        >
+          Daten löschen
+        </button>
+      </p>
+      <p className="muted">Für Fahrer, die gehen. Geht nur ohne kommende Schichten und ohne offenes Bargeld. Die Tagesberichte bleiben.</p>
+    </details>
+  );
+}
+
+const REPLY_LABEL: Record<string, string> = { ok: 'OK', no: 'Geht nicht', call: 'Bitte anrufen' };
 
 const PLAN_LINK_KEY = 'liefo-plan-link';
 

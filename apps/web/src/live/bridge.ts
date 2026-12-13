@@ -598,6 +598,37 @@ class LiveBridge {
     return r.status === 200 ? r.body : { error: errorText(r) };
   }
 
+  /** The personnel number of a driver (D-336), or with null none. */
+  async personnelNo(driverId: string, no: string | null): Promise<{ personnel_no: Record<string, string> } | { error: string }> {
+    const r = await this.post<{ personnel_no: Record<string, string> }>('/console/personnel-no', { driver_id: driverId, no });
+    if (r.status === 200) return r.body;
+    const message = (r.body as unknown as { error?: { message?: string } } | null)?.error?.message;
+    return { error: r.status >= 400 && r.status < 500 && message ? message : errorText(r) };
+  }
+
+  /** The notice once more to those who did not read it (D-340). */
+  async noticeRemind(): Promise<{ notice: NoticeView; drivers: number; sent: number; failed: number } | { error: string }> {
+    const r = await this.post<{ notice: NoticeView; drivers: number; sent: number; failed: number }>('/console/notice-remind', {});
+    return r.status === 200 ? r.body : { error: errorText(r) };
+  }
+
+  /** The last messages to one driver (D-347), newest first. */
+  async driverMessages(driverId: string): Promise<{ messages: DirectMessage[] } | { error: string }> {
+    const r = await this.post<{ messages: DirectMessage[] }>('/console/driver-messages', { driver_id: driverId });
+    return r.status === 200 ? r.body : { error: errorText(r) };
+  }
+
+  /** A driver at the counter for 15 minutes (D-345): the alarm phones hear it once per stop. */
+  async counterAlarm(x: { stop_id: string; driver_id: string; restaurant_id: string; since_min: number }): Promise<void> {
+    await this.post('/console/counter-alarm', x).catch(() => undefined);
+  }
+
+  /** Liefo's own tables as JSON (D-351). */
+  async backup(): Promise<Record<string, unknown> | { error: string }> {
+    const r = await this.post<Record<string, unknown>>('/console/backup', {});
+    return r.status === 200 ? r.body : { error: errorText(r) };
+  }
+
   /** Sundays and long weeks of one driver this year (D-327). */
   async driverYear(driverId: string): Promise<DriverYear | { error: string }> {
     const r = await this.post<DriverYear>('/console/driver-year', { driver_id: driverId });
@@ -1459,6 +1490,10 @@ export interface ShiftPlan {
   direct_messages?: Record<string, DirectMessage>;
   /** Over 48 hours this week or next (D-327): minutes by week start, by driver. */
   week_over?: Record<string, Record<string, number>>;
+  /** Personnel numbers for the payroll (D-336). */
+  personnel_no?: Record<string, string>;
+  /** Rests under 11 h not made up this month (D-337). */
+  rest_short?: Record<string, { short: number; long: number }>;
 }
 
 export interface DirectMessage {
@@ -1466,10 +1501,14 @@ export interface DirectMessage {
   at: number;
   text: string;
   read: boolean;
+  /** His quick answer (D-339). */
+  reply?: 'ok' | 'no' | 'call' | null;
+  repliedAt?: number;
+  remindedAt?: number;
 }
 
 /** To whom a notice goes (D-322). */
-export type NoticeTo = 'all' | 'today' | 'tomorrow' | 'de' | 'en' | 'tr' | 'ar';
+export type NoticeTo = 'all' | 'today' | 'tomorrow' | 'week' | 'weekend' | 'de' | 'en' | 'tr' | 'ar';
 
 /** A driver's year (D-327): Sundays against the 15 free ones, weeks over 48 hours. */
 export interface DriverYear {
@@ -1480,6 +1519,8 @@ export interface DriverYear {
   sundays_planned: number;
   sundays_free_min: number;
   weeks_over: { week_start: string; minutes: number }[];
+  /** The average week over 24 weeks (D-343). */
+  avg_24w_min?: number;
 }
 
 export interface NoticeView {
@@ -1491,6 +1532,8 @@ export interface NoticeView {
   /** To whom (D-322) and how many that were. */
   to?: NoticeTo;
   targets?: number;
+  /** Sent once more (D-340). */
+  reminded_at?: number | null;
 }
 
 /** A button of an alarm push and what came of it (D-185). */
@@ -1543,6 +1586,8 @@ export interface SetupState {
   push_gone?: number;
   /** Alarm phones the push service turned away (D-317). */
   alarm_gone?: { label: string; at: string }[];
+  /** Drivers without a shift for half a year (D-349). */
+  former?: { driver_id: string; first_name: string; last_day: string }[];
 }
 
 export interface CashDay {

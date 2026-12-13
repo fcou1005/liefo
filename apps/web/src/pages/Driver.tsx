@@ -826,7 +826,7 @@ export function DriverPage() {
  * "Krank" (D-296): away today or today and tomorrow; the shifts in it are called off and offered at once. Only the
  * fact, no reason; it does not count as calling off.
  */
-function SickButton({ apply, away }: { apply: (r: DriverPlan | { error: string }) => void; away: boolean }) {
+function SickButton({ apply, away, auDue }: { apply: (r: DriverPlan | { error: string }) => void; away: boolean; auDue?: string }) {
   const [open, setOpen] = useState(false);
   const [note, setNote] = useState('');
   const send = (days: number) =>
@@ -888,6 +888,12 @@ function SickButton({ apply, away }: { apply: (r: DriverPlan | { error: string }
       {note && (
         <p className="drv-cash-hint" data-testid="sick-note">
           {note}
+        </p>
+      )}
+      {auDue && (
+        // longer than 3 days (D-338): the doctor confirms it electronically
+        <p className="hint" data-testid="au-due">
+          {trf('Ab {day} brauchst du eine Krankschreibung vom Arzt (eAU). Die Lohnabrechnung ruft sie ab.', { day: dayText(auDue) })}
         </p>
       )}
     </div>
@@ -985,9 +991,23 @@ function PinnedNotes() {
           <b>{tr('Nachricht an dich')}</b> <span className="muted small">{clockOf(message.at)}</span>
           <p>{message.text}</p>
           {lang !== 'de' && <p className="muted small">{tr('Originaltext auf Deutsch.')}</p>}
-          <button className="btn small" onClick={() => void remote.messageRead(message.id).then(apply)} data-testid="message-read">
-            {tr('Gelesen')}
-          </button>
+          <p className="row-btns">
+            <button className="btn small" onClick={() => void remote.messageRead(message.id).then(apply)} data-testid="message-read">
+              {tr('Gelesen')}
+            </button>{' '}
+            {/* quick answers (D-339) */}
+            {(
+              [
+                ['ok', 'OK'],
+                ['no', 'Geht nicht'],
+                ['call', 'Bitte anrufen'],
+              ] as const
+            ).map(([k, label]) => (
+              <button key={k} className="btn small" onClick={() => void remote.messageReply(message.id, k).then(apply)} data-testid={`message-reply-${k}`}>
+                {tr(label)}
+              </button>
+            ))}
+          </p>
         </div>
       )}
       {notice && (
@@ -1258,11 +1278,14 @@ function ShiftWishes() {
       const late = q.get('late');
       // "30 min länger" on the end push (D-304)
       const longer = q.get('longer');
+      // "ab 17:30" on the push asking to start earlier (D-341)
+      const earlier = q.get('earlier');
       // the push asking who can work on a special day (D-191) picks that day
       const asked = q.get('day');
       if (asked && /^\d{4}-\d{2}-\d{2}$/.test(asked)) setDay(asked);
-      if (take === null && free === null && decline === null && rest === null && checkin === null && late === null && longer === null) return;
+      if (take === null && free === null && decline === null && rest === null && checkin === null && late === null && longer === null && earlier === null) return;
       q.delete('longer');
+      q.delete('earlier');
       q.delete('take');
       q.delete('free');
       q.delete('decline');
@@ -1297,6 +1320,12 @@ function ShiftWishes() {
           apply(r);
           const w = 'error' in r ? null : r.wishes.find((x) => x.day === berlinToday());
           setAction('error' in r ? `${tr('Nicht verlängert:')} ${r.error}` : trf('Danke! Deine Schicht geht jetzt bis {t}.', { t: hhmm(w?.confirmed_to ?? 0) }));
+        });
+      } else if (earlier !== null && /^(30|60)$/.test(earlier)) {
+        void remote.shiftEarlier(Number(earlier)).then((r) => {
+          apply(r);
+          const w = 'error' in r ? null : r.wishes.find((x) => x.day === berlinToday());
+          setAction('error' in r ? `${tr('Nicht geändert:')} ${r.error}` : trf('Danke! Deine Schicht beginnt jetzt um {t}.', { t: hhmm(w?.confirmed_from ?? 0) }));
         });
       } else if (rest !== null) {
         void remote.restToday(true).then((r) => {
@@ -1342,7 +1371,7 @@ function ShiftWishes() {
   };
   return (
     <>
-    <SickButton apply={apply} away={!!plan?.away_today} />
+    <SickButton apply={apply} away={!!plan?.away_today} auDue={plan?.au_due} />
     {coming.length > 0 && (
       <div className="drv-special" data-testid="driver-special">
         <b>{tr('Kommende Sondertage')}</b> <span className="muted small">– die Disposition plant sie besonders, eintragen geht bis 60 Tage voraus</span>

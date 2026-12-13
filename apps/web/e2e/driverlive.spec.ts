@@ -1240,3 +1240,48 @@ test('driver app live: pinned message and notice, start earlier, sick until, wel
   await expect(page.getByTestId('feedback-done')).toHaveText('Danke für die Rückmeldung.');
   expect(calls.find((c) => c.path === '/driver/shift-feedback')?.body).toEqual({ day: '2026-12-08', good: false, reason: 'slow_restaurant', restaurant_id: 'rst_burgerwerk' });
 });
+
+test('driver app live: quick answers to a message, the eAU after 3 days, "ab 17:30" from the push (D-338, D-339, D-341)', async ({ page }) => {
+  const calls: { path: string; body: Record<string, unknown> }[] = [];
+  let from = 1080;
+  let replied = false;
+  const plan = () => ({
+    wishes: [{ day: '2026-12-08', from_min: from, to_min: 1320, confirmed_from: from, confirmed_to: 1320, seen_at: 1, checked_in_at: null, checkin_via: null, late_min: null }],
+    offers: [],
+    open_shifts: [],
+    away_today: true,
+    au_due: '2026-12-11',
+    ...(replied ? {} : { message: { id: 88, at: Date.UTC(2026, 11, 8, 15, 40), text: 'Kannst du heute bis 23 Uhr?', read: false } }),
+  });
+  await page.route('**/functions/v1/liefo/**', async (route) => {
+    const req = route.request();
+    const path = new URL(req.url()).pathname.replace(/.*\/liefo/, '');
+    if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': '*' } });
+    const body = (req.postData() ? JSON.parse(req.postData() as string) : {}) as Record<string, unknown>;
+    const json = (b: unknown) => route.fulfill({ status: 200, contentType: 'application/json', headers: { 'access-control-allow-origin': '*' }, body: JSON.stringify(b) });
+    if (path === '/driver/login') return json({ token: 'drv-token-e2e', driver_id: 'drv_lea', topic: 'drv-e2e' });
+    if (path === '/driver/state') return json({ now: 50_000, epoch_ms: Date.UTC(2026, 11, 8, 11), console_online: true, tables: { drivers: [driver], vehicles: [{ id: 'veh_lea', type: 'bike', speedFactor: 1, capacity: 2 }] } });
+    if (path === '/driver/cash') return json({ day: '2026-12-08', collected_cents: 0, shift_cents: 0, handed_cents: 0 });
+    calls.push({ path, body });
+    if (path === '/driver/message-reply') replied = true;
+    if (path === '/driver/shift-earlier') from = 1080 - (body.minutes as number);
+    return json(plan());
+  });
+  await page.clock.install({ time: new Date('2026-12-08T15:45:00Z') });
+  // "ab 17:30" on the push (D-341)
+  await page.goto('./#/driver?live=1&earlier=30');
+  for (const k of '1001') await page.getByRole('button', { name: k, exact: true }).click();
+  await expect(page.getByTestId('push-action')).toHaveText('Danke! Deine Schicht beginnt jetzt um 17:30.');
+  expect(calls.find((c) => c.path === '/driver/shift-earlier')?.body).toEqual({ minutes: 30 });
+  // the eAU (D-338)
+  await expect(page.getByTestId('au-due')).toContainText('brauchst du eine Krankschreibung vom Arzt (eAU)');
+  await expect(page.getByTestId('well')).toBeVisible();
+  // a quick answer (D-339)
+  const pinned = page.getByTestId('pinned');
+  await expect(pinned.getByTestId('driver-message')).toContainText('Kannst du heute bis 23 Uhr?');
+  await pinned.screenshot({ path: 'test-results/driver-reply.png' });
+  await pinned.getByTestId('message-reply-call').click();
+  await expect(page.getByTestId('driver-message')).toHaveCount(0);
+  expect(calls.find((c) => c.path === '/driver/message-reply')?.body).toEqual({ id: 88, reply: 'call' });
+  await page.getByTestId('sick').screenshot({ path: 'test-results/driver-au.png' });
+});

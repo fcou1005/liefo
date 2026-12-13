@@ -7,6 +7,8 @@ export interface FnResult<T = unknown> {
   console?: 'online' | 'offline';
   /** `X-Liefo-Load` of those reads: fleet load while a console reports (D-110). */
   load?: FleetLoad;
+  /** `X-Liefo-Saver`: the saving step of the function (D-353), 1 or 2. */
+  saver?: number;
 }
 
 export interface FleetLoad {
@@ -45,7 +47,14 @@ export async function callFn<T = unknown>(
     }
     const c = res.headers.get('x-liefo-console');
     const load = parseLoad(res.headers.get('x-liefo-load'));
-    return { status: res.status, body: body as T, ...(c === 'online' || c === 'offline' ? { console: c } : {}), ...(load ? { load } : {}) };
+    const saver = Number(res.headers.get('x-liefo-saver'));
+    return {
+      status: res.status,
+      body: body as T,
+      ...(c === 'online' || c === 'offline' ? { console: c } : {}),
+      ...(load ? { load } : {}),
+      ...(saver === 1 || saver === 2 ? { saver } : {}),
+    };
   } catch (e) {
     return { status: 0, body: { error: { code: 'network', message: e instanceof Error ? e.message : String(e) } } as T };
   } finally {

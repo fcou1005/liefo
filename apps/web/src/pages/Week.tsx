@@ -3,6 +3,7 @@ import { WeekBoardTable, dayHead } from '../components/WeekPlanPrint';
 import { callFn, errorText } from '../live/http';
 import type { BoardOpen, BoardWish } from '../ui/weekBoard';
 import { currentLang, dirOf, isLang, LANGS, setLang, tr, useLang } from '../ui/lang';
+import { shiftsIcs } from '../ui/ics';
 
 interface WeekFeed {
   generated_at: number;
@@ -97,6 +98,29 @@ export function WeekPage() {
                   ))}
               </select>
             </label>
+            {/* own shifts into the phone's calendar (D-352) */}
+            {me && feed.wishes.some((w) => w.driver_id === me && w.confirmed_from != null && w.confirmed_to != null && !w.cancelled) && (
+              <>
+                {' '}
+                <button
+                  className="btn small"
+                  onClick={() => {
+                    const mine = feed.wishes
+                      .filter((w) => w.driver_id === me && w.confirmed_from != null && w.confirmed_to != null && !w.cancelled)
+                      .map((w) => ({ day: w.day, from_min: w.confirmed_from as number, to_min: w.confirmed_to as number }));
+                    const url = URL.createObjectURL(new Blob([shiftsIcs(mine, me, Date.now(), location.href)], { type: 'text/calendar;charset=utf-8' }));
+                    const a = document.createElement('a');
+                    a.href = url;
+                    a.download = 'liefo-meine-schichten.ics';
+                    a.click();
+                    setTimeout(() => URL.revokeObjectURL(url), 1000);
+                  }}
+                  data-testid="week-ics"
+                >
+                  {tr('In meinen Kalender')}
+                </button>
+              </>
+            )}
           </p>
           <div className="week-scroll">
             <WeekBoardTable days={feed.days} wishes={feed.wishes} open={feed.open_shifts} rain={feed.rain} lang={lang} me={me || null} />

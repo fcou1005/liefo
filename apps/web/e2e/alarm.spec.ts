@@ -64,3 +64,41 @@ test("today's shifts on a paired alarm phone, fresh every 2 minutes (D-308, D-33
   await page.clock.fastForward(121_000);
   await expect.poll(() => sent.length).toBe(2);
 });
+
+test('the alarm phone offers the rest of a missing driver\'s shift (D-346)', async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'serviceWorker', {
+      configurable: true,
+      value: { ready: Promise.resolve({ pushManager: { getSubscription: async () => ({ endpoint: 'https://push.example.test/alarm-e2e' }) } }), register: async () => ({}) },
+    });
+  });
+  let opened = false;
+  const sent: unknown[] = [];
+  await page.route('**/functions/v1/liefo/**', async (route) => {
+    const req = route.request();
+    const path = new URL(req.url()).pathname.replace(/.*\/liefo/, '');
+    if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': '*' } });
+    if (path === '/alarm/today-open') {
+      sent.push(JSON.parse(req.postData() ?? '{}'));
+      opened = true;
+    }
+    return route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      headers: { 'access-control-allow-origin': '*' },
+      body: JSON.stringify({
+        day: '2026-12-08',
+        shifts: [{ driver_id: 'drv_can', first_name: 'Can', from_min: 1080, to_min: 1320, state: 'fehlt', can_open: !opened }],
+        open: opened ? [{ from_min: 1110, to_min: 1320, bonus_cents: 0 }] : [],
+      }),
+    });
+  });
+  await page.goto('./#/alarm?today=1');
+  const today = page.getByTestId('alarm-today');
+  await today.getByTestId('alarm-today-open').click();
+  await expect(today.getByTestId('alarm-today-note')).toHaveText('Für Can ausgeschrieben.');
+  await expect(today).toContainText('Offen: 18:30–22:00');
+  await expect(today.getByTestId('alarm-today-open')).toHaveCount(0);
+  expect(sent).toEqual([{ endpoint: 'https://push.example.test/alarm-e2e', driver_id: 'drv_can' }]);
+  await today.screenshot({ path: 'test-results/alarm-open.png' });
+});

@@ -1,5 +1,5 @@
 import { RESTAURANTS, toIso } from '@liefo/engine';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useRole } from '../hooks/useRole';
 import { sha256Hex } from '../live/b64';
 import { useBridge, type BridgeStatus, type ServerRun, type SetupState } from '../live/bridge';
@@ -9,7 +9,7 @@ import { useMeta, useMirror } from '../state/mirror';
 import { Copy } from './Copy';
 import { AvailabilityStrip, availabilityText, DayReports, FixedKeys, FunctionHealth, OfflineAlarm, PairAnother, PairWithCode } from './LiveAccess';
 import { CashPanel } from './CashPanel';
-import { ShiftPlan } from './ShiftPlan';
+import { DriverGdpr, ShiftPlan } from './ShiftPlan';
 import { setWakeLock, useWakeLockState, wakeLockSupported } from '../ui/wakeLock';
 import { LiveTools } from './LiveTools';
 import { QrToggle } from './Qr';
@@ -341,6 +341,7 @@ function SetupChecklist() {
   const b = useBridge();
   const drivers = useMirror((m) => m.store.all('drivers').map((d) => d.id), []);
   const [state, setState] = useState<SetupState | null>(null);
+  const [formerMsg, setFormerMsg] = useState('');
   useEffect(() => {
     let off = false;
     void b.setup().then((r) => {
@@ -384,6 +385,41 @@ function SetupChecklist() {
             </ul>
           </div>
         )}
+        {state.former && state.former.length > 0 && (
+          // drivers without a shift for half a year (D-349): delete what Liefo keeps about them
+          <details className="small" data-testid="setup-former">
+            <summary>Ehemalige Fahrer ({state.former.length}): seit über einem halben Jahr keine Schicht</summary>
+            {state.former.map((f) => (
+              <div key={f.driver_id} data-testid="setup-former-row">
+                <b>{f.first_name}</b> <span className="muted">letzte Schicht {f.last_day.split('-').reverse().join('.')}</span>
+                <DriverGdpr driverId={f.driver_id} name={f.first_name} onMessage={setFormerMsg} />
+              </div>
+            ))}
+            {formerMsg && <p>{formerMsg}</p>}
+          </details>
+        )}
+        <p className="small">
+          {/* Liefo's own tables as a file (D-351) */}
+          <button
+            className="btn small"
+            onClick={() =>
+              void b.backup().then((r) => {
+                if ('error' in r) return setFormerMsg(String(r.error));
+                const url = URL.createObjectURL(new Blob([JSON.stringify(r)], { type: 'application/json' }));
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = `liefo-sicherung-${berlinDay(Date.now())}.json`;
+                a.click();
+                setTimeout(() => URL.revokeObjectURL(url), 1000);
+                setFormerMsg('Sicherung heruntergeladen: Schichtplan, Einstellungen, Stundenzettel, Bargeld, Rückmeldungen und die Tagesberichte von 62 Tagen.');
+              })
+            }
+            data-testid="setup-backup"
+          >
+            Sicherung herunterladen
+          </button>{' '}
+          <span className="muted">Liefos eigene Tabellen als JSON, ohne Schlüssel und Push-Abos.</span>
+        </p>
         {state.push_gone ? (
           <p className="small warn" data-testid="setup-push-gone">
             {state.push_gone} {state.push_gone === 1 ? 'Fahrer-Handy bekommt' : 'Fahrer-Handys bekommen'} keine Pushes mehr (vom Push-Dienst abgelehnt); die Fahrer-App bittet um Neu-Aktivieren.
@@ -396,7 +432,10 @@ function SetupChecklist() {
 
 /** Long waits at the counter (D-325): a driver arrived at a pickup over 10 minutes ago and the food is not handed over. */
 const COUNTER_WAIT_SEC = 10 * 60;
+/** From this long the alarm phones hear of it too (D-345), once per stop. */
+const COUNTER_ALARM_SEC = 15 * 60;
 export function CounterWaits() {
+  const b = useBridge();
   const meta = useMeta();
   const now = meta?.now ?? 0;
   const list = useMirror(
@@ -407,10 +446,25 @@ export function CounterWaits() {
         .map((st) => {
           const plan = m.store.all('routePlans').find((p) => p.id === st.routePlanId);
           const d = plan ? m.store.get('drivers', plan.driverId) : undefined;
-          return { id: st.id, since: st.arrivedAt as number, driver: d?.firstName ?? 'Fahrer', place: m.store.get('restaurants', st.restaurantId)?.name ?? 'Restaurant' };
+          return {
+            id: st.id,
+            since: st.arrivedAt as number,
+            driverId: d?.id ?? '',
+            restaurantId: st.restaurantId,
+            driver: d?.firstName ?? 'Fahrer',
+            place: m.store.get('restaurants', st.restaurantId)?.name ?? 'Restaurant',
+          };
         }),
     [],
   ).filter((x) => now - x.since >= COUNTER_WAIT_SEC);
+  const told = useRef(new Set<string>());
+  useEffect(() => {
+    for (const x of list)
+      if (now - x.since >= COUNTER_ALARM_SEC && !told.current.has(x.id)) {
+        told.current.add(x.id);
+        void b.counterAlarm({ stop_id: x.id, driver_id: x.driverId, restaurant_id: x.restaurantId, since_min: Math.floor((now - x.since) / 60) });
+      }
+  });
   if (!list.length) return null;
   return (
     <p className="counter-wait small" data-testid="counter-waits">

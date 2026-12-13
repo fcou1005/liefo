@@ -746,3 +746,43 @@ Die Spalten und die Tabelle kommen mit `20261210000001_bonus_free_swap.sql` (bis
 **D-334 Eigene Zeile im Wochenplan-Link.** „Ich bin …“ auf dem Wochenplan-Link hebt die eigene Zeile hervor; vorbelegt mit dem in der Fahrer-App angemeldeten Fahrer, die Wahl bleibt auf dem Handy.
 
 **D-335 Sparstufe 1.** Ab 75 % hochgerechnet (ab dem 3. des Monats) fragen Kalender-Abos alle 2 statt 1 Stunde; alles andere läuft weiter wie gewohnt. Ab 90 % gilt der Sparmodus (D-280). `/console/health` nennt `saver_level` 0–2, die Konsole zeigt „Sparstufe 1“.
+
+**D-336 Personalnummer.** In der Fahrerkarte lässt sich eine Personalnummer eintragen (`/console/personnel-no`, 1–20 Buchstaben, Ziffern oder Bindestrich, eindeutig; `ops.personnelNo`, keine Migration). Die Lohn-CSV hat die Spalte „Personalnummer“ (je Tag und in der Monatssumme), die Auskunft (D-328) nennt sie, Löschen entfernt sie.
+
+**D-337 Ausgleich verkürzter Ruhe.** Mit der Gaststätten-Ausnahme (D-318) zählt Liefo je Fahrer im laufenden Monat die Ruhezeiten unter 11 h gegen die von mindestens 12 h (ein Tag ohne Schicht zählt als lange Ruhe; `restBalance`). Sind es mehr kurze als lange, zeigt „Stunden diesen Monat“ „Ruhe“ und die Karte „2× unter 11 h Ruhe, erst 1× 12 h und mehr: bis Monatsende ausgleichen“ (`rest_short`).
+
+**D-338 eAU-Erinnerung.** Die Krankmeldung merkt sich ihren ersten Tag (`ops.sick`, Verlängerung behält ihn). Dauert sie länger als 3 Tage, nennt die Fahrer-App den Tag, ab dem eine Krankschreibung vom Arzt nötig ist (`au_due`), und der Krank-Alarm sagt „eAU vom Arzt nötig“. Am Abend des 3. Tags (18-Uhr-Prüfung) bekommt der Fahrer einmal einen Push und die Alarm-Handys ohne Eile „eAU fällig“; „Wieder gesund“ beendet das. Liefo speichert nur Zeitraum und Erinnerung, keine Diagnose, keine Bescheinigung.
+
+**D-339 Schnellantworten.** Auf die Nachricht an ihn allein (D-321) antwortet der Fahrer mit „OK“, „Geht nicht“ oder „Bitte anrufen“ (`/driver/message-reply`); die Konsole zeigt die Antwort, die Alarm-Handys hören sie ohne Eile. Ohne Netz wartet die Antwort wie „Gelesen“ (D-301).
+
+**D-340 Ungelesen noch einmal.** Ist die Nachricht an alle oder an einen Fahrer nach einem Tag ungelesen, kommt sie mit der 18-Uhr-Prüfung einmal wieder (`remindedAt`). „Erinnern“ an der Nachricht an alle schickt sie sofort an alle, die sie noch nicht gelesen haben (`/console/notice-remind`); die Konsole zeigt „erinnert Di., 16:00“.
+
+**D-341 Früher anfangen per Push.** Wird für heute eine Schicht ausgeschrieben oder meldet die Konsole „viel los“ oder Überlast (höchstens alle 5 Minuten je Function-Instanz), bekommen Fahrer, deren Schicht binnen 90 Minuten beginnt und die früher anfangen könnten (D-326), einmal am Tag einen Push mit „ab 17:30“ / „ab 17:00“ (`&earlier=30`, `ops.earlierAsked`; zählt zur Obergrenze D-202).
+
+**D-342 15 freie Sonntage.** Beim Bestätigen einer Sonntagsschicht und beim Übernehmen einer offenen prüft Liefo die gearbeiteten und geplanten Sonntage des Jahres: sind 52 − 15 erreicht, kommt 409 `law` („37 Sonntage im Jahr schon erreicht (15 bleiben frei)“), in der Konsole mit „Trotzdem bestätigen“, für den Fahrer gesperrt (§ 11 Abs. 1 ArbZG).
+
+**D-343 Schnitt über 24 Wochen.** „Sonntage und lange Wochen“ nennt die durchschnittliche Woche der letzten 24 Wochen samt geplanter Schichten (`avg_24w_min`) und warnt über 48 h (§ 3 ArbZG).
+
+**D-344 Woche fürs Restaurant.** Das Tablet hat neben „Gestern“ „Letzte 7 Tage“ (`GET /api/v1/week`): Bestellungen und zugestellte, Ø Wartezeit der Fahrer an der Theke (nach Zustellungen gewichtet), später fertig als geplant und wie oft Fahrer das Restaurant in 30 Tagen als langsam gemeldet haben (D-330; ohne Migration „–“).
+
+**D-345 Lange an der Theke als Alarm.** Steht ein Fahrer 15 Minuten an einem Abholstopp, schickt die Konsole einmal je Stopp `/console/counter-alarm`; die Alarm-Handys hören ohne Eile „Lea wartet seit 15 min bei Burgerwerk“ (`ops.counterAlarm`, einen Tag gemerkt).
+
+**D-346 Ausschreiben vom Alarm-Handy.** „Heute“ am Alarm-Handy zeigt bei „fehlt“ und „nicht gemeldet“ „Rest ausschreiben“ (`/alarm/today-open`, das Handy weist sich wieder mit seinem Endpoint aus): ab der nächsten halben Stunde, mindestens 1 h, nicht doppelt; im Protokoll mit Rücknahme, die anderen Alarm-Handys hören es.
+
+**D-347 Nachrichtenverlauf.** Je Fahrer bleiben die letzten zehn Nachrichten aus 30 Tagen mit gelesen und Antwort (`ops.directLog`); in der Fahrerkarte unter „Verlauf“ (`/console/driver-messages`), in der Auskunft (D-328) enthalten, beim Löschen weg.
+
+**D-348 Weitere Gruppen.** Die Nachricht der Disposition geht auch an „Eingeteilte diese Woche“ (heute bis Sonntag) und „Eingeteilte am Wochenende“ (Samstag und Sonntag dieser Woche).
+
+**D-349 Ehemalige Fahrer.** Die Checkliste listet Fahrer, deren letzte Schicht in den Tagesberichten über ein halbes Jahr zurückliegt und die keine Schicht oder keinen Wunsch mehr haben (`former` in `/console/setup`), mit Auskunft und Löschen (D-328) direkt daneben.
+
+**D-350 Smoke-Test nach dem Deploy.** Der CI-Job `functions` (D-316) prüft nach dem Deploy außer `/health` auch, dass `/api/v1/orders` ohne Key, `/driver/wishes` ohne Anmeldung und `/console/wishes` ohne Token 401 antworten und ein falscher Wochenplan-Link 404.
+
+**D-351 Sicherung.** „Sicherung herunterladen“ in der Checkliste (`/console/backup`): Liefos eigene Tabellen (Schichtplan, offene Schichten, Einstellungen, Vorlagen, Stundenzettel-Bestätigungen, Bargeld, Rückmeldungen, Anfragen, Übernahmen, Aufrufe) als JSON in Seiten zu 1 000 Zeilen, dazu die Tagesberichte von 62 Tagen und die Personalnummern; ohne Push-Abos, Anmelde-Token, Kalender-Links und Schlüssel. Fehlende Tabellen stehen unter `skipped`.
+
+**D-352 Eigene Schichten in den Kalender.** Ist auf dem Wochenplan-Link „Ich bin …“ gewählt (D-334), lädt „In meinen Kalender“ die eigenen bestätigten Schichten als .ics, ohne Anmeldung.
+
+**D-353 Tablet spart mit.** Lesende Antworten fürs Tablet tragen `X-Liefo-Saver: 1` oder `2` (Sparstufe 1, D-335, oder Sparmodus); das Tablet fragt dann alle 30 statt 20 s, im Sparmodus alle 60 s.
+
+**D-354 Zufriedenheit im Wochenbericht.** Der Wochenbericht nennt den Anteil der guten Rückmeldungen der Woche und der Vorwoche („Zufriedenheit 75 % (Vorwoche 60 %)“).
+
+**D-355 Tablet bittet um „Gleich fertig“.** Wartet der Fahrer schon an der Theke und ist die Bestellung noch nicht fertig, stehen die Knöpfe hervorgehoben mit „Fahrer wartet – kurz Bescheid geben“. Nebenbei: die Meldung nach einem Tipp am Tablet bleibt stehen, statt vom Neuladen gelöscht zu werden.

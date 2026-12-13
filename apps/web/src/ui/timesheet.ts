@@ -162,6 +162,8 @@ export const PAYROLL_COLUMNS = [
   { key: 'date', head: 'Datum' },
   { key: 'name', head: 'Fahrer' },
   { key: 'id', head: 'Fahrer-ID' },
+  // set in the driver card (D-336)
+  { key: 'pno', head: 'Personalnummer' },
   { key: 'from', head: 'geplant von' },
   { key: 'to', head: 'geplant bis' },
   { key: 'hours', head: 'Std. gefahren' },
@@ -216,10 +218,10 @@ export type PayrollSep = ';' | ',' | '\t';
 export function payrollCsv(
   rows: TimesheetRow[],
   rule?: { break_after_min?: number | null; break_min?: number | null },
-  opts?: { columns?: readonly PayrollColumn[]; sep?: PayrollSep; perMonth?: boolean; codes?: Partial<Record<PayrollColumn, string>> },
+  opts?: { columns?: readonly PayrollColumn[]; sep?: PayrollSep; perMonth?: boolean; codes?: Partial<Record<PayrollColumn, string>>; personnel?: Record<string, string> },
 ): string {
   const sep = opts?.sep ?? ';';
-  if (opts?.perMonth) return payrollMonthCsv(rows, rule, sep, opts.columns, opts.codes);
+  if (opts?.perMonth) return payrollMonthCsv(rows, rule, sep, opts.columns, opts.codes, opts.personnel);
   const pick = PAYROLL_COLUMNS.filter((c) => !opts?.columns || opts.columns.includes(c.key));
   const n = (x: number) => (sep === ',' ? String(x) : num(x));
   const money = (c: number) => (sep === ',' ? eur(c).replace(',', '.') : eur(c));
@@ -233,6 +235,7 @@ export function payrollCsv(
       date: d.day.split('-').reverse().join('.'),
       name: `"${r.name.replace(/"/g, '""')}"`,
       id: r.driverId ?? '',
+      pno: quote(opts?.personnel?.[r.driverId ?? ''] ?? ''),
       from: d.plan ? hm(d.plan.from) : '',
       to: d.plan ? hm(d.plan.to) : '',
       hours: n(round1(d.hours)),
@@ -264,6 +267,7 @@ function payrollMonthCsv(
   sep: PayrollSep,
   columns?: readonly PayrollColumn[],
   codes?: Partial<Record<PayrollColumn, string>>,
+  personnel?: Record<string, string>,
 ): string {
   const pick = PAYROLL_COLUMNS.filter((c) => c.key !== 'from' && c.key !== 'to' && (!columns || columns.includes(c.key)));
   const n = (x: number) => (sep === ',' ? String(x) : num(x));
@@ -271,7 +275,7 @@ function payrollMonthCsv(
   const quote = (t: string) => (/[;,\t"\r\n]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t);
   const heads: Partial<Record<PayrollColumn, string>> = { date: 'Monat', break: 'Pause Min. gesamt', rule: 'Pausenregel zu kurz (Tage)' };
   // the number of days right after who it is
-  const at = pick.filter((c) => c.key === 'date' || c.key === 'name' || c.key === 'id').length;
+  const at = pick.filter((c) => c.key === 'date' || c.key === 'name' || c.key === 'id' || c.key === 'pno').length;
   const lines = rows
     .map((r) => ({ r, days: r.perDay.filter((d) => d.hours > 0 || d.plan) }))
     .filter((x) => x.days.length)
@@ -285,6 +289,7 @@ function payrollMonthCsv(
         date: month,
         name: `"${r.name.replace(/"/g, '""')}"`,
         id: r.driverId ?? '',
+        pno: quote(personnel?.[r.driverId ?? ''] ?? ''),
         from: '',
         to: '',
         hours: n(round1(hours)),

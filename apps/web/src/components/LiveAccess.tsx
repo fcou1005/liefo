@@ -784,7 +784,8 @@ export function DayReports() {
             onClick={async () => {
               // the break rule from the shift plan's settings (D-246); without it the column stays empty
               const p = await b.wishes();
-              downloadCsv(`liefo-lohn-${month}.csv`, payrollCsv(timesheet(list, month, acks), 'error' in p ? undefined : p.settings, payrollOpts));
+              // and the personnel numbers (D-336)
+              downloadCsv(`liefo-lohn-${month}.csv`, payrollCsv(timesheet(list, month, acks), 'error' in p ? undefined : p.settings, { ...payrollOpts, personnel: 'error' in p ? {} : (p.personnel_no ?? {}) }));
             }}
             data-testid="payroll-csv"
           >

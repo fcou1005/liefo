@@ -17,6 +17,8 @@ const KEY = 'liefo-tablet-key';
 const AUTO_PRINT = 'liefo-tablet-autoprint';
 const POLL_MS = 20_000;
 const POLL_QUIET_MS = 60_000;
+/** The first saving step of the function (D-353): every 30 s instead of 20. */
+const POLL_SAVER_MS = 30_000;
 const RESTAURANT_MS = 60_000;
 /** Wake-ups closer together than this are merged into one fetch. */
 const WAKE_MERGE_MS = 1500;
@@ -114,6 +116,7 @@ export function TabletPage() {
     [key],
   );
 
+  const saverLevel = useRef(0);
   const load = useCallback(async (all = false) => {
     if (!key) return;
     const withRestaurant = all || Date.now() - restAt.current >= RESTAURANT_MS;
@@ -130,6 +133,8 @@ export function TabletPage() {
     setMsg('');
     setOffline(o.console === 'offline');
     setFleet(o.load ?? null);
+    // the function saves (D-353): ask less often
+    saverLevel.current = o.saver ?? 0;
     if (r) {
       restAt.current = Date.now();
       setRest(r.body as RestaurantInfo);
@@ -150,7 +155,7 @@ export function TabletPage() {
     let woken: number | null = null;
     // one timer: 60 s with Realtime or while hidden, otherwise 20 s
     const poll = window.setInterval(() => {
-      const every = realtime || document.visibilityState === 'hidden' ? POLL_QUIET_MS : POLL_MS;
+      const every = realtime || document.visibilityState === 'hidden' || saverLevel.current === 2 ? POLL_QUIET_MS : saverLevel.current === 1 ? POLL_SAVER_MS : POLL_MS;
       if (Date.now() - last < every) return;
       last = Date.now();
       void load();
@@ -187,8 +192,9 @@ export function TabletPage() {
 
   const act = async (method: 'POST' | 'PATCH', path: string, body: unknown, ok: string): Promise<boolean> => {
     const r = await call(method, path, body);
+    // reloaded first: a successful load clears the line, the answer to the tap has to stay
+    await load(true);
     setMsg(r.status < 300 ? ok : r.status === 503 ? 'Die Disposition ist gerade nicht erreichbar, bitte gleich nochmal.' : errorText(r));
-    void load(true);
     return r.status < 300;
   };
 
@@ -305,6 +311,7 @@ export function TabletPage() {
       {receipt?.day && createPortal(<DayClose key={receipt.n} v={receipt.day} restaurant={rest.name} />, document.body)}
       <Today call={call} onTestPrint={() => print(TEST_ORDER())} onDayClose={printDay} />
       <Yesterday call={call} />
+      <LastWeek call={call} />
       <details className="tablet-done">
         <summary>Abgeschlossen in den letzten 3 Stunden ({done.length})</summary>
         <ul>
@@ -414,9 +421,10 @@ function OrderCard({
           {o.driver.waiting_since ? `, wartet seit ${Math.max(0, Math.floor((now - Date.parse(o.driver.waiting_since)) / 60_000))} min an der Theke` : ''}
           {/* "Gleich fertig" for the driver (D-324): only while the food is not handed over */}
           {(o.status === 'accepted' || o.status === 'preparing' || o.status === 'ready') && (
-            <span className="tab-soon" data-testid="tablet-soon">
+            // while he waits and the food is not ready, the buttons ask to be used (D-355)
+            <span className={`tab-soon${o.driver.waiting_since && o.status !== 'ready' ? ' urge' : ''}`} data-testid="tablet-soon">
               {' '}
-              Gleich fertig:
+              {o.driver.waiting_since && o.status !== 'ready' ? 'Fahrer wartet – kurz Bescheid geben:' : 'Gleich fertig:'}
               {[2, 5, 10].map((m) => (
                 <button key={m} className="btn small" onClick={() => void act('POST', `${base}/soon`, { minutes: m }, `${o.driver?.first_name ?? 'Fahrer'} weiß Bescheid: in ${m} min fertig.`)} data-testid={`tablet-soon-${m}`}>
                   {m} min
@@ -492,6 +500,52 @@ interface YesterdayView {
   avg_counter_wait_min: number | null;
   late_ready: number;
   ratings: { ok?: number; missing?: number; cold?: number; not_arrived?: number };
+}
+
+interface WeekView {
+  from: string;
+  to: string;
+  days: number;
+  orders: number;
+  delivered: number;
+  avg_counter_wait_min: number | null;
+  late_ready: number;
+  slow_reports_30: number | null;
+}
+
+/** The last 7 days for the restaurant (D-344): orders, wait at the counter, late orders and what drivers reported. */
+function LastWeek({ call }: { call: (m: 'GET', p: string) => Promise<{ status: number; body: unknown }> }) {
+  const [view, setView] = useState<WeekView | null>(null);
+  const [err, setErr] = useState('');
+  const load = async () => {
+    const r = await call('GET', '/api/v1/week');
+    if (r.status === 200) {
+      setView(r.body as WeekView);
+      setErr('');
+    } else setErr(errorText(r as Parameters<typeof errorText>[0]));
+  };
+  const dm = (d: string) => d.split('-').reverse().slice(0, 2).join('.') + '.';
+  return (
+    <details className="tablet-today" onToggle={(e) => (e.currentTarget.open && !view ? void load() : undefined)} data-testid="tablet-week">
+      <summary>Letzte 7 Tage{view ? ` (${dm(view.from)}–${dm(view.to)})` : ''}</summary>
+      {view && (
+        <dl className="today-grid">
+          <dt>Bestellungen / zugestellt</dt>
+          <dd>
+            {view.orders} / {view.delivered}
+          </dd>
+          <dt>Ø Fahrer an der Theke</dt>
+          <dd>{view.avg_counter_wait_min === null ? '–' : `${String(view.avg_counter_wait_min).replace('.', ',')} min`}</dd>
+          <dt>später fertig als geplant</dt>
+          <dd>{view.late_ready}</dd>
+          <dt>Fahrer meldeten „langsam“ (30 Tage)</dt>
+          <dd>{view.slow_reports_30 === null ? '–' : view.slow_reports_30}</dd>
+        </dl>
+      )}
+      {view && view.days === 0 && <p className="muted small">Noch keine Tagesberichte in den letzten 7 Tagen.</p>}
+      {err && <p className="err small">{err}</p>}
+    </details>
+  );
 }
 
 function Yesterday({ call }: { call: (m: 'GET', p: string) => Promise<{ status: number; body: unknown }> }) {

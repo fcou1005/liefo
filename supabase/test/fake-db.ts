@@ -784,6 +784,13 @@ export class FakeDb implements Db {
     const st = this.driverStores();
     return Object.fromEntries(tables.filter((t) => st[t] && !this.missing.has(t)).map((t) => [t, st[t]!.list()]));
   }
+  async dump(table: string) {
+    if (this.missing.has(table)) throw new SchemaMissing(table);
+    if (table === 'shift_wishes') return [...this.wishRows.values()] as unknown as Record<string, unknown>[];
+    if (table === 'shift_feedback') return [...this.feedbackRows.values()] as unknown as Record<string, unknown>[];
+    if (table === 'open_shifts') return this.openRows as unknown as Record<string, unknown>[];
+    return [];
+  }
   async forgetDriver(driverId: string, tables: string[]) {
     this.forgetId = driverId;
     const st = this.driverStores();

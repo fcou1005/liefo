@@ -982,6 +982,16 @@ export function supabaseDb(url: string, serviceKey: string): Db {
       }
       return out;
     },
+    async dump(table) {
+      // in pages of 1000 (PostgREST's limit), at most 50 000 rows
+      const out: Record<string, unknown>[] = [];
+      for (let i = 0; i < 50_000; i += 1000) {
+        const page = check(await sb.from(table).select('*').range(i, i + 999)) as Record<string, unknown>[];
+        out.push(...page);
+        if (page.length < 1000) break;
+      }
+      return out;
+    },
     async forgetDriver(driverId, tables) {
       const found: string[] = [];
       for (const t of tables) {

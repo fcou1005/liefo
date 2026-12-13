@@ -76,14 +76,14 @@ describe('timesheet per driver and month (D-138)', () => {
   it('writes one payroll line per driver and day with the break rule (D-245, D-246)', () => {
     const csv = payrollCsv(timesheet(reports, '2026-12'), { break_after_min: 240, break_min: 30 }).split('\r\n');
     expect(csv[0]).toBe(
-      'Datum;Fahrer;Fahrer-ID;geplant von;geplant bis;Std. gefahren;Pause Min.;Arbeitszeit Std.;Verdienst EUR (inkl. Trinkgeld);davon Trinkgeld EUR;Zuschlag EUR;Pausenregel;Std. ab 20 Uhr;Std. Sonntag;Std. Feiertag;Krank (Std. laut Plan)',
+      'Datum;Fahrer;Fahrer-ID;Personalnummer;geplant von;geplant bis;Std. gefahren;Pause Min.;Arbeitszeit Std.;Verdienst EUR (inkl. Trinkgeld);davon Trinkgeld EUR;Zuschlag EUR;Pausenregel;Std. ab 20 Uhr;Std. Sonntag;Std. Feiertag;Krank (Std. laut Plan)',
     );
     const line = (start: string) => csv.find((l) => l.startsWith(start));
-    expect(line('08.12.2026;"Lea";drv_lea;11:00;15:00;4;30;3,5;56,00;2,00;0,00;erfüllt;')).toBeDefined();
-    expect(line('08.12.2026;"Can";drv_can;;;3;;3;42,00;2,00;0,00;;')).toBeDefined();
-    expect(line('09.12.2026;"Lea";drv_lea;18:00;21:00;2,5;15;2,3;35,00;2,00;5,00;;')).toBeDefined();
+    expect(line('08.12.2026;"Lea";drv_lea;;11:00;15:00;4;30;3,5;56,00;2,00;0,00;erfüllt;')).toBeDefined();
+    expect(line('08.12.2026;"Can";drv_can;;;;3;;3;42,00;2,00;0,00;;')).toBeDefined();
+    expect(line('09.12.2026;"Lea";drv_lea;;18:00;21:00;2,5;15;2,3;35,00;2,00;5,00;;')).toBeDefined();
     // missed: planned, nothing driven
-    expect(line('08.12.2026;"Ida";drv_ida;11:00;15:00;0;;0;0,00;0,00;0,00;;0;0;0;0')).toBeDefined();
+    expect(line('08.12.2026;"Ida";drv_ida;;11:00;15:00;0;;0;0,00;0,00;0,00;;0;0;0;0')).toBeDefined();
     expect(csv.at(-1)).toBe('');
     expect(breakCheck(6, 20, { break_after_min: 360, break_min: 30 })).toBe('zu kurz (20 von 30 min)');
     expect(breakCheck(6, null, { break_after_min: 360, break_min: 30 })).toBe('unbekannt');
@@ -101,7 +101,15 @@ describe('timesheet per driver and month (D-138)', () => {
     expect(tab[0]).toBe('Fahrer-ID\tStd. gefahren');
     expect(tab).toContain('drv_lea\t2,5');
     // without options: as before
-    expect(payrollCsv(t).split('\r\n')[0]?.split(';')).toHaveLength(16);
+    expect(payrollCsv(t).split('\r\n')[0]?.split(';')).toHaveLength(17);
+  });
+
+  it('writes the personnel number per driver (D-336)', () => {
+    const t = timesheet(reports, '2026-12');
+    const day = payrollCsv(t, undefined, { columns: ['date', 'name', 'pno', 'hours'], personnel: { drv_lea: '1001' } }).split('\r\n');
+    expect(day[0]).toBe('Datum;Fahrer;Personalnummer;Std. gefahren');
+    expect(day).toContain('08.12.2026;"Lea";1001;4');
+    expect(payrollCsv(t, undefined, { columns: ['name', 'pno', 'hours'], personnel: { drv_lea: '1001' }, perMonth: true }).split('\r\n')[0]).toBe('Fahrer;Personalnummer;Tage;Std. gefahren');
   });
 
   it('puts the wage type numbers over the amount columns (D-329)', () => {

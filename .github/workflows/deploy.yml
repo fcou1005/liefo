@@ -109,6 +109,17 @@ jobs:
             sleep 10
           done
           echo "::warning::/health meldet ${c:-nichts} statt ${{ github.sha }}"
+      # D-350: a few routes answer as they should, without any key
+      - name: Smoke test live
+        if: env.SUPABASE_ACCESS_TOKEN != ''
+        run: |
+          base="https://$PROJECT_REF.supabase.co/functions/v1/liefo"
+          fail=0
+          [ "$(curl -s -o /dev/null -w '%{http_code}' "$base/api/v1/orders")" = 401 ] || { echo "::error::/api/v1/orders ohne Key nicht 401"; fail=1; }
+          [ "$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' -d '{}' "$base/driver/wishes")" = 401 ] || { echo "::error::/driver/wishes ohne Anmeldung nicht 401"; fail=1; }
+          [ "$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' -d '{}' "$base/console/wishes")" = 401 ] || { echo "::error::/console/wishes ohne Token nicht 401"; fail=1; }
+          [ "$(curl -s -o /dev/null -w '%{http_code}' "$base/plan/$(printf 'X%.0s' $(seq 43))")" = 404 ] || { echo "::error::Wochenplan-Link mit falschem Token nicht 404"; fail=1; }
+          exit $fail
 
   deploy:
     needs: build

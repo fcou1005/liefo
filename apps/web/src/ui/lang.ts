@@ -229,6 +229,17 @@ const TEXTS: Record<string, [string, string, string]> = {
   'Nachricht gelesen': ['Message read', 'Mesaj okundu', 'تمت قراءة الرسالة'],
   'So früh geht es nicht (ab 10:00, frühestens in 15 min, Ruhezeit und Höchstdauer nach Gesetz).': ['Not that early (from 10:00, at least 15 min from now, rest and maximum hours by law).', 'Bu kadar erken olmaz (10:00\'dan itibaren, en erken 15 dk sonra, yasal dinlenme ve azami süre).', 'لا يمكن بهذا التبكير (من 10:00، بعد 15 دقيقة على الأقل، وفق الراحة والحد الأقصى القانونيين).'],
   'Ich bin': ['I am', 'Ben', 'أنا'],
+  // round 31 (D-338 to D-341)
+  'Geht nicht': ["Can't", 'Olmaz', 'لا أستطيع'],
+  'Bitte anrufen': ['Please call', 'Lütfen ara', 'يرجى الاتصال'],
+  'Ab {day} brauchst du eine Krankschreibung vom Arzt (eAU). Die Lohnabrechnung ruft sie ab.': [
+    'From {day} you need a sick note from a doctor (eAU). Payroll retrieves it.',
+    '{day} itibarıyla doktordan rapor (eAU) gerekiyor. Bordro onu alır.',
+    'اعتبارًا من {day} تحتاج إلى شهادة مرضية من الطبيب (eAU). يتم جلبها عبر قسم الرواتب.',
+  ],
+  'Nicht geändert:': ['Not changed:', 'Değiştirilmedi:', 'لم يتم التغيير:'],
+  'Danke! Deine Schicht beginnt jetzt um {t}.': ['Thanks! Your shift now starts at {t}.', 'Teşekkürler! Vardiyan artık {t} saatinde başlıyor.', 'شكرًا! ورديتك تبدأ الآن في {t}.'],
+  'In meinen Kalender': ['Add to my calendar', 'Takvimime ekle', 'إضافة إلى تقويمي'],
   // the week plan link (D-311)
   bis: ['to', '–', 'إلى'],
   'Fahrer': ['Driver', 'Sürücü', 'السائق'],

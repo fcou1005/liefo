@@ -111,7 +111,7 @@ export function AlarmPage() {
 
 interface TodayAlarm {
   day: string;
-  shifts: { first_name: string; from_min: number; to_min: number; state: string }[];
+  shifts: { driver_id?: string; first_name: string; from_min: number; to_min: number; state: string; can_open?: boolean }[];
   open: { from_min: number; to_min: number; bonus_cents: number }[];
 }
 
@@ -127,6 +127,18 @@ export const TODAY_REFRESH_MS = 2 * 60_000;
 export function TodayShifts() {
   const [view, setView] = useState<TodayAlarm | null>(null);
   const [err, setErr] = useState('');
+  const [note, setNote] = useState('');
+  // "Rest ausschreiben" for a missing driver (D-346): the same phone proves itself by its endpoint
+  const openRest = async (driverId: string, name: string) => {
+    const reg = await navigator.serviceWorker.ready;
+    const sub = await reg.pushManager.getSubscription();
+    if (!sub) return;
+    const r = await callFn<TodayAlarm>('/alarm/today-open', { body: { endpoint: sub.endpoint, driver_id: driverId } });
+    if (r.status === 200) {
+      setView(r.body);
+      setNote(`Für ${name} ausgeschrieben.`);
+    } else setNote((r.body as unknown as { error?: { message?: string } } | null)?.error?.message ?? errorText(r));
+  };
   const load = async () => {
     try {
       const reg = await navigator.serviceWorker.ready;
@@ -170,6 +182,11 @@ export function TodayShifts() {
         <a href="#/dispatch?live=1">Zur Konsole</a>
       </p>
       {err && <p className="err small">{err}</p>}
+      {note && (
+        <p className="small" data-testid="alarm-today-note">
+          {note}
+        </p>
+      )}
       {view && view.shifts.length === 0 && <p className="muted">Heute keine Schichten bestätigt.</p>}
       {view && view.shifts.length > 0 && (
         <table className="small">
@@ -180,7 +197,17 @@ export function TodayShifts() {
                 <td>
                   {hm(x.from_min)}–{hm(x.to_min)}
                 </td>
-                <td>{x.state}</td>
+                <td>
+                  {x.state}
+                  {x.can_open && x.driver_id && (
+                    <>
+                      {' '}
+                      <button className="btn small" onClick={() => void openRest(x.driver_id!, x.first_name)} data-testid="alarm-today-open">
+                        Rest ausschreiben
+                      </button>
+                    </>
+                  )}
+                </td>
               </tr>
             ))}
           </tbody>

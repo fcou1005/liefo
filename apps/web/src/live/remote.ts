@@ -56,7 +56,7 @@ const OUTBOX_KEY = 'liefo-outbox';
 const OUTBOX_MAX = 20;
 const OUTBOX_RETRY_MS = 10_000;
 /** Calls about the own shift that may wait for the network too (D-301): they say what was, not what to do now. */
-export const PLAN_OUTBOX_PATHS = new Set(['/driver/shift-checkin', '/driver/shift-late', '/driver/shift-seen', '/driver/shift-feedback', '/driver/notice-read', '/driver/message-read']);
+export const PLAN_OUTBOX_PATHS = new Set(['/driver/shift-checkin', '/driver/shift-late', '/driver/shift-seen', '/driver/shift-feedback', '/driver/notice-read', '/driver/message-read', '/driver/message-reply']);
 const PLAN_OUTBOX_KEY = 'liefo-plan-outbox';
 const PLAN_OUTBOX_MAX = 10;
 export type PlanOutboxItem = { path: string; body: Record<string, unknown>; at: number };
@@ -549,6 +549,11 @@ class Remote {
     return this.planCall('/driver/message-read', { id });
   }
 
+  /** A quick answer to his message (D-339). */
+  async messageReply(id: number, reply: 'ok' | 'no' | 'call'): Promise<DriverPlan | { error: string }> {
+    return this.planCall('/driver/message-reply', { id, reply });
+  }
+
   /** "Früher anfangen" (D-326). */
   async shiftEarlier(minutes: number): Promise<DriverPlan | { error: string }> {
     return this.planCall('/driver/shift-earlier', { minutes });
@@ -772,12 +777,14 @@ export interface DriverPlan {
   push_gone?: number;
   /** The notice to all drivers (D-302). */
   notice?: { id: number; at: number; text: string; read: boolean };
-  /** A message to him alone (D-321). */
-  message?: { id: number; at: number; text: string; read: boolean };
+  /** A message to him alone (D-321), with his quick answer (D-339). */
+  message?: { id: number; at: number; text: string; read: boolean; reply?: 'ok' | 'no' | 'call' | null };
   /** "Früher anfangen" (D-326): today's start and the minutes it may move. */
   earlier_offer?: { day: string; from_min: number; choices: number[] };
   /** Away today (D-319): "Wieder gesund" instead of "Krank melden". */
   away_today?: boolean;
+  /** Sick for more than 3 days (D-338): the day from which an eAU is needed. */
+  au_due?: string;
 }
 
 /** Cash taken for orders paid on delivery and what the dispatcher received (D-123). */

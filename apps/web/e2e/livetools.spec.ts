@@ -782,6 +782,13 @@ test('week plan link: the drivers see the week without signing in (D-165)', asyn
   await expect(page.getByTestId('weekplan-me')).toContainText('Lea');
   await expect(page.getByTestId('weekplan-row')).toHaveCount(1);
   await page.screenshot({ path: 'test-results/week-me.png', fullPage: true });
+  // the own shifts into the calendar (D-352)
+  const ics = page.waitForEvent('download');
+  await page.getByTestId('week-ics').click();
+  const file = await ics;
+  expect(file.suggestedFilename()).toBe('liefo-meine-schichten.ics');
+  const body = await (await file.createReadStream()).toArray().then((b) => Buffer.concat(b).toString('utf8'));
+  expect(body).toContain('UID:liefo-p1-2026-12-09@liefo');
   // in the driver's language from the link (D-311)
   await page.goto(`./#/week?t=${token}&lang=tr`);
   await page.reload();
@@ -1878,7 +1885,7 @@ test('live tab: check-in, budget and failed jobs, undo, repeats, break rule, pho
   const file = await dl;
   expect(file.suggestedFilename()).toBe('liefo-lohn-2026-12.csv');
   const csv = await (await file.createReadStream()).toArray().then((b) => Buffer.concat(b).toString('utf8'));
-  expect(csv).toContain('07.12.2026;"Lea";drv_01;11:00;17:30;6,5;20;6,2;91,00;6,00;0,00;zu kurz (20 von 30 min)');
+  expect(csv).toContain('07.12.2026;"Lea";drv_01;;11:00;17:30;6,5;20;6,2;91,00;6,00;0,00;zu kurz (20 von 30 min)');
 });
 
 test('live tab: late and check-in markers, cover click, rain bonus, reliable threshold, repeat end, phone days, routes and series, payroll columns (D-256 to D-274)', async ({ page }) => {
@@ -2035,9 +2042,9 @@ test('live tab: late and check-in markers, cover click, rain bonus, reliable thr
   const pc = page.getByTestId('payroll-columns');
   await pc.locator('> summary').click();
   // the columns for night, Sunday, holiday and sick (D-306, D-313) are off here too
-  for (const k of ['id', 'from', 'to', 'tips', 'bonus', 'night', 'sunday', 'holiday', 'sick']) await pc.getByTestId(`payroll-col-${k}`).uncheck();
+  for (const k of ['id', 'pno', 'from', 'to', 'tips', 'bonus', 'night', 'sunday', 'holiday', 'sick']) await pc.getByTestId(`payroll-col-${k}`).uncheck();
   await pc.getByTestId('payroll-sep').selectOption(',');
-  await expect(pc.locator('> summary')).toHaveText('Spalten (7/16, Komma)');
+  await expect(pc.locator('> summary')).toHaveText('Spalten (7/17, Komma)');
   await page.getByTestId('timesheet').screenshot({ path: 'test-results/payroll-columns.png' });
   const dl = page.waitForEvent('download');
   await page.getByTestId('payroll-csv').click();
@@ -2233,10 +2240,10 @@ test('live tab: shift start bar, late start offered, holidays, all red cells, dr
   await page.getByTestId('payroll-csv').click();
   const csv = await (await (await dl).createReadStream()).toArray().then((b) => Buffer.concat(b).toString('utf8'));
   expect(csv.split('\r\n')[0]).toBe(
-    'Monat;Fahrer;Fahrer-ID;Tage;Std. gefahren;Pause Min. gesamt;Arbeitszeit Std.;Verdienst EUR (inkl. Trinkgeld);davon Trinkgeld EUR;Zuschlag EUR;Pausenregel zu kurz (Tage);Std. ab 20 Uhr;Std. Sonntag;Std. Feiertag;Krank (Std. laut Plan)',
+    'Monat;Fahrer;Fahrer-ID;Personalnummer;Tage;Std. gefahren;Pause Min. gesamt;Arbeitszeit Std.;Verdienst EUR (inkl. Trinkgeld);davon Trinkgeld EUR;Zuschlag EUR;Pausenregel zu kurz (Tage);Std. ab 20 Uhr;Std. Sonntag;Std. Feiertag;Krank (Std. laut Plan)',
   );
   // 06.12. was a Sunday (D-306)
-  expect(csv).toContain('12.2026;"Lea";drv_01;2;13;40;12,3;182,00;12,00;0,00;2;0;6,5;0;0');
+  expect(csv).toContain('12.2026;"Lea";drv_01;;2;13;40;12,3;182,00;12,00;0,00;2;0;6,5;0;0');
 });
 
 test('live tab: the law on confirming, rest when not come, notice to all, sick and more hours, feedback, lost phones, migration list, forecast, saving by hand, commit (D-296 to D-314)', async ({ page }) => {
@@ -2515,4 +2522,110 @@ test('live tab: lost alarm phone, 10 h rest, notice to a group with templates, m
   const fh = page.getByTestId('fn-health');
   await fh.locator('> summary').click();
   await expect(fh.getByTestId('fn-saver-soft')).toContainText('Kalender-Abos fragen alle 2 statt 1 Stunde');
+});
+
+test('live tab: personnel number, rests to make up, notice again and to the week, answers and history, 24 weeks, former drivers, backup (D-336, D-337, D-339, D-340, D-343, D-347 to D-349, D-351)', async ({ page }) => {
+  let personnel: Record<string, string> = {};
+  let notice: Record<string, unknown> | null = { id: 1, at: Date.UTC(2026, 11, 7, 15), text: 'Neue Abholtheke.', read: 1, read_names: ['Lena'], to: 'all', reminded_at: null };
+  const plan = () => ({
+    today: '2026-12-08',
+    wishes: [],
+    need: null,
+    week: Array.from({ length: 7 }, (_, i) => ({ day: `2026-12-${String(8 + i).padStart(2, '0')}`, need: null })),
+    limits: {},
+    patterns: [],
+    absences: [],
+    prefs: {},
+    open_shifts: [],
+    month_minutes: { drv_01: { driven_min: 2400, planned_min: 900 }, drv_02: { driven_min: 300, planned_min: 0 } },
+    direct_messages: { drv_02: { id: 5, at: Date.UTC(2026, 11, 8, 14), text: 'Kannst du heute bis 23 Uhr?', read: true, reply: 'call' } },
+    rest_short: { drv_01: { short: 2, long: 1 } },
+    personnel_no: personnel,
+    notice,
+    settings: { max_shift_min: null, min_rest_min: null, law_rest_min: 600 },
+  });
+  const calls = await mockFunction(page, (path, body) => {
+    if (path === '/console/wishes') return plan();
+    if (path === '/console/personnel-no') {
+      personnel = { ...personnel, [body.driver_id as string]: body.no as string };
+      return { personnel_no: personnel };
+    }
+    if (path === '/console/notice-remind') {
+      notice = { ...(notice as object), reminded_at: Date.UTC(2026, 11, 8, 15) };
+      return { notice, drivers: 1, sent: 1, failed: 0 };
+    }
+    if (path === '/console/notice') {
+      notice = { id: 2, at: Date.UTC(2026, 11, 8, 15), text: body.text, read: 0, read_names: [], to: body.to ?? 'all', targets: 3, reminded_at: null };
+      return { notice, push: { sent: 3, failed: 0 }, drivers: 3 };
+    }
+    if (path === '/console/driver-messages')
+      return {
+        messages: [
+          { id: 6, at: Date.UTC(2026, 11, 8, 15), text: 'Danke, ich rufe an.', read: false },
+          { id: 5, at: Date.UTC(2026, 11, 8, 14), text: 'Kannst du heute bis 23 Uhr?', read: true, reply: 'call' },
+        ],
+      };
+    if (path === '/console/driver-year')
+      return { driver_id: body.driver_id, year: '2026', sundays_year: 52, sundays_worked: 10, sundays_planned: 1, sundays_free_min: 15, weeks_over: [], avg_24w_min: 2950 };
+    if (path === '/console/setup')
+      return {
+        missing: [],
+        migration: '',
+        push_configured: true,
+        alarm_phones: 1,
+        driver_devices: { drv_01: 1 },
+        integration_keys: 1,
+        selftest: null,
+        last_report: '2026-12-07',
+        former: [{ driver_id: 'drv_09', first_name: 'Ben', last_day: '2026-05-02' }],
+      };
+    if (path === '/console/backup') return { exported_at: '2026-12-08T15:00:00.000Z', tables: { shift_wishes: [] }, daily_reports: [], personnel_no: {}, skipped: [] };
+    return undefined;
+  });
+  await page.clock.install({ time: new Date('2026-12-08T15:00:00Z') });
+  await startLive(page);
+  await expect(page.getByTestId('live-status')).toHaveText('live');
+  // former drivers and the backup (D-349, D-351)
+  await page.getByTestId('setup').locator('> summary').click();
+  const former = page.getByTestId('setup-former');
+  await former.locator('> summary').click();
+  await expect(former.getByTestId('setup-former-row')).toContainText('Ben letzte Schicht 02.05.2026');
+  const dl = page.waitForEvent('download');
+  await page.getByTestId('setup-backup').click();
+  expect((await dl).suggestedFilename()).toMatch(/^liefo-sicherung-2026-12-08\.json$/);
+  await page.getByTestId('setup').screenshot({ path: 'test-results/setup-former.png' });
+
+  await page.getByTestId('wishes-load').click();
+  const mh = page.getByTestId('month-hours');
+  await mh.locator('> summary').click();
+  // shortened rests to make up (D-337)
+  await expect(mh.getByTestId('month-hours-rest')).toHaveCount(1);
+  // the driver with the most hours: rests, personnel number, 24 weeks (D-336, D-343)
+  await mh.getByTestId('month-hours-name').nth(1).click();
+  const ex = mh.getByTestId('driver-extras');
+  await expect(ex.getByTestId('driver-rest')).toContainText('2× unter 11 h Ruhe, erst 1× 12 h und mehr');
+  await ex.getByTestId('driver-pno').fill('1001');
+  await ex.getByTestId('driver-pno-save').click();
+  await expect(ex.getByTestId('driver-extras-msg')).toHaveText('Personalnummer gespeichert, sie steht in der Lohn-CSV.');
+  expect(calls.find((c) => c.path === '/console/personnel-no')?.body).toMatchObject({ driver_id: 'drv_01', no: '1001' });
+  await ex.getByTestId('driver-year').click();
+  await expect(ex.getByTestId('driver-year-text')).toContainText('Ø 24 Wochen 49,2 h – über 48 h!');
+  // the other: his answer and the history (D-339, D-347)
+  await mh.getByTestId('month-hours-name').first().click();
+  const ex2 = mh.getByTestId('driver-extras');
+  await expect(ex2.getByTestId('driver-message-state')).toContainText('Antwort: „Bitte anrufen“');
+  await ex2.getByTestId('driver-message-log').click();
+  await expect(ex2.getByTestId('driver-message-list').locator('li')).toHaveCount(2);
+  await mh.screenshot({ path: 'test-results/driver-extras-31.png' });
+
+  // the notice once more, then to this week's drivers (D-340, D-348)
+  const nb = page.getByTestId('notice-box');
+  await nb.locator('> summary').click();
+  await nb.getByTestId('notice-remind').click();
+  await expect(nb).toContainText('Erinnert: 1 Fahrer, 1 Pushes zugestellt.');
+  await expect(nb.getByTestId('notice-current')).toContainText('erinnert Di., 16:00');
+  await nb.getByTestId('notice-to').selectOption('week');
+  await nb.getByTestId('notice-text').fill('Diese Woche Messe am Killesberg.');
+  await nb.getByTestId('notice-send').click();
+  await expect(nb.getByTestId('notice-current')).toContainText('an Eingeteilte diese Woche (3)');
 });
