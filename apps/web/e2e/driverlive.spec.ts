@@ -1285,3 +1285,40 @@ test('driver app live: quick answers to a message, the eAU after 3 days, "ab 17:
   expect(calls.find((c) => c.path === '/driver/message-reply')?.body).toEqual({ id: 88, reply: 'call' });
   await page.getByTestId('sick').screenshot({ path: 'test-results/driver-au.png' });
 });
+
+test('driver app live: his own data and the Sundays he may still work (D-363, D-364)', async ({ page }) => {
+  const calls: string[] = [];
+  const plan = () => ({
+    wishes: [{ day: '2026-12-13', from_min: 660, to_min: 900, confirmed_from: 660, confirmed_to: 900, seen_at: 1, checked_in_at: null, checkin_via: null, late_min: null }],
+    offers: [],
+    open_shifts: [],
+    sundays_left: 1,
+  });
+  await page.route('**/functions/v1/liefo/**', async (route) => {
+    const req = route.request();
+    const path = new URL(req.url()).pathname.replace(/.*\/liefo/, '');
+    if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': '*' } });
+    const json = (b: unknown) => route.fulfill({ status: 200, contentType: 'application/json', headers: { 'access-control-allow-origin': '*' }, body: JSON.stringify(b) });
+    if (path === '/driver/login') return json({ token: 'drv-token-e2e', driver_id: 'drv_lea', topic: 'drv-e2e' });
+    if (path === '/driver/state') return json({ now: 50_000, epoch_ms: Date.UTC(2026, 11, 8, 11), console_online: true, tables: { drivers: [driver], vehicles: [{ id: 'veh_lea', type: 'bike', speedFactor: 1, capacity: 2 }] } });
+    if (path === '/driver/cash') return json({ day: '2026-12-08', collected_cents: 0, shift_cents: 0, handed_cents: 0 });
+    calls.push(path);
+    if (path === '/driver/my-data') return json({ exported_at: '2026-12-08T15:45:00.000Z', driver: { id: 'drv_lea', first_name: 'Lea' }, tables: {}, day_reports: [], messages: [], sick_calls: [] });
+    return json(plan());
+  });
+  await page.clock.install({ time: new Date('2026-12-08T15:45:00Z') });
+  await page.goto('./#/driver?live=1');
+  for (const k of '1001') await page.getByRole('button', { name: k, exact: true }).click();
+  const box = page.getByTestId('driver-wishes');
+  await box.locator('> summary').click();
+  await expect(box.getByTestId('driver-sundays')).toHaveText('Sonntage: noch 1 in diesem Jahr möglich (15 bleiben frei, Arbeitszeitgesetz).');
+  const dl = page.waitForEvent('download');
+  await box.getByTestId('driver-mydata-btn').click();
+  const file = await dl;
+  expect(file.suggestedFilename()).toBe('liefo-meine-daten-2026-12-08.json');
+  const data = JSON.parse(await (await file.createReadStream()).toArray().then((b) => Buffer.concat(b).toString('utf8')));
+  expect(data.driver.first_name).toBe('Lea');
+  expect(calls).toContain('/driver/my-data');
+  await box.getByTestId('driver-mydata').screenshot({ path: 'test-results/driver-mydata.png' });
+  await box.getByTestId('driver-sundays').screenshot({ path: 'test-results/driver-sundays.png' });
+});

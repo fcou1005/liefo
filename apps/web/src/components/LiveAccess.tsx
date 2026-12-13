@@ -13,7 +13,21 @@ import { Copy } from './Copy';
 import { DayTrend } from './DayTrend';
 import { MonthStatement } from './MonthStatement';
 import { TimesheetPrint } from './TimesheetPrint';
-import { cleanWageType, PAYROLL_COLUMNS, payrollCsv, timesheet, timesheetCsv, WAGE_TYPE_COLUMNS, type PayrollColumn, type PayrollSep, type TimesheetAckView } from '../ui/timesheet';
+import {
+  cleanWageType,
+  datevLodas,
+  eauMissingDays,
+  monthCheck,
+  monthRests,
+  PAYROLL_COLUMNS,
+  payrollCsv,
+  timesheet,
+  timesheetCsv,
+  WAGE_TYPE_COLUMNS,
+  type PayrollColumn,
+  type PayrollSep,
+  type TimesheetAckView,
+} from '../ui/timesheet';
 import { callsText, routesText } from '../ui/shiftplan';
 import { QrCode, QrToggle } from './Qr';
 
@@ -288,6 +302,9 @@ interface PayrollOpts {
   perMonth?: boolean;
   /** Wage type numbers of the payroll program as column titles (D-329). */
   codes?: Partial<Record<PayrollColumn, string>>;
+  /** For the DATEV file (D-356): the tax adviser's and the client's number. */
+  berater?: string;
+  mandant?: string;
 }
 function loadPayrollOpts(): PayrollOpts {
   const all = PAYROLL_COLUMNS.map((c) => c.key) as PayrollColumn[];
@@ -299,7 +316,8 @@ function loadPayrollOpts(): PayrollOpts {
         .filter(([k, x]) => WAGE_TYPE_COLUMNS.includes(k as PayrollColumn) && typeof x === 'string' && cleanWageType(x))
         .map(([k, x]) => [k, cleanWageType(x as string)]),
     ) as Partial<Record<PayrollColumn, string>>;
-    return { columns: columns.length ? columns : all, sep: v?.sep === ',' || v?.sep === '\t' ? v.sep : ';', perMonth: v?.perMonth === true, codes };
+    const digits = (x: unknown) => (typeof x === 'string' ? x.replace(/\D/g, '').slice(0, 7) : '');
+    return { columns: columns.length ? columns : all, sep: v?.sep === ',' || v?.sep === '\t' ? v.sep : ';', perMonth: v?.perMonth === true, codes, berater: digits(v?.berater), mandant: digits(v?.mandant) };
   } catch {
     return { columns: all, sep: ';' };
   }
@@ -365,6 +383,13 @@ function PayrollColumns({ value, onChange }: { value: PayrollOpts; onChange: (v:
         </span>
         <span className="muted small"> Mit Nummer steht sie statt des Titels über der Spalte, so wie das Lohnprogramm sie beim Import erwartet.</span>
       </details>
+      {/* DATEV LODAS (D-356): one line per driver and wage type */}
+      <span className="row-btns small" data-testid="payroll-datev-numbers">
+        DATEV: Berater-Nr.{' '}
+        <input size={7} inputMode="numeric" value={value.berater ?? ''} onChange={(e) => set({ ...value, berater: e.target.value.replace(/\D/g, '').slice(0, 7) })} aria-label="Berater-Nummer" data-testid="payroll-berater" />{' '}
+        Mandanten-Nr.{' '}
+        <input size={5} inputMode="numeric" value={value.mandant ?? ''} onChange={(e) => set({ ...value, mandant: e.target.value.replace(/\D/g, '').slice(0, 5) })} aria-label="Mandanten-Nummer" data-testid="payroll-mandant" />
+      </span>
     </details>
   );
 }
@@ -735,6 +760,36 @@ export function DayReports() {
       setMsg('');
     }
   };
+  // the month check before the payroll (D-357) and the DATEV file (D-356)
+  const [check, setCheck] = useState<{ issues: string[]; run: () => void } | null>(null);
+  const [payrollMsg, setPayrollMsg] = useState('');
+  const payroll = async (kind: 'csv' | 'datev') => {
+    if (!list) return;
+    // the break rule from the shift plan's settings (D-246), the personnel numbers (D-336) and the eAU (D-359)
+    const p = await b.wishes();
+    const plan = 'error' in p ? null : p;
+    const rows = timesheet(list, month, acks);
+    const personnel = plan?.personnel_no ?? {};
+    const eauMissing = eauMissingDays(plan?.eau);
+    const run = () => {
+      setCheck(null);
+      if (kind === 'csv') {
+        downloadCsv(`liefo-lohn-${month}.csv`, payrollCsv(rows, plan?.settings, { ...payrollOpts, personnel, eauMissing }));
+        setPayrollMsg('');
+        return;
+      }
+      const d = datevLodas(rows, month, { codes: payrollOpts.codes, personnel, berater: payrollOpts.berater, mandant: payrollOpts.mandant });
+      downloadCsv(`liefo-datev-${month}.txt`, d.text);
+      setPayrollMsg(
+        `DATEV: ${d.lines} ${d.lines === 1 ? 'Zeile' : 'Zeilen'}${d.skipped.length ? `; ohne Personalnummer aus Ziffern nicht enthalten: ${d.skipped.join(', ')}` : ''}${
+          !payrollOpts.berater || !payrollOpts.mandant ? '; Berater- und Mandanten-Nr. unter „Spalten“ eintragen' : ''
+        }${d.lines === 0 ? '; Lohnarten (Ziffern) unter „Spalten“ → „Lohnarten“ eintragen' : ''}.`,
+      );
+    };
+    const issues = monthCheck(rows, { personnel, eauMissing, rests: monthRests(list, month), month });
+    if (issues.length) setCheck({ issues, run });
+    else run();
+  };
   const months = list ? reportMonths(list) : [];
   return (
     <>
@@ -781,18 +836,42 @@ export function DayReports() {
           <button
             className="btn small"
             title="Eine Zeile je Fahrer und Tag: geplant, gefahren, Pause, Arbeitszeit, Verdienst, Zuschlag und die eigene Pausenregel der Disposition"
-            onClick={async () => {
-              // the break rule from the shift plan's settings (D-246); without it the column stays empty
-              const p = await b.wishes();
-              // and the personnel numbers (D-336)
-              downloadCsv(`liefo-lohn-${month}.csv`, payrollCsv(timesheet(list, month, acks), 'error' in p ? undefined : p.settings, { ...payrollOpts, personnel: 'error' in p ? {} : (p.personnel_no ?? {}) }));
-            }}
+            onClick={() => void payroll('csv')}
             data-testid="payroll-csv"
           >
             {payrollOpts.perMonth ? 'Lohn-CSV Monat' : 'Lohn-CSV je Tag'}
           </button>{' '}
+          <button
+            className="btn small"
+            title="DATEV LODAS, ASCII-Import: eine Zeile je Fahrer und Lohnart mit Personalnummer, Monat und Wert"
+            onClick={() => void payroll('datev')}
+            data-testid="payroll-datev"
+          >
+            DATEV
+          </button>{' '}
           <PayrollColumns value={payrollOpts} onChange={setPayrollOpts} />{' '}
           <span className="muted">Stunden geplant und gefahren, Verdienst nach Tarif, bar; Grundlage für die Lohnabrechnung.</span>
+        </p>
+      )}
+      {check && (
+        <div className="hint warn small" data-testid="payroll-check">
+          <strong>Vor der Lohnabrechnung {month}:</strong>
+          <ul>
+            {check.issues.map((x) => (
+              <li key={x}>{x}</li>
+            ))}
+          </ul>
+          <button className="btn small" onClick={check.run} data-testid="payroll-check-go">
+            Trotzdem herunterladen
+          </button>{' '}
+          <button className="btn small" onClick={() => setCheck(null)}>
+            Abbrechen
+          </button>
+        </div>
+      )}
+      {payrollMsg && (
+        <p className="small" data-testid="payroll-msg">
+          {payrollMsg}
         </p>
       )}
       {list && months.length > 0 && timesheet(list, month).length > 0 && (

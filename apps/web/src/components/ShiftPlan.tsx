@@ -626,6 +626,16 @@ export function ShiftPlan() {
           Restaurant langsam (30 Tage): {plan.feedback_restaurants.map((x) => `${x.name} ${x.n}×`).join(', ')}
         </p>
       ) : null}
+      {plan?.counter_waits?.length ? (
+        // the wait at the counter per restaurant, 7 and 30 days (D-368)
+        <p className="small" data-testid="counter-waits">
+          Ø an der Theke (7 / 30 Tage):{' '}
+          {plan.counter_waits
+            .slice(0, 8)
+            .map((x) => `${x.name} ${x.avg_7 == null ? '–' : String(x.avg_7).replace('.', ',')} / ${x.avg_30 == null ? '–' : String(x.avg_30).replace('.', ',')} min`)
+            .join(' · ')}
+        </p>
+      ) : null}
       {plan && <NoticeBox plan={plan} onDone={(notice) => setPlan({ ...plan, notice })} />}
       {plan && (
         <CoverGrid
@@ -965,15 +975,46 @@ function saveTemplates(list: string[]) {
   }
 }
 
+const MESSAGE_TEMPLATES_KEY = 'liefo-message-templates';
+/** Templates for messages to one driver (D-365), with {Name} for his first name; kept on this computer. */
+function loadMessageTemplates(): string[] {
+  try {
+    const v = JSON.parse(localStorage.getItem(MESSAGE_TEMPLATES_KEY) ?? '[]') as unknown;
+    return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+function saveMessageTemplates(list: string[]) {
+  try {
+    localStorage.setItem(MESSAGE_TEMPLATES_KEY, JSON.stringify(list.slice(0, 12)));
+  } catch {
+    /* private mode */
+  }
+}
+
 function NoticeBox({ plan, onDone }: { plan: Plan; onDone: (n: NoticeView | null) => void }) {
   const b = useBridge();
   const [text, setText] = useState('');
   const [msg, setMsg] = useState('');
-  // to a group (D-322), texts kept on this computer as templates
-  const [to, setTo] = useState<NoticeTo>('all');
+  // to a group (D-322), texts kept on this computer as templates; or to ticked drivers as single messages (D-362)
+  const [to, setTo] = useState<NoticeTo | 'pick'>('all');
   const [templates, setTemplates] = useState(loadTemplates);
+  const [picked, setPicked] = useState<string[]>([]);
+  const mirrorDrivers = useMirror((m) => m.store.all('drivers').map((d) => [d.id, d.firstName] as const), []);
+  const drivers = [...new Map<string, string>([...mirrorDrivers, ...plan.wishes.map((w) => [w.driver_id, w.first_name] as const)])].sort((a, c) => a[1].localeCompare(c[1], 'de'));
   const send = async (t: string | null) => {
-    const r = await b.notice(t, to);
+    if (to === 'pick' && t !== null) {
+      const r = await b.driverMessageMany(picked, t);
+      if ('error' in r) setMsg(r.error);
+      else {
+        setText('');
+        setPicked([]);
+        setMsg(`Als Einzelnachricht an ${r.drivers} Fahrer, ${r.push.sent} Pushes zugestellt; Antworten stehen bei jedem Fahrer.`);
+      }
+      return;
+    }
+    const r = await b.notice(t, to === 'pick' ? 'all' : to);
     if ('error' in r) setMsg(r.error);
     else {
       onDone(r.notice);
@@ -989,6 +1030,8 @@ function NoticeBox({ plan, onDone }: { plan: Plan; onDone: (n: NoticeView | null
         <p className="small" data-testid="notice-current">
           „{n.text}“ ({timeBerlin(n.at)}){n.to && n.to !== 'all' ? ` an ${NOTICE_GROUPS.find(([k]) => k === n.to)?.[1] ?? n.to} (${n.targets ?? 0})` : ''} · gelesen:{' '}
           {n.read_names.length ? n.read_names.join(', ') : 'noch niemand'}
+          {/* who has not, by name (D-361) */}
+          {n.unread_names?.length ? <span data-testid="notice-unread"> · nicht gelesen: {n.unread_names.join(', ')}</span> : null}
           {n.reminded_at ? ` · erinnert ${timeBerlin(n.reminded_at)}` : ''}{' '}
           {/* once more to those who did not read it (D-340) */}
           <button
@@ -1013,12 +1056,13 @@ function NoticeBox({ plan, onDone }: { plan: Plan; onDone: (n: NoticeView | null
       )}
       <p className="row-btns small">
         An{' '}
-        <select value={to} onChange={(e) => setTo(e.target.value as NoticeTo)} aria-label="Empfänger" data-testid="notice-to">
+        <select value={to} onChange={(e) => setTo(e.target.value as NoticeTo | 'pick')} aria-label="Empfänger" data-testid="notice-to">
           {NOTICE_GROUPS.map(([k, label]) => (
             <option key={k} value={k}>
               {label}
             </option>
           ))}
+          <option value="pick">Ausgewählte Fahrer …</option>
         </select>{' '}
         {templates.length > 0 && (
           <select value="" onChange={(e) => (e.target.value ? setText(e.target.value) : undefined)} aria-label="Vorlage" data-testid="notice-template">
@@ -1031,9 +1075,19 @@ function NoticeBox({ plan, onDone }: { plan: Plan; onDone: (n: NoticeView | null
           </select>
         )}
       </p>
+      {to === 'pick' && (
+        <p className="row-btns small" data-testid="notice-pick">
+          {drivers.map(([id, name]) => (
+            <label key={id} className="toggle">
+              <input type="checkbox" checked={picked.includes(id)} onChange={(e) => setPicked(e.target.checked ? [...picked, id] : picked.filter((x) => x !== id))} data-testid={`notice-pick-${id}`} /> {name}
+            </label>
+          ))}
+          <span className="muted"> {'{Name}'} im Text wird zum Vornamen.</span>
+        </p>
+      )}
       <p className="row-btns">
         <textarea rows={2} maxLength={500} value={text} onChange={(e) => setText(e.target.value)} placeholder="z. B. Ab Montag neue Abholtheke im Burgerwerk." data-testid="notice-text" />
-        <button className="btn small" disabled={text.trim().length < 3} onClick={() => void send(text)} data-testid="notice-send">
+        <button className="btn small" disabled={text.trim().length < 3 || (to === 'pick' && !picked.length)} onClick={() => void send(text)} data-testid="notice-send">
           Senden
         </button>{' '}
         <button
@@ -2714,6 +2768,17 @@ function DriverExtras({ plan, driverId, name }: { plan: Plan; driverId: string; 
   // personnel number (D-336), the message log (D-347)
   const [pno, setPno] = useState(plan.personnel_no?.[driverId] ?? '');
   const [log, setLog] = useState<DirectMessage[] | null>(null);
+  // sick calls that need an eAU (D-359), templates with {Name} (D-365)
+  const [eau, setEau] = useState(plan.eau?.[driverId] ?? []);
+  const [templates, setTemplates] = useState(loadMessageTemplates);
+  // after "Geht nicht" his next shift, to offer it to the others (D-375)
+  const next =
+    sent?.reply === 'no'
+      ? plan.wishes
+          .filter((w) => w.driver_id === driverId && standing(w) && !w.cancelled && w.day >= (plan.today ?? '') && (w.day > (plan.today ?? '') || (w.confirmed_from ?? 0) > berlinMinutes(Date.now())))
+          .sort((a, c) => a.day.localeCompare(c.day))[0]
+      : undefined;
+  const dm = (d: string) => new Date(`${d}T12:00:00Z`).toLocaleDateString('de-DE', { weekday: 'short', day: '2-digit', month: '2-digit', timeZone: 'UTC' });
   return (
     <div className="driver-extras small" data-testid="driver-extras">
       {streak && (
@@ -2754,7 +2819,49 @@ function DriverExtras({ plan, driverId, name }: { plan: Plan; driverId: string; 
           </span>
         )}
       </p>
+      {eau.length > 0 && (
+        <p data-testid="driver-eau">
+          {eau.map((x) => (
+            <label key={x.from} className="toggle">
+              <input
+                type="checkbox"
+                checked={x.eau_at != null}
+                onChange={(e) =>
+                  void b.eau(driverId, x.from, e.target.checked).then((r) => {
+                    if ('error' in r) setMsg(r.error);
+                    else setEau(r.eau);
+                  })
+                }
+                data-testid={`driver-eau-${x.from}`}
+              />{' '}
+              Krank {dm(x.from)}–{dm(x.until)}: eAU abgerufen
+            </label>
+          ))}
+        </p>
+      )}
+      {next && (
+        <p className="warn" data-testid="driver-cant">
+          „Geht nicht“: Schicht {dm(next.day)} {hhmm(next.confirmed_from ?? 0)}–{hhmm(next.confirmed_to ?? 0)} neu ausschreiben?{' '}
+          <button
+            className="btn small"
+            onClick={() => void b.shiftReopen(driverId, next.day).then((r) => setMsg('error' in r ? r.error : r.message))}
+            data-testid="driver-cant-open"
+          >
+            Ausschreiben
+          </button>
+        </p>
+      )}
       <p className="row-btns">
+        {templates.length > 0 && (
+          <select value="" onChange={(e) => (e.target.value ? setText(e.target.value) : undefined)} aria-label="Vorlage" data-testid="driver-message-template">
+            <option value="">Vorlage …</option>
+            {templates.map((x) => (
+              <option key={x} value={x}>
+                {x.length > 40 ? `${x.slice(0, 39)}…` : x}
+              </option>
+            ))}
+          </select>
+        )}{' '}
         <input value={text} maxLength={500} onChange={(e) => setText(e.target.value)} placeholder={`Nachricht nur an ${name}`} aria-label="Nachricht an den Fahrer" data-testid="driver-message-text" />{' '}
         <button
           className="btn small"
@@ -2772,6 +2879,19 @@ function DriverExtras({ plan, driverId, name }: { plan: Plan; driverId: string; 
           data-testid="driver-message-send"
         >
           Senden
+        </button>{' '}
+        <button
+          className="btn small"
+          title="{Name} im Text wird beim Senden zum Vornamen"
+          disabled={text.trim().length < 2 || templates.includes(text.trim())}
+          onClick={() => {
+            const list = [text.trim(), ...templates.filter((x) => x !== text.trim())];
+            setTemplates(list);
+            saveMessageTemplates(list);
+          }}
+          data-testid="driver-message-save-template"
+        >
+          Als Vorlage
         </button>
         {sent && (
           <span className="muted" data-testid="driver-message-state">

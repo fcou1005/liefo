@@ -55,7 +55,7 @@ test("today's shifts on a paired alarm phone, fresh every 2 minutes (D-308, D-33
   await page.goto('./#/alarm');
   const today = page.getByTestId('alarm-today');
   await expect(today.locator('tr')).toHaveText(['Lea11:00–15:00unterwegs', 'Can18:00–22:00kommt 15 min später', 'Ida18:00–22:00krank']);
-  await expect(today).toContainText('Offen: 18:00–22:00 (+3 €)');
+  await expect(today).toContainText('Offen 18:00–22:00 (+3 €)');
   expect(sent).toEqual([{ endpoint: 'https://push.example.test/alarm-e2e' }]);
   await today.screenshot({ path: 'test-results/alarm-today.png' });
   // fresh every 2 minutes while open (D-332), with the way to the console
@@ -97,8 +97,32 @@ test('the alarm phone offers the rest of a missing driver\'s shift (D-346)', asy
   const today = page.getByTestId('alarm-today');
   await today.getByTestId('alarm-today-open').click();
   await expect(today.getByTestId('alarm-today-note')).toHaveText('Für Can ausgeschrieben.');
-  await expect(today).toContainText('Offen: 18:30–22:00');
+  await expect(today).toContainText('Offen 18:30–22:00');
   await expect(today.getByTestId('alarm-today-open')).toHaveCount(0);
   expect(sent).toEqual([{ endpoint: 'https://push.example.test/alarm-e2e', driver_id: 'drv_can' }]);
   await today.screenshot({ path: 'test-results/alarm-open.png' });
+});
+
+test('the alarm phone sends an open shift to all at once (D-371)', async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'serviceWorker', {
+      configurable: true,
+      value: { ready: Promise.resolve({ pushManager: { getSubscription: async () => ({ endpoint: 'https://push.example.test/alarm-e2e' }) } }), register: async () => ({}) },
+    });
+  });
+  const sent: { path: string; body: unknown }[] = [];
+  await page.route('**/functions/v1/liefo/**', async (route) => {
+    const req = route.request();
+    const path = new URL(req.url()).pathname.replace(/.*\/liefo/, '');
+    if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': '*' } });
+    sent.push({ path, body: JSON.parse(req.postData() ?? '{}') });
+    const view = { day: '2026-12-08', shifts: [{ first_name: 'Lea', from_min: 660, to_min: 900, state: 'unterwegs' }], open: [{ id: 41, from_min: 1080, to_min: 1320, bonus_cents: 0 }] };
+    return route.fulfill({ status: 200, contentType: 'application/json', headers: { 'access-control-allow-origin': '*' }, body: JSON.stringify(path === '/alarm/today-open-all' ? { ...view, asked: 7 } : view) });
+  });
+  await page.goto('./#/alarm');
+  const today = page.getByTestId('alarm-today');
+  await today.getByTestId('alarm-today-open-all').click();
+  await expect(today.getByTestId('alarm-today-note')).toHaveText('An alle geschickt: 7 Fahrer gefragt.');
+  expect(sent.find((x) => x.path === '/alarm/today-open-all')?.body).toEqual({ endpoint: 'https://push.example.test/alarm-e2e', id: 41 });
+  await today.screenshot({ path: 'test-results/alarm-open-all.png' });
 });

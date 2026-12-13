@@ -15,6 +15,8 @@ import { bagCode } from '../ui/receipt';
 
 const KEY = 'liefo-tablet-key';
 const AUTO_PRINT = 'liefo-tablet-autoprint';
+/** A tone when a driver arrives at the counter (D-369); on unless switched off. */
+const ARRIVE_TONE = 'liefo-tablet-arrive-tone';
 const POLL_MS = 20_000;
 const POLL_QUIET_MS = 60_000;
 /** The first saving step of the function (D-353): every 30 s instead of 20. */
@@ -103,13 +105,19 @@ export function TabletPage() {
   const [offline, setOffline] = useState(false);
   const [fleet, setFleet] = useState<FleetLoad | null>(null);
   // kitchen receipt (D-107) or day close (D-116): what is on the receipt, printed once per request
-  const [receipt, setReceipt] = useState<{ order?: TabletOrder; day?: TodayView; n: number } | null>(null);
+  const [receipt, setReceipt] = useState<{ order?: TabletOrder; day?: TodayView; week?: WeekView; n: number } | null>(null);
+  // a driver at the counter (D-369): a tone of its own, for drivers new since the last poll
+  const [arriveTone, setArriveTone] = useState(() => read(ARRIVE_TONE) !== '0');
+  const arriveOn = useRef(arriveTone);
+  arriveOn.current = arriveTone;
+  const arrived = useRef<Set<string> | null>(null);
   const [autoPrint, setAutoPrint] = useState(() => read(AUTO_PRINT) === '1');
   useEffect(() => {
     if (receipt) window.print();
   }, [receipt]);
   const print = (order: TabletOrder) => setReceipt((r) => ({ order, n: (r?.n ?? 0) + 1 }));
   const printDay = (day: TodayView) => setReceipt((r) => ({ day, n: (r?.n ?? 0) + 1 }));
+  const printWeek = (week: WeekView) => setReceipt((r) => ({ week, n: (r?.n ?? 0) + 1 }));
 
   const call = useCallback(
     (method: 'GET' | 'POST' | 'PATCH', path: string, body?: unknown) => callFn<unknown>(path, { method, ...(body !== undefined ? { body } : {}), headers: { 'X-Api-Key': key }, timeoutMs: 15_000 }),
@@ -144,6 +152,11 @@ export function TabletPage() {
     const fresh = list.filter((x) => x.status === 'created' && seen.current && !seen.current.has(x.id));
     seen.current = new Set(list.map((x) => x.id));
     if (fresh.length && audio.current?.state === 'running') beep(audio.current);
+    // and a driver new at the counter (D-369), not for those already there at sign-in
+    const waiting = list.filter((x) => x.driver?.waiting_since && !['picked_up', ...FINAL].includes(x.status)).map((x) => x.id);
+    const come = waiting.filter((id) => arrived.current && !arrived.current.has(id));
+    arrived.current = new Set(waiting);
+    if (come.length && arriveOn.current && audio.current?.state === 'running') arriveBeep(audio.current);
     setOrders(list);
   }, [key, call]);
 
@@ -267,6 +280,18 @@ export function TabletPage() {
             />{' '}
             Ton
           </label>
+          <label title="Ein eigener Ton, wenn ein Fahrer an der Theke ankommt (mit „Ton“ an)">
+            <input
+              type="checkbox"
+              checked={arriveTone}
+              onChange={(e) => {
+                setArriveTone(e.target.checked);
+                write(ARRIVE_TONE, e.target.checked ? null : '0');
+              }}
+              data-testid="tablet-arrive-tone"
+            />{' '}
+            Fahrer da
+          </label>
           <button
             className="btn"
             onClick={() => {
@@ -309,9 +334,10 @@ export function TabletPage() {
       </div>
       {receipt?.order && createPortal(<Receipt key={receipt.n} o={receipt.order} restaurant={rest.name} />, document.body)}
       {receipt?.day && createPortal(<DayClose key={receipt.n} v={receipt.day} restaurant={rest.name} />, document.body)}
+      {receipt?.week && createPortal(<WeekReceipt key={receipt.n} v={receipt.week} restaurant={rest.name} />, document.body)}
       <Today call={call} onTestPrint={() => print(TEST_ORDER())} onDayClose={printDay} />
       <Yesterday call={call} />
-      <LastWeek call={call} />
+      <LastWeek call={call} onPrint={printWeek} />
       <details className="tablet-done">
         <summary>Abgeschlossen in den letzten 3 Stunden ({done.length})</summary>
         <ul>
@@ -514,7 +540,7 @@ interface WeekView {
 }
 
 /** The last 7 days for the restaurant (D-344): orders, wait at the counter, late orders and what drivers reported. */
-function LastWeek({ call }: { call: (m: 'GET', p: string) => Promise<{ status: number; body: unknown }> }) {
+function LastWeek({ call, onPrint }: { call: (m: 'GET', p: string) => Promise<{ status: number; body: unknown }>; onPrint: (v: WeekView) => void }) {
   const [view, setView] = useState<WeekView | null>(null);
   const [err, setErr] = useState('');
   const load = async () => {
@@ -543,6 +569,12 @@ function LastWeek({ call }: { call: (m: 'GET', p: string) => Promise<{ status: n
         </dl>
       )}
       {view && view.days === 0 && <p className="muted small">Noch keine Tagesberichte in den letzten 7 Tagen.</p>}
+      {view && view.days > 0 && (
+        // as a receipt for the 80 mm printer (D-370)
+        <button className="btn small" onClick={() => onPrint(view)} data-testid="tablet-week-print">
+          Als Bon drucken
+        </button>
+      )}
       {err && <p className="err small">{err}</p>}
     </details>
   );
@@ -768,6 +800,36 @@ function DayClose({ v, restaurant }: { v: TodayView; restaurant: string }) {
   );
 }
 
+/** The last 7 days as a receipt (D-370), like the day close (D-116). */
+function WeekReceipt({ v, restaurant }: { v: WeekView; restaurant: string }) {
+  const dm = (d: string) => d.split('-').reverse().join('.');
+  const rows: [string, string][] = [
+    ['Bestellungen', String(v.orders)],
+    ['zugestellt', String(v.delivered)],
+    ['Ø Fahrer an der Theke', v.avg_counter_wait_min === null ? '–' : `${String(v.avg_counter_wait_min).replace('.', ',')} min`],
+    ['später fertig als geplant', String(v.late_ready)],
+    ['„langsam“ gemeldet (30 Tage)', v.slow_reports_30 === null ? '–' : String(v.slow_reports_30)],
+  ];
+  return (
+    <div className="receipt" data-testid="tablet-week-receipt">
+      <div className="r-name">{restaurant}</div>
+      <div className="r-bag">Letzte 7 Tage</div>
+      <div>
+        {dm(v.from)}–{dm(v.to)} ({v.days} {v.days === 1 ? 'Tag' : 'Tage'} mit Bericht)
+      </div>
+      <ul>
+        {rows.map(([k, val]) => (
+          <li key={k} className="r-row">
+            <span>{k}</span>
+            <b>{val}</b>
+          </li>
+        ))}
+      </ul>
+      <div className="r-small">Gedruckt {new Date().toLocaleString('de-DE', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Berlin' })}</div>
+    </div>
+  );
+}
+
 /** Kitchen receipt for an 80 mm printer (D-107); only visible when printing. The bag code goes on the bag. */
 function Receipt({ o, restaurant }: { o: TabletOrder; restaurant: string }) {
   return (
@@ -821,6 +883,23 @@ function SignIn({ current, message, onKey }: { current: string; message: string;
       {message && <p className="err">{message}</p>}
     </div>
   );
+}
+
+/** Three short low tones (D-369): a driver is at the counter. */
+function arriveBeep(a: AudioContext) {
+  const t = a.currentTime;
+  for (let i = 0; i < 3; i++) {
+    const o = a.createOscillator();
+    const g = a.createGain();
+    o.frequency.value = 523;
+    o.type = 'triangle';
+    g.gain.setValueAtTime(0.0001, t + i * 0.22);
+    g.gain.exponentialRampToValueAtTime(0.35, t + i * 0.22 + 0.02);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + i * 0.22 + 0.18);
+    o.connect(g).connect(a.destination);
+    o.start(t + i * 0.22);
+    o.stop(t + i * 0.22 + 0.2);
+  }
 }
 
 function beep(a: AudioContext) {

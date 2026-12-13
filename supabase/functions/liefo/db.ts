@@ -5,6 +5,8 @@ import type { PushSubscriptionJson } from './webpush.ts';
 
 const CHUNK = 500;
 const PHOTO_BUCKET = 'delivery-photos';
+/** The weekly backup (D-358): private, made by the first backup. */
+const BACKUP_BUCKET = 'liefo-backups';
 const IN_CHUNK = 150;
 const PAGE = 1000;
 let lastInboxPrune = 0;
@@ -991,6 +993,56 @@ export function supabaseDb(url: string, serviceKey: string): Db {
         if (page.length < 1000) break;
       }
       return out;
+    },
+    async backupSave(name, text) {
+      const put = () => sb.storage.from(BACKUP_BUCKET).upload(name, new Blob([text], { type: 'application/json' }), { contentType: 'application/json', upsert: true });
+      let r = await put();
+      // the first backup makes the bucket: private, only the service role reaches it
+      if (r.error && /not found/i.test(r.error.message)) {
+        const c = await sb.storage.createBucket(BACKUP_BUCKET, { public: false });
+        if (c.error && !/already exists/i.test(c.error.message)) throw new Error(c.error.message);
+        r = await put();
+      }
+      if (r.error) throw new Error(r.error.message);
+    },
+    async backupList() {
+      const r = await sb.storage.from(BACKUP_BUCKET).list('', { limit: 100, sortBy: { column: 'name', order: 'desc' } });
+      if (r.error) {
+        if (/not found/i.test(r.error.message)) return [];
+        throw new Error(r.error.message);
+      }
+      return (r.data ?? [])
+        .filter((f) => f.name.endsWith('.json'))
+        .map((f) => ({ name: f.name, at: Date.parse(String(f.created_at ?? f.updated_at ?? '')) || 0, size: Number((f.metadata as { size?: number } | null)?.size ?? 0) }));
+    },
+    async backupLoad(name) {
+      const r = await sb.storage.from(BACKUP_BUCKET).download(name);
+      if (r.error || !r.data) return null;
+      return await r.data.text();
+    },
+    async backupRemove(names) {
+      if (!names.length) return;
+      const r = await sb.storage.from(BACKUP_BUCKET).remove(names);
+      if (r.error) throw new Error(r.error.message);
+    },
+    async restoreRows(table, rows, keys) {
+      // a column the table does not have (yet) is left out, as with the optional columns
+      let list = rows;
+      for (let i = 0; i < 20; i++) {
+        let failed: { message: string; code?: string } | null = null;
+        for (const part of chunks(list, CHUNK)) {
+          const r = await sb.from(table).upsert(part, { onConflict: keys.join(',') });
+          if (r.error) {
+            failed = r.error;
+            break;
+          }
+        }
+        if (!failed) return list.length;
+        const c = missingCol(failed);
+        if (!c || keys.includes(c)) check({ data: null, error: failed });
+        list = list.map(({ [c as string]: _x, ...rest }) => rest);
+      }
+      throw new Error('Zu viele unbekannte Spalten');
     },
     async forgetDriver(driverId, tables) {
       const found: string[] = [];

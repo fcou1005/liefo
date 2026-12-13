@@ -18,6 +18,12 @@ const KEY = 'liefo-driver-lang';
 /** German text → [English, Turkish, Arabic]; {x} are filled in by trf. */
 const TEXTS: Record<string, [string, string, string]> = {
   'Fahrer-App': ['Driver app', 'Sürücü uygulaması', 'تطبيق السائق'],
+  'Meine Daten herunterladen': ['Download my data', 'Verilerimi indir', 'تنزيل بياناتي'],
+  'Sonntage: noch {n} in diesem Jahr möglich (15 bleiben frei, Arbeitszeitgesetz).': [
+    'Sundays: {n} more possible this year (15 stay free by law).',
+    'Pazar günleri: bu yıl {n} tane daha mümkün (yasaya göre 15 serbest kalır).',
+    'أيام الأحد: يمكن {n} أخرى هذا العام (15 تبقى حرة بحكم القانون).',
+  ],
   Abmelden: ['Log out', 'Çıkış yap', 'تسجيل الخروج'],
   'Lade Fahrerdaten …': ['Loading driver data …', 'Sürücü verileri yükleniyor …', 'جارٍ تحميل بيانات السائق …'],
   'Schicht starten': ['Start shift', 'Vardiyayı başlat', 'بدء الوردية'],

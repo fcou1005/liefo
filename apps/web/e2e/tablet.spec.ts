@@ -430,3 +430,85 @@ test('the last 7 days for the restaurant, the waiting driver asks for "Gleich fe
   await page.clock.fastForward(40_000);
   await expect.poll(() => polls).toBeGreaterThan(before);
 });
+
+test('a tone when a driver arrives at the counter, the last 7 days as a receipt (D-369, D-370)', async ({ page }) => {
+  const now = Date.now();
+  let waiting = false;
+  const order = () => ({
+    id: 'ord_t1',
+    external_id: 'LIEFO-31',
+    status: 'preparing',
+    assignment_status: waiting ? 'driver_at_restaurant' : 'driver_assigned',
+    possible_duplicate_of: null,
+    duplicate_confirmed: false,
+    est_prep_min: 15,
+    ordered_at: new Date(now - 10 * 60_000).toISOString(),
+    ready_at: null,
+    accept_by: null,
+    driver: { first_name: 'Lea', eta_at_restaurant: null, waiting_since: waiting ? new Date(now).toISOString() : null },
+    dropoff: 'handover',
+    items: [{ name: 'Classic Burger', qty: 1 }],
+    customer_first_name: 'Mira',
+    total_cents: 1090,
+    paid: true,
+  });
+  // the tones as the page plays them: frequency and wave of each oscillator
+  await page.addInitScript(() => {
+    const played: string[] = [];
+    (window as unknown as { __tones: string[] }).__tones = played;
+    class FakeCtx {
+      state = 'running';
+      currentTime = 0;
+      destination = {};
+      resume() {
+        this.state = 'running';
+        return Promise.resolve();
+      }
+      suspend() {
+        this.state = 'suspended';
+        return Promise.resolve();
+      }
+      createGain() {
+        return { gain: { setValueAtTime() {}, exponentialRampToValueAtTime() {} }, connect: (x: unknown) => x };
+      }
+      createOscillator() {
+        const o = { type: 'sine', frequency: { value: 0 }, connect: (x: unknown) => x, start: () => played.push(`${o.frequency.value}/${o.type}`), stop() {} };
+        return o;
+      }
+    }
+    (window as unknown as { AudioContext: unknown }).AudioContext = FakeCtx;
+  });
+  await page.route('**/functions/v1/liefo/**', async (route) => {
+    const req = route.request();
+    const path = new URL(req.url()).pathname.replace(/.*\/liefo/, '');
+    if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': '*' } });
+    const json = (body: unknown) =>
+      route.fulfill({ status: 200, contentType: 'application/json', headers: { 'access-control-allow-origin': '*', 'access-control-expose-headers': 'x-liefo-console', 'x-liefo-console': 'online' }, body: JSON.stringify(body) });
+    if (path === '/api/v1/restaurant') return json({ id: 'rst_burgerwerk', name: 'Burgerwerk Rotebühl', paused_until: null, extra_prep_min: 0 });
+    if (path === '/api/v1/orders') return json({ orders: [order()] });
+    if (path === '/api/v1/today') return json({ orders: 0, delivered: 0, drivers_today: [], drivers_missing: [] });
+    if (path === '/api/v1/week') return json({ from: '2026-12-01', to: '2026-12-07', days: 7, orders: 312, delivered: 298, avg_counter_wait_min: 3.4, late_ready: 11, slow_reports_30: 2 });
+    return json({});
+  });
+  await page.clock.install({ time: new Date(now) });
+  await page.goto('./#/tablet?key=lk_burgerwerk_fix_test');
+  await expect(page.getByTestId('tablet-order-LIEFO-31')).toBeVisible();
+  await page.getByLabel('Ton', { exact: true }).check();
+  await expect(page.getByTestId('tablet-arrive-tone')).toBeChecked();
+  // Lea arrives: three low tones at the next poll
+  waiting = true;
+  await page.clock.fastForward(61_000);
+  await expect.poll(() => page.evaluate(() => (window as unknown as { __tones: string[] }).__tones)).toEqual(['523/triangle', '523/triangle', '523/triangle']);
+  await page.locator('header').first().screenshot({ path: 'test-results/tablet-arrive.png' });
+  // the week as a receipt
+  const week = page.getByTestId('tablet-week');
+  await week.locator('summary').click();
+  await page.evaluate(() => {
+    window.print = () => undefined;
+  });
+  await week.getByTestId('tablet-week-print').click();
+  const receipt = page.getByTestId('tablet-week-receipt');
+  await expect(receipt).toContainText('Letzte 7 Tage');
+  await expect(receipt).toContainText('01.12.2026–07.12.2026 (7 Tage mit Bericht)');
+  await expect(receipt).toContainText('Ø Fahrer an der Theke3,4 min');
+});

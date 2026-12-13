@@ -784,8 +784,36 @@ export class FakeDb implements Db {
     const st = this.driverStores();
     return Object.fromEntries(tables.filter((t) => st[t] && !this.missing.has(t)).map((t) => [t, st[t]!.list()]));
   }
+  /** Raw rows of tables put back from a backup (D-366), by table. */
+  rawRows = new Map<string, Record<string, unknown>[]>();
+  backups = new Map<string, { text: string; at: number }>();
+  async backupSave(name: string, text: string) {
+    this.backups.set(name, { text, at: this.clock() });
+  }
+  async backupList() {
+    return [...this.backups].map(([name, x]) => ({ name, at: x.at, size: x.text.length })).sort((a, b) => b.name.localeCompare(a.name));
+  }
+  async backupLoad(name: string) {
+    return this.backups.get(name)?.text ?? null;
+  }
+  async backupRemove(names: string[]) {
+    for (const n of names) this.backups.delete(n);
+  }
+  async restoreRows(table: string, rows: Record<string, unknown>[], keys: string[]) {
+    if (this.missing.has(table)) throw new SchemaMissing(table);
+    const key = (r: Record<string, unknown>) => keys.map((k) => String(r[k] ?? '')).join('|');
+    const list = [...(this.rawRows.get(table) ?? [])];
+    for (const r of rows) {
+      const i = list.findIndex((x) => key(x) === key(r));
+      if (i >= 0) list[i] = { ...list[i], ...r };
+      else list.push({ ...r });
+    }
+    this.rawRows.set(table, list);
+    return rows.length;
+  }
   async dump(table: string) {
     if (this.missing.has(table)) throw new SchemaMissing(table);
+    if (this.rawRows.has(table)) return this.rawRows.get(table)!.map((r) => ({ ...r }));
     if (table === 'shift_wishes') return [...this.wishRows.values()] as unknown as Record<string, unknown>[];
     if (table === 'shift_feedback') return [...this.feedbackRows.values()] as unknown as Record<string, unknown>[];
     if (table === 'open_shifts') return this.openRows as unknown as Record<string, unknown>[];

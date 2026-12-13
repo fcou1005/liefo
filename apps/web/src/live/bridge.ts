@@ -33,6 +33,8 @@ const PULL_MS = 5000;
 const PULL_MS_REALTIME = 20_000;
 /** Saving mode (D-280): still inside the 30 s heartbeat of the function. */
 const PULL_MS_SAVER = 12_000;
+/** The first saving step (D-373): a little less often, still well inside the heartbeat. */
+const PULL_MS_SOFT = 7000;
 const PULL_MS_REALTIME_SAVER = 25_000;
 const PULL_RETRY_MS = 3000;
 /** The simulation state alone is saved at most this often; it rides along with every other push (D-98). */
@@ -130,6 +132,8 @@ class LiveBridge {
   realtime = false;
   /** Saving mode of the function (D-280): pull and save less often. */
   saver = false;
+  /** The first saving step (D-373). */
+  saverSoft = false;
   stats = { calls: 0, pushes: 0, pushErrors: 0, lastPushAt: 0, lastPushMs: 0, maxPushMs: 0, webhooks: 0, notifications: 0, subscriptions: 0 };
   inbox: InboxItem[] = [];
   private version = 0;
@@ -592,6 +596,50 @@ class LiveBridge {
     return r.status === 200 ? r.body : { error: errorText(r) };
   }
 
+  /** The same message to several ticked drivers (D-362); {Name} becomes each one's first name (D-365). */
+  async driverMessageMany(driverIds: string[], text: string): Promise<{ drivers: number; push: { sent: number; failed: number } } | { error: string }> {
+    const r = await this.post<{ drivers: number; push: { sent: number; failed: number } }>('/console/driver-message', { driver_ids: driverIds, text });
+    return r.status === 200 ? r.body : { error: errorText(r) };
+  }
+
+  /** The eAU of a sick call fetched, or not (D-359). */
+  async eau(driverId: string, from: string, done: boolean): Promise<{ eau: EauSpell[] } | { error: string }> {
+    const r = await this.post<{ eau: EauSpell[] }>('/console/eau', { driver_id: driverId, from, done });
+    return r.status === 200 ? r.body : { error: errorText(r) };
+  }
+
+  /** The shift of a driver who answered "Geht nicht", offered to the others (D-375). */
+  async shiftReopen(driverId: string, day: string): Promise<(ShiftPlan & { message: string }) | { error: string }> {
+    const r = await this.post<ShiftPlan & { message: string }>('/console/shift-reopen', { driver_id: driverId, day });
+    return r.status === 200 ? r.body : { error: errorText(r) };
+  }
+
+  /** The weekly backups in the bucket (D-358), one more now, and on or off. */
+  async backups(): Promise<{ backups: { name: string; at: number; size: number }[]; backup_auto: boolean } | { error: string }> {
+    const r = await this.post<{ backups: { name: string; at: number; size: number }[]; backup_auto: boolean }>('/console/backups', {});
+    return r.status === 200 ? r.body : { error: errorText(r) };
+  }
+  async backupNow(): Promise<{ name?: string; error?: string; backups: { name: string; at: number; size: number }[] } | { error: string }> {
+    const r = await this.post<{ name?: string; error?: string; backups: { name: string; at: number; size: number }[] }>('/console/backup-now', {});
+    return r.status === 200 ? r.body : { error: errorText(r) };
+  }
+  async backupAuto(on: boolean): Promise<{ backup_auto: boolean } | { error: string }> {
+    const r = await this.post<{ backup_auto: boolean }>('/console/backup-auto', { on });
+    return r.status === 200 ? r.body : { error: errorText(r) };
+  }
+
+  /** A table back from a backup in the bucket or from rows of a file (D-366); without confirm only what it would write. */
+  async restore(table: string, from: { backup: string } | { rows: Record<string, unknown>[] }, confirm?: string): Promise<RestoreView | { error: string }> {
+    const r = await this.post<RestoreView>('/console/restore', { table, ...from, ...(confirm !== undefined ? { confirm } : {}) });
+    return r.status === 200 ? r.body : { error: errorText(r) };
+  }
+
+  /** Former drivers deleted after 12 months by themselves (D-367). */
+  async formerAuto(on: boolean): Promise<{ former_auto: boolean } | { error: string }> {
+    const r = await this.post<{ former_auto: boolean }>('/console/former-auto', { on });
+    return r.status === 200 ? r.body : { error: errorText(r) };
+  }
+
   /** A message to one driver (D-321), or with null none. */
   async driverMessage(driverId: string, text: string | null): Promise<{ message: DirectMessage | null; push?: { sent: number; failed: number } } | { error: string }> {
     const r = await this.post<{ message: DirectMessage | null; push?: { sent: number; failed: number } }>('/console/driver-message', text === null ? { driver_id: driverId, clear: true } : { driver_id: driverId, text });
@@ -1026,7 +1074,7 @@ class LiveBridge {
 
   private pullEvery(): number {
     if (this.saver) return this.realtime ? PULL_MS_REALTIME_SAVER : PULL_MS_SAVER;
-    return this.realtime ? PULL_MS_REALTIME : PULL_MS;
+    return this.realtime ? PULL_MS_REALTIME : this.saverSoft ? PULL_MS_SOFT : PULL_MS;
   }
 
   private noteCall() {
@@ -1150,6 +1198,7 @@ class LiveBridge {
         phones?: { driverId: Id; lastSeen: number }[];
         server_time?: number;
         saver?: boolean;
+        saver_level?: number;
       }>(
         '/console/pull',
         {},
@@ -1163,6 +1212,7 @@ class LiveBridge {
       this.inbox = r.body.inbox ?? [];
       // saving mode (D-280): pull and save less often
       this.saver = r.body.saver === true;
+      this.saverSoft = r.body.saver_level === 1;
       this.stats.subscriptions = r.body.subscriptions ?? 0;
       if (r.body.phones) this.handBackSilentPhones(r.body.phones, r.body.server_time ?? Date.now());
       const items = (r.body.rpc ?? []).filter((i) => !this.inflight.has(i.id));
@@ -1494,6 +1544,29 @@ export interface ShiftPlan {
   personnel_no?: Record<string, string>;
   /** Rests under 11 h not made up this month (D-337). */
   rest_short?: Record<string, { short: number; long: number }>;
+  /** Sick calls of two months that need an eAU, and when it was fetched (D-359). */
+  eau?: Record<string, EauSpell[]>;
+  /** The wait at the counter per restaurant over 7 and 30 days (D-368). */
+  counter_waits?: { restaurant_id: string; name: string; avg_7: number | null; avg_30: number | null; days_30: number }[];
+}
+
+/** A sick call that needs an eAU (D-359). */
+export interface EauSpell {
+  from: string;
+  until: string;
+  eau_at: number | null;
+}
+
+/** A table back from a backup (D-366): what it would write, and what it wrote. */
+export interface RestoreView {
+  table: string;
+  rows_backup: number;
+  rows_now: number;
+  fresh: number;
+  changed: number;
+  same: number;
+  sample: string[];
+  written?: number;
 }
 
 export interface DirectMessage {
@@ -1505,6 +1578,7 @@ export interface DirectMessage {
   reply?: 'ok' | 'no' | 'call' | null;
   repliedAt?: number;
   remindedAt?: number;
+  readAt?: number;
 }
 
 /** To whom a notice goes (D-322). */
@@ -1534,6 +1608,8 @@ export interface NoticeView {
   targets?: number;
   /** Sent once more (D-340). */
   reminded_at?: number | null;
+  /** Who has not read it yet (D-361). */
+  unread_names?: string[];
 }
 
 /** A button of an alarm push and what came of it (D-185). */
@@ -1587,7 +1663,12 @@ export interface SetupState {
   /** Alarm phones the push service turned away (D-317). */
   alarm_gone?: { label: string; at: string }[];
   /** Drivers without a shift for half a year (D-349). */
-  former?: { driver_id: string; first_name: string; last_day: string }[];
+  former?: { driver_id: string; first_name: string; last_day: string; delete_on?: string }[];
+  /** Former drivers deleted after 12 months by themselves (D-367). */
+  former_auto?: boolean;
+  /** The weekly backup into the private bucket (D-358). */
+  backup_auto?: boolean;
+  backup_at?: number | null;
 }
 
 export interface CashDay {

@@ -112,7 +112,7 @@ export function AlarmPage() {
 interface TodayAlarm {
   day: string;
   shifts: { driver_id?: string; first_name: string; from_min: number; to_min: number; state: string; can_open?: boolean }[];
-  open: { from_min: number; to_min: number; bonus_cents: number }[];
+  open: { id?: number; from_min: number; to_min: number; bonus_cents: number }[];
 }
 
 const hm = (m: number) => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
@@ -137,6 +137,17 @@ export function TodayShifts() {
     if (r.status === 200) {
       setView(r.body);
       setNote(`Für ${name} ausgeschrieben.`);
+    } else setNote((r.body as unknown as { error?: { message?: string } } | null)?.error?.message ?? errorText(r));
+  };
+  // an open shift to all drivers now (D-371)
+  const openAll = async (id: number) => {
+    const reg = await navigator.serviceWorker.ready;
+    const sub = await reg.pushManager.getSubscription();
+    if (!sub) return;
+    const r = await callFn<TodayAlarm & { asked: number }>('/alarm/today-open-all', { body: { endpoint: sub.endpoint, id } });
+    if (r.status === 200) {
+      setView(r.body);
+      setNote(`An alle geschickt: ${r.body.asked} Fahrer gefragt.`);
     } else setNote((r.body as unknown as { error?: { message?: string } } | null)?.error?.message ?? errorText(r));
   };
   const load = async () => {
@@ -214,9 +225,19 @@ export function TodayShifts() {
         </table>
       )}
       {view && view.open.length > 0 && (
-        <p className="small">
-          Offen: {view.open.map((o) => `${hm(o.from_min)}–${hm(o.to_min)}${o.bonus_cents ? ` (+${(o.bonus_cents / 100).toFixed(0)} €)` : ''}`).join(', ')}
-        </p>
+        <ul className="small" data-testid="alarm-today-openlist">
+          {view.open.map((o, i) => (
+            <li key={o.id ?? i}>
+              Offen {hm(o.from_min)}–{hm(o.to_min)}
+              {o.bonus_cents ? ` (+${(o.bonus_cents / 100).toFixed(0)} €)` : ''}{' '}
+              {o.id != null && (
+                <button className="btn small" onClick={() => void openAll(o.id!)} data-testid="alarm-today-open-all">
+                  Jetzt an alle
+                </button>
+              )}
+            </li>
+          ))}
+        </ul>
       )}
     </section>
   );

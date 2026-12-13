@@ -2,7 +2,8 @@ import { RESTAURANTS, toIso } from '@liefo/engine';
 import { useEffect, useRef, useState } from 'react';
 import { useRole } from '../hooks/useRole';
 import { sha256Hex } from '../live/b64';
-import { useBridge, type BridgeStatus, type ServerRun, type SetupState } from '../live/bridge';
+import { exportSettings, importSettings, SETTINGS_NAMES } from '../ui/consoleSettings';
+import { useBridge, type BridgeStatus, type ServerRun, type RestoreView, type SetupState } from '../live/bridge';
 import { appUrl, FUNCTION_URL } from '../live/config';
 import { callFn } from '../live/http';
 import { useMeta, useMirror } from '../state/mirror';
@@ -392,6 +393,12 @@ function SetupChecklist() {
             {state.former.map((f) => (
               <div key={f.driver_id} data-testid="setup-former-row">
                 <b>{f.first_name}</b> <span className="muted">letzte Schicht {f.last_day.split('-').reverse().join('.')}</span>
+                {f.delete_on && (
+                  <span className="warn" data-testid="setup-former-delete-on">
+                    {' '}
+                    · wird am {f.delete_on.split('-').reverse().join('.')} gelöscht
+                  </span>
+                )}
                 <DriverGdpr driverId={f.driver_id} name={f.first_name} onMessage={setFormerMsg} />
               </div>
             ))}
@@ -420,6 +427,7 @@ function SetupChecklist() {
           </button>{' '}
           <span className="muted">Liefos eigene Tabellen als JSON, ohne Schlüssel und Push-Abos.</span>
         </p>
+        <BackupBox state={state} onState={setState} />
         {state.push_gone ? (
           <p className="small warn" data-testid="setup-push-gone">
             {state.push_gone} {state.push_gone === 1 ? 'Fahrer-Handy bekommt' : 'Fahrer-Handys bekommen'} keine Pushes mehr (vom Push-Dienst abgelehnt); die Fahrer-App bittet um Neu-Aktivieren.
@@ -427,6 +435,212 @@ function SetupChecklist() {
         ) : null}
       </details>
     </>
+  );
+}
+
+/** Tables a backup can put back (D-366), as the function knows them; the others have running numbers. */
+const RESTORE_TABLES: [string, string][] = [
+  ['shift_wishes', 'Wünsche und Schichten'],
+  ['plan_settings', 'Schichtplan-Einstellungen'],
+  ['plan_template', 'Standardwoche'],
+  ['wish_patterns', 'feste Wünsche'],
+  ['driver_prefs', 'Fahrer-Einstellungen'],
+  ['driver_lang', 'Sprache'],
+  ['driver_absences', 'Abwesenheiten'],
+  ['driver_free', 'freie Tage'],
+  ['driver_limits', 'Verdienstgrenzen'],
+  ['timesheet_acks', 'Stundenzettel bestätigt'],
+  ['shift_feedback', 'Rückmeldungen'],
+  ['shift_checkins', '„Bin dabei“'],
+  ['fn_calls', 'Function-Aufrufe'],
+];
+
+/**
+ * The weekly backup into the private bucket (D-358) and putting a table back from it or from a downloaded file
+ * (D-366): first what it would write, then with the table's name typed in. Former drivers deleted by themselves (D-367).
+ */
+function BackupBox({ state, onState }: { state: SetupState; onState: (s: SetupState) => void }) {
+  const b = useBridge();
+  const [list, setList] = useState<{ name: string; at: number; size: number }[] | null>(null);
+  const [msg, setMsg] = useState('');
+  const [source, setSource] = useState<string>('');
+  const [file, setFile] = useState<Record<string, Record<string, unknown>[]> | null>(null);
+  const [table, setTable] = useState('shift_wishes');
+  const [view, setView] = useState<RestoreView | null>(null);
+  const [confirm, setConfirm] = useState('');
+  const load = () =>
+    void b.backups().then((r) => {
+      if ('error' in r) setMsg(r.error);
+      else {
+        setList(r.backups);
+        if (!source && r.backups[0]) setSource(r.backups[0].name);
+      }
+    });
+  const from = (): { backup: string } | { rows: Record<string, unknown>[] } | null => (source === 'file' ? (file ? { rows: file[table] ?? [] } : null) : source ? { backup: source } : null);
+  const preview = () => {
+    const f = from();
+    if (!f) return setMsg('Erst eine Sicherung wählen.');
+    setView(null);
+    void b.restore(table, f).then((r) => ('error' in r ? setMsg(r.error) : (setView(r), setMsg(''))));
+  };
+  const kb = (n: number) => `${Math.max(1, Math.round(n / 1024)).toLocaleString('de-DE')} KB`;
+  return (
+    <details className="small" data-testid="setup-backups" onToggle={(e) => (e.currentTarget.open && !list ? load() : undefined)}>
+      <summary>
+        Sicherungen{state.backup_at ? `: zuletzt ${new Date(state.backup_at).toLocaleDateString('de-DE')}` : ''}
+        {state.backup_auto === false ? ' (wöchentlich aus)' : ''}
+      </summary>
+      <p className="row-btns">
+        <label className="toggle">
+          <input
+            type="checkbox"
+            checked={state.backup_auto !== false}
+            onChange={(e) => void b.backupAuto(e.target.checked).then((r) => ('error' in r ? setMsg(r.error) : onState({ ...state, backup_auto: r.backup_auto })))}
+            data-testid="backup-auto"
+          />{' '}
+          Jede Woche in einen privaten Speicher bei Supabase sichern (die letzten 4 bleiben)
+        </label>{' '}
+        <button
+          className="btn small"
+          onClick={() =>
+            void b.backupNow().then((r) => {
+              if ('error' in r && !('backups' in r)) return setMsg(r.error);
+              setList(r.backups);
+              setMsg('name' in r && r.name ? `Gesichert: ${r.name}` : `Nicht gesichert: ${r.error ?? 'unbekannt'}`);
+            })
+          }
+          data-testid="backup-now"
+        >
+          Jetzt sichern
+        </button>
+      </p>
+      {list && (
+        <p className="muted" data-testid="backup-list">
+          {list.length ? list.map((x) => `${x.name} (${kb(x.size)})`).join(' · ') : 'Noch keine Sicherung im Speicher.'}
+        </p>
+      )}
+      <p className="row-btns">
+        Zurückholen aus{' '}
+        <select value={source} onChange={(e) => (setSource(e.target.value), setView(null))} aria-label="Sicherung" data-testid="restore-source">
+          <option value="">Sicherung …</option>
+          {(list ?? []).map((x) => (
+            <option key={x.name} value={x.name}>
+              {x.name}
+            </option>
+          ))}
+          <option value="file">Datei vom Rechner …</option>
+        </select>{' '}
+        {source === 'file' && (
+          <input
+            type="file"
+            accept="application/json,.json"
+            onChange={(e) => {
+              const f = e.target.files?.[0];
+              if (!f) return;
+              void f.text().then((t) => {
+                try {
+                  const x = JSON.parse(t) as { tables?: Record<string, Record<string, unknown>[]> };
+                  if (!x.tables) throw new Error('keine Sicherung');
+                  setFile(x.tables);
+                  setMsg('');
+                } catch {
+                  setMsg('Das ist keine Liefo-Sicherung.');
+                }
+              });
+            }}
+            data-testid="restore-file"
+          />
+        )}{' '}
+        Tabelle{' '}
+        <select value={table} onChange={(e) => (setTable(e.target.value), setView(null))} aria-label="Tabelle" data-testid="restore-table">
+          {RESTORE_TABLES.map(([k, label]) => (
+            <option key={k} value={k}>
+              {label}
+            </option>
+          ))}
+        </select>{' '}
+        <button className="btn small" onClick={preview} data-testid="restore-preview">
+          Vorschau
+        </button>
+      </p>
+      {view && (
+        <div data-testid="restore-view">
+          <p>
+            {view.rows_backup} Zeilen in der Sicherung, {view.rows_now} jetzt: {view.fresh} würden neu angelegt, {view.changed} überschrieben, {view.same} sind gleich. Gelöscht wird nichts.
+            {view.sample.length ? <span className="muted"> Zum Beispiel: {view.sample.join(', ')}</span> : null}
+          </p>
+          {view.written !== undefined ? (
+            <p className="ok">{view.written} Zeilen zurückgeholt.</p>
+          ) : view.fresh + view.changed > 0 ? (
+            <p className="row-btns">
+              Zur Bestätigung „{view.table}“ eingeben:{' '}
+              <input value={confirm} onChange={(e) => setConfirm(e.target.value)} aria-label="Tabelle bestätigen" data-testid="restore-confirm" />{' '}
+              <button
+                className="btn small danger"
+                disabled={confirm !== view.table}
+                onClick={() => {
+                  const f = from();
+                  if (f) void b.restore(table, f, confirm).then((r) => ('error' in r ? setMsg(r.error) : (setView(r), setConfirm(''))));
+                }}
+                data-testid="restore-go"
+              >
+                Zurückholen
+              </button>
+            </p>
+          ) : null}
+        </div>
+      )}
+      <p>
+        <label className="toggle">
+          <input
+            type="checkbox"
+            checked={!!state.former_auto}
+            onChange={(e) => void b.formerAuto(e.target.checked).then((r) => ('error' in r ? setMsg(r.error) : onState({ ...state, former_auto: r.former_auto })))}
+            data-testid="former-auto"
+          />{' '}
+          Ehemalige 12 Monate nach der letzten Schicht automatisch löschen; die Alarm-Handys hören es 14 Tage vorher. Lohn- und Kassendaten bleiben.
+        </label>
+      </p>
+      <p className="row-btns">
+        {/* the settings of this browser to another computer (D-372) */}
+        Einstellungen dieser Konsole:{' '}
+        <button
+          className="btn small"
+          onClick={() => {
+            const f = exportSettings(localStorage);
+            const url = URL.createObjectURL(new Blob([JSON.stringify(f, null, 1)], { type: 'application/json' }));
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = `liefo-einstellungen-${berlinDay(Date.now())}.json`;
+            a.click();
+            setTimeout(() => URL.revokeObjectURL(url), 1000);
+            setMsg(`Exportiert: ${Object.keys(f.values).map((k) => SETTINGS_NAMES[k as keyof typeof SETTINGS_NAMES]).join(', ') || 'noch nichts eingestellt'}.`);
+          }}
+          data-testid="settings-export"
+        >
+          Exportieren
+        </button>{' '}
+        <label className="btn small">
+          Importieren
+          <input
+            type="file"
+            accept="application/json,.json"
+            hidden
+            onChange={(e) => {
+              const f = e.target.files?.[0];
+              if (!f) return;
+              void f.text().then((t) => {
+                const r = importSettings(localStorage, t);
+                setMsg('error' in r ? `Nicht übernommen: ${r.error}.` : `Übernommen: ${r.taken.map((k) => SETTINGS_NAMES[k]).join(', ')}. Seite neu laden, damit alles greift.`);
+              });
+            }}
+            data-testid="settings-import"
+          />
+        </label>
+        <span className="muted"> Lohn-CSV mit Lohnarten und DATEV-Nummern, Vorlagen, Nachtruhe.</span>
+      </p>
+      {msg && <p data-testid="backup-msg">{msg}</p>}
+    </details>
   );
 }
 

@@ -179,6 +179,8 @@ export const PAYROLL_COLUMNS = [
   { key: 'holiday', head: 'Std. Feiertag' },
   // planned hours of shifts called off sick (D-313)
   { key: 'sick', head: 'Krank (Std. laut Plan)' },
+  // a sick day of a call over 3 days whose eAU is not fetched yet (D-359)
+  { key: 'eau', head: 'eAU fehlt' },
 ] as const;
 
 /** The columns that can carry a wage type number of the payroll program (D-329): amounts and hours, not who and when. */
@@ -218,10 +220,18 @@ export type PayrollSep = ';' | ',' | '\t';
 export function payrollCsv(
   rows: TimesheetRow[],
   rule?: { break_after_min?: number | null; break_min?: number | null },
-  opts?: { columns?: readonly PayrollColumn[]; sep?: PayrollSep; perMonth?: boolean; codes?: Partial<Record<PayrollColumn, string>>; personnel?: Record<string, string> },
+  opts?: {
+    columns?: readonly PayrollColumn[];
+    sep?: PayrollSep;
+    perMonth?: boolean;
+    codes?: Partial<Record<PayrollColumn, string>>;
+    personnel?: Record<string, string>;
+    /** Sick days without the eAU, by driver (D-359). */
+    eauMissing?: Record<string, string[]>;
+  },
 ): string {
   const sep = opts?.sep ?? ';';
-  if (opts?.perMonth) return payrollMonthCsv(rows, rule, sep, opts.columns, opts.codes, opts.personnel);
+  if (opts?.perMonth) return payrollMonthCsv(rows, rule, sep, opts.columns, opts.codes, opts.personnel, opts.eauMissing);
   const pick = PAYROLL_COLUMNS.filter((c) => !opts?.columns || opts.columns.includes(c.key));
   const n = (x: number) => (sep === ',' ? String(x) : num(x));
   const money = (c: number) => (sep === ',' ? eur(c).replace(',', '.') : eur(c));
@@ -249,6 +259,7 @@ export function payrollCsv(
       sunday: n(sfnHours(d).sunday),
       holiday: n(sfnHours(d).holiday),
       sick: n(sickHours(d)),
+      eau: d.sick && opts?.eauMissing?.[r.driverId ?? '']?.includes(d.day) ? 'fehlt' : '',
     };
     return pick.map((c) => cell[c.key]).join(sep);
   });
@@ -268,12 +279,13 @@ function payrollMonthCsv(
   columns?: readonly PayrollColumn[],
   codes?: Partial<Record<PayrollColumn, string>>,
   personnel?: Record<string, string>,
+  eauMissing?: Record<string, string[]>,
 ): string {
   const pick = PAYROLL_COLUMNS.filter((c) => c.key !== 'from' && c.key !== 'to' && (!columns || columns.includes(c.key)));
   const n = (x: number) => (sep === ',' ? String(x) : num(x));
   const money = (c: number) => (sep === ',' ? eur(c).replace(',', '.') : eur(c));
   const quote = (t: string) => (/[;,\t"\r\n]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t);
-  const heads: Partial<Record<PayrollColumn, string>> = { date: 'Monat', break: 'Pause Min. gesamt', rule: 'Pausenregel zu kurz (Tage)' };
+  const heads: Partial<Record<PayrollColumn, string>> = { date: 'Monat', break: 'Pause Min. gesamt', rule: 'Pausenregel zu kurz (Tage)', eau: 'eAU fehlt (Tage)' };
   // the number of days right after who it is
   const at = pick.filter((c) => c.key === 'date' || c.key === 'name' || c.key === 'id' || c.key === 'pno').length;
   const lines = rows
@@ -303,6 +315,7 @@ function payrollMonthCsv(
         sunday: n(round1(sum((d) => sfnHours(d).sunday))),
         holiday: n(round1(sum((d) => sfnHours(d).holiday))),
         sick: n(round1(sum((d) => sickHours(d)))),
+        eau: String(days.filter((d) => d.sick && eauMissing?.[r.driverId ?? '']?.includes(d.day)).length),
       };
       const vals = pick.map((c) => cell[c.key]);
       return [...vals.slice(0, at), String(days.length), ...vals.slice(at)].join(sep);
@@ -318,4 +331,123 @@ export function ackText(r: Pick<TimesheetRow, 'ack' | 'ackChanged'>): string {
   if (!r.ack) return 'offen';
   const changed = r.ackChanged ? ` (damals ${eur(r.ack.pay_cents)} EUR, ${num(Math.round(r.ack.driven_min / 6) / 10)} h; seitdem geändert)` : '';
   return r.ack.status === 'ok' ? `bestätigt ${dmy(r.ack.at)}${changed}` : `Einwand ${dmy(r.ack.at)}: ${r.ack.reason ?? ''}${changed}`;
+}
+
+/** Sick days whose eAU is not fetched yet (D-359), by driver: every day of a call over 3 days without the tick. */
+export function eauMissingDays(eau: Record<string, { from: string; until: string; eau_at: number | null }[]> | undefined): Record<string, string[]> {
+  const out: Record<string, string[]> = {};
+  for (const [id, list] of Object.entries(eau ?? {}))
+    for (const x of list.filter((e) => e.eau_at == null))
+      for (let d = x.from; d <= x.until; d = new Date(Date.parse(`${d}T12:00:00Z`) + 86_400_000).toISOString().slice(0, 10)) (out[id] ??= []).push(d);
+  return out;
+}
+
+/** Rests under 11 h against rests of 12 h and more in a month (D-337), by driver id, from the day reports. */
+export function monthRests(reports: { day: string; data: DayReport }[], month: string): Record<string, { short: number; long: number }> {
+  const by = new Map<string, { day: string; from: number; to: number }[]>();
+  for (const r of reports)
+    for (const p of r.data.shiftPlan ?? [])
+      if (p.driverId && !p.cancelled && !p.noShow && !p.sick) by.set(p.driverId, [...(by.get(p.driverId) ?? []), { day: r.day, from: p.from, to: p.to }]);
+  const out: Record<string, { short: number; long: number }> = {};
+  for (const [id, list] of by) {
+    const s = list.sort((a, b) => a.day.localeCompare(b.day) || a.from - b.from);
+    let short = 0;
+    let long = 0;
+    for (let i = 1; i < s.length; i++) {
+      if (!s[i]!.day.startsWith(month)) continue;
+      const gap = Math.round((Date.parse(`${s[i]!.day}T00:00:00Z`) - Date.parse(`${s[i - 1]!.day}T00:00:00Z`)) / 60_000) - s[i - 1]!.to + s[i]!.from;
+      if (gap < 660) short++;
+      else if (gap >= 720) long++;
+    }
+    if (short || long) out[id] = { short, long };
+  }
+  return out;
+}
+
+/**
+ * What to look at before the payroll (D-357): objections of drivers still open, drivers without a personnel number,
+ * rests under 11 h the month did not make up, and sick days without the eAU. Empty when all is fine.
+ */
+export function monthCheck(
+  rows: TimesheetRow[],
+  opts: { personnel?: Record<string, string>; eauMissing?: Record<string, string[]>; rests?: Record<string, { short: number; long: number }>; month: string },
+): string[] {
+  const out: string[] = [];
+  const disputed = rows.filter((r) => r.ack?.status === 'disputed');
+  if (disputed.length) out.push(`Einwand offen: ${disputed.map((r) => `${r.name} („${r.ack?.reason ?? ''}“)`).join(', ')}`);
+  const noPno = rows.filter((r) => r.driverId && r.perDay.some((d) => d.hours > 0) && !opts.personnel?.[r.driverId]);
+  if (noPno.length) out.push(`Ohne Personalnummer: ${noPno.map((r) => r.name).join(', ')}`);
+  const rest = rows.filter((r) => r.driverId && (opts.rests?.[r.driverId]?.short ?? 0) > (opts.rests?.[r.driverId]?.long ?? 0));
+  if (rest.length) out.push(`Ruhe nicht ausgeglichen: ${rest.map((r) => `${r.name} (${opts.rests![r.driverId!]!.short}× unter 11 h, ${opts.rests![r.driverId!]!.long}× ab 12 h)`).join(', ')}`);
+  const eau = rows
+    .map((r) => ({ r, days: (opts.eauMissing?.[r.driverId ?? ''] ?? []).filter((d) => d.startsWith(opts.month)) }))
+    .filter((x) => x.days.length);
+  if (eau.length) out.push(`eAU fehlt: ${eau.map((x) => `${x.r.name} (${x.days.length} ${x.days.length === 1 ? 'Tag' : 'Tage'})`).join(', ')}`);
+  return out;
+}
+
+/** Hours and amounts in DATEV LODAS (D-356): Bearbeitungsschlüssel 1 for hours, 2 for amounts. */
+const DATEV_BS: Partial<Record<PayrollColumn, { bs: number; value: (d: TimesheetDay[]) => number }>> = {
+  hours: { bs: 1, value: (d) => d.reduce((a, x) => a + x.hours, 0) },
+  work: { bs: 1, value: (d) => d.reduce((a, x) => a + x.hours - (x.breakMin ?? 0) / 60, 0) },
+  pay: { bs: 2, value: (d) => d.reduce((a, x) => a + x.payCents, 0) / 100 },
+  tips: { bs: 2, value: (d) => d.reduce((a, x) => a + x.tipsCents, 0) / 100 },
+  bonus: { bs: 2, value: (d) => d.reduce((a, x) => a + x.bonusCents, 0) / 100 },
+  night: { bs: 1, value: (d) => d.reduce((a, x) => a + sfnHours(x).night, 0) },
+  sunday: { bs: 1, value: (d) => d.reduce((a, x) => a + sfnHours(x).sunday, 0) },
+  holiday: { bs: 1, value: (d) => d.reduce((a, x) => a + sfnHours(x).holiday, 0) },
+  sick: { bs: 1, value: (d) => d.reduce((a, x) => a + sickHours(x), 0) },
+};
+
+/**
+ * The month for DATEV LODAS as ASCII import (D-356): one line per driver and wage type with a number (D-329), with the
+ * personnel number (D-336), the month and the value; hours with Bearbeitungsschlüssel 1, amounts with 2. Drivers
+ * without a numeric personnel number are left out and named in a comment line, as are columns without a wage type.
+ */
+export function datevLodas(
+  rows: TimesheetRow[],
+  month: string,
+  opts: { codes?: Partial<Record<PayrollColumn, string>>; personnel?: Record<string, string>; berater?: string; mandant?: string },
+): { text: string; lines: number; skipped: string[] } {
+  const period = `01.${month.slice(5, 7)}.${month.slice(0, 4)}`;
+  const coded = (Object.keys(DATEV_BS) as PayrollColumn[]).filter((k) => /^\d{1,4}$/.test(opts.codes?.[k] ?? ''));
+  const skipped: string[] = [];
+  const lines: string[] = [];
+  for (const r of [...rows].sort((a, b) => a.name.localeCompare(b.name, 'de'))) {
+    const days = r.perDay.filter((d) => d.day.startsWith(month));
+    if (!days.length) continue;
+    const pno = opts.personnel?.[r.driverId ?? ''] ?? '';
+    if (!/^\d{1,5}$/.test(pno) || Number(pno) < 1) {
+      skipped.push(r.name);
+      continue;
+    }
+    for (const k of coded) {
+      const v = Math.round(DATEV_BS[k]!.value(days) * 100) / 100;
+      if (!v) continue;
+      lines.push(`10;${Number(pno)};${period};${v.toFixed(2).replace('.', ',')};${DATEV_BS[k]!.bs};${opts.codes![k]};`);
+    }
+  }
+  const ascii = (t: string) => t.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^\x20-\x7e]/g, '?');
+  const head = [
+    '[Allgemein]',
+    'Ziel=LODAS',
+    'Version_SST=1.0',
+    `BeraterNr=${(opts.berater ?? '').replace(/\D/g, '')}`,
+    `MandantenNr=${(opts.mandant ?? '').replace(/\D/g, '')}`,
+    'Feldtrennzeichen=;',
+    'Zahlenkomma=,',
+    'Datumsformat=TT.MM.JJJJ',
+    "Stringbegrenzer='",
+    'Kommentarzeichen=*',
+    '',
+    `* Liefo, Bewegungsdaten ${month.slice(5, 7)}/${month.slice(0, 4)}: Stunden mit BS 1, Betraege mit BS 2`,
+    ...(skipped.length ? [`* ohne Personalnummer (Ziffern), nicht enthalten: ${ascii(skipped.join(', '))}`] : []),
+    ...(coded.length < Object.keys(DATEV_BS).length ? [`* ohne Lohnart (Ziffern), nicht enthalten: ${(Object.keys(DATEV_BS) as PayrollColumn[]).filter((k) => !coded.includes(k)).map((k) => ascii(PAYROLL_COLUMNS.find((c) => c.key === k)!.head)).join(', ')}`] : []),
+    '',
+    '[Satzbeschreibung]',
+    '10;u_lod_bwd_buchung_standard;pnr#bwd;abrechnung_zeitraum#bwd;bs_wert_butab#bwd;bs_nr#bwd;la_eigene#bwd;',
+    '',
+    '[Bewegungsdaten]',
+  ];
+  return { text: [...head, ...lines].join('\r\n') + '\r\n', lines: lines.length, skipped };
 }

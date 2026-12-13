@@ -519,6 +519,11 @@ class Remote {
     return this.planCall<{ token: string | null }>('/driver/calendar', revoke ? { revoke: true } : {});
   }
 
+  /** What Liefo keeps about him (D-363), Art. 15 DSGVO. */
+  async myData(): Promise<Record<string, unknown> | { error: string }> {
+    return this.planCall<Record<string, unknown>>('/driver/my-data', {});
+  }
+
   /** "Gesehen" on a confirmed shift (D-147). */
   async shiftSeen(day: string): Promise<DriverPlan | { error: string }> {
     return this.planCall('/driver/shift-seen', { day });
@@ -785,6 +790,8 @@ export interface DriverPlan {
   away_today?: boolean;
   /** Sick for more than 3 days (D-338): the day from which an eAU is needed. */
   au_due?: string;
+  /** Sundays he may still work this year when the law limits it (D-364). */
+  sundays_left?: number;
 }
 
 /** Cash taken for orders paid on delivery and what the dispatcher received (D-123). */

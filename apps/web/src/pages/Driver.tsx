@@ -1465,6 +1465,13 @@ function ShiftWishes() {
       )}
       {plan && <FreeToday plan={plan} apply={apply} />}
       {list && <CalendarSubscribe />}
+      {plan?.sundays_left != null && (
+        // Sundays left by § 11 ArbZG when they limit him (D-364)
+        <p className={`small ${plan.sundays_left === 0 ? 'warn' : 'muted'}`} data-testid="driver-sundays">
+          {trf('Sonntage: noch {n} in diesem Jahr möglich (15 bleiben frei, Arbeitszeitgesetz).', { n: plan.sundays_left })}
+        </p>
+      )}
+      {list && <MyData />}
       {plan?.week && <MyWeek week={plan.week} />}
       {plan?.asks && (
         <p className="muted small" data-testid="driver-asks">
@@ -1703,6 +1710,30 @@ function CalendarSubscribe() {
       </p>
       {err && <p className="err">{err}</p>}
     </div>
+  );
+}
+
+/** His own data as a file (D-363), Art. 15 DSGVO: shifts, wishes, messages, sick calls. */
+function MyData() {
+  const [err, setErr] = useState('');
+  return (
+    <p className="small row-btns" data-testid="driver-mydata">
+      <button
+        className="btn small"
+        onClick={() =>
+          void remote.myData().then((r) => {
+            if ('error' in r && typeof r.error === 'string') return setErr(r.error);
+            setErr('');
+            downloadCsvLike(`liefo-meine-daten-${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify(r, null, 1), 'application/json');
+          })
+        }
+        data-testid="driver-mydata-btn"
+      >
+        {tr('Meine Daten herunterladen')}
+      </button>{' '}
+      <span className="muted">Alles, was Liefo über dich speichert: Schichten, Wünsche, Nachrichten, Krankmeldungen (DSGVO Art. 15).</span>
+      {err && <span className="err"> {err}</span>}
+    </p>
   );
 }
 

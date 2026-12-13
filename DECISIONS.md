@@ -786,3 +786,43 @@ Die Spalten und die Tabelle kommen mit `20261210000001_bonus_free_swap.sql` (bis
 **D-354 Zufriedenheit im Wochenbericht.** Der Wochenbericht nennt den Anteil der guten Rückmeldungen der Woche und der Vorwoche („Zufriedenheit 75 % (Vorwoche 60 %)“).
 
 **D-355 Tablet bittet um „Gleich fertig“.** Wartet der Fahrer schon an der Theke und ist die Bestellung noch nicht fertig, stehen die Knöpfe hervorgehoben mit „Fahrer wartet – kurz Bescheid geben“. Nebenbei: die Meldung nach einem Tipp am Tablet bleibt stehen, statt vom Neuladen gelöscht zu werden.
+
+**D-356 DATEV-Export.** Neben der Lohn-CSV schreibt „DATEV“ den Monat als ASCII-Import für DATEV LODAS (`datevLodas`): Kopf mit Berater- und Mandanten-Nr. (unter „Spalten“, im Browser gemerkt), Satzbeschreibung `u_lod_bwd_buchung_standard` mit Personalnummer, Abrechnungsmonat, Wert, Bearbeitungsschlüssel (1 Stunden, 2 Beträge) und eigener Lohnart. Eine Zeile je Fahrer und Lohnart mit Ziffern-Nummer (D-329) und Wert ungleich 0. Fahrer ohne Personalnummer aus Ziffern und Spalten ohne Lohnart stehen als Kommentarzeile darin und in der Meldung darunter. Ohne Umlaute, damit der ANSI-Import nicht stolpert.
+
+**D-357 Monats-Check vor der Lohnabrechnung.** Vor Lohn-CSV und DATEV prüft die Konsole den gewählten Monat (`monthCheck`): offene Einwände der Fahrer (D-149), Fahrer mit Stunden ohne Personalnummer, Ruhe unter 11 h, die der Monat nicht ausgeglichen hat (aus den Tagesberichten, `monthRests`), und Krankheitstage ohne eAU (D-359). Gibt es etwas, steht die Liste über den Knöpfen mit „Trotzdem herunterladen“; sonst lädt die Datei sofort.
+
+**D-358 Wöchentliche Sicherung.** Die 18-Uhr-Prüfung legt einmal pro Woche die Sicherung (D-351) als JSON in den privaten Bucket `liefo-backups` desselben Supabase-Projekts (die erste Sicherung legt ihn an, nur die Service-Role kommt heran); die letzten 4 bleiben. In der Checkliste unter „Sicherungen“: Liste, „Jetzt sichern“ und ein Schalter, um die wöchentliche Sicherung abzuschalten (`ops.backupAt`, `ops.backupOff`; `/console/backups`, `/console/backup-now`, `/console/backup-auto`). Kein weiteres Konto, kein Dritter.
+
+**D-359 eAU abgerufen.** Krankmeldungen bleiben 400 Tage im Protokoll (`ops.sickLog`: erster und letzter Tag, „Wieder gesund“ kürzt auf gestern). Dauert eine länger als 3 Kalendertage, zeigt die Fahrerkarte „Krank Do., 03.12.–So., 06.12.: eAU abgerufen“ zum Abhaken (`/console/eau`). Die Lohn-CSV hat die Spalte „eAU fehlt“ (je Tag „fehlt“ an Krankheitstagen ohne Haken, im Monat die Zahl der Tage); die Auskunft (D-328) enthält die Krankmeldungen.
+
+**D-360 Ausgleich im Vorschlag.** Mit der Gaststätten-Ausnahme (D-318) plant Liefo selbst keine weitere Ruhe unter 11 h, solange eine frühere des Monats nicht durch eine Ruhe ab 12 h ausgeglichen ist (`makeUpBlocker`, § 5 Abs. 2 ArbZG): Vorschlag, Standardwoche, Tausch ohne Freigabe und Einteilen nennen „frühere verkürzte Ruhe noch nicht ausgeglichen“; beim Bestätigen kommt 409 `law` mit „Trotzdem bestätigen“.
+
+**D-361 Wer nicht gelesen hat.** Die Nachricht an alle zeigt neben „gelesen: …“ auch „nicht gelesen: Can, Ida“ (`unread_names`): bei einer Gruppe deren Fahrer, bei „alle“ die Fahrer mit Handy oder Wunsch ab heute.
+
+**D-362 Nachricht an mehrere.** In „Nachricht an alle Fahrer“ führt „Ausgewählte Fahrer …“ zu Häkchen je Fahrer; die Nachricht geht als Einzelnachricht (D-321) an jeden, mit Antwortknöpfen und Verlauf (`/console/driver-message` mit `driver_ids`, 1 bis 50).
+
+**D-363 Meine Daten in der Fahrer-App.** „Meine Daten herunterladen“ im Bereich Wünsche gibt dem Fahrer dieselbe Auskunft wie der Konsole (`/driver/my-data`, Art. 15 DSGVO) als JSON-Datei.
+
+**D-364 Sonntage in der Fahrer-App.** Begrenzt das Gesetz die Sonntage (52 − 15 frei − gearbeitet − geplant ist weniger als die Sonntage, die das Jahr noch hat), zeigt die App „Sonntage: noch 1 in diesem Jahr möglich“ (`sundays_left`, je Function-Instanz 10 Minuten gemerkt).
+
+**D-365 Vorlagen für Einzelnachrichten.** Die Fahrerkarte hat „Als Vorlage“ und „Vorlage …“ wie die Nachricht an alle (`liefo-message-templates`, im Browser). `{Name}` im Text wird beim Senden zum Vornamen des Fahrers, auch bei mehreren (D-362).
+
+**D-366 Zurückholen aus einer Sicherung.** Unter „Sicherungen“: Sicherung aus dem Bucket oder eine heruntergeladene Datei, Tabelle wählen, „Vorschau“ zeigt Zeilen in der Sicherung und jetzt, neu, überschrieben, gleich. Erst mit dem eingetippten Tabellennamen schreibt „Zurückholen“ die neuen und abweichenden Zeilen per Schlüssel (`/console/restore`, `RESTORE_KEYS`); gelöscht wird nichts, unbekannte Spalten fallen weg, im Protokoll (D-218) vermerkt. Tabellen mit laufender Nummer (offene Schichten, Bargeld, Anfragen) gehen nicht.
+
+**D-367 Ehemalige automatisch löschen.** Einschaltbar unter „Sicherungen“ (`/console/former-auto`, aus ab Werk): 14 Tage vor 12 Monaten ohne Schicht hören die Alarm-Handys „Ehemalige werden gelöscht … am 22.12.2026“, die Checkliste zeigt das Datum; danach löscht die 18-Uhr-Prüfung wie „Daten löschen“ (D-328), nicht bei bestätigten Schichten oder offenem Bargeld. Wer wieder eine Schicht hat, fällt aus der Liste.
+
+**D-368 Theken-Wartezeit je Restaurant.** Unter „Restaurant langsam“ steht „Ø an der Theke (7 / 30 Tage)“ je Restaurant aus den Tagesberichten, nach Zustellungen gewichtet, das langsamste zuerst (`counter_waits`).
+
+**D-369 Ton bei Ankunft.** Mit „Ton“ an spielt das Tablet drei tiefe Töne, wenn ein Fahrer neu an der Theke steht (nicht für die beim Anmelden schon wartenden); abschaltbar mit „Fahrer da“.
+
+**D-370 Woche als Bon.** „Letzte 7 Tage“ am Tablet hat „Als Bon drucken“ für den 80-mm-Drucker wie der Tagesabschluss (D-116).
+
+**D-371 „Jetzt an alle“ am Alarm-Handy.** „Heute“ am Alarm-Handy zeigt jede offene Schicht mit „Jetzt an alle“ (`/alarm/today-open-all`, das Handy weist sich mit seinem Endpoint aus): wie in der Konsole (D-188) alle Fahrer ohne Schicht, die noch nichts gehört haben, sofort.
+
+**D-372 Einstellungen mitnehmen.** „Einstellungen dieser Konsole: Exportieren / Importieren“ unter „Sicherungen“: Lohn-CSV mit Spalten, Lohnarten und DATEV-Nummern, Vorlagen für Nachrichten an alle und an Einzelne, Nachtruhe als JSON (`consoleSettings`). Beim Import nur diese Schlüssel mit passendem Wert, nie Token oder Schlüssel.
+
+**D-373 Sparstufe 1 für die Konsole.** Ab 75 % hochgerechnet (D-335) sagt `/console/pull` `saver_level: 1`; die Konsole fragt dann ohne Realtime alle 7 statt 5 Sekunden.
+
+**D-374 Lesen und eAU im Wochenbericht.** Der Wochenbericht nennt „Einzelnachrichten 7 Tage: 4 von 5 gelesen, im Mittel nach 15 min“ (Median aus `readAt`) und „eAU noch nicht abgerufen: 1“.
+
+**D-375 Nach „Geht nicht“ ausschreiben.** Antwortet ein Fahrer „Geht nicht“, zeigt seine Karte seine nächste Schicht mit „Ausschreiben“ (`/console/shift-reopen`): abgesagt („Neu ausgeschrieben: Fahrer kann nicht“, zählt als Absage), zuerst an die Warteliste (D-220), sonst an alle anderen; der Fahrer hört es per Push.
