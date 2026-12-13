@@ -2030,6 +2030,8 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
       for (const x of await db.allSubscriptions()) counts.set(x.driverId, (counts.get(x.driverId) ?? 0) + 1);
       const [last] = await db.reports(1);
       const missing = await db.missingTables(PLAN_TABLES);
+      // the weekly backup is also due here (D-358): the 18:00 check runs only once a phone is coupled
+      await autoBackup().catch(() => null);
       return json(200, {
         missing,
         migration: migrationsFor(missing),

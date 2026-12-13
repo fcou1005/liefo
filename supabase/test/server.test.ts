@@ -4558,6 +4558,15 @@ describe('weekly backup, eAU fetched, made-up rest, unread names, several driver
     expect((await (await t.post('/console/backup-now', {})).json()).backups).toHaveLength(4);
   });
 
+  it('backs up when the checklist loads and a backup is due, without phones (D-358)', async () => {
+    const t = await setup();
+    await t.post('/console/setup', {});
+    expect([...t.db.backups.keys()]).toEqual(['liefo-2026-12-08-1300.json']);
+    await t.post('/console/setup', {});
+    expect(t.db.backups.size).toBe(1);
+    expect((await (await t.post('/console/setup', {})).json()).backup_at).toBe(t.now.t);
+  });
+
   it('keeps sick calls for the eAU and lets the dispatcher tick it fetched (D-359)', async () => {
     expect(eauNeeded({ from: '2026-12-08', until: '2026-12-10' })).toBe(false);
     expect(eauNeeded({ from: '2026-12-08', until: '2026-12-11' })).toBe(true);
