@@ -2822,7 +2822,7 @@ function DriverExtras({ plan, driverId, name }: { plan: Plan; driverId: string; 
       {eau.length > 0 && (
         <p data-testid="driver-eau">
           {eau.map((x) => (
-            <label key={x.from} className="toggle">
+            <label key={x.from}>
               <input
                 type="checkbox"
                 checked={x.eau_at != null}
