@@ -423,10 +423,10 @@ test('the last 7 days for the restaurant, the waiting driver asks for "Gleich fe
   await expect(week).toContainText('Ø Fahrer an der Theke3,4 min');
   await expect(week).toContainText('Fahrer meldeten „langsam“ (30 Tage)2');
   await week.screenshot({ path: 'test-results/tablet-week.png' });
-  // saving step 1: no poll after 21 s, one after 31 s (D-353)
+  // saving step 1: no poll after 21 s (every 30 s, or 60 s with Realtime as in CI), then again by 61 s (D-353)
   const before = polls;
   await page.clock.fastForward(21_000);
   expect(polls).toBe(before);
-  await page.clock.fastForward(10_000);
-  await expect.poll(() => polls).toBe(before + 1);
+  await page.clock.fastForward(40_000);
+  await expect.poll(() => polls).toBeGreaterThan(before);
 });
