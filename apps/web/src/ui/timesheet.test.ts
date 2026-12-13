@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { DayDriver, DayReport } from './dayReport';
-import { ackText, breakCheck, cleanWageType, datevLodas, eauMissingDays, monthCheck, monthRests, payrollCsv, sfnHours, sickHours, timesheet, timesheetCsv } from './timesheet';
+import { ackText, breakCheck, cleanWageType, datevLodas, eauMissingDays, monthCheck, monthCorrections, monthRests, monthTotals, parsePersonnelCsv, payrollCsv, sfnHours, sickHours, timesheet, timesheetCsv } from './timesheet';
 
 const row = (name: string, hours: number, more: Partial<DayDriver> = {}): DayDriver => ({
   driverId: `drv_${name.toLowerCase()}`,
@@ -168,10 +168,41 @@ describe('timesheet per driver and month (D-138)', () => {
       'Ohne Personalnummer: Can',
       'Ruhe nicht ausgeglichen: Lea (2× unter 11 h, 1× ab 12 h)',
       'eAU fehlt: Ida (1 Tag)',
+      // open cash and unconfirmed timesheets (D-376)
+      'Bargeld offen: Lea 2,50 €',
+      'Stundenzettel nicht bestätigt: Lea',
     ]);
-    expect(monthCheck(timesheet(reports, '2026-12'), { month: '2026-12', personnel: { drv_lea: '1', drv_can: '2' } })).toEqual([]);
+    const okAcks = ['drv_lea', 'drv_can'].map((driver_id) => ({ driver_id, month: '2026-12', status: 'ok' as const, reason: null, pay_cents: 0, driven_min: 0, at: 0 }));
+    expect(monthCheck(timesheet(reports, '2026-12', okAcks), { month: '2026-12', personnel: { drv_lea: '1', drv_can: '2' } })).toEqual(['Bargeld offen: Lea 2,50 €']);
     const r = (d: string, from: number, to: number) => day(d, { shiftPlan: [{ driverId: 'drv_lea', name: 'Lea', from, to, cancelled: false, noShow: false }] });
     expect(monthRests([r('2026-12-01', 900, 1440), r('2026-12-02', 600, 1200), r('2026-12-03', 900, 1440)], '2026-12')).toEqual({ drv_lea: { short: 1, long: 1 } });
+  });
+
+  it('closes the month and lists what changed since (D-379)', () => {
+    const t = timesheet(reports, '2026-12');
+    const closed = monthTotals(t);
+    expect(Object.keys(closed).sort()).toEqual(['drv_can', 'drv_ida', 'drv_lea']);
+    expect(monthCorrections(closed, t)).toEqual([]);
+    const lea = closed.drv_lea!;
+    const before = { ...closed, drv_lea: { ...lea, hours: lea.hours - 0.5, pay_cents: lea.pay_cents - 700 } };
+    expect(monthCorrections(before, t).map((x) => x.text)).toEqual(['Lea +0,5 h +7,00 €']);
+    const more = { ...closed, drv_lea: { ...lea, sick_hours: lea.sick_hours + 1, hours: lea.hours + 1 } };
+    expect(monthCorrections(more, t).map((x) => x.text)).toEqual(['Lea −1 h −1 h krank']);
+    expect(monthCheck(t, { month: '2026-12', personnel: { drv_lea: '1', drv_can: '2' }, closed: { at: 1, totals: before } })).toContain('Seit dem Abschluss geändert: Lea +0,5 h +7,00 €');
+  });
+
+  it('reads personnel numbers from a CSV by name or id (D-380)', () => {
+    const drivers = [
+      { id: 'drv_lea', name: 'Lea' },
+      { id: 'drv_can', name: 'Can' },
+    ];
+    expect(parsePersonnelCsv('\uFEFFFahrer;Nummer\r\n"Lea";1001\r\ndrv_can,1002\r\nOtto;9\r\n\r\nnur', drivers)).toEqual({
+      entries: [
+        { driver_id: 'drv_lea', no: '1001' },
+        { driver_id: 'drv_can', no: '1002' },
+      ],
+      unknown: ['Otto'],
+    });
   });
 
   it('writes the month for DATEV LODAS with personnel number, wage type and value (D-356)', () => {
@@ -183,6 +214,11 @@ describe('timesheet per driver and month (D-138)', () => {
     const data = lines.slice(lines.indexOf('[Bewegungsdaten]') + 1).filter(Boolean);
     // Lea: 6,5 h driven less 45 min breaks; 91 € with tips; tips have no number of digits, so left out
     expect(data).toEqual(['10;17;01.12.2026;5,75;1;100;', '10;17;01.12.2026;91,00;2;200;']);
+    // the same lines for the preview table (D-393)
+    expect(d.rows).toEqual([
+      { name: 'Lea', pno: '17', column: 'Arbeitszeit Std.', code: '100', bs: 1, value: '5,75' },
+      { name: 'Lea', pno: '17', column: 'Verdienst EUR (inkl. Trinkgeld)', code: '200', bs: 2, value: '91,00' },
+    ]);
     expect(d.skipped).toEqual(['Can', 'Ida']);
     expect(d.text).toContain('* ohne Personalnummer (Ziffern), nicht enthalten: Can, Ida');
     expect(d.lines).toBe(2);

@@ -826,3 +826,43 @@ Die Spalten und die Tabelle kommen mit `20261210000001_bonus_free_swap.sql` (bis
 **D-374 Lesen und eAU im Wochenbericht.** Der Wochenbericht nennt „Einzelnachrichten 7 Tage: 4 von 5 gelesen, im Mittel nach 15 min“ (Median aus `readAt`) und „eAU noch nicht abgerufen: 1“.
 
 **D-375 Nach „Geht nicht“ ausschreiben.** Antwortet ein Fahrer „Geht nicht“, zeigt seine Karte seine nächste Schicht mit „Ausschreiben“ (`/console/shift-reopen`): abgesagt („Neu ausgeschrieben: Fahrer kann nicht“, zählt als Absage), zuerst an die Warteliste (D-220), sonst an alle anderen; der Fahrer hört es per Push.
+
+**D-376 Monats-Check mit Bargeld und Bestätigung.** Der Monats-Check vor Lohn-CSV und DATEV (D-357) nennt zusätzlich „Bargeld offen: Lea 2,50 €“ (Tage mit kassiertem und abgegebenem Betrag im Bericht) und „Stundenzettel nicht bestätigt: …“ (Fahrer mit Stunden ohne Bestätigung, D-149).
+
+**D-377 Gescheiterte Sicherung.** Scheitert die tägliche Sicherung (D-358), merkt sich der Server den Fehler (`backupError`) und schickt einmal einen ruhigen Alarm „Liefo: Sicherung gescheitert“; Checkliste und „Sicherungen“ zeigen „Letzte Sicherung gescheitert (Zeit): Fehler“. Die nächste gelungene Sicherung löscht den Fehler.
+
+**D-378 Sicherung herunterladen.** Jede Sicherung in der Liste hat „herunterladen“ (`/console/backup-get`, nur gültige Namen aus dem Bucket); die Datei taugt auch für „Zurückholen aus Datei“ (D-366).
+
+**D-379 Monat abschließen.** Nach dem Lohnexport „Monat abschließen“ (`/console/month-close`): gespeichert werden Stunden, Verdienst und Krankstunden je Fahrer (13 Monate). Danach zeigen die Zeile unter dem Export und der Monats-Check „Seit dem Abschluss geändert: Lea +0,5 h +7,00 €“ als Korrekturliste; „Neu abschließen“ übernimmt den neuen Stand.
+
+**D-380 Personalnummern aus CSV.** „Personalnummern aus CSV“ liest eine Zeile je Fahrer (Vorname oder Fahrer-ID; Nummer, Trenner `;`, `,` oder Tab, Kopfzeile erlaubt) und schreibt per `/console/personnel-nos`; unbekannte Namen, ungültige und doppelte Nummern werden genannt und nicht übernommen.
+
+**D-381 eAU überfällig.** Ist 3 Tage nach dem Ende einer Krankmeldung die eAU nicht abgehakt (D-359), hört die Disposition einmal „Liefo: eAU fehlt noch“ (18-Uhr-Prüfung); die Fahrerkarte markiert die Zeile „(überfällig)“.
+
+**D-382 Krankheitstage 12 Monate.** Die Fahrerkarte zeigt „Krank in 12 Monaten: N Tage“ aus den Krankmeldungen; ab 42 Tagen mit Hinweis „Entgeltfortzahlung prüfen (§ 3 EFZG, je Krankheit)“. Ob es dieselbe Krankheit ist, weiß Liefo nicht; der Hinweis ersetzt keine Prüfung.
+
+**D-383 Antwort bis.** Eine Einzelnachricht kann eine Frist haben (30 min bis 24 h, `due_min`). Der Fahrer sieht „Bitte antworten bis 18:00.“; ohne Antwort zur Frist hören die Alarm-Handys einmal „Liefo: keine Antwort“. Geprüft wird beim Abruf einer offenen Konsole (höchstens einmal je Minute) und in der 18-Uhr-Prüfung.
+
+**D-384 Krankmeldungen in der Fahrer-App.** Unter „Meine Schichten“ stehen die Krankmeldungen der letzten 62 Tage mit „✓ eAU liegt vor“ oder „eAU noch nicht abgerufen – bitte beim Arzt melden lassen“.
+
+**D-385 Fahrergruppen.** Beim Senden an ausgewählte Fahrer (D-362) speichert „Als Gruppe speichern“ die Auswahl unter einem Namen („Abendteam“) auf diesem Rechner; „Gruppe …“ wählt sie wieder aus. Gruppen reisen mit dem Einstellungs-Export (D-372).
+
+**D-386 „Fahrer gleich da“.** Das Tablet zeigt an der Bestellung „Fahrer gleich da“, sobald die Ankunft des Fahrers höchstens 3 Minuten entfernt ist und er noch nicht wartet.
+
+**D-387 Hinweis bei langer Wartezeit.** Warten Fahrer an diesem Restaurant in den letzten 7 Tagen im Schnitt über 6 Minuten an der Theke (`GET /api/v1/week`), zeigt das Tablet einmal beim Öffnen einen Hinweis darauf.
+
+**D-388 Zuschlag am Alarm-Handy.** „Heute“ am Alarm-Handy hat je offener Schicht „+5 € Zuschlag“ (`/alarm/today-open-bonus`, wie der Zuschlag-Knopf D-177); braucht die Spalte `open_shifts.bonus_cents`, sonst 503 mit Hinweis auf die Migration.
+
+**D-389 Einen Fahrer zurückholen.** Beim Zurückholen (D-366) lässt sich für Tabellen mit Fahrer-ID ein Fahrer wählen; dann werden nur seine Zeilen verglichen und geschrieben.
+
+**D-390 Datenschutz-Protokoll.** Auskunft durch die Konsole und durch den Fahrer selbst, Löschen (von Hand und nach 12 Monaten) und Zurückholen werden mit Zeit und Fahrer im Betriebszustand protokolliert (höchstens 200 Einträge, 3 Jahre); „Sicherungen“ zeigt die letzten 50.
+
+**D-391 Wichtige Nachricht bestätigen.** „Wichtig: Fahrer bestätigen lassen“ bei der Nachricht an alle: der Fahrer sieht „Wichtig: bitte bestätigen“ mit „Gelesen und verstanden“, die Konsole „bestätigt: Lea Di., 15:05“ je Fahrer mit Uhrzeit.
+
+**D-392 Antwortbilanz.** Die Fahrerkarte zeigt die Antworten auf Einzelnachrichten der letzten 30 Tage: „1× OK, 3× „Geht nicht“, 0× „Bitte anrufen“, 1× keine“.
+
+**D-393 DATEV-Vorschau.** Vor dem DATEV-Download erscheint immer eine Tabelle der Zeilen (Fahrer, Personalnummer, Lohnart, Spalte, Stunden oder Euro, Wert), zusammen mit dem Monats-Check.
+
+**D-394 Fahrer suchen.** Über „Stunden diesen Monat“ steht „Fahrer suchen …“: der Anfang des Vornamens filtert die Tabelle, bei genau einem Treffer öffnet sich seine Karte.
+
+**D-395 Eigener 24-Wochen-Schnitt.** Die Fahrer-App zeigt „Schnitt der letzten 24 Wochen: X h pro Woche“ (gefahrene Zeit, wie D-364 aus den Tagesberichten); über 48 h mit „sprich mit der Disposition“ (§ 3 ArbZG).

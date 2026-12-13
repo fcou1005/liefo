@@ -588,17 +588,18 @@ class LiveBridge {
   }
 
   /** A notice to all drivers (D-302) or a group (D-322), or none. */
-  async notice(text: string | null, to: NoticeTo = 'all'): Promise<{ notice: NoticeView | null; push?: { sent: number; failed: number }; drivers?: number } | { error: string }> {
+  async notice(text: string | null, to: NoticeTo = 'all', confirm = false): Promise<{ notice: NoticeView | null; push?: { sent: number; failed: number }; drivers?: number } | { error: string }> {
     const r = await this.post<{ notice: NoticeView | null; push?: { sent: number; failed: number }; drivers?: number }>(
       '/console/notice',
-      text === null ? { clear: true } : { text, ...(to !== 'all' ? { to } : {}) },
+      // an important one to confirm (D-391)
+      text === null ? { clear: true } : { text, ...(to !== 'all' ? { to } : {}), ...(confirm ? { confirm: true } : {}) },
     );
     return r.status === 200 ? r.body : { error: errorText(r) };
   }
 
   /** The same message to several ticked drivers (D-362); {Name} becomes each one's first name (D-365). */
-  async driverMessageMany(driverIds: string[], text: string): Promise<{ drivers: number; push: { sent: number; failed: number } } | { error: string }> {
-    const r = await this.post<{ drivers: number; push: { sent: number; failed: number } }>('/console/driver-message', { driver_ids: driverIds, text });
+  async driverMessageMany(driverIds: string[], text: string, dueMin?: number | null): Promise<{ drivers: number; push: { sent: number; failed: number } } | { error: string }> {
+    const r = await this.post<{ drivers: number; push: { sent: number; failed: number } }>('/console/driver-message', { driver_ids: driverIds, text, ...(dueMin ? { due_min: dueMin } : {}) });
     return r.status === 200 ? r.body : { error: errorText(r) };
   }
 
@@ -629,8 +630,9 @@ class LiveBridge {
   }
 
   /** A table back from a backup in the bucket or from rows of a file (D-366); without confirm only what it would write. */
-  async restore(table: string, from: { backup: string } | { rows: Record<string, unknown>[] }, confirm?: string): Promise<RestoreView | { error: string }> {
-    const r = await this.post<RestoreView>('/console/restore', { table, ...from, ...(confirm !== undefined ? { confirm } : {}) });
+  async restore(table: string, from: { backup: string } | { rows: Record<string, unknown>[] }, confirm?: string, driverId?: string | null): Promise<RestoreView | { error: string }> {
+    // only one driver's rows (D-389)
+    const r = await this.post<RestoreView>('/console/restore', { table, ...from, ...(confirm !== undefined ? { confirm } : {}), ...(driverId ? { driver_id: driverId } : {}) });
     return r.status === 200 ? r.body : { error: errorText(r) };
   }
 
@@ -641,8 +643,30 @@ class LiveBridge {
   }
 
   /** A message to one driver (D-321), or with null none. */
-  async driverMessage(driverId: string, text: string | null): Promise<{ message: DirectMessage | null; push?: { sent: number; failed: number } } | { error: string }> {
-    const r = await this.post<{ message: DirectMessage | null; push?: { sent: number; failed: number } }>('/console/driver-message', text === null ? { driver_id: driverId, clear: true } : { driver_id: driverId, text });
+  async driverMessage(driverId: string, text: string | null, dueMin?: number | null): Promise<{ message: DirectMessage | null; push?: { sent: number; failed: number } } | { error: string }> {
+    // with a deadline for the answer (D-383)
+    const r = await this.post<{ message: DirectMessage | null; push?: { sent: number; failed: number } }>(
+      '/console/driver-message',
+      text === null ? { driver_id: driverId, clear: true } : { driver_id: driverId, text, ...(dueMin ? { due_min: dueMin } : {}) },
+    );
+    return r.status === 200 ? r.body : { error: errorText(r) };
+  }
+
+  /** One backup from the bucket (D-378). */
+  async backupGet(name: string): Promise<Record<string, unknown> | { error: string }> {
+    const r = await this.post<Record<string, unknown>>('/console/backup-get', { name });
+    return r.status === 200 ? r.body : { error: errorText(r) };
+  }
+
+  /** A month handed to the payroll with the sums per driver (D-379). */
+  async monthClose(month: string, totals: Record<string, MonthTotals>): Promise<{ month_closed: Record<string, MonthClosed> } | { error: string }> {
+    const r = await this.post<{ month_closed: Record<string, MonthClosed> }>('/console/month-close', { month, totals });
+    return r.status === 200 ? r.body : { error: errorText(r) };
+  }
+
+  /** Personnel numbers from a CSV (D-380). */
+  async personnelNos(entries: { driver_id: string; no: string }[]): Promise<{ personnel_no: Record<string, string>; set: number; errors: { driver_id: string; message: string }[] } | { error: string }> {
+    const r = await this.post<{ personnel_no: Record<string, string>; set: number; errors: { driver_id: string; message: string }[] }>('/console/personnel-nos', { entries });
     return r.status === 200 ? r.body : { error: errorText(r) };
   }
 
@@ -1548,6 +1572,30 @@ export interface ShiftPlan {
   eau?: Record<string, EauSpell[]>;
   /** The wait at the counter per restaurant over 7 and 30 days (D-368). */
   counter_waits?: { restaurant_id: string; name: string; avg_7: number | null; avg_30: number | null; days_30: number }[];
+  /** Sick days in 12 months (D-382), answers in 30 days (D-392), months handed to the payroll (D-379). */
+  sick_12m?: Record<string, number>;
+  reply_stats?: Record<string, { ok: number; no: number; call: number; none: number }>;
+  month_closed?: Record<string, MonthClosed>;
+}
+
+/** A driver's sums of a month as the payroll got them (D-379). */
+export interface MonthTotals {
+  name: string;
+  hours: number;
+  pay_cents: number;
+  sick_hours: number;
+}
+export interface MonthClosed {
+  at: number;
+  totals: Record<string, MonthTotals>;
+}
+
+/** One entry of the privacy log (D-390). */
+export interface PrivacyEntry {
+  at: number;
+  what: 'export' | 'self_export' | 'forget' | 'forget_auto' | 'restore';
+  driver_id?: string;
+  detail?: string;
 }
 
 /** A sick call that needs an eAU (D-359). */
@@ -1579,6 +1627,9 @@ export interface DirectMessage {
   repliedAt?: number;
   remindedAt?: number;
   readAt?: number;
+  /** Answer wanted by then (D-383). */
+  dueAt?: number;
+  dueAlarmedAt?: number;
 }
 
 /** To whom a notice goes (D-322). */
@@ -1610,6 +1661,9 @@ export interface NoticeView {
   reminded_at?: number | null;
   /** Who has not read it yet (D-361). */
   unread_names?: string[];
+  /** To confirm, with the time per name (D-391). */
+  must_confirm?: boolean;
+  read_at?: Record<string, number>;
 }
 
 /** A button of an alarm push and what came of it (D-185). */
@@ -1669,6 +1723,9 @@ export interface SetupState {
   /** The weekly backup into the private bucket (D-358). */
   backup_auto?: boolean;
   backup_at?: number | null;
+  /** A failed backup (D-377) and the privacy log, newest first (D-390). */
+  backup_error?: { at: number; message: string } | null;
+  privacy_log?: PrivacyEntry[];
 }
 
 export interface CashDay {

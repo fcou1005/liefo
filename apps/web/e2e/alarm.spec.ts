@@ -126,3 +126,30 @@ test('the alarm phone sends an open shift to all at once (D-371)', async ({ page
   expect(sent.find((x) => x.path === '/alarm/today-open-all')?.body).toEqual({ endpoint: 'https://push.example.test/alarm-e2e', id: 41 });
   await today.screenshot({ path: 'test-results/alarm-open-all.png' });
 });
+
+test('the alarm phone adds 5 € to an open shift today (D-388)', async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'serviceWorker', {
+      configurable: true,
+      value: { ready: Promise.resolve({ pushManager: { getSubscription: async () => ({ endpoint: 'https://push.example.test/alarm-e2e' }) } }), register: async () => ({}) },
+    });
+  });
+  const sent: { path: string; body: unknown }[] = [];
+  let bonus = 0;
+  await page.route('**/functions/v1/liefo/**', async (route) => {
+    const req = route.request();
+    const path = new URL(req.url()).pathname.replace(/.*\/liefo/, '');
+    if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': '*' } });
+    sent.push({ path, body: JSON.parse(req.postData() ?? '{}') });
+    if (path === '/alarm/today-open-bonus') bonus += 500;
+    const view = { day: '2026-12-08', shifts: [{ first_name: 'Lea', from_min: 660, to_min: 900, state: 'unterwegs' }], open: [{ id: 41, from_min: 1080, to_min: 1320, bonus_cents: bonus }] };
+    return route.fulfill({ status: 200, contentType: 'application/json', headers: { 'access-control-allow-origin': '*' }, body: JSON.stringify(path === '/alarm/today-open-bonus' ? { ...view, message: 'Zuschlag jetzt 5 €, 6 Fahrer gefragt.' } : view) });
+  });
+  await page.goto('./#/alarm');
+  const today = page.getByTestId('alarm-today');
+  await today.getByTestId('alarm-today-open-bonus').click();
+  await expect(today.getByTestId('alarm-today-note')).toHaveText('Zuschlag jetzt 5 €, 6 Fahrer gefragt.');
+  await expect(today.getByTestId('alarm-today-openlist')).toContainText('Offen 18:00–22:00 (+5 €)');
+  expect(sent.find((x) => x.path === '/alarm/today-open-bonus')?.body).toEqual({ endpoint: 'https://push.example.test/alarm-e2e', id: 41 });
+  await today.screenshot({ path: 'test-results/alarm-bonus.png' });
+});

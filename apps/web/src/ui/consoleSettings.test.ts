@@ -19,4 +19,11 @@ describe('console settings to another computer (D-372)', () => {
     expect(importSettings(b, JSON.stringify({ liefo_settings: 1, values: { 'liefo-night-rest': 'ja' } }))).toEqual({ error: 'Wert für liefo-night-rest passt nicht' });
     expect(importSettings(b, JSON.stringify({ liefo_settings: 1, values: { 'liefo-dispatch-token': 'x' } }))).toEqual({ taken: [] });
   });
+
+  it('carries the saved driver groups along (D-385)', () => {
+    const a = mem({ 'liefo-driver-groups': '{"Abendteam":["drv_lea","drv_can"]}' });
+    const b = mem();
+    expect(importSettings(b, JSON.stringify(exportSettings(a, 0)))).toEqual({ taken: ['liefo-driver-groups'] });
+    expect(importSettings(b, JSON.stringify({ liefo_settings: 1, values: { 'liefo-driver-groups': '{"Abendteam":"drv_lea"}' } }))).toEqual({ error: 'Wert für liefo-driver-groups passt nicht' });
+  });
 });

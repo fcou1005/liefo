@@ -460,6 +460,7 @@ export function ShiftPlan() {
   const [plan, setPlan] = useState<Plan | null>(null);
   const [msg, setMsg] = useState('');
   const [note, setNote] = useState('');
+  const [driverQ, setDriverQ] = useState('');
   // a gap from the proposal, handed to the form for open shifts (D-146)
   const [draft, setDraft] = useState<{ day: string; fromMin: number; toMin: number; at: number } | null>(null);
   // the week as a notice for the wall (D-158)
@@ -607,7 +608,13 @@ export function ShiftPlan() {
           onGap={(d) => setDraft({ ...d, at: Date.now() })}
         />
       )}
-      {plan && <MonthHours plan={plan} />}
+      {plan && (
+        // a driver by name (D-394): the hours table opens with his card
+        <p className="small row-btns">
+          <input type="search" value={driverQ} onChange={(e) => setDriverQ(e.target.value)} placeholder="Fahrer suchen …" aria-label="Fahrer suchen" style={{ width: '12rem' }} data-testid="driver-search" />
+        </p>
+      )}
+      {plan && <MonthHours plan={plan} q={driverQ} />}
       {plan?.feedback_7 && plan.feedback_7.good + plan.feedback_7.bad > 0 && (
         // how the shifts of 7 days were (D-310)
         <p className="small" data-testid="feedback-7">
@@ -975,6 +982,33 @@ function saveTemplates(list: string[]) {
   }
 }
 
+/** Deadlines for an answer (D-383), in minutes. */
+const DUE_CHOICES: [number, string][] = [
+  [0, 'ohne Frist'],
+  [30, 'Antwort in 30 min'],
+  [60, 'in 1 h'],
+  [180, 'in 3 h'],
+  [1440, 'in 24 h'],
+];
+
+const GROUPS_KEY = 'liefo-driver-groups';
+/** Groups of drivers saved on this computer for messages to several (D-385): name → driver ids. */
+function loadGroups(): Record<string, string[]> {
+  try {
+    const v = JSON.parse(localStorage.getItem(GROUPS_KEY) ?? '{}') as unknown;
+    return v && typeof v === 'object' && !Array.isArray(v) ? (Object.fromEntries(Object.entries(v).filter(([, x]) => Array.isArray(x))) as Record<string, string[]>) : {};
+  } catch {
+    return {};
+  }
+}
+function saveGroups(g: Record<string, string[]>) {
+  try {
+    localStorage.setItem(GROUPS_KEY, JSON.stringify(g));
+  } catch {
+    /* private mode */
+  }
+}
+
 const MESSAGE_TEMPLATES_KEY = 'liefo-message-templates';
 /** Templates for messages to one driver (D-365), with {Name} for his first name; kept on this computer. */
 function loadMessageTemplates(): string[] {
@@ -1001,6 +1035,10 @@ function NoticeBox({ plan, onDone }: { plan: Plan; onDone: (n: NoticeView | null
   const [to, setTo] = useState<NoticeTo | 'pick'>('all');
   const [templates, setTemplates] = useState(loadTemplates);
   const [picked, setPicked] = useState<string[]>([]);
+  // an important notice to confirm (D-391), groups of drivers kept here (D-385)
+  const [confirm, setConfirm] = useState(false);
+  const [groups, setGroups] = useState(loadGroups);
+  const [groupName, setGroupName] = useState('');
   const mirrorDrivers = useMirror((m) => m.store.all('drivers').map((d) => [d.id, d.firstName] as const), []);
   const drivers = [...new Map<string, string>([...mirrorDrivers, ...plan.wishes.map((w) => [w.driver_id, w.first_name] as const)])].sort((a, c) => a[1].localeCompare(c[1], 'de'));
   const send = async (t: string | null) => {
@@ -1014,7 +1052,7 @@ function NoticeBox({ plan, onDone }: { plan: Plan; onDone: (n: NoticeView | null
       }
       return;
     }
-    const r = await b.notice(t, to === 'pick' ? 'all' : to);
+    const r = await b.notice(t, to === 'pick' ? 'all' : to, confirm);
     if ('error' in r) setMsg(r.error);
     else {
       onDone(r.notice);
@@ -1030,6 +1068,15 @@ function NoticeBox({ plan, onDone }: { plan: Plan; onDone: (n: NoticeView | null
         <p className="small" data-testid="notice-current">
           „{n.text}“ ({timeBerlin(n.at)}){n.to && n.to !== 'all' ? ` an ${NOTICE_GROUPS.find(([k]) => k === n.to)?.[1] ?? n.to} (${n.targets ?? 0})` : ''} · gelesen:{' '}
           {n.read_names.length ? n.read_names.join(', ') : 'noch niemand'}
+          {/* confirmed with the time (D-391) */}
+          {n.must_confirm && n.read_at && Object.keys(n.read_at).length > 0 && (
+            <span data-testid="notice-confirmed">
+              {' '}
+              · bestätigt: {Object.entries(n.read_at)
+                .map(([who, at]) => `${who} ${timeBerlin(at)}`)
+                .join(', ')}
+            </span>
+          )}
           {/* who has not, by name (D-361) */}
           {n.unread_names?.length ? <span data-testid="notice-unread"> · nicht gelesen: {n.unread_names.join(', ')}</span> : null}
           {n.reminded_at ? ` · erinnert ${timeBerlin(n.reminded_at)}` : ''}{' '}
@@ -1083,6 +1130,58 @@ function NoticeBox({ plan, onDone }: { plan: Plan; onDone: (n: NoticeView | null
             </label>
           ))}
           <span className="muted"> {'{Name}'} im Text wird zum Vornamen.</span>
+        </p>
+      )}
+      {to === 'pick' && (
+        <p className="row-btns small" data-testid="notice-groups">
+          {Object.keys(groups).length > 0 && (
+            <select
+              value=""
+              onChange={(e) => (e.target.value ? setPicked(groups[e.target.value] ?? []) : undefined)}
+              aria-label="Gruppe"
+              data-testid="notice-group-pick"
+            >
+              <option value="">Gruppe …</option>
+              {Object.entries(groups).map(([g, ids]) => (
+                <option key={g} value={g}>
+                  {g} ({ids.length})
+                </option>
+              ))}
+            </select>
+          )}{' '}
+          <input value={groupName} maxLength={30} onChange={(e) => setGroupName(e.target.value)} placeholder="z. B. Abendteam" aria-label="Name der Gruppe" style={{ width: '9rem' }} data-testid="notice-group-name" />{' '}
+          <button
+            className="btn small"
+            disabled={!groupName.trim() || !picked.length}
+            onClick={() => {
+              const g = { ...groups, [groupName.trim()]: picked };
+              setGroups(g);
+              saveGroups(g);
+              setGroupName('');
+            }}
+            data-testid="notice-group-save"
+          >
+            Als Gruppe speichern
+          </button>
+          {Object.keys(groups).length > 0 && (
+            <button
+              className="btn small"
+              title="Gruppen auf diesem Rechner löschen"
+              onClick={() => {
+                setGroups({});
+                saveGroups({});
+              }}
+            >
+              Gruppen löschen
+            </button>
+          )}
+        </p>
+      )}
+      {to !== 'pick' && (
+        <p className="small">
+          <label>
+            <input type="checkbox" checked={confirm} onChange={(e) => setConfirm(e.target.checked)} data-testid="notice-confirm" /> Wichtig: Fahrer bestätigen lassen (mit Uhrzeit je Fahrer)
+          </label>
         </p>
       )}
       <p className="row-btns">
@@ -2629,7 +2728,7 @@ function ShiftStart({ plan, reload }: { plan: Plan; reload: () => Promise<void> 
   );
 }
 
-function MonthHours({ plan }: { plan: Plan }) {
+function MonthHours({ plan, q = '' }: { plan: Plan; q?: string }) {
   const mirrorDrivers = useMirror((m) => m.store.all('drivers').map((d) => [d.id, d.firstName] as const), []);
   const names = new Map<string, string>([...mirrorDrivers, ...plan.wishes.map((w) => [w.driver_id, w.first_name] as const)]);
   const rows = Object.entries(plan.month_minutes ?? {})
@@ -2641,10 +2740,15 @@ function MonthHours({ plan }: { plan: Plan }) {
   // requests in 30 days (D-234): "viel" at twice the middle value and at least 10
   const asked = Object.values(plan.ask_30 ?? {}).sort((a, c) => a - c);
   const mid = asked.length ? (asked[Math.floor(asked.length / 2)] ?? 0) : 0;
-  // a driver at a glance (D-287)
+  // a driver at a glance (D-287), found by the search above (D-394)
   const [card, setCard] = useState<string | null>(null);
+  const needle = q.trim().toLowerCase();
+  const shown = needle ? rows.filter((r) => r.name.toLowerCase().startsWith(needle) || r.id === needle) : rows;
+  useEffect(() => {
+    if (needle && shown.length === 1) setCard(shown[0]!.id);
+  }, [needle, shown.length === 1 ? shown[0]!.id : '']);
   return (
-    <details className="limits" data-testid="month-hours">
+    <details className="limits" data-testid="month-hours" {...(needle ? { open: true } : {})}>
       <summary>Stunden diesen Monat ({rows.length} Fahrer)</summary>
       <table className="keys small">
         <thead>
@@ -2660,7 +2764,7 @@ function MonthHours({ plan }: { plan: Plan }) {
           </tr>
         </thead>
         <tbody>
-          {rows.map((r) => (
+          {shown.map((r) => (
             <Fragment key={r.id}>
             <tr data-testid="month-hours-row">
               <td>
@@ -2779,8 +2883,24 @@ function DriverExtras({ plan, driverId, name }: { plan: Plan; driverId: string; 
           .sort((a, c) => a.day.localeCompare(c.day))[0]
       : undefined;
   const dm = (d: string) => new Date(`${d}T12:00:00Z`).toLocaleDateString('de-DE', { weekday: 'short', day: '2-digit', month: '2-digit', timeZone: 'UTC' });
+  // sick days of 12 months (D-382), how he answered (D-392), an answer by a time (D-383)
+  const sick12 = plan.sick_12m?.[driverId] ?? 0;
+  const replies = plan.reply_stats?.[driverId];
+  const [due, setDue] = useState(0);
+  const late = (x: { until: string; eau_at: number | null }) => x.eau_at == null && addDaysIso(x.until, 3) <= (plan.today ?? '');
   return (
     <div className="driver-extras small" data-testid="driver-extras">
+      {sick12 > 0 && (
+        <p className={sick12 >= 42 ? 'warn' : 'muted'} data-testid="driver-sick12">
+          Krank in 12 Monaten: {sick12} {sick12 === 1 ? 'Tag' : 'Tage'}
+          {sick12 >= 42 ? ' – über 6 Wochen: Entgeltfortzahlung prüfen (§ 3 EFZG, je Krankheit)' : ''}
+        </p>
+      )}
+      {replies && (
+        <p className="muted" data-testid="driver-replies">
+          Antworten 30 Tage: {replies.ok}× OK, {replies.no}× „Geht nicht“, {replies.call}× „Bitte anrufen“, {replies.none}× keine
+        </p>
+      )}
       {streak && (
         <p className="warn" data-testid="driver-streak">
           {streak.n}× in Folge „nicht gut“{streak.reason ? ` (zuletzt: ${FEEDBACK_REASON[streak.reason] ?? streak.reason})` : ''} – vielleicht kurz sprechen.
@@ -2835,6 +2955,12 @@ function DriverExtras({ plan, driverId, name }: { plan: Plan; driverId: string; 
                 data-testid={`driver-eau-${x.from}`}
               />{' '}
               Krank {dm(x.from)}–{dm(x.until)}: eAU abgerufen
+              {late(x) && (
+                <span className="warn" data-testid="driver-eau-late">
+                  {' '}
+                  (überfällig)
+                </span>
+              )}
             </label>
           ))}
         </p>
@@ -2863,11 +2989,18 @@ function DriverExtras({ plan, driverId, name }: { plan: Plan; driverId: string; 
           </select>
         )}{' '}
         <input value={text} maxLength={500} onChange={(e) => setText(e.target.value)} placeholder={`Nachricht nur an ${name}`} aria-label="Nachricht an den Fahrer" data-testid="driver-message-text" />{' '}
+        <select value={due} onChange={(e) => setDue(Number(e.target.value))} aria-label="Antwort bis" title="Ohne Antwort bis dahin hören es die Alarm-Handys" data-testid="driver-message-due">
+          {DUE_CHOICES.map(([m, label]) => (
+            <option key={m} value={m}>
+              {label}
+            </option>
+          ))}
+        </select>{' '}
         <button
           className="btn small"
           disabled={text.trim().length < 2}
           onClick={() =>
-            void b.driverMessage(driverId, text.trim()).then((r) => {
+            void b.driverMessage(driverId, text.trim(), due || null).then((r) => {
               if ('error' in r) setMsg(r.error);
               else {
                 setSent(r.message);
@@ -2898,6 +3031,7 @@ function DriverExtras({ plan, driverId, name }: { plan: Plan; driverId: string; 
             {' '}
             „{sent.text.length > 40 ? `${sent.text.slice(0, 39)}…` : sent.text}“ · {sent.read ? 'gelesen ✓' : 'noch nicht gelesen'}
             {sent.reply ? ` · Antwort: „${REPLY_LABEL[sent.reply]}“` : ''}
+            {sent.dueAt && !sent.reply ? ` · Antwort bis ${timeBerlin(sent.dueAt)}${sent.dueAt < Date.now() ? ' (überfällig)' : ''}` : ''}
           </span>
         )}{' '}
         <button

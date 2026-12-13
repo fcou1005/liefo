@@ -370,7 +370,14 @@ export function monthRests(reports: { day: string; data: DayReport }[], month: s
  */
 export function monthCheck(
   rows: TimesheetRow[],
-  opts: { personnel?: Record<string, string>; eauMissing?: Record<string, string[]>; rests?: Record<string, { short: number; long: number }>; month: string },
+  opts: {
+    personnel?: Record<string, string>;
+    eauMissing?: Record<string, string[]>;
+    rests?: Record<string, { short: number; long: number }>;
+    month: string;
+    /** The month as it went to the payroll (D-379). */
+    closed?: { at: number; totals: Record<string, { name: string; hours: number; pay_cents: number; sick_hours: number }> };
+  },
 ): string[] {
   const out: string[] = [];
   const disputed = rows.filter((r) => r.ack?.status === 'disputed');
@@ -383,7 +390,54 @@ export function monthCheck(
     .map((r) => ({ r, days: (opts.eauMissing?.[r.driverId ?? ''] ?? []).filter((d) => d.startsWith(opts.month)) }))
     .filter((x) => x.days.length);
   if (eau.length) out.push(`eAU fehlt: ${eau.map((x) => `${x.r.name} (${x.days.length} ${x.days.length === 1 ? 'Tag' : 'Tage'})`).join(', ')}`);
+  // cash not handed over (D-376): days with both amounts in the report
+  const cash = rows
+    .map((r) => ({ r, cents: r.perDay.reduce((a, d) => a + (d.cashCents !== null && d.handedCents !== null ? d.cashCents - d.handedCents : 0), 0) }))
+    .filter((x) => x.cents > 0);
+  if (cash.length) out.push(`Bargeld offen: ${cash.map((x) => `${x.r.name} ${eur(x.cents)} €`).join(', ')}`);
+  // timesheets the drivers did not confirm (D-376)
+  const unconfirmed = rows.filter((r) => r.driverId && r.perDay.some((d) => d.hours > 0) && !r.ack);
+  if (unconfirmed.length) out.push(`Stundenzettel nicht bestätigt: ${unconfirmed.map((r) => r.name).join(', ')}`);
+  // changed since the month went to the payroll (D-379)
+  if (opts.closed) {
+    const fix = monthCorrections(opts.closed.totals, rows);
+    if (fix.length) out.push(`Seit dem Abschluss geändert: ${fix.map((x) => x.text).join(', ')}`);
+  }
   return out;
+}
+
+/** A driver's sums of the month for closing it (D-379), by driver id. */
+export function monthTotals(rows: TimesheetRow[]): Record<string, { name: string; hours: number; pay_cents: number; sick_hours: number }> {
+  return Object.fromEntries(
+    rows
+      .filter((r) => r.driverId)
+      .map((r) => [r.driverId!, { name: r.name, hours: r.drivenHours, pay_cents: r.payCents, sick_hours: round1(r.perDay.reduce((a, d) => a + sickHours(d), 0)) }]),
+  );
+}
+
+/**
+ * What changed in a month since it went to the payroll (D-379): per driver the difference in hours, pay and sick
+ * hours, as a correction for the next payroll.
+ */
+export function monthCorrections(
+  closed: Record<string, { name: string; hours: number; pay_cents: number; sick_hours: number }>,
+  rows: TimesheetRow[],
+): { driverId: string; name: string; hours: number; payCents: number; sickHours: number; text: string }[] {
+  const now = monthTotals(rows);
+  const ids = [...new Set([...Object.keys(closed), ...Object.keys(now)])];
+  const sign = (v: number, unit: string, f: (x: number) => string) => (v ? `${v > 0 ? '+' : '−'}${f(Math.abs(v))} ${unit}` : '');
+  return ids
+    .map((id) => {
+      const a = closed[id] ?? { name: now[id]!.name, hours: 0, pay_cents: 0, sick_hours: 0 };
+      const b = now[id] ?? { name: a.name, hours: 0, pay_cents: 0, sick_hours: 0 };
+      const hours = round1(b.hours - a.hours);
+      const payCents = b.pay_cents - a.pay_cents;
+      const sickHours = round1(b.sick_hours - a.sick_hours);
+      const parts = [sign(hours, 'h', num), sign(payCents, '€', eur), sign(sickHours, 'h krank', num)].filter(Boolean);
+      return { driverId: id, name: b.name || a.name, hours, payCents, sickHours, text: `${b.name || a.name} ${parts.join(' ')}` };
+    })
+    .filter((x) => x.hours || x.payCents || x.sickHours)
+    .sort((a, b) => a.name.localeCompare(b.name, 'de'));
 }
 
 /** Hours and amounts in DATEV LODAS (D-356): Bearbeitungsschlüssel 1 for hours, 2 for amounts. */
@@ -408,11 +462,12 @@ export function datevLodas(
   rows: TimesheetRow[],
   month: string,
   opts: { codes?: Partial<Record<PayrollColumn, string>>; personnel?: Record<string, string>; berater?: string; mandant?: string },
-): { text: string; lines: number; skipped: string[] } {
+): { text: string; lines: number; skipped: string[]; rows: { name: string; pno: string; column: string; code: string; bs: number; value: string }[] } {
   const period = `01.${month.slice(5, 7)}.${month.slice(0, 4)}`;
   const coded = (Object.keys(DATEV_BS) as PayrollColumn[]).filter((k) => /^\d{1,4}$/.test(opts.codes?.[k] ?? ''));
   const skipped: string[] = [];
   const lines: string[] = [];
+  const shown: { name: string; pno: string; column: string; code: string; bs: number; value: string }[] = [];
   for (const r of [...rows].sort((a, b) => a.name.localeCompare(b.name, 'de'))) {
     const days = r.perDay.filter((d) => d.day.startsWith(month));
     if (!days.length) continue;
@@ -425,6 +480,8 @@ export function datevLodas(
       const v = Math.round(DATEV_BS[k]!.value(days) * 100) / 100;
       if (!v) continue;
       lines.push(`10;${Number(pno)};${period};${v.toFixed(2).replace('.', ',')};${DATEV_BS[k]!.bs};${opts.codes![k]};`);
+      // for the preview in the console (D-393)
+      shown.push({ name: r.name, pno: String(Number(pno)), column: PAYROLL_COLUMNS.find((c) => c.key === k)!.head, code: opts.codes![k]!, bs: DATEV_BS[k]!.bs, value: v.toFixed(2).replace('.', ',') });
     }
   }
   const ascii = (t: string) => t.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^\x20-\x7e]/g, '?');
@@ -449,5 +506,27 @@ export function datevLodas(
     '',
     '[Bewegungsdaten]',
   ];
-  return { text: [...head, ...lines].join('\r\n') + '\r\n', lines: lines.length, skipped };
+  return { text: [...head, ...lines].join('\r\n') + '\r\n', lines: lines.length, skipped, rows: shown };
+}
+
+/**
+ * Personnel numbers from a CSV (D-380): one line per driver with name or driver id and the number, separated by
+ * semicolon, comma or tab; a head line is skipped. Names are matched by first name, case aside.
+ */
+export function parsePersonnelCsv(text: string, drivers: { id: string; name: string }[]): { entries: { driver_id: string; no: string }[]; unknown: string[] } {
+  const entries: { driver_id: string; no: string }[] = [];
+  const unknown: string[] = [];
+  const byName = new Map(drivers.map((d) => [d.name.trim().toLowerCase(), d.id]));
+  const ids = new Set(drivers.map((d) => d.id));
+  for (const raw of text.replace(/^\uFEFF/, '').split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line) continue;
+    const [a, b] = line.split(/[;,\t]/).map((x) => x.trim().replace(/^"(.*)"$/, '$1'));
+    if (!a || !b) continue;
+    if (/^(fahrer|name|driver)/i.test(a) && /^(personal|nummer|no|nr)/i.test(b)) continue;
+    const id = ids.has(a) ? a : byName.get(a.toLowerCase());
+    if (id) entries.push({ driver_id: id, no: b });
+    else unknown.push(a);
+  }
+  return { entries, unknown };
 }

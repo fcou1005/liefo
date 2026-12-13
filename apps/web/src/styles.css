@@ -2411,6 +2411,27 @@ details.setup {
   margin: 6px 0;
   white-space: pre-wrap;
 }
+/* an important notice to confirm (D-391) */
+.drv-notice-must {
+  background: #ffe9e3;
+  border-color: #e8a090;
+}
+/* small preview tables (D-393) */
+table.mini {
+  border-collapse: collapse;
+  font-size: 12px;
+  margin: 6px 0;
+}
+table.mini th,
+table.mini td {
+  padding: 2px 8px;
+  border-bottom: 1px solid #e6e6e6;
+  text-align: left;
+}
+table.mini td.num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
 .drv-sick,
 .drv-feedback {
   margin: 6px 12px;
@@ -2506,6 +2527,18 @@ details.setup {
   display: inline-flex;
   gap: 4px;
   margin-left: 6px;
+}
+/* the driver is about to come in (D-386) */
+.tab-here {
+  font-weight: 700;
+  color: #0a6b3a;
+}
+.tab-wait-hint {
+  margin: 6px 12px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: #f3f0ff;
+  border: 1px solid #c9bdf2;
 }
 .counter-wait {
   margin: 6px 0;

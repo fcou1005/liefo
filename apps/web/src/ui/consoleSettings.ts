@@ -2,7 +2,7 @@
  * The settings a console keeps in this browser (D-372): payroll columns with wage types and DATEV numbers, templates
  * for notices and messages, the night rest. Exported as one JSON file and read in on another computer.
  */
-export const SETTINGS_KEYS = ['liefo-payroll-columns', 'liefo-notice-templates', 'liefo-message-templates', 'liefo-night-rest'] as const;
+export const SETTINGS_KEYS = ['liefo-payroll-columns', 'liefo-notice-templates', 'liefo-message-templates', 'liefo-night-rest', 'liefo-driver-groups'] as const;
 export type SettingsKey = (typeof SETTINGS_KEYS)[number];
 
 export interface SettingsFile {
@@ -32,6 +32,8 @@ function valid(k: SettingsKey, v: unknown): v is string {
   try {
     const x = JSON.parse(v) as unknown;
     if (k === 'liefo-payroll-columns') return typeof x === 'object' && x !== null && !Array.isArray(x);
+    // groups of drivers (D-385): name → ids
+    if (k === 'liefo-driver-groups') return typeof x === 'object' && x !== null && !Array.isArray(x) && Object.values(x).every((v) => Array.isArray(v) && v.every((id) => typeof id === 'string'));
     return Array.isArray(x) && x.every((t) => typeof t === 'string' && t.length <= 500);
   } catch {
     return false;
@@ -69,4 +71,5 @@ export const SETTINGS_NAMES: Record<SettingsKey, string> = {
   'liefo-notice-templates': 'Vorlagen Nachricht an alle',
   'liefo-message-templates': 'Vorlagen Einzelnachricht',
   'liefo-night-rest': 'Nachtruhe',
+  'liefo-driver-groups': 'Fahrergruppen',
 };

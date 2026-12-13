@@ -114,7 +114,8 @@ export interface OpsState {
   /** Drivers whose last phone the push service turned away (D-300), and since when. */
   pushGone?: Record<string, number>;
   /** The newest notice to all drivers (D-302) and who read it. */
-  notice?: { id: number; at: number; text: string; readBy: string[]; to?: NoticeTo; ids?: string[] | null; remindedAt?: number } | null;
+  /** mustConfirm: an important notice the drivers confirm with a tap (D-391). */
+  notice?: { id: number; at: number; text: string; readBy: string[]; to?: NoticeTo; ids?: string[] | null; remindedAt?: number; mustConfirm?: boolean; readAt?: Record<string, number> } | null;
   /** Saving mode set by hand (D-314): on or off; null or missing: by the invocations (D-280). */
   saverMode?: 'on' | 'off' | null;
   /** Alarm phones the push service turned away (D-317), by label, and since when. */
@@ -134,13 +135,35 @@ export interface OpsState {
   /** Long waits at the counter already told (D-345), by stop. */
   counterAlarm?: Record<string, number>;
   /** Sick calls by driver, kept 400 days (D-359): first and last day, and when the dispatcher fetched the eAU. */
-  sickLog?: Record<string, { from: string; until: string; eauAt?: number | null }[]>;
+  sickLog?: Record<string, { from: string; until: string; eauAt?: number | null; eauWarnedAt?: number }[]>;
   /** The weekly backup into the private bucket (D-358): when the last went in; off only by hand. */
   backupAt?: number;
   backupOff?: boolean;
   /** Former drivers deleted after 12 months by themselves (D-367), when switched on; when each was announced. */
   formerAuto?: boolean;
   formerNotice?: Record<string, number>;
+  /** The last backup that failed (D-377), and whether the alarm phones heard of it. */
+  backupError?: { at: number; message: string; alarmed?: boolean } | null;
+  /** Months handed to the payroll (D-379): when, and the sums per driver then. */
+  monthClosed?: Record<string, { at: number; totals: Record<string, MonthTotals> }>;
+  /** Information, deleting and restoring of personal data (D-390): when and what, 200 entries, 3 years. */
+  privacyLog?: PrivacyEntry[];
+}
+
+/** A driver's sums of a month as the payroll got them (D-379). */
+export interface MonthTotals {
+  name: string;
+  hours: number;
+  pay_cents: number;
+  sick_hours: number;
+}
+
+/** One entry of the privacy log (D-390). */
+export interface PrivacyEntry {
+  at: number;
+  what: 'export' | 'self_export' | 'forget' | 'forget_auto' | 'restore';
+  driver_id?: string;
+  detail?: string;
 }
 
 /** A driver's offer to work on a day (D-120): minutes after midnight, Berlin. */
@@ -809,6 +832,9 @@ export interface DirectMessage {
   remindedAt?: number;
   /** When it was read (D-374), for how fast messages are read. */
   readAt?: number;
+  /** Answer wanted by then (D-383); the alarm phones hear once when it passes unanswered. */
+  dueAt?: number;
+  dueAlarmedAt?: number;
 }
 /** Quick answers to a message (D-339). */
 export type Reply = 'ok' | 'no' | 'call';
@@ -872,6 +898,15 @@ export const FORMER_DELETE_DAYS = 365;
 export const FORMER_NOTICE_DAYS = 14;
 /** Sick calls are kept this long for the eAU check (D-359). */
 export const SICK_LOG_DAYS = 400;
+/** The eAU counts as late this many days after the sick call ended (D-381). */
+export const EAU_LATE_DAYS = 3;
+/** Sick days in 12 months from which the card hints at the six weeks of § 3 EFZG (D-382). */
+export const SICK_HINT_DAYS = 42;
+/** The privacy log (D-390): this many entries, this long. */
+export const PRIVACY_KEEP = 200;
+export const PRIVACY_DAYS = 3 * 365;
+/** Answer deadlines for a message (D-383): in minutes, at most a week. */
+export const DUE_MAX_MIN = 7 * 24 * 60;
 /** A driver's rows that the export holds (D-328): no keys, tokens or photos. */
 export const EXPORT_TABLES = [
   'shift_wishes',
@@ -1046,6 +1081,45 @@ export function counterWaits(reports: { day: string; data: unknown }[], today: s
   return [...by]
     .map(([id, e]) => ({ restaurant_id: id, name: e.name, avg_7: avg(e.rows.filter((x) => x.day >= addDays(today, -7))), avg_30: avg(e.rows), days_30: e.rows.length }))
     .sort((a, b) => (b.avg_7 ?? b.avg_30 ?? 0) - (a.avg_7 ?? a.avg_30 ?? 0) || a.name.localeCompare(b.name, 'de'));
+}
+
+/** Sick calendar days in the last 12 months per driver (D-382), from the sick log. */
+export function sickDays12m(log: OpsState['sickLog'], today: string): Record<string, number> {
+  const from = addDays(today, -365);
+  const out: Record<string, number> = {};
+  for (const [id, list] of Object.entries(log ?? {})) {
+    let n = 0;
+    for (const x of list) {
+      const a = x.from > from ? x.from : from;
+      const b = x.until < today ? x.until : today;
+      if (b >= a) n += dayDiff(a, b) + 1;
+    }
+    if (n) out[id] = n;
+  }
+  return out;
+}
+
+/** Sick calls whose eAU is not ticked 3 days after their end (D-381). */
+export function eauLate(log: OpsState['sickLog'], today: string): { driver_id: string; from: string; until: string; warned: boolean }[] {
+  return Object.entries(log ?? {}).flatMap(([id, list]) =>
+    list.filter((x) => eauNeeded(x) && !x.eauAt && addDays(x.until, EAU_LATE_DAYS) <= today && x.until >= addDays(today, -62)).map((x) => ({ driver_id: id, from: x.from, until: x.until, warned: !!x.eauWarnedAt })),
+  );
+}
+
+/** How each driver answered messages since then (D-392): OK, cannot, call me, and not at all. */
+export function replyStats(log: Record<string, DirectMessage[]> | undefined, since: number): Record<string, { ok: number; no: number; call: number; none: number }> {
+  const out: Record<string, { ok: number; no: number; call: number; none: number }> = {};
+  for (const [id, list] of Object.entries(log ?? {})) {
+    const l = list.filter((m) => m.at >= since);
+    if (!l.length) continue;
+    out[id] = { ok: l.filter((m) => m.reply === 'ok').length, no: l.filter((m) => m.reply === 'no').length, call: l.filter((m) => m.reply === 'call').length, none: l.filter((m) => !m.reply).length };
+  }
+  return out;
+}
+
+/** The privacy log with one entry more (D-390): newest last, at most 200, none older than 3 years. */
+export function logPrivacy(list: PrivacyEntry[] | undefined, e: PrivacyEntry): PrivacyEntry[] {
+  return [...(list ?? []).filter((x) => x.at >= e.at - PRIVACY_DAYS * 86_400_000), e].slice(-PRIVACY_KEEP);
 }
 
 /** When the month reaches 90 % and 100 % of the free invocations at its pace so far (D-307); null: not this month. */
@@ -1609,6 +1683,7 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
   // 503 for a missing column since this worker started (D-299), by column
   const misses: Record<string, number> = {};
   let lastPhotoPrune = 0;
+  let lastDueCheck = 0;
   const vapid = () =>
     deps.vapid().catch((e) => {
       console.error('[liefo] vapid', e);
@@ -2056,6 +2131,11 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
         // the weekly backup (D-358): on or off, and the last one
         backup_auto: !(await db.opsState().catch(() => null))?.backupOff,
         backup_at: (await db.opsState().catch(() => null))?.backupAt ?? null,
+        // a failed backup (D-377) and the privacy log, newest first (D-390)
+        ...(await (async () => {
+          const ops = await db.opsState().catch(() => null);
+          return { backup_error: ops?.backupError ? { at: ops.backupError.at, message: ops.backupError.message } : null, privacy_log: [...(ops?.privacyLog ?? [])].reverse().slice(0, 50) };
+        })()),
         // alarm phones turned away (D-317): label and since when
         alarm_gone: Object.entries((await db.opsState().catch(() => null))?.alarmGone ?? {})
           .map(([label, at]) => ({ label, at: new Date(at).toISOString() }))
@@ -2546,13 +2626,17 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
       if (!NOTICE_TO.includes(to)) return problem(400, 'validation_failed', `to: ${NOTICE_TO.join(', ')}`);
       const ids = await noticeTargets(to);
       if (ids && !ids.length) return problem(409, 'nobody', 'An diese Gruppe geht die Nachricht an niemanden.');
-      const notice = { id: deps.now(), at: deps.now(), text, readBy: [] as string[], to, ids };
+      // an important one the drivers confirm, with the time of each (D-391)
+      const notice = { id: deps.now(), at: deps.now(), text, readBy: [] as string[], to, ids, ...(body.confirm === true ? { mustConfirm: true, readAt: {} } : {}) };
       await db.putOpsState({ ...ops, notice });
       const subs = (await db.allSubscriptions()).filter((x) => !ids || ids.includes(x.driverId));
       const r = await pushDrivers(
         subs,
         (lang) => ({
-          title: { de: 'Liefo: Nachricht der Disposition', en: 'Liefo: Message from dispatch', tr: 'Liefo: Dispeçerden mesaj', ar: 'Liefo: رسالة من الإدارة' }[lang],
+          title:
+            body.confirm === true
+              ? { de: 'Liefo: Wichtig, bitte bestätigen', en: 'Liefo: Important, please confirm', tr: 'Liefo: Önemli, lütfen onayla', ar: 'Liefo: مهم، يرجى التأكيد' }[lang]
+              : { de: 'Liefo: Nachricht der Disposition', en: 'Liefo: Message from dispatch', tr: 'Liefo: Dispeçerden mesaj', ar: 'Liefo: رسالة من الإدارة' }[lang],
           body: text.length > 180 ? `${text.slice(0, 177)}…` : text,
           tag: 'liefo-notice',
           url: `${deps.env.appUrl}#/driver?live=1`,
@@ -2584,6 +2668,7 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
       const driverId = String(body.driver_id ?? '');
       const [d] = driverId ? await db.rows('drivers', 'id', [driverId]) : [];
       if (!d) return problem(404, 'not_found', 'Fahrer unbekannt');
+      await notePrivacy({ at: deps.now(), what: 'export', driver_id: driverId });
       return json(200, await driverExport(driverId, d));
     }
     if (path === '/console/driver-forget') {
@@ -2666,7 +2751,8 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
     }
     if (path === '/console/backups') {
       // the weekly backups in the private bucket (D-358), newest first
-      return json(200, { backups: await db.backupList().catch(() => []), backup_auto: !(await db.opsState().catch(() => null))?.backupOff });
+      const ops = await db.opsState().catch(() => null);
+      return json(200, { backups: await db.backupList().catch(() => []), backup_auto: !ops?.backupOff, backup_error: ops?.backupError ? { at: ops.backupError.at, message: ops.backupError.message } : null });
     }
     if (path === '/console/backup-now') {
       // one more into the bucket now (D-358)
@@ -2693,8 +2779,11 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
       }
       if (!Array.isArray(rows) || rows.length > 50_000 || rows.some((r) => typeof r !== 'object' || r === null || Array.isArray(r) || keys.some((k) => (r as Record<string, unknown>)[k] == null)))
         return problem(400, 'validation_failed', `Zeilen der Tabelle ${table} mit ${keys.join(', ')}`);
-      const list = rows as Record<string, unknown>[];
-      const now = await db.dump(table);
+      // only one driver's rows (D-389), for tables with his id
+      const only = body.driver_id == null ? null : String(body.driver_id);
+      if (only !== null && !keys.includes('driver_id')) return problem(400, 'validation_failed', `Die Tabelle ${table} hat keine Fahrer-Zeilen`);
+      const list = (rows as Record<string, unknown>[]).filter((r) => only === null || r.driver_id === only);
+      const now = (await db.dump(table)).filter((r) => only === null || r.driver_id === only);
       const plan = restorePlan(list, now, keys);
       const view = {
         table,
@@ -2709,7 +2798,65 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
       if (String(body.confirm) !== table) return problem(400, 'confirm', `Zur Bestätigung den Namen der Tabelle „${table}“ eingeben.`);
       const written = await db.restoreRows(table, [...plan.fresh, ...plan.changed], keys);
       await logAuto(`Tabelle ${table} aus der Sicherung zurückgeholt: ${written} Zeilen`);
+      await notePrivacy({ at: deps.now(), what: 'restore', ...(only ? { driver_id: only } : {}), detail: `${table}: ${written} Zeilen` });
       return json(200, { ...view, written });
+    }
+    if (path === '/console/backup-get') {
+      // one backup from the bucket as a file (D-378)
+      const name = String(body.name ?? '');
+      if (!/^[A-Za-z0-9_.-]{1,100}\.json$/.test(name)) return problem(400, 'validation_failed', 'name: Name einer Sicherung');
+      const text = await db.backupLoad(name);
+      if (text === null) return problem(404, 'not_found', 'Diese Sicherung gibt es nicht');
+      return json(200, JSON.parse(text));
+    }
+    if (path === '/console/month-close') {
+      // a month handed to the payroll (D-379): the sums per driver as they were, to show what changed since
+      const month = String(body.month ?? '');
+      if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) return problem(400, 'validation_failed', 'month: JJJJ-MM');
+      const raw = obj(body.totals);
+      const entries = Object.entries(raw);
+      if (entries.length > 500) return problem(400, 'validation_failed', 'Höchstens 500 Fahrer');
+      const totals: Record<string, MonthTotals> = {};
+      for (const [id, v] of entries) {
+        const t = obj(v);
+        const hours = Number(t.hours);
+        const pay = Number(t.pay_cents);
+        const sick = Number(t.sick_hours ?? 0);
+        if (!id || ![hours, pay, sick].every((x) => Number.isFinite(x) && x >= 0 && x < 1e9)) return problem(400, 'validation_failed', `Summen für ${id} passen nicht`);
+        totals[id] = { name: String(t.name ?? '').slice(0, 60), hours: Math.round(hours * 100) / 100, pay_cents: Math.round(pay), sick_hours: Math.round(sick * 100) / 100 };
+      }
+      const ops = (await db.opsState()) ?? { alerted: false, at: 0 };
+      const closed = Object.fromEntries(
+        Object.entries({ ...(ops.monthClosed ?? {}), [month]: { at: deps.now(), totals } })
+          .sort(([a], [b]) => b.localeCompare(a))
+          .slice(0, 13),
+      );
+      await db.putOpsState({ ...ops, monthClosed: closed });
+      return json(200, { month_closed: closed });
+    }
+    if (path === '/console/personnel-nos') {
+      // personnel numbers from a CSV (D-380): each like one by hand (D-336); the others stay
+      const list = Array.isArray(body.entries) ? (body.entries as unknown[]) : null;
+      if (!list || !list.length || list.length > 500) return problem(400, 'validation_failed', '1 bis 500 Einträge mit driver_id und no');
+      const ids = list.map((e) => String(obj(e).driver_id ?? ''));
+      const known = new Set((await db.rows('drivers', 'id', [...new Set(ids.filter(Boolean))])).map((d) => String(d.id)));
+      const ops = (await db.opsState()) ?? { alerted: false, at: 0 };
+      const all = { ...(ops.personnelNo ?? {}) };
+      const errors: { driver_id: string; message: string }[] = [];
+      let set = 0;
+      for (const e of list) {
+        const id = String(obj(e).driver_id ?? '');
+        const no = String(obj(e).no ?? '').trim();
+        if (!known.has(id)) errors.push({ driver_id: id, message: 'Fahrer unbekannt' });
+        else if (!/^[A-Za-z0-9-]{1,20}$/.test(no)) errors.push({ driver_id: id, message: `„${no.slice(0, 20)}“ ist keine Personalnummer` });
+        else if (Object.entries(all).some(([k, v]) => v === no && k !== id)) errors.push({ driver_id: id, message: `${no} hat schon ein anderer Fahrer` });
+        else {
+          all[id] = no;
+          set++;
+        }
+      }
+      await db.putOpsState({ ...ops, personnelNo: all });
+      return json(200, { personnel_no: all, set, errors });
     }
     if (path === '/console/former-auto') {
       // former drivers deleted after 12 months by themselves (D-367), announced 14 days before
@@ -2735,10 +2882,13 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
       }
       const raw = String(body.text ?? '').replace(/[ \t]+/g, ' ').trim();
       if (raw.length < 2 || raw.length > 500) return problem(400, 'validation_failed', 'Nachricht mit 2 bis 500 Zeichen');
+      // an answer wanted within so many minutes (D-383)
+      const dueMin = body.due_min == null ? null : Number(body.due_min);
+      if (dueMin !== null && (!Number.isInteger(dueMin) || dueMin < 15 || dueMin > DUE_MAX_MIN)) return problem(400, 'validation_failed', 'Antwort binnen 15 Minuten bis 7 Tagen');
       let log = ops.directLog;
       const sent: Record<string, DirectMessage> = {};
       for (const id of ids) {
-        const m: DirectMessage = { id: deps.now(), at: deps.now(), text: raw.replace(/\{Name\}/g, first.get(id) || 'du').slice(0, 500), read: false };
+        const m: DirectMessage = { id: deps.now(), at: deps.now(), text: raw.replace(/\{Name\}/g, first.get(id) || 'du').slice(0, 500), read: false, ...(dueMin ? { dueAt: deps.now() + dueMin * 60_000 } : {}) };
         all[id] = m;
         sent[id] = m;
         log = logMessage(log, id, m);
@@ -2848,6 +2998,11 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
         if (deps.now() - lastPhotoPrune > 3600_000) {
           lastPhotoPrune = deps.now();
           await db.prunePhotos(deps.now() - PHOTO_KEEP_MS).catch((e) => console.error('[liefo] prune photos', e));
+        }
+        // messages whose answer is late (D-383), once a minute per worker
+        if (deps.now() - lastDueCheck > 60_000) {
+          lastDueCheck = deps.now();
+          await dueAlarms().catch((e) => console.error('[liefo] due', e));
         }
         const open = await db.openRpc(100);
         const deferred = (r: RpcItem) => obj(r.payload).deferred === true;
@@ -3393,6 +3548,10 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
       ),
       // the wait at the counter per restaurant over 7 and 30 days (D-368)
       counter_waits: counterWaits(reports, today),
+      // sick days in 12 months (D-382), answers in 30 days (D-392), months handed to the payroll (D-379)
+      sick_12m: sickDays12m(opsNow?.sickLog, today),
+      reply_stats: replyStats(opsNow?.directLog, now - 30 * 86_400_000),
+      month_closed: opsNow?.monthClosed ?? {},
     };
   }
 
@@ -3420,7 +3579,7 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
    * Deletes a driver's rows and what the ops state keeps of him (D-328), not while he has confirmed shifts or cash open;
    * by the console and, after 12 months without a shift, by itself (D-367).
    */
-  async function forgetDriverNow(driverId: string): Promise<{ deleted: string[] } | { error: string; message: string }> {
+  async function forgetDriverNow(driverId: string, auto = false): Promise<{ deleted: string[] } | { error: string; message: string }> {
     const today = berlinDate(deps.now());
     if ((await db.wishes(today, driverId)).some((w) => w.day >= today && activeShift(w))) return { error: 'shifts', message: 'Er hat noch bestätigte Schichten. Erst absagen oder umbesetzen.' };
     const cash = await driverCash(driverId);
@@ -3442,7 +3601,15 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
         .catch(() => undefined);
     }
     await logAuto('Daten eines Fahrers gelöscht (DSGVO)');
+    await notePrivacy({ at: deps.now(), what: auto ? 'forget_auto' : 'forget', driver_id: driverId, detail: deleted.join(', ') });
     return { deleted };
+  }
+
+  /** One entry in the privacy log (D-390); a failure there does not stop the action. */
+  async function notePrivacy(e: PrivacyEntry) {
+    const ops = await db.opsState().catch(() => null);
+    if (!ops) return;
+    await db.putOpsState({ ...ops, privacyLog: logPrivacy(ops.privacyLog, e) }).catch(() => undefined);
   }
 
   /** The backup (D-351): Liefo's own tables, the day reports of 62 days and the personnel numbers; missing tables named. */
@@ -3481,11 +3648,55 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
         .slice(BACKUP_KEEP)
         .map((x) => x.name);
       await db.backupRemove(old);
+      // a failure before is over (D-377)
+      const after = await db.opsState().catch(() => null);
+      if (after?.backupError) await db.putOpsState({ ...after, backupError: null });
       return { name, removed: old.length };
     } catch (e) {
       console.error('[liefo] backup', e);
-      return { error: e instanceof Error ? e.message : String(e) };
+      const message = (e instanceof Error ? e.message : String(e)).slice(0, 200);
+      // the alarm phones hear once, the checklist shows it until a backup works (D-377)
+      const cur = (await db.opsState().catch(() => null)) ?? { alerted: false, at: 0 };
+      const told = !!cur.backupError?.alarmed;
+      await db.putOpsState({ ...cur, backupError: { at: deps.now(), message, alarmed: true } }).catch(() => undefined);
+      if (!told) await alarm({ title: 'Liefo: Sicherung gescheitert', body: `Die wöchentliche Sicherung ging nicht: ${message}. In der Checkliste unter „Sicherungen“ „Jetzt sichern“ versuchen.`, tag: 'liefo-backup' }, [], { calm: true }).catch(() => undefined);
+      return { error: message };
     }
+  }
+
+  /** Sick calls whose eAU is still not ticked 3 days after their end (D-381): the alarm phones hear once per call. */
+  async function eauLateAlarm(): Promise<number> {
+    const ops = await db.opsState().catch(() => null);
+    const late = eauLate(ops?.sickLog, berlinDate(deps.now())).filter((x) => !x.warned);
+    if (!ops || !late.length) return 0;
+    const log = { ...(ops.sickLog ?? {}) };
+    for (const x of late) log[x.driver_id] = (log[x.driver_id] ?? []).map((e) => (e.from === x.from ? { ...e, eauWarnedAt: deps.now() } : e));
+    await db.putOpsState({ ...ops, sickLog: log });
+    const names = await namesOf(late.map((x) => x.driver_id));
+    const dm = (d: string) => d.slice(8, 10) + '.' + d.slice(5, 7) + '.';
+    await alarm(
+      { title: 'Liefo: eAU fehlt noch', body: `${late.map((x) => `${names.get(x.driver_id) || x.driver_id} (krank ${dm(x.from)}–${dm(x.until)})`).join(', ')}: eAU abrufen und in der Fahrerkarte abhaken.`, tag: `liefo-eau-${berlinDate(deps.now())}` },
+      [],
+      { calm: true },
+    );
+    return late.length;
+  }
+
+  /** Messages with a deadline nobody answered in time (D-383): the alarm phones hear once per message. */
+  async function dueAlarms(): Promise<number> {
+    const ops = await db.opsState().catch(() => null);
+    const now = deps.now();
+    const late = Object.entries(ops?.directMessages ?? {}).filter(([, m]) => m.dueAt && m.dueAt <= now && !m.reply && !m.dueAlarmedAt);
+    if (!ops || !late.length) return 0;
+    const dm = { ...(ops.directMessages ?? {}) };
+    for (const [id, m] of late) dm[id] = { ...m, dueAlarmedAt: now };
+    await db.putOpsState({ ...ops, directMessages: dm });
+    const names = await namesOf(late.map(([id]) => id));
+    await alarm(
+      { title: 'Liefo: keine Antwort', body: late.map(([id, m]) => `${names.get(id) || id} bis ${hhmmBerlin(m.dueAt!)}: „${m.text.length > 80 ? `${m.text.slice(0, 79)}…` : m.text}“`).join(' · '), tag: `liefo-due-${now}` },
+      [],
+    );
+    return late.length;
   }
 
   /** The day a former driver is deleted (D-367): 12 months after his last shift, at least 14 days after the notice. */
@@ -3514,7 +3725,7 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
           announced.push(x);
         }
       } else if (formerDeleteOn(x.last_day, at) <= today) {
-        const r = await forgetDriverNow(x.driver_id);
+        const r = await forgetDriverNow(x.driver_id, true);
         if (!('error' in r)) {
           delete notice[x.driver_id];
           deleted.push(x.first_name);
@@ -3681,6 +3892,8 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
       to: n.to ?? 'all',
       ...(n.ids ? { targets: n.ids.length } : {}),
       reminded_at: n.remindedAt ?? null,
+      // to confirm, with the time of each (D-391)
+      ...(n.mustConfirm ? { must_confirm: true, read_at: Object.fromEntries(Object.entries(n.readAt ?? {}).map(([id, at]) => [names.get(id) || id, at])) } : {}),
     };
   }
 
@@ -4143,22 +4356,22 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
    * Sundays a driver may still work this year (D-364): 52 or 53 less the 15 free ones, less those worked and planned;
    * null while there are fewer Sundays left in the year than that. Kept per worker for 10 minutes and his planned Sundays.
    */
-  async function sundaysLeft(driverId: string, mine: ShiftWish[]): Promise<number | null> {
+  async function yearFacts(driverId: string, mine: ShiftWish[]): Promise<{ left: number | null; avg24: number }> {
     const today = berlinDate(deps.now());
     const year = today.slice(0, 4);
     const key = `${driverId}|${today}|${mine.filter((w) => activeShift(w) && w.day.startsWith(year) && isoWeekday(w.day) === 7).length}`;
     const hit = sundayCache.get(key);
-    if (hit && deps.now() - hit.at < 600_000) return hit.left;
+    if (hit && deps.now() - hit.at < 600_000) return { left: hit.left, avg24: hit.avg24 };
     const y = await driverYear(driverId, year);
     let rest = 0;
     for (let d = today; d.startsWith(year); d = addDays(d, 1)) if (isoWeekday(d) === 7) rest++;
     const left = Math.max(0, y.sundaysYear - FREE_SUNDAYS - y.worked - y.planned);
     const out = left < rest - y.planned ? left : null;
     if (sundayCache.size > 500) sundayCache.clear();
-    sundayCache.set(key, { at: deps.now(), left: out });
-    return out;
+    sundayCache.set(key, { at: deps.now(), left: out, avg24: y.avg24 });
+    return { left: out, avg24: y.avg24 };
   }
-  const sundayCache = new Map<string, { at: number; left: number | null }>();
+  const sundayCache = new Map<string, { at: number; left: number | null; avg24: number }>();
 
   async function driverWishes(driverId: string) {
     const today = berlinDate(deps.now());
@@ -4188,10 +4401,15 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
     // sick for more than 3 days (D-338): the app says an eAU is needed
     const sick = away ? (await db.opsState().catch(() => null))?.sick?.[driverId] : undefined;
     const au = sick && sick.until >= today && (dayDiff(sick.from, sick.until) >= AU_AFTER_DAYS || dayDiff(sick.from, today) >= AU_AFTER_DAYS);
-    // Sundays he may still work this year when the law is what limits (D-364)
-    const sundays = await sundaysLeft(driverId, mine).catch(() => null);
+    // Sundays he may still work this year when the law is what limits (D-364), his average of 24 weeks (D-395)
+    const year = await yearFacts(driverId, mine).catch(() => null);
+    // his sick calls that need an eAU and whether it is there (D-384)
+    const opsSick = await db.opsState().catch(() => null);
+    const sickCalls = (opsSick?.sickLog?.[driverId] ?? []).filter((x) => eauNeeded(x) && x.until >= addDays(berlinDate(deps.now()), -62));
     return {
-      ...(sundays !== null ? { sundays_left: sundays } : {}),
+      ...(year && year.left !== null ? { sundays_left: year.left } : {}),
+      ...(year && year.avg24 > 0 ? { avg_24w_min: year.avg24 } : {}),
+      ...(sickCalls.length ? { sick_calls: sickCalls.map((x) => ({ from: x.from, until: x.until, eau_ok: !!x.eauAt })) } : {}),
       ...(earlier ? { earlier_offer: earlier } : {}),
       ...(away ? { away_today: true } : {}),
       ...(au ? { au_due: dayDiff(sick.from, today) >= AU_AFTER_DAYS ? today : addDays(sick.from, AU_AFTER_DAYS) } : {}),
@@ -4231,8 +4449,8 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
 
   async function opsForDriver(driverId: string): Promise<{
     push_gone?: number;
-    notice?: { id: number; at: number; text: string; read: boolean };
-    message?: { id: number; at: number; text: string; read: boolean };
+    notice?: { id: number; at: number; text: string; read: boolean; must_confirm?: boolean };
+    message?: { id: number; at: number; text: string; read: boolean; due_at?: number };
   }> {
     const ops = await db.opsState().catch(() => null);
     const gone = ops?.pushGone?.[driverId];
@@ -4242,8 +4460,9 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
     const m = ops?.directMessages?.[driverId];
     return {
       ...(gone ? { push_gone: gone } : {}),
-      ...(n ? { notice: { id: n.id, at: n.at, text: n.text, read: n.readBy.includes(driverId) } } : {}),
-      ...(m && m.at > deps.now() - NOTICE_MS ? { message: { id: m.id, at: m.at, text: m.text, read: m.read } } : {}),
+      ...(n ? { notice: { id: n.id, at: n.at, text: n.text, read: n.readBy.includes(driverId), ...(n.mustConfirm ? { must_confirm: true } : {}) } } : {}),
+      // with the deadline for the answer (D-383)
+      ...(m && m.at > deps.now() - NOTICE_MS ? { message: { id: m.id, at: m.at, text: m.text, read: m.read, ...(m.dueAt && !m.reply ? { due_at: m.dueAt } : {}) } } : {}),
     };
   }
 
@@ -6233,9 +6452,12 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
     // the weekly backup (D-358) and former drivers after 12 months (D-367)
     const backup = await autoBackup().catch(() => null);
     const former = await formerCleanup().catch(() => ({ announced: [], deleted: [] }));
+    // eAUs late (D-381) and answers late (D-383)
+    const eauLateN = await eauLateAlarm().catch(() => 0);
+    await dueAlarms().catch(() => 0);
     const tomorrow = berlinDate(deps.now() + 86_400_000);
     const need = await needWithRain(await db.reports(60), tomorrow, await db.planSettings().catch(() => NO_SETTINGS));
-    if (!need) return json(200, { special, special_gaps: specialGaps, special_open: specialOpen, repeated, au, unread, backup, former, asked: 0, sent: 0, failed: 0, skipped: 'no_history' });
+    if (!need) return json(200, { special, special_gaps: specialGaps, special_open: specialOpen, repeated, au, unread, backup, former, eau_late: eauLateN, asked: 0, sent: 0, failed: 0, skipped: 'no_history' });
     const wishes = (await db.wishes(tomorrow)).filter((w) => w.day === tomorrow);
     const hours = need.hours.map((h) => h.hour);
     // a called-off shift offers nothing, but its driver is not asked again (D-126)
@@ -6276,8 +6498,8 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
       );
     }
     // the open shifts already asked the drivers
-    if (opened.length) return json(200, { special, special_gaps: specialGaps, special_open: specialOpen, repeated, au, unread, backup, former, asked: 0, sent: 0, failed: 0, skipped: 'opened', holes, ops, opened });
-    if (!gaps) return json(200, { special, special_gaps: specialGaps, special_open: specialOpen, repeated, au, unread, backup, former, asked: 0, sent: 0, failed: 0, skipped: 'no_gap', holes, ops });
+    if (opened.length) return json(200, { special, special_gaps: specialGaps, special_open: specialOpen, repeated, au, unread, backup, former, eau_late: eauLateN, asked: 0, sent: 0, failed: 0, skipped: 'opened', holes, ops, opened });
+    if (!gaps) return json(200, { special, special_gaps: specialGaps, special_open: specialOpen, repeated, au, unread, backup, former, eau_late: eauLateN, asked: 0, sent: 0, failed: 0, skipped: 'no_gap', holes, ops });
     const offered = new Set(wishes.map((w) => w.driverId));
     // a driver away tomorrow is not asked (D-142)
     const gone = await db.absences().catch(() => [] as DriverAbsence[]);
@@ -6304,7 +6526,7 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
       6 * 3600,
       { ask: true },
     );
-    return json(200, { special, special_gaps: specialGaps, special_open: specialOpen, repeated, au, unread, backup, former, gaps, holes, asked: new Set(targets.map((t) => t.driverId)).size, ...r, ops });
+    return json(200, { special, special_gaps: specialGaps, special_open: specialOpen, repeated, au, unread, backup, former, eau_late: eauLateN, gaps, holes, asked: new Set(targets.map((t) => t.driverId)).size, ...r, ops });
   }
 
   /**
@@ -6792,12 +7014,19 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
    * Today's shifts for an alarm phone (D-308): who comes, who is late or missing, who is on the road. The phone
    * proves itself by its push endpoint, which only it and the push service know; first names and times only.
    */
-  async function alarmToday(req: Request, open: boolean | 'all' = false): Promise<Response> {
+  async function alarmToday(req: Request, open: boolean | 'all' | 'bonus' = false): Promise<Response> {
     const body = obj(await req.json().catch(() => null));
     const endpoint = String(body.endpoint ?? '');
     if (!/^https:\/\//.test(endpoint) || endpoint.length > 1000) return problem(400, 'validation_failed', 'endpoint fehlt');
     const phone = (await db.opsSubscriptions()).find((p) => p.endpoint === endpoint);
     if (!phone) return problem(404, 'not_found', 'Dieses Handy ist nicht als Alarm-Handy gekoppelt.');
+    // more bonus for an open shift (D-388), as the "+5 €" button of the alarm
+    if (open === 'bonus') {
+      if ((await db.missingTables(['open_shifts.bonus_cents'])).length) return problem(503, 'schema_missing', 'Zuschläge gehen erst nach der Datenbank-Aktualisierung.');
+      const r = await addBonus(Number(body.id));
+      if ('error' in r) return problem(409, r.error, r.message);
+      return json(200, { ...(await todayView()), message: `Zuschlag jetzt ${euroText(r.bonus)}, ${r.asked} Fahrer gefragt.` });
+    }
     // an open shift to all now (D-371), as "An alle" in the console
     if (open === 'all') {
       const r = await openAllNow(Number(body.id));
@@ -7706,13 +7935,18 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
         // his own data as JSON (D-363), Art. 15 DSGVO: the same as the console exports
         const [me] = await db.rows('drivers', 'id', [session.driverId]);
         if (!me) return problem(404, 'not_found', 'Fahrer unbekannt');
+        await notePrivacy({ at: deps.now(), what: 'self_export', driver_id: session.driverId });
         return json(200, await driverExport(session.driverId, me));
       }
       case '/driver/notice-read': {
         // the notice to all was read (D-302)
         const ops = await db.opsState();
         if (!ops?.notice || ops.notice.id !== Number(body.id)) return problem(404, 'not_found', 'Diese Nachricht gibt es nicht mehr');
-        if (!ops.notice.readBy.includes(session.driverId)) await db.putOpsState({ ...ops, notice: { ...ops.notice, readBy: [...ops.notice.readBy, session.driverId] } });
+        if (!ops.notice.readBy.includes(session.driverId))
+          await db.putOpsState({
+            ...ops,
+            notice: { ...ops.notice, readBy: [...ops.notice.readBy, session.driverId], ...(ops.notice.mustConfirm ? { readAt: { ...(ops.notice.readAt ?? {}), [session.driverId]: deps.now() } } : {}) },
+          });
         return json(200, await driverWishes(session.driverId));
       }
       case '/driver/shift-longer': {
@@ -8051,6 +8285,7 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
       if (path === '/alarm/today' && req.method === 'POST') return await alarmToday(req);
       if (path === '/alarm/today-open' && req.method === 'POST') return await alarmToday(req, true);
       if (path === '/alarm/today-open-all' && req.method === 'POST') return await alarmToday(req, 'all');
+      if (path === '/alarm/today-open-bonus' && req.method === 'POST') return await alarmToday(req, 'bonus');
       if (path === '/cron/watch' && req.method === 'POST') return await cronWatch(req);
       if (path === '/cron/weekly' && req.method === 'POST') return await cronWeekly(req);
       if (path === '/cron/overload' && req.method === 'POST') return await cronOverload(req);

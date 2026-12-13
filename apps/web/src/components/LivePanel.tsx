@@ -468,6 +468,8 @@ function BackupBox({ state, onState }: { state: SetupState; onState: (s: SetupSt
   const [table, setTable] = useState('shift_wishes');
   const [view, setView] = useState<RestoreView | null>(null);
   const [confirm, setConfirm] = useState('');
+  // only one driver's rows (D-389)
+  const [onlyDriver, setOnlyDriver] = useState('');
   const load = () =>
     void b.backups().then((r) => {
       if ('error' in r) setMsg(r.error);
@@ -481,9 +483,10 @@ function BackupBox({ state, onState }: { state: SetupState; onState: (s: SetupSt
     const f = from();
     if (!f) return setMsg('Erst eine Sicherung wählen.');
     setView(null);
-    void b.restore(table, f).then((r) => ('error' in r ? setMsg(r.error) : (setView(r), setMsg(''))));
+    void b.restore(table, f, undefined, onlyDriver || null).then((r) => ('error' in r ? setMsg(r.error) : (setView(r), setMsg(''))));
   };
   const kb = (n: number) => `${Math.max(1, Math.round(n / 1024)).toLocaleString('de-DE')} KB`;
+  const drivers = useMirror((m) => m.store.all('drivers').map((d) => [d.id, d.firstName] as const), []);
   return (
     <details className="small" data-testid="setup-backups" onToggle={(e) => (e.currentTarget.open && !list ? load() : undefined)}>
       <summary>
@@ -514,9 +517,40 @@ function BackupBox({ state, onState }: { state: SetupState; onState: (s: SetupSt
           Jetzt sichern
         </button>
       </p>
+      {state.backup_error && (
+        // a failed backup (D-377)
+        <p className="warn" data-testid="backup-error">
+          Letzte Sicherung gescheitert ({new Date(state.backup_error.at).toLocaleString('de-DE', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}): {state.backup_error.message}
+        </p>
+      )}
       {list && (
+        // each one to download (D-378)
         <p className="muted" data-testid="backup-list">
-          {list.length ? list.map((x) => `${x.name} (${kb(x.size)})`).join(' · ') : 'Noch keine Sicherung im Speicher.'}
+          {list.length
+            ? list.map((x) => (
+                <span key={x.name}>
+                  {x.name} ({kb(x.size)}){' '}
+                  <button
+                    className="link-btn"
+                    onClick={() =>
+                      void b.backupGet(x.name).then((r) => {
+                        if ('error' in r && typeof r.error === 'string') return setMsg(r.error);
+                        const url = URL.createObjectURL(new Blob([JSON.stringify(r)], { type: 'application/json' }));
+                        const a = document.createElement('a');
+                        a.href = url;
+                        a.download = x.name;
+                        a.click();
+                        setTimeout(() => URL.revokeObjectURL(url), 1000);
+                      })
+                    }
+                    data-testid="backup-download"
+                  >
+                    herunterladen
+                  </button>{' '}
+                  ·{' '}
+                </span>
+              ))
+            : 'Noch keine Sicherung im Speicher.'}
         </p>
       )}
       <p className="row-btns">
@@ -559,6 +593,20 @@ function BackupBox({ state, onState }: { state: SetupState; onState: (s: SetupSt
             </option>
           ))}
         </select>{' '}
+        {RESTORE_DRIVER_TABLES.has(table) && (
+          <>
+            {' '}
+            nur Fahrer{' '}
+            <select value={onlyDriver} onChange={(e) => (setOnlyDriver(e.target.value), setView(null))} aria-label="Nur ein Fahrer" data-testid="restore-driver">
+              <option value="">alle</option>
+              {drivers.map(([id, n]) => (
+                <option key={id} value={id}>
+                  {n}
+                </option>
+              ))}
+            </select>
+          </>
+        )}{' '}
         <button className="btn small" onClick={preview} data-testid="restore-preview">
           Vorschau
         </button>
@@ -580,7 +628,7 @@ function BackupBox({ state, onState }: { state: SetupState; onState: (s: SetupSt
                 disabled={confirm !== view.table}
                 onClick={() => {
                   const f = from();
-                  if (f) void b.restore(table, f, confirm).then((r) => ('error' in r ? setMsg(r.error) : (setView(r), setConfirm(''))));
+                  if (f) void b.restore(table, f, confirm, onlyDriver || null).then((r) => ('error' in r ? setMsg(r.error) : (setView(r), setConfirm(''))));
                 }}
                 data-testid="restore-go"
               >
@@ -639,10 +687,35 @@ function BackupBox({ state, onState }: { state: SetupState; onState: (s: SetupSt
         </label>
         <span className="muted"> Lohn-CSV mit Lohnarten und DATEV-Nummern, Vorlagen, Nachtruhe.</span>
       </p>
+      {state.privacy_log && state.privacy_log.length > 0 && (
+        // information, deleting, restoring with the time (D-390)
+        <details data-testid="privacy-log">
+          <summary>Datenschutz-Protokoll ({state.privacy_log.length})</summary>
+          <ul>
+            {state.privacy_log.map((e, i) => (
+              <li key={`${e.at}-${i}`}>
+                {new Date(e.at).toLocaleString('de-DE', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' })} {PRIVACY_WHAT[e.what]}
+                {e.driver_id ? ` · ${drivers.find(([id]) => id === e.driver_id)?.[1] ?? e.driver_id}` : ''}
+                {e.detail ? ` · ${e.detail}` : ''}
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
       {msg && <p data-testid="backup-msg">{msg}</p>}
     </details>
   );
 }
+
+/** Tables with a driver id, for putting back one driver (D-389). */
+const RESTORE_DRIVER_TABLES = new Set(['shift_wishes', 'plan_template', 'wish_patterns', 'driver_prefs', 'driver_lang', 'driver_absences', 'driver_free', 'driver_limits', 'timesheet_acks', 'shift_feedback', 'shift_checkins']);
+const PRIVACY_WHAT: Record<string, string> = {
+  export: 'Auskunft (Konsole)',
+  self_export: 'Auskunft (Fahrer selbst)',
+  forget: 'Daten gelöscht',
+  forget_auto: 'Daten gelöscht (12 Monate ohne Schicht)',
+  restore: 'Aus Sicherung zurückgeholt',
+};
 
 /** Long waits at the counter (D-325): a driver arrived at a pickup over 10 minutes ago and the food is not handed over. */
 const COUNTER_WAIT_SEC = 10 * 60;

@@ -319,6 +319,7 @@ export function TabletPage() {
       {msg && <p className="tablet-msg">{msg}</p>}
       <MissingDrivers call={call} />
       <WaitingDrivers orders={orders} now={now} />
+      <WaitHint call={call} />
       <div className="tablet-cols">
         {groups.map(([title, list]) => (
           <section key={title}>
@@ -444,6 +445,13 @@ function OrderCard({
         <p className="small">
           Fahrer {o.driver.first_name}
           {o.driver.eta_at_restaurant ? `, kommt gegen ${hhmm(o.driver.eta_at_restaurant)}` : ''}
+          {/* "Fahrer gleich da" 3 minutes before he arrives (D-386) */}
+          {!o.driver.waiting_since && o.driver.eta_at_restaurant && soonHere(o.driver.eta_at_restaurant, now) && !['picked_up', ...FINAL].includes(o.status) && (
+            <span className="tab-here" data-testid="tablet-here">
+              {' '}
+              Fahrer gleich da
+            </span>
+          )}
           {o.driver.waiting_since ? `, wartet seit ${Math.max(0, Math.floor((now - Date.parse(o.driver.waiting_since)) / 60_000))} min an der Theke` : ''}
           {/* "Gleich fertig" for the driver (D-324): only while the food is not handed over */}
           {(o.status === 'accepted' || o.status === 'preparing' || o.status === 'ready') && (
@@ -625,6 +633,37 @@ function Yesterday({ call }: { call: (m: 'GET', p: string) => Promise<{ status: 
       )}
       {err && <p className="muted small">{err}</p>}
     </details>
+  );
+}
+
+/** The driver is at most this many minutes away (D-386). */
+export const HERE_SOON_MIN = 3;
+export const soonHere = (eta: string, now: number) => {
+  const t = Date.parse(eta);
+  return Number.isFinite(t) && t - now <= HERE_SOON_MIN * 60_000 && t - now > -10 * 60_000;
+};
+
+/** Drivers wait at this counter more than 6 minutes on average over the week (D-387): one line, loaded once. */
+export const WAIT_HINT_MIN = 6;
+function WaitHint({ call }: { call: (m: 'GET', p: string) => Promise<{ status: number; body: unknown }> }) {
+  const [avg, setAvg] = useState<number | null>(null);
+  useEffect(() => {
+    let on = true;
+    void call('GET', '/api/v1/week').then((r) => {
+      const v = r.status === 200 ? (r.body as WeekView).avg_counter_wait_min : null;
+      if (on) setAvg(typeof v === 'number' ? v : null);
+    });
+    return () => {
+      on = false;
+    };
+    // once per opening of the tablet
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  if (avg == null || avg <= WAIT_HINT_MIN) return null;
+  return (
+    <p className="tab-wait-hint small" data-testid="tablet-wait-hint">
+      Fahrer warten hier diese Woche im Schnitt {String(avg).replace('.', ',')} min an der Theke. „Gleich fertig“ und früheres Fertigmelden helfen.
+    </p>
   );
 }
 

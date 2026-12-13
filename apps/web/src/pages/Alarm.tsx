@@ -150,6 +150,17 @@ export function TodayShifts() {
       setNote(`An alle geschickt: ${r.body.asked} Fahrer gefragt.`);
     } else setNote((r.body as unknown as { error?: { message?: string } } | null)?.error?.message ?? errorText(r));
   };
+  // +5 € on an open shift today (D-388)
+  const addBonus = async (id: number) => {
+    const reg = await navigator.serviceWorker.ready;
+    const sub = await reg.pushManager.getSubscription();
+    if (!sub) return;
+    const r = await callFn<TodayAlarm & { message: string }>('/alarm/today-open-bonus', { body: { endpoint: sub.endpoint, id } });
+    if (r.status === 200) {
+      setView(r.body);
+      setNote(r.body.message);
+    } else setNote((r.body as unknown as { error?: { message?: string } } | null)?.error?.message ?? errorText(r));
+  };
   const load = async () => {
     try {
       const reg = await navigator.serviceWorker.ready;
@@ -231,9 +242,14 @@ export function TodayShifts() {
               Offen {hm(o.from_min)}–{hm(o.to_min)}
               {o.bonus_cents ? ` (+${(o.bonus_cents / 100).toFixed(0)} €)` : ''}{' '}
               {o.id != null && (
-                <button className="btn small" onClick={() => void openAll(o.id!)} data-testid="alarm-today-open-all">
-                  Jetzt an alle
-                </button>
+                <>
+                  <button className="btn small" onClick={() => void openAll(o.id!)} data-testid="alarm-today-open-all">
+                    Jetzt an alle
+                  </button>{' '}
+                  <button className="btn small" onClick={() => void addBonus(o.id!)} data-testid="alarm-today-open-bonus">
+                    +5 € Zuschlag
+                  </button>
+                </>
               )}
             </li>
           ))}

@@ -1,7 +1,7 @@
 import { RESTAURANTS, type Id } from '@liefo/engine';
 import { Fragment, useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { useBridge, type AlarmLogRow, type AlarmPhonesView, type HealthView } from '../live/bridge';
+import { useBridge, type AlarmLogRow, type AlarmPhonesView, type HealthView, type MonthClosed } from '../live/bridge';
 import { appUrl, FUNCTION_URL } from '../live/config';
 import { integrationSnippets } from '../ui/integration';
 import { useMirror } from '../state/mirror';
@@ -18,7 +18,10 @@ import {
   datevLodas,
   eauMissingDays,
   monthCheck,
+  monthCorrections,
   monthRests,
+  monthTotals,
+  parsePersonnelCsv,
   PAYROLL_COLUMNS,
   payrollCsv,
   timesheet,
@@ -761,8 +764,10 @@ export function DayReports() {
     }
   };
   // the month check before the payroll (D-357) and the DATEV file (D-356)
-  const [check, setCheck] = useState<{ issues: string[]; run: () => void } | null>(null);
+  const [check, setCheck] = useState<{ issues: string[]; run: () => void; preview?: ReturnType<typeof datevLodas> } | null>(null);
   const [payrollMsg, setPayrollMsg] = useState('');
+  // the month handed to the payroll (D-379): its sums then, and what can be closed now
+  const [closed, setClosed] = useState<{ month: string; info: MonthClosed | null; rows: ReturnType<typeof timesheet> } | null>(null);
   const payroll = async (kind: 'csv' | 'datev') => {
     if (!list) return;
     // the break rule from the shift plan's settings (D-246), the personnel numbers (D-336) and the eAU (D-359)
@@ -786,9 +791,37 @@ export function DayReports() {
         }${d.lines === 0 ? '; Lohnarten (Ziffern) unter „Spalten“ → „Lohnarten“ eintragen' : ''}.`,
       );
     };
-    const issues = monthCheck(rows, { personnel, eauMissing, rests: monthRests(list, month), month });
-    if (issues.length) setCheck({ issues, run });
+    const info = plan?.month_closed?.[month] ?? null;
+    setClosed({ month, info, rows });
+    const issues = monthCheck(rows, { personnel, eauMissing, rests: monthRests(list, month), month, ...(info ? { closed: info } : {}) });
+    // DATEV always with a preview of its lines (D-393)
+    const preview = kind === 'datev' ? datevLodas(rows, month, { codes: payrollOpts.codes, personnel, berater: payrollOpts.berater, mandant: payrollOpts.mandant }) : undefined;
+    if (issues.length || preview) setCheck({ issues, run, ...(preview ? { preview } : {}) });
     else run();
+  };
+  const closeMonth = async () => {
+    if (!closed) return;
+    const r = await b.monthClose(closed.month, monthTotals(closed.rows));
+    if ('error' in r) return setPayrollMsg(r.error);
+    setClosed({ ...closed, info: r.month_closed[closed.month] ?? null });
+    setPayrollMsg(`${closed.month.slice(5, 7)}/${closed.month.slice(0, 4)} abgeschlossen: spätere Änderungen erscheinen hier und im Monats-Check als Korrektur.`);
+  };
+  // personnel numbers from a CSV (D-380)
+  const importPersonnel = async (text: string) => {
+    if (!list) return;
+    const drivers = timesheet(list, month, acks)
+      .filter((r) => r.driverId)
+      .map((r) => ({ id: r.driverId!, name: r.name }));
+    const { entries, unknown } = parsePersonnelCsv(text, drivers);
+    if (!entries.length) return setPayrollMsg(`Keine Personalnummer erkannt${unknown.length ? `; unbekannt: ${unknown.join(', ')}` : ''}. Eine Zeile je Fahrer: Vorname;Nummer.`);
+    const r = await b.personnelNos(entries);
+    if ('error' in r) return setPayrollMsg(r.error);
+    const names = new Map(drivers.map((d) => [d.id, d.name]));
+    setPayrollMsg(
+      `Personalnummern: ${r.set} übernommen${unknown.length ? `; unbekannt: ${unknown.join(', ')}` : ''}${
+        r.errors.length ? `; nicht übernommen: ${r.errors.map((e) => `${names.get(e.driver_id) ?? e.driver_id} (${e.message})`).join(', ')}` : ''
+      }.`,
+    );
   };
   const months = list ? reportMonths(list) : [];
   return (
@@ -850,19 +883,81 @@ export function DayReports() {
             DATEV
           </button>{' '}
           <PayrollColumns value={payrollOpts} onChange={setPayrollOpts} />{' '}
+          <label className="btn small" title="Eine Zeile je Fahrer: Vorname oder Fahrer-ID; Personalnummer">
+            Personalnummern aus CSV
+            <input type="file" accept=".csv,text/csv,text/plain" hidden onChange={(e) => void e.target.files?.[0]?.text().then(importPersonnel)} data-testid="payroll-pno-import" />
+          </label>{' '}
           <span className="muted">Stunden geplant und gefahren, Verdienst nach Tarif, bar; Grundlage für die Lohnabrechnung.</span>
         </p>
       )}
+      {closed?.month === month && (
+        // closed for the payroll (D-379): when, and what changed since
+        <p className="small" data-testid="payroll-closed">
+          {closed.info ? (
+            <>
+              Abgeschlossen am {new Date(closed.info.at).toLocaleDateString('de-DE')}
+              {(() => {
+                const fix = monthCorrections(closed.info.totals, closed.rows);
+                return fix.length ? <span className="warn"> · seitdem geändert (Korrektur): {fix.map((x) => x.text).join(', ')}</span> : ' · seitdem unverändert';
+              })()}{' '}
+            </>
+          ) : (
+            <span className="muted">Noch nicht abgeschlossen. </span>
+          )}
+          <button className="btn small" onClick={() => void closeMonth()} data-testid="payroll-close">
+            {closed.info ? 'Neu abschließen' : 'Monat abschließen'}
+          </button>
+        </p>
+      )}
       {check && (
-        <div className="hint warn small" data-testid="payroll-check">
-          <strong>Vor der Lohnabrechnung {month}:</strong>
-          <ul>
-            {check.issues.map((x) => (
-              <li key={x}>{x}</li>
-            ))}
-          </ul>
+        <div className={`hint ${check.issues.length ? 'warn' : ''} small`} data-testid="payroll-check">
+          {check.issues.length > 0 && (
+            <>
+              <strong>Vor der Lohnabrechnung {month}:</strong>
+              <ul>
+                {check.issues.map((x) => (
+                  <li key={x}>{x}</li>
+                ))}
+              </ul>
+            </>
+          )}
+          {check.preview && (
+            // the DATEV lines before the download (D-393)
+            <div data-testid="datev-preview">
+              <strong>
+                DATEV {month.slice(5, 7)}/{month.slice(0, 4)}: {check.preview.lines} {check.preview.lines === 1 ? 'Zeile' : 'Zeilen'}
+              </strong>
+              {check.preview.rows.length > 0 && (
+                <table className="mini">
+                  <thead>
+                    <tr>
+                      <th>Fahrer</th>
+                      <th>Pers.-Nr.</th>
+                      <th>Lohnart</th>
+                      <th>Spalte</th>
+                      <th>BS</th>
+                      <th>Wert</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {check.preview.rows.slice(0, 60).map((x) => (
+                      <tr key={`${x.pno}-${x.code}`}>
+                        <td>{x.name}</td>
+                        <td>{x.pno}</td>
+                        <td>{x.code}</td>
+                        <td>{x.column}</td>
+                        <td>{x.bs === 1 ? 'Std.' : 'EUR'}</td>
+                        <td className="num">{x.value}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+              {check.preview.skipped.length > 0 && <p className="muted">Nicht enthalten (keine Personalnummer aus Ziffern): {check.preview.skipped.join(', ')}</p>}
+            </div>
+          )}
           <button className="btn small" onClick={check.run} data-testid="payroll-check-go">
-            Trotzdem herunterladen
+            {check.issues.length ? 'Trotzdem herunterladen' : 'Herunterladen'}
           </button>{' '}
           <button className="btn small" onClick={() => setCheck(null)}>
             Abbrechen

@@ -1322,3 +1322,49 @@ test('driver app live: his own data and the Sundays he may still work (D-363, D-
   await box.getByTestId('driver-mydata').screenshot({ path: 'test-results/driver-mydata.png' });
   await box.getByTestId('driver-sundays').screenshot({ path: 'test-results/driver-sundays.png' });
 });
+
+test('driver app live: an important notice to confirm, an answer by a time, his sick calls and 24-week average (D-383, D-384, D-391, D-395)', async ({ page }) => {
+  const calls: { path: string; body: unknown }[] = [];
+  let read = false;
+  const plan = () => ({
+    wishes: [{ day: '2026-12-13', from_min: 660, to_min: 900, confirmed_from: 660, confirmed_to: 900, seen_at: 1, checked_in_at: null, checkin_via: null, late_min: null }],
+    offers: [],
+    open_shifts: [],
+    ...(read ? {} : { notice: { id: 4, at: Date.UTC(2026, 11, 8, 13), text: 'Ab Montag Helmpflicht auf dem E-Bike.', read: false, must_confirm: true } }),
+    message: { id: 9, at: Date.UTC(2026, 11, 8, 15), text: 'Kannst du heute bis 22 Uhr?', read: false, reply: null, due_at: Date.UTC(2026, 11, 8, 17) },
+    avg_24w_min: 49 * 60,
+    sick_calls: [
+      { from: '2026-12-01', until: '2026-12-02', eau_ok: true },
+      { from: '2026-12-05', until: '2026-12-06', eau_ok: false },
+    ],
+  });
+  await page.route('**/functions/v1/liefo/**', async (route) => {
+    const req = route.request();
+    const path = new URL(req.url()).pathname.replace(/.*\/liefo/, '');
+    if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': '*' } });
+    const json = (b: unknown) => route.fulfill({ status: 200, contentType: 'application/json', headers: { 'access-control-allow-origin': '*' }, body: JSON.stringify(b) });
+    if (path === '/driver/login') return json({ token: 'drv-token-e2e', driver_id: 'drv_lea', topic: 'drv-e2e' });
+    if (path === '/driver/state') return json({ now: 50_000, epoch_ms: Date.UTC(2026, 11, 8, 11), console_online: true, tables: { drivers: [driver], vehicles: [{ id: 'veh_lea', type: 'bike', speedFactor: 1, capacity: 2 }] } });
+    if (path === '/driver/cash') return json({ day: '2026-12-08', collected_cents: 0, shift_cents: 0, handed_cents: 0 });
+    calls.push({ path, body: JSON.parse(req.postData() ?? '{}') });
+    if (path === '/driver/notice-read') read = true;
+    return json(plan());
+  });
+  await page.clock.install({ time: new Date('2026-12-08T15:45:00Z') });
+  await page.goto('./#/driver?live=1');
+  for (const k of '1001') await page.getByRole('button', { name: k, exact: true }).click();
+  const pinned = page.getByTestId('pinned');
+  await expect(pinned.getByTestId('driver-notice')).toContainText('Wichtig: bitte bestätigen');
+  await expect(pinned.getByTestId('notice-read')).toHaveText('Gelesen und verstanden');
+  await expect(pinned.getByTestId('message-due')).toHaveText('Bitte antworten bis 18:00.');
+  await pinned.screenshot({ path: 'test-results/driver-pinned-33.png' });
+  await pinned.getByTestId('notice-read').click();
+  await expect(pinned.getByTestId('driver-notice')).toHaveCount(0);
+  expect(calls.find((c) => c.path === '/driver/notice-read')?.body).toEqual({ id: 4 });
+  const box = page.getByTestId('driver-wishes');
+  await box.locator('> summary').click();
+  await expect(box.getByTestId('driver-avg24')).toHaveText('Schnitt der letzten 24 Wochen: 49 h pro Woche. Mehr als 48 h – sprich mit der Disposition.');
+  await expect(box.getByTestId('driver-sick-call')).toHaveText(['Di., 01.12.–Mi., 02.12.: ✓ eAU liegt vor', 'Sa., 05.12.–So., 06.12.: eAU noch nicht abgerufen – bitte beim Arzt melden lassen']);
+  await box.getByTestId('driver-sick-calls').screenshot({ path: 'test-results/driver-sick-calls.png' });
+  await box.getByTestId('driver-avg24').screenshot({ path: 'test-results/driver-avg24.png' });
+});

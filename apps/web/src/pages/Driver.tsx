@@ -990,6 +990,12 @@ function PinnedNotes() {
         <div className="drv-notice drv-message" data-testid="driver-message">
           <b>{tr('Nachricht an dich')}</b> <span className="muted small">{clockOf(message.at)}</span>
           <p>{message.text}</p>
+          {message.due_at != null && (
+            // the dispatcher waits for an answer (D-383)
+            <p className="warn small" data-testid="message-due">
+              {trf('Bitte antworten bis {at}.', { at: clockOf(message.due_at) })}
+            </p>
+          )}
           {lang !== 'de' && <p className="muted small">{tr('Originaltext auf Deutsch.')}</p>}
           <p className="row-btns">
             <button className="btn small" onClick={() => void remote.messageRead(message.id).then(apply)} data-testid="message-read">
@@ -1012,12 +1018,13 @@ function PinnedNotes() {
       )}
       {notice && (
         // the notice to all drivers (D-302), in the dispatcher's words
-        <div className="drv-notice" data-testid="driver-notice">
-          <b>{tr('Nachricht der Disposition')}</b>
+        <div className={`drv-notice${notice.must_confirm ? ' drv-notice-must' : ''}`} data-testid="driver-notice">
+          <b>{notice.must_confirm ? tr('Wichtig: bitte bestätigen') : tr('Nachricht der Disposition')}</b>
           <p>{notice.text}</p>
           {lang !== 'de' && <p className="muted small">{tr('Originaltext auf Deutsch.')}</p>}
+          {/* an important notice is confirmed with the time (D-391) */}
           <button className="btn small" onClick={() => void remote.noticeRead(notice.id).then(apply)} data-testid="notice-read">
-            {tr('Gelesen')}
+            {notice.must_confirm ? tr('Gelesen und verstanden') : tr('Gelesen')}
           </button>
         </div>
       )}
@@ -1470,6 +1477,26 @@ function ShiftWishes() {
         <p className={`small ${plan.sundays_left === 0 ? 'warn' : 'muted'}`} data-testid="driver-sundays">
           {trf('Sonntage: noch {n} in diesem Jahr möglich (15 bleiben frei, Arbeitszeitgesetz).', { n: plan.sundays_left })}
         </p>
+      )}
+      {plan?.avg_24w_min != null && (
+        // his own 24-week average (D-395), § 3 ArbZG allows 8 h a working day on average
+        <p className={`small ${plan.avg_24w_min > 48 * 60 ? 'warn' : 'muted'}`} data-testid="driver-avg24">
+          {trf('Schnitt der letzten 24 Wochen: {h} h pro Woche.', { h: (plan.avg_24w_min / 60).toLocaleString('de-DE', { maximumFractionDigits: 1 }) })}
+          {plan.avg_24w_min > 48 * 60 ? ` ${tr('Mehr als 48 h – sprich mit der Disposition.')}` : ''}
+        </p>
+      )}
+      {plan?.sick_calls && plan.sick_calls.length > 0 && (
+        // his sick calls and whether the eAU is there (D-384)
+        <div className="small" data-testid="driver-sick-calls">
+          <b>{tr('Krankmeldungen')}</b>
+          <ul>
+            {plan.sick_calls.map((x) => (
+              <li key={x.from} data-testid="driver-sick-call">
+                {dayText(x.from)}–{dayText(x.until)}: {x.eau_ok ? `✓ ${tr('eAU liegt vor')}` : tr('eAU noch nicht abgerufen – bitte beim Arzt melden lassen')}
+              </li>
+            ))}
+          </ul>
+        </div>
       )}
       {list && <MyData />}
       {plan?.week && <MyWeek week={plan.week} />}

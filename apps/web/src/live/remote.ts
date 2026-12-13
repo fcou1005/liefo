@@ -781,9 +781,9 @@ export interface DriverPlan {
   /** The push service turned this phone away (D-300): since when. */
   push_gone?: number;
   /** The notice to all drivers (D-302). */
-  notice?: { id: number; at: number; text: string; read: boolean };
+  notice?: { id: number; at: number; text: string; read: boolean; must_confirm?: boolean };
   /** A message to him alone (D-321), with his quick answer (D-339). */
-  message?: { id: number; at: number; text: string; read: boolean; reply?: 'ok' | 'no' | 'call' | null };
+  message?: { id: number; at: number; text: string; read: boolean; reply?: 'ok' | 'no' | 'call' | null; due_at?: number };
   /** "Früher anfangen" (D-326): today's start and the minutes it may move. */
   earlier_offer?: { day: string; from_min: number; choices: number[] };
   /** Away today (D-319): "Wieder gesund" instead of "Krank melden". */
@@ -792,6 +792,10 @@ export interface DriverPlan {
   au_due?: string;
   /** Sundays he may still work this year when the law limits it (D-364). */
   sundays_left?: number;
+  /** His average of 24 weeks in minutes (D-395). */
+  avg_24w_min?: number;
+  /** His sick calls over 3 days and whether the eAU is there (D-384). */
+  sick_calls?: { from: string; until: string; eau_ok: boolean }[];
 }
 
 /** Cash taken for orders paid on delivery and what the dispatcher received (D-123). */
