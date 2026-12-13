@@ -520,7 +520,7 @@ function BackupBox({ state, onState }: { state: SetupState; onState: (s: SetupSt
       {state.backup_error && (
         // a failed backup (D-377)
         <p className="warn" data-testid="backup-error">
-          Letzte Sicherung gescheitert ({new Date(state.backup_error.at).toLocaleString('de-DE', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}): {state.backup_error.message}
+          Letzte Sicherung gescheitert ({new Date(state.backup_error.at).toLocaleString('de-DE', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Berlin' })}): {state.backup_error.message}
         </p>
       )}
       {list && (
@@ -694,7 +694,7 @@ function BackupBox({ state, onState }: { state: SetupState; onState: (s: SetupSt
           <ul>
             {state.privacy_log.map((e, i) => (
               <li key={`${e.at}-${i}`}>
-                {new Date(e.at).toLocaleString('de-DE', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' })} {PRIVACY_WHAT[e.what]}
+                {new Date(e.at).toLocaleString('de-DE', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Berlin' })} {PRIVACY_WHAT[e.what]}
                 {e.driver_id ? ` · ${drivers.find(([id]) => id === e.driver_id)?.[1] ?? e.driver_id}` : ''}
                 {e.detail ? ` · ${e.detail}` : ''}
               </li>

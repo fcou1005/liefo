@@ -895,7 +895,7 @@ export function DayReports() {
         <p className="small" data-testid="payroll-closed">
           {closed.info ? (
             <>
-              Abgeschlossen am {new Date(closed.info.at).toLocaleDateString('de-DE')}
+              Abgeschlossen am {new Date(closed.info.at).toLocaleDateString('de-DE', { timeZone: 'Europe/Berlin' })}
               {(() => {
                 const fix = monthCorrections(closed.info.totals, closed.rows);
                 return fix.length ? <span className="warn"> · seitdem geändert (Korrektur): {fix.map((x) => x.text).join(', ')}</span> : ' · seitdem unverändert';
