@@ -1,6 +1,6 @@
 import { Store, type Shift } from '@liefo/engine';
 import { describe, expect, it } from 'vitest';
-import { askResultText, breakHint, checkinText, checkinVia, coverDraft, coverDrafts, driverCardLines, partSuggestion, routesText, skipText, startRows, asksText, bonusExperience, callsText, coverCell, cellStatus, plannedFactor, previewText, rainText, weekAskText, confirmedExtra, hourCounts, needDiff, projectedPay, proposePlan, quietAnswers, reliabilityText, instructionCount, samePersonnelNo, childSickLimit, minijobCap, vacationDays, overWeekLaw, bonusRateNote, yearPay, leaveTakenDays, yearOverCap, bonusCalendar, minijobForecast, ruleProblems, specialGapText, unreliable, weekMinutes, weekStartOf, type PlanWish } from './shiftplan';
+import { askResultText, breakHint, checkinText, checkinVia, coverDraft, coverDrafts, driverCardLines, partSuggestion, routesText, skipText, startRows, asksText, bonusExperience, callsText, coverCell, cellStatus, plannedFactor, previewText, rainText, weekAskText, confirmedExtra, hourCounts, needDiff, projectedPay, proposePlan, quietAnswers, reliabilityText, instructionCount, samePersonnelNo, childSickLimit, minijobCap, vacationDays, overWeekLaw, bonusRateNote, yearPay, leaveTakenDays, leaveCost, leaveRuleNote, yearOverCap, bonusCalendar, minijobForecast, ruleProblems, specialGapText, unreliable, weekMinutes, weekStartOf, type PlanWish } from './shiftplan';
 
 const wish = (driver_id: string, from_min: number, to_min: number, more: Partial<PlanWish> = {}): PlanWish => ({
   day: '2026-12-10',
@@ -552,5 +552,21 @@ describe('the mini job year at the pace of 60 days (D-548)', () => {
     const fast = { lea: { months: { '2026-11': 1200_00, '2026-12': 1800_00 }, rate_cents_per_h: 1400 } };
     const closed2 = { '2026-10': { totals: { lea: { pay_cents: 4200_00 } } } };
     expect(minijobForecast(fast, closed2, 'lea', '2026-12-09', true).overMonth).toBe('2026-12');
+  });
+});
+
+describe('half days, the cost of a request and the leave rules in the console and the app (D-558, D-561, D-571)', () => {
+  it('counts half a day as half a day and a request over the turn of the year', () => {
+    expect(leaveTakenDays([{ from: '2026-12-15', to: '2026-12-15', half: true }], 2026, 2)).toBe(0.5);
+    expect(leaveCost({ from: '2026-12-28', to: '2027-01-02' }, 6)).toBe(5);
+    expect(leaveCost({ from: '2026-12-21', to: '2026-12-21', half: true }, 6)).toBe(0.5);
+  });
+
+  it('names the days without leave and the days already full', () => {
+    const leave = { a: [{ from: '2026-12-21', to: '2026-12-23' }] };
+    const rules = { max: 1, blocked: [{ from: '2026-12-31', to: '2027-01-01', note: 'Silvester' }] };
+    expect(leaveRuleNote(leave, rules, 'b', '2026-12-23', '2026-12-31')).toBe('Urlaubssperre 31.12.–01.01. (Silvester); schon 1 im Urlaub am 23.12.');
+    expect(leaveRuleNote(leave, rules, 'a', '2026-12-22', '2026-12-22')).toBeNull();
+    expect(leaveRuleNote(leave, undefined, 'b', '2026-12-22', '2026-12-22')).toBeNull();
   });
 });

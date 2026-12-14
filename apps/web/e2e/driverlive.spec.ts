@@ -1804,3 +1804,107 @@ test('driver app live: sick in the leave, rates of the next days, days with a si
   await month.locator('> summary').click();
   await expect(month.getByTestId('month-child-sick')).toHaveText('Kind krank 2026: 3 von 15 Tagen Kinderkrankengeld.');
 });
+
+test('driver app live: half a day and what it costs, days without leave, work time entered himself and disputed, the month proof, days with a sick child (D-558, D-559, D-560, D-561, D-563, D-568, D-571)', async ({ page }) => {
+  await page.addInitScript(() => {
+    window.print = () => undefined;
+  });
+  const calls: { path: string; body: Record<string, unknown> }[] = [];
+  const plan = { wishes: [], offers: [], open_shifts: [], child_sick: { used: 15, limit: 15 } };
+  let records: Record<string, unknown> = {
+    gaps: [{ day: '2026-12-17', due: '2026-12-24' }],
+    requests: [],
+    manual: [{ day: '2026-12-15', start: 660, end: 900, brk: 15, at: Date.UTC(2026, 11, 16, 9) }],
+  };
+  const leave = {
+    year: 2026,
+    per_week: 5,
+    entitled: 20,
+    taken: 10,
+    ranges: [],
+    left: 10,
+    pending: 2,
+    blocked: [{ from: '2026-12-31', to: '2027-01-01', note: 'Silvester' }],
+    requests: [{ id: 5, from: '2027-01-11', to: '2027-01-12', at: Date.UTC(2026, 11, 20, 9), status: 'open', days: 2 }],
+  };
+  await page.route('**/functions/v1/liefo/**', async (route) => {
+    const req = route.request();
+    const path = new URL(req.url()).pathname.replace(/.*\/liefo/, '');
+    if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': '*' } });
+    const json = (b: unknown) => route.fulfill({ status: 200, contentType: 'application/json', headers: { 'access-control-allow-origin': '*' }, body: JSON.stringify(b) });
+    const body = req.postData() ? (JSON.parse(req.postData() as string) as Record<string, unknown>) : {};
+    calls.push({ path, body });
+    if (path === '/driver/login') return json({ token: 'drv-token-e2e', driver_id: 'drv_lea', topic: 'drv-e2e' });
+    if (path === '/driver/state') return json({ now: 50_000, epoch_ms: Date.UTC(2026, 11, 22, 11), console_online: true, tables: { drivers: [driver], vehicles: [{ id: 'veh_lea', type: 'bike', speedFactor: 1, capacity: 2 }] } });
+    if (path === '/driver/cash') return json({ day: '2026-12-22', collected_cents: 0, shift_cents: 0, handed_cents: 0 });
+    if (path === '/driver/month') return json({ month: '2026-12', months: ['2026-11', '2026-12'], days: [], ack: null, cash: { collected_cents: 0, handed_cents: 0 }, cash_ack: null, leave, topup_cents: 0, child_sick: null, records, proof: true });
+    if (path === '/driver/leave-request')
+      return json({ leave: { ...leave, pending: 2.5, requests: [...leave.requests, { id: 6, from: '2026-12-31', to: '2026-12-31', at: Date.UTC(2026, 11, 22, 9), status: 'open', days: 0.5, half: true }] }, warn: 'Urlaubssperre Do., 31.12.–Fr., 01.01. (Silvester)' });
+    if (path === '/driver/record-request') {
+      records = { ...records, gaps: [], requests: [{ id: 9, day: '2026-12-17', start: 660, end: 900, brk: 15, at: Date.UTC(2026, 11, 22, 9), status: 'open' }] };
+      return json({ records });
+    }
+    if (path === '/driver/record-dispute') {
+      records = { ...records, manual: [{ day: '2026-12-15', start: 660, end: 900, brk: 15, at: Date.UTC(2026, 11, 16, 9), disputed: { at: Date.UTC(2026, 11, 22, 9), reason: body.reason } }] };
+      return json({ records });
+    }
+    if (path === '/driver/worktime')
+      return json({
+        rows: [
+          { day: '2026-11-30', start_min: 600, end_min: 840, break_min: 0, work_min: 240 },
+          { day: '2026-12-15', start_min: 660, end_min: 900, break_min: 15, work_min: 225 },
+        ],
+      });
+    if (path === '/driver/sick') return json({ ...plan, away_today: true, running: false, child_over: { used: 16, limit: 15 } });
+    if (path === '/driver/absences' || path === '/driver/prefs') return json({ absences: [], max_week_min: null, min_week_min: null, quiet_from_min: null, quiet_days: [], quiet_end_min: null, rest_until: null, rain_ok: false, more_until: null, ...plan });
+    return json({ ...plan, running: false });
+  });
+  await page.clock.install({ time: new Date('2026-12-22T09:00:00Z') });
+  await page.goto('./#/driver?live=1');
+  for (const k of '1001') await page.getByRole('button', { name: k, exact: true }).click();
+  // the days for a sick child before he sends (D-568)
+  await page.getByTestId('sick-open').click();
+  await page.getByTestId('sick-child').check();
+  await expect(page.getByTestId('sick-child-days')).toHaveText('Kinderkrankentage bisher: 15 von 15. ');
+  await page.getByTestId('sick').screenshot({ path: 'test-results/driver-sick-42.png' });
+  await page.getByTestId('sick-1').click();
+  await expect(page.getByTestId('sick-note')).toContainText('Das sind mehr als 15 Kinderkrankentage');
+  const month = page.getByTestId('driver-month');
+  await month.locator('> summary').click();
+  // half a day on a day without leave: what it costs, and he may ask (D-558, D-561, D-571)
+  const lr = month.getByTestId('month-leave-request');
+  await expect(lr.getByTestId('month-leave-req-open')).toContainText('11.01.–12.01. (2 Tage): offen');
+  await lr.getByTestId('month-leave-open').click();
+  await lr.getByTestId('month-leave-from').fill('2026-12-31');
+  await lr.getByTestId('month-leave-half').check();
+  await expect(lr.getByTestId('month-leave-to')).toHaveValue('2026-12-31');
+  await expect(lr.getByTestId('month-leave-cost')).toHaveText(' Kostet 0,5 Tage, danach übrig 7,5.');
+  await expect(lr.getByTestId('month-leave-blocked')).toHaveText(' Urlaubssperre 31.12.–01.01. (Silvester). Du kannst trotzdem fragen, die Disposition entscheidet.');
+  await lr.screenshot({ path: 'test-results/month-leave-42.png' });
+  await lr.getByTestId('month-leave-send').click();
+  await expect.poll(() => calls.find((c) => c.path === '/driver/leave-request')?.body).toEqual({ from_day: '2026-12-31', to_day: '2026-12-31', half: true });
+  await expect(lr.getByTestId('month-leave-warn')).toHaveText('Hinweis: Urlaubssperre Do., 31.12.–Fr., 01.01. (Silvester)');
+  await expect(lr).toContainText('31.12. (halber Tag) (0,5 Tage): offen');
+  // work time entered himself (D-559) and "Stimmt nicht" about an entry by hand (D-560)
+  const rec = month.getByTestId('month-records');
+  const g = rec.getByTestId('month-record-gap-2026-12-17');
+  await g.getByTestId('month-record-from').fill('11:00');
+  await g.getByTestId('month-record-to').fill('15:00');
+  await g.getByTestId('month-record-break').fill('15');
+  await g.getByTestId('month-record-send').click();
+  await expect.poll(() => calls.find((c) => c.path === '/driver/record-request')?.body).toEqual({ day: '2026-12-17', start_min: 660, end_min: 900, break_min: 15 });
+  await expect(rec.getByTestId('month-record-req-open')).toContainText('Deine Arbeitszeit 17.12. 11:00–15:00: wartet auf die Disposition');
+  const man = rec.getByTestId('month-record-manual-2026-12-15');
+  await expect(man).toContainText('Von der Disposition nachgetragen: 15.12. 11:00–15:00, Pause 15 min.');
+  await man.getByTestId('month-record-wrong').click();
+  await man.getByTestId('month-record-why').fill('Ich war bis 16 Uhr da');
+  await man.getByTestId('month-record-wrong-send').click();
+  await expect.poll(() => calls.find((c) => c.path === '/driver/record-dispute')?.body).toEqual({ day: '2026-12-15', reason: 'Ich war bis 16 Uhr da' });
+  await expect(man).toContainText('Von dir gemeldet: Ich war bis 16 Uhr da');
+  await rec.screenshot({ path: 'test-results/month-records-42.png' });
+  // the proof of the closed month (D-563)
+  await month.getByTestId('month-proof').click();
+  await expect(page.getByTestId('worktime-print')).toContainText('15.12.2026');
+  await expect(page.getByTestId('worktime-print')).not.toContainText('30.11.2026');
+  await expect(page.getByTestId('worktime-print')).toContainText('Summe: 3,8 h');
+});

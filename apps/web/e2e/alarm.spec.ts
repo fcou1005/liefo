@@ -321,3 +321,52 @@ test('the alarm phone answers a leave request and names disputed cash (D-538, D-
   expect(answered).toEqual({ endpoint: 'https://push.example.test/alarm-e2e', driver_id: 'drv_can', id: 77, ok: true });
   await expect(today.getByTestId('alarm-leave')).toHaveCount(0);
 });
+test('the alarm phone enters missing work time and grants leave against the rules with a second tap (D-558, D-570)', async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'serviceWorker', {
+      configurable: true,
+      value: { ready: Promise.resolve({ pushManager: { getSubscription: async () => ({ endpoint: 'https://push.example.test/alarm-e2e' }) } }), register: async () => ({}) },
+    });
+  });
+  const sent: { path: string; body: Record<string, unknown> }[] = [];
+  await page.route('**/functions/v1/liefo/**', async (route) => {
+    const req = route.request();
+    const path = new URL(req.url()).pathname.replace(/.*\/liefo/, '');
+    if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': '*' } });
+    if (path === '/alarm/today-record' || path === '/alarm/today-leave') sent.push({ path, body: JSON.parse(req.postData() ?? '{}') as Record<string, unknown> });
+    const recorded = sent.some((x) => x.path === '/alarm/today-record');
+    const granted = sent.some((x) => x.path === '/alarm/today-leave');
+    const view = {
+      day: '2026-12-15',
+      shifts: [],
+      open: [],
+      due_late: [],
+      ...(granted ? {} : { leave_open: [{ driver_id: 'drv_can', name: 'Can', id: 78, from: '2026-12-31', to: '2026-12-31', half: true, rule: 'Urlaubssperre Do., 31.12.–Fr., 01.01. (Silvester)' }] }),
+      ...(recorded ? {} : { record_gaps: [{ day: '2026-12-12', driver_id: 'drv_lea', name: 'Lea', due: '2026-12-19' }] }),
+      ...(granted ? { message: 'Urlaub eingetragen, der Fahrer hat eine Nachricht.' } : recorded ? { message: 'Arbeitszeit nachgetragen, der Fahrer hat eine Nachricht.' } : {}),
+    };
+    return route.fulfill({ status: 200, contentType: 'application/json', headers: { 'access-control-allow-origin': '*' }, body: JSON.stringify(view) });
+  });
+  await page.goto('./#/alarm');
+  const today = page.getByTestId('alarm-today');
+  // missing work time typed on the phone (D-570)
+  const gap = today.getByTestId('alarm-gap-drv_lea-2026-12-12');
+  await expect(gap).toContainText('Lea 12.12. (bis 19.12.)');
+  await gap.getByTestId('alarm-gap-from').fill('11:00');
+  await gap.getByTestId('alarm-gap-to').fill('15:00');
+  await gap.getByTestId('alarm-gap-break').fill('15');
+  await expect(today.getByTestId('alarm-leave-rule-78')).toHaveText('(Urlaubssperre Do., 31.12.–Fr., 01.01. (Silvester))');
+  await expect(today.getByTestId('alarm-leave')).toContainText('Can 31.12. (halber Tag)');
+  await today.screenshot({ path: 'test-results/alarm-gaps-42.png' });
+  await gap.getByTestId('alarm-gap-save').click();
+  await expect(today.getByTestId('alarm-today-note')).toHaveText('Arbeitszeit nachgetragen, der Fahrer hat eine Nachricht.');
+  expect(sent[0]).toEqual({ path: '/alarm/today-record', body: { endpoint: 'https://push.example.test/alarm-e2e', driver_id: 'drv_lea', day: '2026-12-12', start_min: 660, end_min: 900, break_min: 15 } });
+  await expect(today.getByTestId('alarm-gaps')).toHaveCount(0);
+  // against the leave rules: a second tap (D-558)
+  await today.getByTestId('alarm-leave-ok-78').click();
+  await expect(today.getByTestId('alarm-leave-ok-78')).toHaveText('Trotzdem genehmigen');
+  expect(sent).toHaveLength(1);
+  await today.getByTestId('alarm-leave-ok-78').click();
+  await expect(today.getByTestId('alarm-today-note')).toHaveText('Urlaub eingetragen, der Fahrer hat eine Nachricht.');
+  expect(sent[1]).toEqual({ path: '/alarm/today-leave', body: { endpoint: 'https://push.example.test/alarm-e2e', driver_id: 'drv_can', id: 78, ok: true, force: true } });
+});

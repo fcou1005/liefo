@@ -1,9 +1,9 @@
 import { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { useBridge, type ShiftPlan as Plan } from '../live/bridge';
+import { useBridge, type LeaveRange, type ShiftPlan as Plan, type YearAccount } from '../live/bridge';
 import { useMirror } from '../state/mirror';
 import { euro } from '../ui/format';
-import { bonusCalendar, minijobCap, yearPay } from '../ui/shiftplan';
+import { bonusCalendar, leaveRuleNote, minijobCap, yearPay } from '../ui/shiftplan';
 import { minWageCents } from '../ui/timesheet';
 
 /** First names as the plan has them, else as the live mirror knows the drivers. */
@@ -21,12 +21,18 @@ export function LeaveRequests({ plan, onChange }: { plan: Plan; onChange: (p: Pa
   const b = useBridge();
   const [why, setWhy] = useState<Record<number, string>>({});
   const [msg, setMsg] = useState('');
+  // against the leave rules: a second "Trotzdem genehmigen" (D-558)
+  const [rule, setRule] = useState<number | null>(null);
   const names = useNames(plan);
   const open = Object.entries(plan.leave_requests ?? {}).flatMap(([id, l]) => l.filter((r) => r.status === 'open').map((r) => ({ id, r })));
   if (!open.length) return null;
-  const answer = async (id: string, reqId: number, ok: boolean) => {
-    const r = await b.leaveAnswer(id, reqId, ok, why[reqId]?.trim() || undefined);
-    if ('error' in r) return setMsg(r.error);
+  const answer = async (id: string, reqId: number, ok: boolean, force = false) => {
+    const r = await b.leaveAnswer(id, reqId, ok, why[reqId]?.trim() || undefined, force);
+    if ('error' in r) {
+      if ('rule' in r && r.rule) setRule(reqId);
+      return setMsg(r.error);
+    }
+    setRule(null);
     setMsg(ok ? 'Eingetragen, der Fahrer hat eine Nachricht.' : 'Abgelehnt, der Fahrer hat eine Nachricht.');
     onChange({ leave: r.leave, leave_requests: r.leave_requests });
   };
@@ -35,8 +41,25 @@ export function LeaveRequests({ plan, onChange }: { plan: Plan; onChange: (p: Pa
       <b>Urlaubsanträge:</b>
       {open.map(({ id, r }) => (
         <div key={r.id} className="row-btns" data-testid={`leave-request-${r.id}`}>
-          {names.get(id) ?? id} {dm(r.from)}–{dm(r.to)}
-          {r.note ? ` („${r.note}“)` : ''}, gestellt {dayAt(r.at)}{' '}
+          {names.get(id) ?? id} {r.half ? `${dm(r.from)} (halber Tag)` : `${dm(r.from)}–${dm(r.to)}`}
+          {r.note ? ` („${r.note}“)` : ''}, gestellt {dayAt(r.at)}
+          {r.days != null && (
+            // what it costs and leaves (D-561)
+            <span data-testid={`leave-request-cost-${r.id}`}>
+              {' '}
+              · {days(r.days)} {r.days === 1 ? 'Tag' : 'Tage'}
+              {plan.leave_year?.[id] ? `, danach übrig ${days(Math.round((plan.leave_year[id]!.left - r.days) * 2) / 2)}` : ''}
+            </span>
+          )}{' '}
+          {(() => {
+            // the leave rules (D-558)
+            const note = leaveRuleNote(plan.leave, plan.leave_rules, id, r.from, r.to);
+            return note ? (
+              <span className="err" data-testid={`leave-request-rule-${r.id}`}>
+                ({note}){' '}
+              </span>
+            ) : null;
+          })()}
           {(() => {
             // who else is away then, and his confirmed shifts in it (D-537)
             const others = Object.entries(plan.leave ?? {})
@@ -53,6 +76,13 @@ export function LeaveRequests({ plan, onChange }: { plan: Plan; onChange: (p: Pa
           <button className="btn small" onClick={() => void answer(id, r.id, true)} data-testid={`leave-request-ok-${r.id}`}>
             Genehmigen
           </button>{' '}
+          {rule === r.id && (
+            <>
+              <button className="btn small" onClick={() => void answer(id, r.id, true, true)} data-testid={`leave-request-force-${r.id}`}>
+                Trotzdem genehmigen
+              </button>{' '}
+            </>
+          )}
           <button className="btn small" onClick={() => void answer(id, r.id, false)} data-testid={`leave-request-no-${r.id}`}>
             Ablehnen
           </button>
@@ -112,17 +142,96 @@ export function RecordGaps({ plan, onChange }: { plan: Plan; onChange: (p: Parti
   const b = useBridge();
   const [form, setForm] = useState<Record<string, { from: string; to: string; brk: string }>>({});
   const [msg, setMsg] = useState('');
+  const [why, setWhy] = useState<Record<string, string>>({});
+  const names = useNames(plan);
   const gaps = plan.record_gaps ?? [];
-  if (!gaps.length) return null;
+  // the drivers' own entries (D-559) and "Stimmt nicht" about entries by hand (D-560)
+  const asked = Object.entries(plan.record_requests ?? {}).flatMap(([id, l]) => l.filter((x) => x.status === 'open').map((x) => ({ id, x })));
+  const disputes = plan.record_disputes ?? [];
+  if (!gaps.length && !asked.length && !disputes.length) return null;
   const today = plan.today ?? '';
   const mins = (t: string) => (/^\d{1,2}:\d{2}$/.test(t) ? Number(t.split(':')[0]) * 60 + Number(t.split(':')[1]) : NaN);
+  const hm = (m: number) => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
   const fix = async (g: { day: string; driver_id: string }) => {
     const f = form[`${g.driver_id}|${g.day}`];
     const r = await b.recordFix(g.driver_id, g.day, mins(f?.from ?? ''), mins(f?.to ?? ''), Number(f?.brk || 0));
     if ('error' in r) return setMsg(r.error);
-    setMsg('Nachgetragen.');
-    onChange({ record_gaps: r.record_gaps });
+    setMsg('Nachgetragen, der Fahrer hat eine Nachricht.');
+    onChange({ record_gaps: r.record_gaps, ...(r.record_disputes ? { record_disputes: r.record_disputes } : {}) });
   };
+  const answer = async (id: string, reqId: number, ok: boolean) => {
+    const r = await b.recordAnswer(id, reqId, ok, why[`r${reqId}`]?.trim() || undefined);
+    if ('error' in r) return setMsg(r.error);
+    setMsg(ok ? 'Übernommen, der Fahrer hat eine Nachricht.' : 'Nicht übernommen, der Fahrer hat eine Nachricht.');
+    onChange({ record_requests: r.record_requests, record_gaps: r.record_gaps });
+  };
+  const stays = async (d: { driver_id: string; day: string }) => {
+    const r = await b.recordDispute(d.driver_id, d.day, why[`d${d.driver_id}|${d.day}`]?.trim() ?? '');
+    if ('error' in r) return setMsg(r.error);
+    setMsg('Beantwortet, der Fahrer hat eine Nachricht.');
+    onChange({ record_disputes: r.record_disputes });
+  };
+  const form1 = (k: string, label: string, g: { day: string; driver_id: string }) => {
+    const f = form[k] ?? { from: '', to: '', brk: '' };
+    const set = (p: Partial<typeof f>) => setForm({ ...form, [k]: { ...f, ...p } });
+    return (
+      <div key={k} className="row-btns" data-testid={`record-fix-${g.driver_id}-${g.day}`}>
+        {label}: <input type="time" value={f.from} onChange={(e) => set({ from: e.target.value })} aria-label="Beginn" data-testid="record-fix-from" />–
+        <input type="time" value={f.to} onChange={(e) => set({ to: e.target.value })} aria-label="Ende" data-testid="record-fix-to" /> Pause{' '}
+        <input value={f.brk} onChange={(e) => set({ brk: e.target.value.replace(/\D/g, '') })} inputMode="numeric" placeholder="0" aria-label="Pause Minuten" style={{ width: '3rem' }} data-testid="record-fix-break" /> min{' '}
+        <button className="btn small" disabled={!f.from || !f.to} onClick={() => void fix(g)} data-testid="record-fix-save">
+          Nachtragen
+        </button>
+      </div>
+    );
+  };
+  if (!gaps.length)
+    return (
+      <div className="small warn" data-testid="record-gaps">
+        {recordAsked()}
+        {msg && <span className="muted"> {msg}</span>}
+      </div>
+    );
+  function recordAsked() {
+    return (
+      <>
+        {asked.map(({ id, x }) => (
+          // entered by the driver himself (D-559)
+          <div key={x.id} className="row-btns" data-testid={`record-asked-${x.id}`}>
+            <b>Vom Fahrer:</b> {names.get(id) ?? id} {dm(x.day)} {hm(x.start)}–{hm(x.end)}, Pause {x.brk} min{' '}
+            <button className="btn small" onClick={() => void answer(id, x.id, true)} data-testid={`record-asked-ok-${x.id}`}>
+              Übernehmen
+            </button>{' '}
+            <input value={why[`r${x.id}`] ?? ''} onChange={(e) => setWhy({ ...why, [`r${x.id}`]: e.target.value })} placeholder="Grund" maxLength={200} aria-label="Grund" style={{ width: '9rem' }} data-testid={`record-asked-why-${x.id}`} />{' '}
+            <button className="btn small" disabled={(why[`r${x.id}`] ?? '').trim().length < 3} onClick={() => void answer(id, x.id, false)} data-testid={`record-asked-no-${x.id}`}>
+              Ablehnen
+            </button>
+          </div>
+        ))}
+        {disputes.map((d) => (
+          // "Stimmt nicht" about an entry by hand (D-560): correct it, or it stays with why
+          <div key={`${d.driver_id}|${d.day}`} data-testid={`record-dispute-${d.driver_id}-${d.day}`}>
+            <b>Einwand:</b> {d.name} {dm(d.day)} nachgetragen {hm(d.start)}–{hm(d.end)}, Pause {d.brk} min: „{d.reason}“
+            {form1(`${d.driver_id}|${d.day}`, 'Korrigieren', d)}
+            <span className="row-btns">
+              <input
+                value={why[`d${d.driver_id}|${d.day}`] ?? ''}
+                onChange={(e) => setWhy({ ...why, [`d${d.driver_id}|${d.day}`]: e.target.value })}
+                placeholder="Antwort"
+                maxLength={200}
+                aria-label="Antwort zum Einwand"
+                style={{ width: '12rem' }}
+                data-testid="record-dispute-text"
+              />{' '}
+              <button className="btn small" disabled={(why[`d${d.driver_id}|${d.day}`] ?? '').trim().length < 3} onClick={() => void stays(d)} data-testid="record-dispute-stays">
+                Bleibt so
+              </button>
+            </span>
+          </div>
+        ))}
+      </>
+    );
+  }
   return (
     <div className="small warn" data-testid="record-gaps">
       Arbeitszeit nicht aufgezeichnet (§ 17 MiLoG, bis zum 7. Tag danach):{' '}
@@ -134,21 +243,8 @@ export function RecordGaps({ plan, onChange }: { plan: Plan; onChange: (p: Parti
         </span>
       ))}
       . Geplant, aber ohne Stunden im Tagesbericht – hier Beginn, Ende und Pause nachtragen:
-      {gaps.map((g) => {
-        const k = `${g.driver_id}|${g.day}`;
-        const f = form[k] ?? { from: '', to: '', brk: '' };
-        const set = (p: Partial<typeof f>) => setForm({ ...form, [k]: { ...f, ...p } });
-        return (
-          <div key={k} className="row-btns" data-testid={`record-fix-${g.driver_id}-${g.day}`}>
-            {g.name} {dm(g.day)}: <input type="time" value={f.from} onChange={(e) => set({ from: e.target.value })} aria-label="Beginn" data-testid="record-fix-from" />–
-            <input type="time" value={f.to} onChange={(e) => set({ to: e.target.value })} aria-label="Ende" data-testid="record-fix-to" /> Pause{' '}
-            <input value={f.brk} onChange={(e) => set({ brk: e.target.value.replace(/\D/g, '') })} inputMode="numeric" placeholder="0" aria-label="Pause Minuten" style={{ width: '3rem' }} data-testid="record-fix-break" /> min{' '}
-            <button className="btn small" disabled={!f.from || !f.to} onClick={() => void fix(g)} data-testid="record-fix-save">
-              Nachtragen
-            </button>
-          </div>
-        );
-      })}
+      {gaps.map((g) => form1(`${g.driver_id}|${g.day}`, `${g.name} ${dm(g.day)}`, g))}
+      {recordAsked()}
       {msg && <span className="muted"> {msg}</span>}
       <span className="muted"> Ohne Bestellungen in der App: die Lohn-CSV stockt diese Stunden auf den Mindestlohn auf.</span>
     </div>
@@ -183,50 +279,8 @@ export function LeaveNoticePrint({ plan, names, at }: { plan: Plan; names: Map<s
   );
 }
 
-/** One driver's work times of a span to print with signatures (D-552), § 17 MiLoG. */
-export function WorktimePrint({ name, rows, from, to, at }: { name: string; rows: { day: string; start_min: number | null; end_min: number | null; break_min: number; work_min: number }[]; from: string; to: string; at: number }) {
-  const hm = (m: number | null) => (m == null ? '' : `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`);
-  const dmy = (d: string) => `${d.slice(8, 10)}.${d.slice(5, 7)}.${d.slice(0, 4)}`;
-  return (
-    <div className="statement" data-testid="worktime-print">
-      <section className="st-page">
-        <header>
-          <div className="st-brand">Liefo · Arbeitszeitnachweis (§ 17 MiLoG)</div>
-          <h1>{name}</h1>
-          <p>
-            {dmy(from)} bis {dmy(to)} aus den Tagesberichten
-          </p>
-        </header>
-        <table className="st-days">
-          <thead>
-            <tr>
-              <th>Datum</th>
-              <th>Beginn</th>
-              <th>Ende</th>
-              <th>Pause</th>
-              <th>Arbeitszeit</th>
-            </tr>
-          </thead>
-          <tbody>
-            {rows.map((r) => (
-              <tr key={r.day}>
-                <td>{dmy(r.day)}</td>
-                <td>{hm(r.start_min)}</td>
-                <td>{hm(r.end_min)}</td>
-                <td>{r.break_min} min</td>
-                <td>{(Math.round(r.work_min / 6) / 10).toString().replace('.', ',')} h</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-        <p>Summe: {(Math.round(rows.reduce((a, r) => a + r.work_min, 0) / 6) / 10).toString().replace('.', ',')} h</p>
-        <p className="st-sign">Datum, Unterschrift Fahrer: ______________________________</p>
-        <p className="st-sign">Datum, Unterschrift Arbeitgeber: ______________________________</p>
-        <footer>Erstellt {new Intl.DateTimeFormat('de-DE', { timeZone: 'Europe/Berlin', day: '2-digit', month: '2-digit', year: 'numeric' }).format(at)} aus Liefo.</footer>
-      </section>
-    </div>
-  );
-}
+// one driver's work times to print (D-552), in its own file for the driver app too (D-563)
+export { WorktimePrint } from './WorktimePrint';
 
 /**
  * Leave per month at a glance (D-545): a day grid per driver with entered leave (U) and open requests (?); and the note
@@ -238,6 +292,17 @@ export function LeaveCalendar({ plan, onChange }: { plan: Plan; onChange: (p: Pa
   const today = plan.today ?? '';
   const [month, setMonth] = useState(today.slice(0, 7));
   const [msg, setMsg] = useState('');
+  // as a notice to print (D-572)
+  const [printAt, setPrintAt] = useState<number | null>(null);
+  useEffect(() => {
+    if (printAt) window.print();
+  }, [printAt]);
+  // at most so many at once, days without leave (D-558)
+  const [max, setMax] = useState(plan.leave_rules?.max ? String(plan.leave_rules.max) : '');
+  const [blocked, setBlocked] = useState(plan.leave_rules?.blocked ?? []);
+  const [bFrom, setBFrom] = useState('');
+  const [bTo, setBTo] = useState('');
+  const [bNote, setBNote] = useState('');
   if (!today) return null;
   const y = Number(month.slice(0, 4));
   const m = Number(month.slice(5, 7));
@@ -253,8 +318,27 @@ export function LeaveCalendar({ plan, onChange }: { plan: Plan; onChange: (p: Pa
     const d = new Date(Date.UTC(y, m - 1 + k, 1));
     setMonth(`${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`);
   };
-  const mark = (id: string, d: string) =>
-    (plan.leave?.[id] ?? []).some((r) => r.from <= d && r.to >= d) ? 'U' : (plan.leave_requests?.[id] ?? []).some((r) => r.status === 'open' && r.from <= d && r.to >= d) ? '?' : '';
+  const mark = (id: string, d: string) => {
+    const r = (plan.leave?.[id] ?? []).find((x) => x.from <= d && x.to >= d);
+    // half a day (D-571)
+    if (r) return r.half ? '½' : 'U';
+    return (plan.leave_requests?.[id] ?? []).some((x) => x.status === 'open' && x.from <= d && x.to >= d) ? '?' : '';
+  };
+  const isBlocked = (d: string) => (plan.leave_rules?.blocked ?? []).some((x) => x.from <= d && x.to >= d);
+  const saveRules = async (list: typeof blocked) => {
+    const r = await b.leaveRules(max.trim() ? Number(max) : null, list);
+    if ('error' in r) return setMsg(r.error);
+    setMsg('Urlaubsregeln gespeichert.');
+    setBlocked(r.leave_rules.blocked ?? []);
+    onChange({ leave_rules: r.leave_rules });
+  };
+  // carried leave until 31.03. (D-520), reminded on 1 March (D-562)
+  const carryYear = Number(today.slice(0, 4)) - 1;
+  const carried = ['01', '02', '03'].includes(today.slice(5, 7))
+    ? Object.entries(plan.leave_year ?? {})
+        .filter(([, y]) => y.carry_left > 0)
+        .map(([id, y]) => `${names.get(id) ?? id} ${String(y.carry_left).replace('.', ',')} ${y.carry_left === 1 ? 'Tag' : 'Tage'}`)
+    : [];
   return (
     <details className="limits" data-testid="leave-calendar">
       <summary>Urlaubskalender</summary>
@@ -276,7 +360,7 @@ export function LeaveCalendar({ plan, onChange }: { plan: Plan; onChange: (p: Pa
               <tr>
                 <th />
                 {days.map((d) => (
-                  <th key={d} className={new Date(`${d}T12:00:00Z`).getUTCDay() === 0 ? 'muted' : undefined}>
+                  <th key={d} className={isBlocked(d) ? 'err' : new Date(`${d}T12:00:00Z`).getUTCDay() === 0 ? 'muted' : undefined} title={isBlocked(d) ? 'Urlaubssperre' : undefined}>
                     {Number(d.slice(8))}
                   </th>
                 ))}
@@ -287,7 +371,7 @@ export function LeaveCalendar({ plan, onChange }: { plan: Plan; onChange: (p: Pa
                 <tr key={id} data-testid="leave-calendar-row">
                   <td>{names.get(id) ?? id}</td>
                   {days.map((d) => (
-                    <td key={d} className={mark(id, d) === 'U' ? 'ok' : mark(id, d) ? 'warn' : undefined}>
+                    <td key={d} className={mark(id, d) === 'U' || mark(id, d) === '½' ? 'ok' : mark(id, d) ? 'warn' : undefined}>
                       {mark(id, d)}
                     </td>
                   ))}
@@ -299,7 +383,51 @@ export function LeaveCalendar({ plan, onChange }: { plan: Plan; onChange: (p: Pa
       ) : (
         <p className="muted small">In diesem Monat kein Urlaub eingetragen oder beantragt.</p>
       )}
-      <p className="small muted">U = eingetragen, ? = beantragt (offen).</p>
+      <p className="small muted">
+        U = eingetragen, ½ = halber Tag, ? = beantragt (offen), rote Tage = Urlaubssperre.{' '}
+        {ids.length > 0 && (
+          <button className="btn small" onClick={() => setPrintAt(Date.now())} data-testid="leave-calendar-print-btn">
+            Als Aushang drucken
+          </button>
+        )}
+      </p>
+      {carried.length > 0 && (
+        <p className="small" data-testid="leave-calendar-carry">
+          Übertrag aus {carryYear}, verfällt am 31.03.: {carried.join(', ')}.{' '}
+          {plan.carry_notice_year === carryYear + 1 ? 'Erinnerung am 1. März geschickt.' : plan.leave_notice_auto ? 'Erinnerung geht am 1. März raus.' : 'Mit dem Schalter unten geht am 1. März eine Erinnerung raus.'}
+        </p>
+      )}
+      <div className="small row-btns" data-testid="leave-rules">
+        <b>Urlaubsregeln:</b> höchstens{' '}
+        <input value={max} onChange={(e) => setMax(e.target.value.replace(/\D/g, ''))} inputMode="numeric" placeholder="–" aria-label="Höchstens gleichzeitig im Urlaub" style={{ width: '2.5rem' }} data-testid="leave-rules-max" /> gleichzeitig im
+        Urlaub ·{' '}
+        {blocked.map((x, i) => (
+          <span key={`${x.from}|${i}`} data-testid="leave-rule-blocked">
+            Sperre {dm(x.from)}–{dm(x.to)}
+            {x.note ? ` (${x.note})` : ''}{' '}
+            <button className="btn small" onClick={() => void saveRules(blocked.filter((_, j) => j !== i))} aria-label={`Sperre ab ${dm(x.from)} entfernen`}>
+              ×
+            </button>{' '}
+          </span>
+        ))}
+        Sperre <input type="date" value={bFrom} onChange={(e) => setBFrom(e.target.value)} aria-label="Sperre von" data-testid="leave-rules-from" />–
+        <input type="date" value={bTo} onChange={(e) => setBTo(e.target.value)} aria-label="Sperre bis" data-testid="leave-rules-to" />{' '}
+        <input value={bNote} onChange={(e) => setBNote(e.target.value)} maxLength={60} placeholder="Grund" aria-label="Grund der Sperre" style={{ width: '7rem' }} data-testid="leave-rules-note" />{' '}
+        <button
+          className="btn small"
+          onClick={() => {
+            const list = bFrom && bTo ? [...blocked, { from: bFrom, to: bTo, ...(bNote.trim() ? { note: bNote.trim() } : {}) }] : blocked;
+            setBFrom('');
+            setBTo('');
+            setBNote('');
+            void saveRules(list);
+          }}
+          data-testid="leave-rules-save"
+        >
+          Speichern
+        </button>{' '}
+        <span className="muted">Anträge dagegen zeigen es, Genehmigen braucht dann ein zweites Ja.</span>
+      </div>
       <label className="small">
         <input
           type="checkbox"
@@ -313,9 +441,20 @@ export function LeaveCalendar({ plan, onChange }: { plan: Plan; onChange: (p: Pa
           readOnly
           data-testid="leave-notice-auto"
         />{' '}
-        Hinweis auf Resturlaub am 1. Oktober und 1. Dezember selbst an alle mit Resturlaub senden
+        Hinweis auf Resturlaub am 1. Oktober und 1. Dezember und auf den Übertrag am 1. März selbst senden
       </label>
-      {msg && <span className="err small"> {msg}</span>}
+      {msg && <span className="muted small"> {msg}</span>}
+      {printAt &&
+        createPortal(
+          <LeaveCalendarPrint
+            title={new Intl.DateTimeFormat('de-DE', { month: 'long', year: 'numeric', timeZone: 'UTC' }).format(Date.UTC(y, m - 1, 15))}
+            days={days}
+            rows={ids.map((id) => ({ name: names.get(id) ?? id, marks: days.map((d) => mark(id, d)) }))}
+            blocked={days.filter(isBlocked)}
+            at={printAt}
+          />,
+          document.body,
+        )}
     </details>
   );
 }
@@ -454,5 +593,107 @@ export function BonusCalendar({ today, plan, onChange }: { today: string; plan?:
         </label>
       )}
     </details>
+  );
+}
+
+/** The leave calendar of a month as a notice (D-572): first names only, U, ½ and ? per day. */
+export function LeaveCalendarPrint({ title, days: list, rows, blocked, at }: { title: string; days: string[]; rows: { name: string; marks: string[] }[]; blocked: string[]; at: number }) {
+  return (
+    <div className="statement" data-testid="leave-calendar-print">
+      <section className="st-page">
+        <header>
+          <div className="st-brand">Liefo · Urlaubskalender</div>
+          <h1>{title}</h1>
+        </header>
+        <table className="st-days leave-grid">
+          <thead>
+            <tr>
+              <th />
+              {list.map((d) => (
+                <th key={d}>{Number(d.slice(8))}</th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((r) => (
+              <tr key={r.name}>
+                <td>{r.name}</td>
+                {r.marks.map((x, i) => (
+                  <td key={list[i]}>{x}</td>
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        <p>U = Urlaub, ½ = halber Tag, ? = beantragt{blocked.length ? ` · Urlaubssperre: ${blocked.map((d) => `${d.slice(8, 10)}.${d.slice(5, 7)}.`).join(', ')}` : ''}</p>
+        <footer>Stand {new Intl.DateTimeFormat('de-DE', { timeZone: 'Europe/Berlin', day: '2-digit', month: '2-digit', year: 'numeric' }).format(at)} aus Liefo.</footer>
+      </section>
+    </div>
+  );
+}
+
+/** A driver's year per month to print (D-569): hours, pay, top-up, sick, sick child, leave. */
+export function YearAccountPrint({ account, at }: { account: YearAccount; at: number }) {
+  const h = (x: number) => String(Math.round(x * 10) / 10).replace('.', ',');
+  const sum = (k: 'days' | 'hours' | 'work' | 'pay_cents' | 'tips_cents' | 'topup_cents' | 'sick_days' | 'child_days' | 'leave_days') => account.months.reduce((a, m) => a + m[k], 0);
+  const mname = (m: string) => new Intl.DateTimeFormat('de-DE', { month: 'long', timeZone: 'UTC' }).format(Date.parse(`${m}-15T12:00:00Z`));
+  return (
+    <div className="statement" data-testid="year-account-print">
+      <section className="st-page">
+        <header>
+          <div className="st-brand">Liefo · Jahreskonto {account.year}</div>
+          <h1>{account.name}</h1>
+          {account.personnel_no && <p>Personalnummer {account.personnel_no}</p>}
+        </header>
+        <table className="st-days">
+          <thead>
+            <tr>
+              <th>Monat</th>
+              <th>Tage</th>
+              <th>Std. gefahren</th>
+              <th>Arbeitszeit</th>
+              <th>Verdienst</th>
+              <th>davon Trinkgeld</th>
+              <th>Aufstockung</th>
+              <th>Krank</th>
+              <th>Kind krank</th>
+              <th>Urlaub</th>
+            </tr>
+          </thead>
+          <tbody>
+            {account.months.map((m) => (
+              <tr key={m.month}>
+                <td>{mname(m.month)}</td>
+                <td>{m.days || ''}</td>
+                <td>{m.hours ? h(m.hours) : ''}</td>
+                <td>{m.work ? h(m.work) : ''}</td>
+                <td>{m.pay_cents ? euro(m.pay_cents) : ''}</td>
+                <td>{m.tips_cents ? euro(m.tips_cents) : ''}</td>
+                <td>{m.topup_cents ? euro(m.topup_cents) : ''}</td>
+                <td>{m.sick_days || ''}</td>
+                <td>{m.child_days || ''}</td>
+                <td>{m.leave_days ? h(m.leave_days) : ''}</td>
+              </tr>
+            ))}
+            <tr>
+              <td>
+                <b>Summe</b>
+              </td>
+              <td>{sum('days')}</td>
+              <td>{h(sum('hours'))}</td>
+              <td>{h(sum('work'))}</td>
+              <td>{euro(sum('pay_cents'))}</td>
+              <td>{euro(sum('tips_cents'))}</td>
+              <td>{euro(sum('topup_cents'))}</td>
+              <td>{sum('sick_days')}</td>
+              <td>{sum('child_days')}</td>
+              <td>{h(sum('leave_days'))}</td>
+            </tr>
+          </tbody>
+        </table>
+        <p>Aus den Tagesberichten nach App-Tarif; Krank in gemeldeten Kalendertagen; Aufstockung geschätzt wie die Lohn-CSV. Keine Lohnabrechnung.</p>
+        <footer>Erstellt {new Intl.DateTimeFormat('de-DE', { timeZone: 'Europe/Berlin', day: '2-digit', month: '2-digit', year: 'numeric' }).format(at)} aus Liefo.</footer>
+      </section>
+    </div>
   );
 }

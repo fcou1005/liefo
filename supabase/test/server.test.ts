@@ -29,6 +29,13 @@ import {
   rateNote,
   restAfter,
   isYearBackupName,
+  leaveEntitlementSegs,
+  perWeekOn,
+  leaveDaysFor,
+  leaveRuleHits,
+  leaveRuleText,
+  exitAbsences,
+  leaveAbsences,
   childSickLimitFor,
   topupWeek,
   underMinWage,
@@ -2247,7 +2254,8 @@ describe('work time fixed, leave on the alarm phone, entry and exit, the note by
     expect(r.record_gaps).toEqual([]);
     const row = (((await t.db.reports(5)).find((x) => x.day === '2026-12-05')!.data as { driverRows: Record<string, unknown>[] }).driverRows)[0];
     expect(row).toMatchObject({ driverId: lea.id, hours: 4, firstStartMin: 660, breakMin: 15, payCents: 0, manual: { at: t.now.t, by: 'Konsole' } });
-    expect((await t.post('/console/record-fix', { driver_id: lea.id, day: '2026-12-05', start_min: 660, end_min: 900 })).status).toBe(409);
+    // an entry by hand may be corrected (D-560)
+    expect((await t.post('/console/record-fix', { driver_id: lea.id, day: '2026-12-05', start_min: 660, end_min: 900 })).status).toBe(200);
     expect((await t.db.opsState())?.privacyLog?.at(-1)).toMatchObject({ what: 'record_fix', driver_id: lea.id, detail: '2026-12-05 11:00–15:00' });
   });
 
@@ -6194,3 +6202,238 @@ describe('cash disputed, leave, work time records, groups pushed, cleaning on Mo
   });
 });
 
+
+describe('leaving closes the app, leave in parts, leave rules, work time from the driver and disputed, half days, carried leave in March, the proof, checklists, the year account, the alarm phone entering time, the year backup read back (D-556 to D-575)', () => {
+  const post = (t: Awaited<ReturnType<typeof crew>>['t'], path: string, body: unknown) =>
+    t.handle(new Request(`${LIEFO}${path}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }));
+  const readFor = async (c: Awaited<ReturnType<typeof crew>>, driverId: string) => {
+    const r = await readableSubscription(c.endpoint(driverId));
+    await c.t.db.saveSubscription(r.sub.endpoint, driverId, r.sub);
+    const from = c.t.requests.length;
+    return async () => Promise.all(c.t.requests.slice(from).filter((x) => x.url === r.sub.endpoint).map((x) => r.read(x.init.body as Bytes)));
+  };
+  const gap = (t: Awaited<ReturnType<typeof crew>>['t'], id: string) => t.db.putReport('2026-12-05', { day: '2026-12-05', shiftPlan: [{ driverId: id, name: 'Lena', from: 660, to: 900 }], driverRows: [] });
+
+  it('counts half days, days per week that change, the leave rules and who left (D-556, D-557, D-558, D-561, D-571)', () => {
+    // half a day costs half a day (D-571)
+    expect(leaveTaken([{ from: '2026-12-09', to: '2026-12-09', half: true }], 2026, 3)).toBe(0.5);
+    expect(leaveTaken([{ from: '2026-12-07', to: '2026-12-12' }, { from: '2026-12-15', to: '2026-12-15', half: true }], 2026, 6)).toBe(6.5);
+    expect(leaveAbsences({ a: [{ from: '2026-12-15', to: '2026-12-15', half: true }] })).toEqual([]);
+    // 3 days a week until June, 6 from July (D-557): 12 × 181/365 + 24 × 184/365
+    const segs = [
+      { from: '2026-01-01', days: 3 },
+      { from: '2026-07-01', days: 6 },
+    ];
+    expect(leaveEntitlementSegs(0, 2026, undefined, segs)).toBe(18);
+    expect(leaveEntitlementSegs(5, 2026, undefined, [{ from: '2025-03-01', days: 4 }])).toBe(16);
+    expect(perWeekOn(segs, '2026-06-30', 5)).toBe(3);
+    expect(perWeekOn(segs, '2025-12-31', 5)).toBe(5);
+    expect(leaveYear([], 2026, 2, '2026-12-08', { segments: segs })).toMatchObject({ entitled: 18, per_week: 6, left: 18 });
+    // a week in March costs 3 days, in August 6; over the turn of the year without New Year (D-561)
+    expect(leaveDaysFor({ from: '2026-03-09', to: '2026-03-14' }, 0, (d) => perWeekOn(segs, d, 0))).toBe(3);
+    expect(leaveDaysFor({ from: '2026-08-10', to: '2026-08-15' }, 0, (d) => perWeekOn(segs, d, 0))).toBe(6);
+    expect(leaveDaysFor({ from: '2026-12-28', to: '2027-01-02' }, 6)).toBe(5);
+    // at most 2 away, Silvester blocked (D-558)
+    const leave = { a: [{ from: '2026-12-21', to: '2026-12-23' }], b: [{ from: '2026-12-22', to: '2026-12-24' }] };
+    const rules = { max: 2, blocked: [{ from: '2026-12-31', to: '2027-01-01', note: 'Silvester' }] };
+    const h = leaveRuleHits(leave, rules, 'c', '2026-12-22', '2026-12-31');
+    expect(h).toEqual({ blocked: [{ from: '2026-12-31', to: '2027-01-01', note: 'Silvester' }], full: ['2026-12-22', '2026-12-23'] });
+    expect(leaveRuleText(h, 2)).toBe('Urlaubssperre Do., 31.12.–Fr., 01.01. (Silvester); schon 2 im Urlaub am Di., 22.12., Mi., 23.12.');
+    expect(leaveRuleHits(leave, rules, 'a', '2026-12-22', '2026-12-22').full).toEqual([]);
+    expect(leaveRuleText({ blocked: [], full: [] })).toBeNull();
+    // gone from the day after the exit (D-556)
+    expect(exitAbsences({ a: { exit: '2026-12-15' }, b: { entry: '2026-01-01' } })).toEqual([{ driverId: 'a', fromDay: '2026-12-16', toDay: '9999-12-31' }]);
+  });
+
+  it('closes the app after the exit, keeps the PIN out, names shifts after it and asks him no more (D-556)', async () => {
+    const { t, lea, as, endpoint } = await crew();
+    await as(lea.id)('/driver/wish', { day: '2026-12-11', from_min: 660, to_min: 900 });
+    await t.post('/console/shift-confirm', { driver_id: lea.id, day: '2026-12-11', from_min: 660, to_min: 900 });
+    const r = await (await t.post('/console/employment', { driver_id: lea.id, exit_day: '2026-12-07' })).json();
+    expect(r.after_exit).toEqual([{ driver_id: lea.id, day: '2026-12-11' }]);
+    expect((await (await t.post('/console/wishes', {})).json()).after_exit).toEqual([{ driver_id: lea.id, day: '2026-12-11' }]);
+    // his phone signed out
+    expect((await as(lea.id)('/driver/wishes', {})).status).toBe(401);
+    await t.db.createSession({ tokenHash: await sha256Hex(`driver-token-${lea.id}-0123456789`), driverId: lea.id, topic: `drv-${lea.id}` });
+    expect(await (await as(lea.id)('/driver/wishes', {})).json()).toMatchObject({ error: { code: 'employment_ended' } });
+    const login = await t.handle(new Request(`${LIEFO}/driver/login`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ pin: (lea as unknown as { pin: string }).pin }) }));
+    expect(await login.json()).toMatchObject({ error: { code: 'employment_ended' } });
+    t.pushes.length = 0;
+    await t.post('/console/open-shift', { day: '2026-12-09', from_min: 720, to_min: 840 });
+    expect(t.pushes).not.toContain(endpoint(lea.id));
+    expect(t.pushes.length).toBeGreaterThan(0);
+  });
+
+  it('counts the leave in parts when the days per week change (D-557)', async () => {
+    const { t, lea } = await crew();
+    expect((await t.post('/console/work-days', { driver_id: lea.id, from_day: '2026-01-01', days: 7 })).status).toBe(400);
+    await t.post('/console/work-days', { driver_id: lea.id, from_day: '2026-01-01', days: 3 });
+    const r = await (await t.post('/console/work-days', { driver_id: lea.id, from_day: '2026-07-01', days: 6 })).json();
+    expect(r.work_days_set).toEqual({ [lea.id]: [{ from: '2026-01-01', days: 3 }, { from: '2026-07-01', days: 6 }] });
+    expect(r.leave).toMatchObject({ entitled: 18, per_week: 6, segments: [{ from: '2026-01-01', days: 3 }, { from: '2026-07-01', days: 6 }] });
+    expect((await (await t.post('/console/wishes', {})).json()).leave_year[lea.id]).toMatchObject({ entitled: 18 });
+    expect((await (await t.post('/console/work-days', { driver_id: lea.id, from_day: '2026-07-01', days: null })).json()).leave).toMatchObject({ entitled: 12, per_week: 3 });
+  });
+
+  it('warns of leave against the rules, needs a yes to grant it, and answers others in the push (D-558, D-575)', async () => {
+    const { t, lea, can, as, button } = await crew();
+    expect((await t.post('/console/leave-rules', { max: 0 })).status).toBe(400);
+    const rules = await (await t.post('/console/leave-rules', { max: 1, blocked: [{ from: '2026-12-31', to: '2027-01-01', note: 'Silvester' }] })).json();
+    expect(rules.leave_rules).toEqual({ max: 1, blocked: [{ from: '2026-12-31', to: '2027-01-01', note: 'Silvester' }] });
+    await t.post('/console/leave', { driver_id: can.id, from_day: '2026-12-21', to_day: '2026-12-22' });
+    const r = await (await as(lea.id)('/driver/leave-request', { from_day: '2026-12-22', to_day: '2026-12-23' })).json();
+    expect(r.warn).toBe('schon 1 im Urlaub am Di., 22.12.');
+    expect(r.leave.blocked).toEqual([{ from: '2026-12-31', to: '2027-01-01', note: 'Silvester' }]);
+    expect(kinds(t)).not.toContain('leave_ok');
+    const id = r.leave.requests[0].id;
+    const no = await t.post('/console/leave-answer', { driver_id: lea.id, id, ok: true });
+    expect(no.status).toBe(409);
+    expect(await no.json()).toMatchObject({ error: { code: 'leave_rule', message: 'schon 1 im Urlaub am Di., 22.12.. Trotzdem genehmigen?' } });
+    const ok = await (await t.post('/console/leave-answer', { driver_id: lea.id, id, ok: true, force: true })).json();
+    expect(ok.leave[lea.id]).toEqual([{ from: '2026-12-22', to: '2026-12-23' }]);
+    // within the rules: buttons in the push
+    const r2 = await (await as(can.id)('/driver/leave-request', { from_day: '2027-01-11', to_day: '2027-01-11', half: true })).json();
+    expect(r2.warn).toBeUndefined();
+    const a = [...t.db.alarmActions.values()].find((x) => x.kind === 'leave_ok');
+    expect(a).toMatchObject({ title: 'Genehmigen', payload: { driver_id: can.id, id: r2.leave.requests[0].id } });
+    expect((await (await button('leave_ok', a!.payload)).json()).message).toBe('Urlaub eingetragen, der Fahrer hat eine Nachricht.');
+    expect((await t.db.opsState())?.leave?.[can.id]).toContainEqual({ from: '2027-01-11', to: '2027-01-11', half: true });
+    expect(await (await button('leave_no', a!.payload)).json()).toMatchObject({ error: { code: 'not_found' } });
+  });
+
+  it('takes work time a driver entered himself, or refuses it with a reason (D-559)', async () => {
+    const c = await crew();
+    const { t, lea, as } = c;
+    const read = await readFor(c, lea.id);
+    await gap(t, lea.id);
+    expect((await as(lea.id)('/driver/record-request', { day: '2026-12-04', start_min: 660, end_min: 900 })).status).toBe(404);
+    const r = await (await as(lea.id)('/driver/record-request', { day: '2026-12-05', start_min: 665, end_min: 905, break_min: 15 })).json();
+    expect(r.records).toMatchObject({ gaps: [{ day: '2026-12-05', due: '2026-12-12' }], requests: [{ day: '2026-12-05', start: 665, end: 905, brk: 15, status: 'open' }], manual: [] });
+    expect((await as(lea.id)('/driver/record-request', { day: '2026-12-05', start_min: 665, end_min: 905 })).status).toBe(409);
+    const p = await (await t.post('/console/wishes', {})).json();
+    const id = p.record_requests[lea.id][0].id;
+    expect((await t.post('/console/record-answer', { driver_id: lea.id, id, ok: false, text: 'x' })).status).toBe(400);
+    expect(await (await t.post('/console/record-answer', { driver_id: lea.id, id, ok: true })).json()).toEqual({ record_requests: {}, record_gaps: [] });
+    expect((await read()).at(-1)).toMatchObject({ title: 'Liefo: Arbeitszeit übernommen', body: 'Sa., 05.12. 11:05–15:05' });
+    const m = await (await as(lea.id)('/driver/month', {})).json();
+    expect(m.records.manual).toEqual([{ day: '2026-12-05', start: 665, end: 905, brk: 15, at: t.now.t, asked: true }]);
+    expect(m.records.requests[0]).toMatchObject({ status: 'ok' });
+    // his own entry is not his to dispute
+    expect((await as(lea.id)('/driver/record-dispute', { day: '2026-12-05', reason: 'falsch' })).status).toBe(404);
+  });
+
+  it('tells the driver of work time entered for him; his "Stimmt nicht" is corrected or answered (D-560)', async () => {
+    const c = await crew();
+    const { t, lea, as } = c;
+    const read = await readFor(c, lea.id);
+    await gap(t, lea.id);
+    await t.post('/console/record-fix', { driver_id: lea.id, day: '2026-12-05', start_min: 660, end_min: 900, break_min: 15 });
+    expect(((await read()).at(-1) as { body: string }).body).toBe('Sa., 05.12. 11:00–15:00, Pause 15 min. Stimmt nicht? In „Mein Monat“ melden.');
+    expect((await as(lea.id)('/driver/record-dispute', { day: '2026-12-05', reason: 'x' })).status).toBe(400);
+    const d = await (await as(lea.id)('/driver/record-dispute', { day: '2026-12-05', reason: 'Ich war bis 16 Uhr da' })).json();
+    expect(d.records.manual[0]).toMatchObject({ disputed: { reason: 'Ich war bis 16 Uhr da' } });
+    expect((await (await t.post('/console/wishes', {})).json()).record_disputes).toEqual([
+      { driver_id: lea.id, name: 'Lena', day: '2026-12-05', start: 660, end: 900, brk: 15, reason: 'Ich war bis 16 Uhr da', at: t.now.t },
+    ]);
+    // corrected over the entry by hand: answered
+    expect((await (await t.post('/console/record-fix', { driver_id: lea.id, day: '2026-12-05', start_min: 660, end_min: 960, break_min: 15 })).json()).record_disputes).toEqual([]);
+    expect((await (await as(lea.id)('/driver/month', {})).json()).records.manual[0]).toMatchObject({ end: 960, resolved: { answer: 'fixed' } });
+    // again, and it stays
+    await as(lea.id)('/driver/record-dispute', { day: '2026-12-05', reason: 'Pause war kürzer' });
+    expect((await t.post('/console/record-dispute', { driver_id: lea.id, day: '2026-12-05', text: 'ok' })).status).toBe(400);
+    expect((await (await t.post('/console/record-dispute', { driver_id: lea.id, day: '2026-12-05', text: 'Laut Kasse 15 min' })).json()).record_disputes).toEqual([]);
+    expect(((await read()).at(-1) as { body: string }).body).toBe('Sa., 05.12.: Bleibt so: Laut Kasse 15 min');
+  });
+
+  it('asks for half a day and shows what a request costs and leaves (D-561, D-571)', async () => {
+    const { t, lea, as } = await crew();
+    await t.post('/console/work-days', { driver_id: lea.id, from_day: '2026-01-01', days: 6 });
+    expect((await as(lea.id)('/driver/leave-request', { from_day: '2026-12-21', to_day: '2026-12-22', half: true })).status).toBe(400);
+    const r = await (await as(lea.id)('/driver/leave-request', { from_day: '2026-12-21', to_day: '2026-12-21', half: true })).json();
+    expect(r.leave.requests[0]).toMatchObject({ days: 0.5, half: true });
+    const r2 = await (await as(lea.id)('/driver/leave-request', { from_day: '2026-12-28', to_day: '2026-12-31' })).json();
+    expect(r2.leave).toMatchObject({ entitled: 24, left: 24, pending: 4.5 });
+    expect((await (await t.post('/console/wishes', {})).json()).leave_requests[lea.id].map((x: { days: number }) => x.days)).toEqual([0.5, 4]);
+    expect((await t.post('/console/leave', { driver_id: lea.id, from_day: '2026-12-14', to_day: '2026-12-15', half: true })).status).toBe(400);
+    const l = await (await t.post('/console/leave', { driver_id: lea.id, from_day: '2026-12-14', to_day: '2026-12-14', half: true })).json();
+    expect(l.leave[lea.id]).toEqual([{ from: '2026-12-14', to: '2026-12-14', half: true }]);
+    expect((await (await t.post('/console/wishes', {})).json()).leave_year[lea.id]).toMatchObject({ taken: 0.5, left: 23.5 });
+  });
+
+  it('reminds of carried leave on 1 March and sends the proof when a month is closed (D-562, D-563)', async () => {
+    const c = await crew();
+    const { t, lea, cron, as } = c;
+    const read = await readFor(c, lea.id);
+    await t.post('/console/work-days', { driver_id: lea.id, from_day: '2026-01-01', days: 5 });
+    t.now.t = Date.UTC(2027, 0, 10, 12);
+    expect((await (await t.post('/console/leave-carry', { driver_id: lea.id, days: 3 })).json()).year).toBe(2026);
+    await t.post('/console/leave-notice-auto', { on: true });
+    t.now.t = Date.UTC(2027, 1, 27, 17);
+    await cron('/cron/wish-reminder');
+    expect((await t.db.opsState())?.carryNoticeYear).toBeUndefined();
+    t.now.t = Date.UTC(2027, 2, 1, 17);
+    await cron('/cron/wish-reminder');
+    expect((await t.db.opsState())?.directMessages?.[lea.id]?.text).toBe(
+      `Hallo ${lea.firstName}, du hast noch 3 Urlaubstage aus 2026. Sie verfallen am 31.03.2027, wenn du sie bis dahin nicht nimmst – beantragen kannst du in der App unter „Mein Monat“.`,
+    );
+    expect((await t.db.opsState())?.carryNoticeYear).toBe(2027);
+    expect((await read()).at(-1)).toMatchObject({ title: 'Liefo: Urlaub aus dem Vorjahr', body: 'Noch 3 Tage – verfallen am 31.03.' });
+    // the proof of a closed month (D-563), once
+    t.now.t = Date.UTC(2027, 2, 2, 12);
+    const totals = { [lea.id]: { name: 'Lena', hours: 10, pay_cents: 15000 } };
+    expect((await (await t.post('/console/month-close', { month: '2027-02', totals })).json()).proof_push.sent).toBeGreaterThan(0);
+    expect((await read()).at(-1)).toMatchObject({ title: 'Liefo: Dein Arbeitszeitnachweis', body: 'Februar: in „Mein Monat“ ansehen und drucken.' });
+    expect((await (await t.post('/console/month-close', { month: '2027-02', totals })).json()).proof_push).toBeUndefined();
+    await t.db.createSession({ tokenHash: await sha256Hex(`driver-token-${lea.id}-0123456789`), driverId: lea.id, topic: `drv-${lea.id}` });
+    expect((await (await as(lea.id)('/driver/month', { month: '2027-02' })).json()).proof).toBe(true);
+    expect((await (await as(lea.id)('/driver/month', {})).json()).proof).toBe(false);
+  });
+
+  it('counts the days for a sick child when calling in, lists what is open at entry and exit and gives the year per month (D-564, D-565, D-568, D-569)', async () => {
+    const { t, lea, as } = await crew();
+    await t.db.putOpsState({ ...((await t.db.opsState()) ?? { alerted: false, at: 0 }), sickLog: { [lea.id]: [{ from: '2026-11-01', until: '2026-11-15', child: true }] } });
+    expect((await (await as(lea.id)('/driver/wishes', {})).json()).child_sick).toEqual({ used: 15, limit: 15 });
+    const s = await (await as(lea.id)('/driver/sick', { days: 1, child: true })).json();
+    expect(s.child_over).toEqual({ used: 16, limit: 15 });
+    const e = await (await t.post('/console/driver-check', { driver_id: lea.id })).json();
+    expect(e.exit).toEqual([]);
+    expect(e.entry).toContainEqual({ key: 'pno', ok: false, text: 'Personalnummer fehlt' });
+    expect(e.entry).toContainEqual({ key: 'phone', ok: true, text: 'Handy mit Push gekoppelt' });
+    await t.post('/console/personnel-no', { driver_id: lea.id, no: '1001' });
+    await t.post('/console/employment', { driver_id: lea.id, entry_day: '2026-03-01', exit_day: '2026-12-31' });
+    const x = await (await t.post('/console/driver-check', { driver_id: lea.id })).json();
+    expect(x.entry.slice(0, 2)).toEqual([
+      { key: 'entry_day', ok: true, text: 'Eintritt So., 01.03.' },
+      { key: 'pno', ok: true, text: 'Personalnummer 1001' },
+    ]);
+    expect(x.exit).toContainEqual({ key: 'after_exit', ok: true, text: 'Keine Schicht nach dem Austritt' });
+    expect(x.exit).toContainEqual({ key: 'month', ok: false, text: 'Monat 2026-12 nach der Lohnabrechnung abschließen' });
+    expect(x.exit).toContainEqual({ key: 'access', ok: null, text: 'App gesperrt ab Fr., 01.01.' });
+    // the year per month (D-569)
+    await t.db.putReport('2026-11-02', { day: '2026-11-02', driverRows: [{ driverId: lea.id, name: 'Lena', hours: 5, breakMin: 30, payCents: 6000, tipsCents: 500 }] });
+    const y = await (await t.post('/console/year-account', { driver_id: lea.id, year: 2026 })).json();
+    expect(y.months).toHaveLength(12);
+    expect(y.months[10]).toEqual({ month: '2026-11', days: 1, hours: 5, work: 4.5, pay_cents: 6000, tips_cents: 500, topup_cents: 755, sick_days: 0, child_days: 15, leave_days: 0 });
+    expect((await t.post('/console/year-account', { driver_id: lea.id, year: 2024 })).status).toBe(400);
+    expect((await t.db.opsState())?.privacyLog?.at(-1)).toMatchObject({ what: 'worktime', detail: 'Jahreskonto 2026' });
+  });
+
+  it('enters work time on the alarm phone, reads the year backup back and names the leave in the weekly report (D-567, D-570, D-573)', async () => {
+    const { t, lea, can, phone, cron } = await crew();
+    await gap(t, lea.id);
+    const v = await (await post(t, '/alarm/today', { endpoint: phone.endpoint })).json();
+    expect(v.record_gaps).toEqual([{ day: '2026-12-05', driver_id: lea.id, name: 'Lena', due: '2026-12-12' }]);
+    expect((await post(t, '/alarm/today-record', { endpoint: phone.endpoint, driver_id: lea.id, day: '2026-11-20', start_min: 660, end_min: 900 })).status).toBe(400);
+    const f = await (await post(t, '/alarm/today-record', { endpoint: phone.endpoint, driver_id: lea.id, day: '2026-12-05', start_min: 660, end_min: 900, break_min: 0 })).json();
+    expect(f.message).toBe('Arbeitszeit nachgetragen, der Fahrer hat eine Nachricht.');
+    expect(f.record_gaps).toBeUndefined();
+    const yb = await (await t.post('/console/backup-year', {})).json();
+    expect(yb.check).toMatchObject({ ok: true, name: yb.name });
+    await t.post('/console/leave', { driver_id: lea.id, from_day: '2026-12-15', to_day: '2026-12-16' });
+    await t.post('/console/leave', { driver_id: can.id, from_day: '2026-12-16', to_day: '2026-12-16', half: true });
+    t.now.t = Date.UTC(2026, 11, 14, 7);
+    const w = (await (await cron('/cron/weekly')).json()).text as string;
+    expect(w).toContain(`Urlaub in den nächsten 7 Tagen: ${lea.firstName} Di., 15.12.–Mi., 16.12., ${can.firstName} Mi., 16.12. (halb); 2 oder mehr gleichzeitig am Mi., 16.12.`);
+    expect(w).toContain(`Jahressicherung geprüft: ${yb.check.tables} Tabellen, ${yb.check.rows} Zeilen.`);
+  });
+});

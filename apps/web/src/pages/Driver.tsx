@@ -17,12 +17,14 @@ import {
 } from '@liefo/engine';
 import { useEffect, useRef, useState } from 'react';
 import { MiniMap } from '../components/MiniMap';
-import { remote, useRemote, type DriverCash, type DriverMonth, type DriverPlan, type MyMessages, type ShiftWish } from '../live/remote';
+import { remote, useRemote, type DriverCash, type DriverMonth, type DriverPlan, type DriverRecords, type MyMessages, type ShiftWish } from '../live/remote';
 import type { DayReport } from '../ui/dayReport';
 import { timesheet } from '../ui/timesheet';
 import { shiftsIcs } from '../ui/ics';
 import { holidayName } from '../ui/holidays';
-import { askResultText, asksText, breakHint, partSuggestion } from '../ui/shiftplan';
+import { askResultText, asksText, breakHint, leaveCost, partSuggestion } from '../ui/shiftplan';
+import { createPortal } from 'react-dom';
+import { WorktimePrint } from '../components/WorktimePrint';
 import { Copy } from '../components/Copy';
 import { FUNCTION_URL } from '../live/config';
 import { photoDHash, preparePhoto, putLocalPhoto, sha256OfBlob } from '../photos';
@@ -827,7 +829,7 @@ export function DriverPage() {
  * "Krank" (D-296): away today or today and tomorrow; the shifts in it are called off and offered at once. Only the
  * fact, no reason; it does not count as calling off.
  */
-function SickButton({ apply, away, auDue, inLeave }: { apply: (r: DriverPlan | { error: string }) => void; away: boolean; auDue?: string; inLeave?: boolean }) {
+function SickButton({ apply, away, auDue, inLeave, childSick }: { apply: (r: DriverPlan | { error: string }) => void; away: boolean; auDue?: string; inLeave?: boolean; childSick?: { used: number; limit: number } }) {
   const [open, setOpen] = useState(false);
   const [note, setNote] = useState('');
   // "Kind krank" (D-419): the same way, apart in the payroll
@@ -842,7 +844,7 @@ function SickButton({ apply, away, auDue, inLeave }: { apply: (r: DriverPlan | {
           : r.running
             ? tr('Krank gemeldet. Bitte die laufende Schicht beenden.')
             : child
-              ? tr('Kind krank gemeldet. Gute Besserung!')
+              ? `${tr('Kind krank gemeldet. Gute Besserung!')}${r.child_over ? ` ${trf('Das sind mehr als {limit} Kinderkrankentage – bitte mit der Disposition und der Krankenkasse klären.', { limit: String(r.child_over.limit) })}` : ''}`
               : `${tr('Krank gemeldet. Gute Besserung!')}${r.in_leave ? ` ${tr('Du hast gerade Urlaub: Mit eAU vom Arzt bekommst du diese Tage als Urlaub zurück.')}` : ''}`,
       );
     });
@@ -896,6 +898,12 @@ function SickButton({ apply, away, auDue, inLeave }: { apply: (r: DriverPlan | {
           <label>
             <input type="checkbox" checked={child} onChange={(e) => setChild(e.target.checked)} data-testid="sick-child" /> {tr('Kind krank')}
           </label>{' '}
+          {child && childSick && (
+            // his days with a sick child so far (D-568), § 45 SGB V
+            <span className={childSick.used >= childSick.limit ? 'warn' : 'muted'} data-testid="sick-child-days">
+              {trf('Kinderkrankentage bisher: {used} von {limit}.', { used: String(childSick.used), limit: String(childSick.limit) })}{' '}
+            </span>
+          )}
           {inLeave && !child && (
             // sick in the leave (D-544), § 9 BUrlG
             <span className="muted" data-testid="sick-in-leave">
@@ -1516,7 +1524,7 @@ function ShiftWishes() {
   };
   return (
     <>
-    <SickButton apply={apply} away={!!plan?.away_today} auDue={plan?.au_due} inLeave={(plan?.leave_soon ?? []).some((r) => r.from <= berlinToday() && r.to >= berlinToday())} />
+    <SickButton apply={apply} away={!!plan?.away_today} auDue={plan?.au_due} inLeave={(plan?.leave_soon ?? []).some((r) => r.from <= berlinToday() && r.to >= berlinToday())} childSick={plan?.child_sick} />
     {coming.length > 0 && (
       <div className="drv-special" data-testid="driver-special">
         <b>{tr('Kommende Sondertage')}</b> <span className="muted small">– die Disposition plant sie besonders, eintragen geht bis 60 Tage voraus</span>
@@ -2265,6 +2273,8 @@ function MyMonth() {
         </p>
       )}
       {data && <LeaveRequest data={data} onLeave={(leave) => setData({ ...data, leave })} />}
+      {data?.records && <MyRecords records={data.records} onRecords={(records) => setData({ ...data, records })} />}
+      {data?.proof && <MonthProof month={data.month} />}
       {data && <MyWorktime />}
       {err && <p className="err small">{err}</p>}
     </details>
@@ -2278,14 +2288,24 @@ function LeaveRequest({ data, onLeave }: { data: DriverMonth; onLeave: (leave: D
   const [note, setNote] = useState('');
   const [err, setErr] = useState('');
   const [open, setOpen] = useState(false);
+  // half a day (D-571), a warning of the leave rules after sending (D-558)
+  const [half, setHalf] = useState(false);
+  const [warn, setWarn] = useState('');
   const reqs = data.leave?.requests ?? [];
   const dmy = (d: string) => `${d.slice(8, 10)}.${d.slice(5, 7)}.`;
-  const done = (r: { leave: DriverMonth['leave'] } | { error: string }) => {
+  const until = half ? from : to;
+  // what it costs and what is left after it and the open requests (D-561)
+  const cost = from && until && until >= from && (data.leave?.per_week ?? 0) > 0 ? leaveCost({ from, to: until, half }, data.leave!.per_week) : null;
+  const leftAfter = cost != null && data.leave?.left != null ? Math.round((data.leave.left - (data.leave.pending ?? 0) - cost) * 2) / 2 : null;
+  const blocked = from && until ? (data.leave?.blocked ?? []).filter((b) => b.from <= until && b.to >= from) : [];
+  const done = (r: { leave: DriverMonth['leave']; warn?: string } | { error: string }) => {
     if ('error' in r) return setErr(r.error);
     setErr('');
+    setWarn(r.warn ?? '');
     setFrom('');
     setTo('');
     setNote('');
+    setHalf(false);
     setOpen(false);
     onLeave(r.leave);
   };
@@ -2293,7 +2313,8 @@ function LeaveRequest({ data, onLeave }: { data: DriverMonth; onLeave: (leave: D
     <div className="small" data-testid="month-leave-request">
       {reqs.map((x) => (
         <p key={x.id} className={x.status === 'no' ? 'warn' : 'muted'} data-testid={`month-leave-req-${x.status}`}>
-          {tr('Urlaubsantrag')} {dmy(x.from)}–{dmy(x.to)}: {x.status === 'open' ? tr('offen') : x.status === 'ok' ? tr('genehmigt') : tr('abgelehnt')}
+          {tr('Urlaubsantrag')} {x.half ? `${dmy(x.from)} ${tr('(halber Tag)')}` : `${dmy(x.from)}–${dmy(x.to)}`}
+          {x.days != null ? ` (${String(x.days).replace('.', ',')} ${tr('Tage')})` : ''}: {x.status === 'open' ? tr('offen') : x.status === 'ok' ? tr('genehmigt') : tr('abgelehnt')}
           {x.answer ? ` – ${x.answer}` : ''}{' '}
           {x.status === 'open' && (
             <button className="btn small" onClick={() => void remote.leaveRequestCancel(x.id).then(done)} data-testid="month-leave-req-cancel">
@@ -2305,19 +2326,150 @@ function LeaveRequest({ data, onLeave }: { data: DriverMonth; onLeave: (leave: D
       {open ? (
         <p className="row-btns">
           <input type="date" value={from} onChange={(e) => setFrom(e.target.value)} aria-label={tr('Urlaub von')} data-testid="month-leave-from" />–
-          <input type="date" value={to} onChange={(e) => setTo(e.target.value)} aria-label={tr('Urlaub bis')} data-testid="month-leave-to" />{' '}
+          <input type="date" value={until} disabled={half} onChange={(e) => setTo(e.target.value)} aria-label={tr('Urlaub bis')} data-testid="month-leave-to" />{' '}
+          <label>
+            <input type="checkbox" checked={half} onChange={(e) => setHalf(e.target.checked)} data-testid="month-leave-half" /> {tr('halber Tag')}
+          </label>{' '}
           <input value={note} onChange={(e) => setNote(e.target.value)} maxLength={200} placeholder={tr('Notiz (optional)')} aria-label={tr('Notiz (optional)')} data-testid="month-leave-note" />{' '}
-          <button className="btn small" disabled={!from || !to} onClick={() => void remote.leaveRequest(from, to, note.trim() || undefined).then(done)} data-testid="month-leave-send">
+          <button className="btn small" disabled={!from || !until} onClick={() => void remote.leaveRequest(from, until, note.trim() || undefined, half).then(done)} data-testid="month-leave-send">
             {tr('Beantragen')}
           </button>
+          {cost != null && (
+            <span className={leftAfter != null && leftAfter < 0 ? 'warn' : 'muted'} data-testid="month-leave-cost">
+              {' '}
+              {leftAfter != null
+                ? trf('Kostet {n} Tage, danach übrig {left}.', { n: String(cost).replace('.', ','), left: String(leftAfter).replace('.', ',') })
+                : trf('Kostet {n} Tage.', { n: String(cost).replace('.', ',') })}
+              {leftAfter != null && leftAfter < 0 ? ` ${tr('Mehr als dein Resturlaub.')}` : ''}
+            </span>
+          )}
+          {blocked.length > 0 && (
+            // days without leave (D-558): he may still ask
+            <span className="warn" data-testid="month-leave-blocked">
+              {' '}
+              {blocked.map((b) => `${tr('Urlaubssperre')} ${dmy(b.from)}–${dmy(b.to)}${b.note ? ` (${b.note})` : ''}`).join(', ')}. {tr('Du kannst trotzdem fragen, die Disposition entscheidet.')}
+            </span>
+          )}
         </p>
       ) : (
         <button className="btn small" onClick={() => setOpen(true)} data-testid="month-leave-open">
           {tr('Urlaub beantragen')}
         </button>
       )}
+      {warn && (
+        <p className="warn" data-testid="month-leave-warn">
+          {tr('Hinweis:')} {warn}
+        </p>
+      )}
       {err && <span className="err"> {err}</span>}
     </div>
+  );
+}
+
+/**
+ * His work time entries (D-559, D-560): a shift without hours he enters himself, what he entered and how it was
+ * answered, and what the dispatcher entered for him with "Stimmt nicht".
+ */
+function MyRecords({ records, onRecords }: { records: DriverRecords; onRecords: (r: DriverRecords) => void }) {
+  const [form, setForm] = useState<Record<string, { from: string; to: string; brk: string }>>({});
+  const [why, setWhy] = useState<Record<string, string>>({});
+  const [wrong, setWrong] = useState<string | null>(null);
+  const [err, setErr] = useState('');
+  const dmy = (d: string) => `${d.slice(8, 10)}.${d.slice(5, 7)}.`;
+  const hm = (m: number) => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
+  const mins = (t: string) => Number(t.split(':')[0]) * 60 + Number(t.split(':')[1]);
+  const done = (r: { records: DriverRecords } | { error: string }) => {
+    if ('error' in r) return setErr(r.error);
+    setErr('');
+    setWrong(null);
+    onRecords(r.records);
+  };
+  const openDays = new Set(records.requests.filter((x) => x.status === 'open').map((x) => x.day));
+  const gaps = records.gaps.filter((g) => !openDays.has(g.day));
+  const byHand = records.manual.filter((x) => !x.asked);
+  if (!gaps.length && !records.requests.length && !byHand.length) return null;
+  return (
+    <div className="small" data-testid="month-records">
+      {gaps.map((g) => {
+        const f = form[g.day] ?? { from: '', to: '', brk: '' };
+        const set = (p: Partial<typeof f>) => setForm({ ...form, [g.day]: { ...f, ...p } });
+        return (
+          <p key={g.day} className="row-btns warn" data-testid={`month-record-gap-${g.day}`}>
+            {trf('{day}: keine Arbeitszeit aufgezeichnet. Trag sie selbst ein:', { day: dmy(g.day) })}{' '}
+            <input type="time" value={f.from} onChange={(e) => set({ from: e.target.value })} aria-label={tr('Beginn')} data-testid="month-record-from" />–
+            <input type="time" value={f.to} onChange={(e) => set({ to: e.target.value })} aria-label={tr('Ende')} data-testid="month-record-to" /> {tr('Pause')}{' '}
+            <input value={f.brk} onChange={(e) => set({ brk: e.target.value.replace(/\D/g, '') })} inputMode="numeric" placeholder="0" aria-label={tr('Pause Minuten')} style={{ width: '3rem' }} data-testid="month-record-break" /> min{' '}
+            <button className="btn small" disabled={!f.from || !f.to} onClick={() => void remote.recordRequest(g.day, mins(f.from), mins(f.to), Number(f.brk || 0)).then(done)} data-testid="month-record-send">
+              {tr('Senden')}
+            </button>
+          </p>
+        );
+      })}
+      {records.requests.map((x) => (
+        <p key={x.id} className={x.status === 'no' ? 'warn' : 'muted'} data-testid={`month-record-req-${x.status}`}>
+          {trf('Deine Arbeitszeit {day} {from}–{to}:', { day: dmy(x.day), from: hm(x.start), to: hm(x.end) })}{' '}
+          {x.status === 'open' ? tr('wartet auf die Disposition') : x.status === 'ok' ? tr('übernommen') : tr('nicht übernommen')}
+          {x.answer ? ` – ${x.answer}` : ''}{' '}
+          {x.status === 'open' && (
+            <button className="btn small" onClick={() => void remote.recordRequestCancel(x.id).then(done)} data-testid="month-record-cancel">
+              {tr('Zurückziehen')}
+            </button>
+          )}
+        </p>
+      ))}
+      {byHand.map((x) => (
+        // entered for him by the dispatcher (D-560)
+        <p key={x.day} className="row-btns muted" data-testid={`month-record-manual-${x.day}`}>
+          {trf('Von der Disposition nachgetragen: {day} {from}–{to}, Pause {brk} min.', { day: dmy(x.day), from: hm(x.start), to: hm(x.end), brk: String(x.brk) })}{' '}
+          {x.disputed && !x.resolved ? (
+            <span className="warn">{trf('Von dir gemeldet: {why}', { why: x.disputed.reason })}</span>
+          ) : x.resolved?.answer === 'stays' ? (
+            <span>{trf('Antwort der Disposition: bleibt so – {text}', { text: x.resolved.text ?? '' })}</span>
+          ) : wrong === x.day ? (
+            <>
+              <input value={why[x.day] ?? ''} onChange={(e) => setWhy({ ...why, [x.day]: e.target.value })} maxLength={200} placeholder={tr('Was stimmt nicht?')} aria-label={tr('Was stimmt nicht?')} data-testid="month-record-why" />{' '}
+              <button className="btn small" disabled={(why[x.day] ?? '').trim().length < 3} onClick={() => void remote.recordDispute(x.day, why[x.day]!.trim()).then(done)} data-testid="month-record-wrong-send">
+                {tr('Senden')}
+              </button>
+            </>
+          ) : (
+            <button className="btn small" onClick={() => setWrong(x.day)} data-testid="month-record-wrong">
+              {tr('Stimmt nicht')}
+            </button>
+          )}
+        </p>
+      ))}
+      {err && <span className="err"> {err}</span>}
+    </div>
+  );
+}
+
+/** The work time proof of a closed month to print (D-563), as the dispatcher's. */
+function MonthProof({ month }: { month: string }) {
+  const [print, setPrint] = useState<{ at: number; rows: { day: string; start_min: number | null; end_min: number | null; break_min: number; work_min: number }[] } | null>(null);
+  const [err, setErr] = useState('');
+  useEffect(() => {
+    if (print) window.print();
+  }, [print]);
+  const last = new Date(Date.UTC(Number(month.slice(0, 4)), Number(month.slice(5, 7)), 0)).toISOString().slice(0, 10);
+  return (
+    <p className="small">
+      <button
+        className="btn small"
+        onClick={() =>
+          void remote.worktime().then((r) => {
+            if ('error' in r) return setErr(r.error);
+            setErr('');
+            setPrint({ at: Date.now(), rows: r.rows.filter((x) => x.day.startsWith(month)) });
+          })
+        }
+        data-testid="month-proof"
+      >
+        {tr('Arbeitszeitnachweis des Monats drucken')}
+      </button>
+      {err && <span className="err"> {err}</span>}
+      {print && createPortal(<WorktimePrint name={tr('Mein Arbeitszeitnachweis')} rows={print.rows} from={`${month}-01`} to={last} at={print.at} />, document.body)}
+    </p>
   );
 }
 

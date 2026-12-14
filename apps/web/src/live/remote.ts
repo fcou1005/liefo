@@ -540,7 +540,7 @@ class Remote {
   }
 
   /** "Krank" (D-296): today, or up to 7 days (D-319). */
-  async sick(days: number): Promise<(DriverAway & DriverPlan & { running: boolean }) | { error: string }> {
+  async sick(days: number): Promise<(DriverAway & DriverPlan & { running: boolean; child_over?: { used: number; limit: number } }) | { error: string }> {
     return this.planCall('/driver/sick', { days });
   }
 
@@ -565,7 +565,7 @@ class Remote {
   }
 
   /** "Kind krank" (D-419): like sick, apart in the payroll. */
-  async sickChild(days: number): Promise<(DriverAway & DriverPlan & { running: boolean }) | { error: string }> {
+  async sickChild(days: number): Promise<(DriverAway & DriverPlan & { running: boolean; child_over?: { used: number; limit: number } }) | { error: string }> {
     return this.planCall('/driver/sick', { days, child: true });
   }
 
@@ -621,8 +621,19 @@ class Remote {
   }
 
   /** Leave asked for in the app (D-517), or an open request taken back. */
-  async leaveRequest(fromDay: string, toDay: string, note?: string): Promise<{ leave: DriverLeave | null } | { error: string }> {
-    return this.planCall('/driver/leave-request', { from_day: fromDay, to_day: toDay, ...(note ? { note } : {}) });
+  async leaveRequest(fromDay: string, toDay: string, note?: string, half = false): Promise<{ leave: DriverLeave | null; warn?: string } | { error: string }> {
+    return this.planCall('/driver/leave-request', { from_day: fromDay, to_day: toDay, ...(note ? { note } : {}), ...(half ? { half: true } : {}) });
+  }
+  /** Work time for a shift without hours, entered by himself (D-559), or taken back. */
+  async recordRequest(day: string, startMin: number, endMin: number, breakMin: number): Promise<{ records: DriverRecords } | { error: string }> {
+    return this.planCall('/driver/record-request', { day, start_min: startMin, end_min: endMin, break_min: breakMin });
+  }
+  async recordRequestCancel(id: number): Promise<{ records: DriverRecords } | { error: string }> {
+    return this.planCall('/driver/record-request', { cancel_id: id });
+  }
+  /** "Stimmt nicht" about work time entered for him (D-560). */
+  async recordDispute(day: string, reason: string): Promise<{ records: DriverRecords } | { error: string }> {
+    return this.planCall('/driver/record-dispute', { day, reason });
   }
   async leaveRequestCancel(id: number): Promise<{ leave: DriverLeave | null } | { error: string }> {
     return this.planCall('/driver/leave-request', { cancel_id: id });
@@ -773,6 +784,15 @@ export interface DriverMonth {
   topup_cents?: number;
   /** His days with a sick child this year against the health insurance's (D-551). */
   child_sick?: { year: number; used: number; limit: number } | null;
+  /** His work time entries (D-559, D-560), the proof of a closed month (D-563). */
+  records?: DriverRecords;
+  proof?: boolean;
+}
+/** Shifts without hours, what he entered, what was entered for him (D-559, D-560). */
+export interface DriverRecords {
+  gaps: { day: string; due: string }[];
+  requests: { id: number; day: string; start: number; end: number; brk: number; at: number; status: 'open' | 'ok' | 'no'; answer?: string }[];
+  manual: { day: string; start: number; end: number; brk: number; at: number; asked?: boolean; disputed?: { at: number; reason: string }; resolved?: { at: number; answer: 'fixed' | 'stays'; text?: string } }[];
 }
 /** His leave of this year (D-512, D-516 to D-520). */
 export interface DriverLeave {
@@ -780,13 +800,18 @@ export interface DriverLeave {
   per_week: number;
   entitled: number;
   taken: number;
-  ranges: { from: string; to: string }[];
+  ranges: { from: string; to: string; half?: boolean }[];
   sick_back?: number;
   carry?: number;
   carry_left?: number;
   carry_lapsed?: number;
   left?: number;
-  requests?: { id: number; from: string; to: string; at: number; status: 'open' | 'ok' | 'no'; note?: string; answer?: string }[];
+  /** What the open requests cost (D-561), days without leave (D-558), days per week as measured and by hand (D-557). */
+  pending?: number;
+  blocked?: { from: string; to: string; note?: string }[];
+  per_week_raw?: number;
+  segments?: { from: string; days: number }[];
+  requests?: { id: number; from: string; to: string; at: number; status: 'open' | 'ok' | 'no'; note?: string; answer?: string; days?: number; half?: boolean }[];
   notice_at?: number;
 }
 export interface MonthCash {
@@ -856,6 +881,8 @@ export interface DriverPlan {
   rates?: { day: string; rate: string }[];
   /** The sick call fell into his leave (D-544). */
   in_leave?: boolean;
+  /** His days with a sick child this year (D-568). */
+  child_sick?: { used: number; limit: number };
   /** The last ten requests of 30 days (D-270). */
   recent_asks?: { at: number; day: string; from_min: number | null; to_min: number | null; result: string }[];
   /** His record of 30 days (D-288). */

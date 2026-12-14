@@ -6,6 +6,8 @@ import {
   useBridge,
   type DirectMessage,
   type DriverYear,
+  type CheckItem,
+  type YearAccount,
   type NeedProfileView,
   type NeedView,
   type NoticeTo,
@@ -19,7 +21,7 @@ import { berlinDay } from '../ui/day';
 import { downloadCsv } from '../ui/settlement';
 import { berlinMinutes } from '../live/sync';
 import { euro, parseEuro } from '../ui/format';
-import { BonusCalendar, CashDisputes, LeaveCalendar, LeaveRequests, RecordGaps, WorktimePrint, YearEnd } from './LeaveAndYear';
+import { BonusCalendar, CashDisputes, LeaveCalendar, LeaveRequests, RecordGaps, WorktimePrint, YearAccountPrint, YearEnd } from './LeaveAndYear';
 import { appUrl } from '../live/config';
 import {
   bonusExperience,
@@ -3275,6 +3277,19 @@ function DriverExtras({ plan, driverId, name, names }: { plan: Plan; driverId: s
   useEffect(() => {
     if (wtPrint) window.print();
   }, [wtPrint]);
+  // shifts after his exit (D-556), days per week by hand (D-557), half a day (D-571)
+  const [afterExit, setAfterExit] = useState((plan.after_exit ?? []).filter((x) => x.driver_id === driverId).map((x) => x.day));
+  const [wd, setWd] = useState(plan.work_days_set?.[driverId] ?? []);
+  const [wdFrom, setWdFrom] = useState('');
+  const [wdDays, setWdDays] = useState('');
+  const [leaveHalf, setLeaveHalf] = useState(false);
+  // what is open at entry and exit (D-564, D-565), the year per month (D-569)
+  const [check, setCheck] = useState<{ entry: CheckItem[]; exit: CheckItem[] } | null>(null);
+  const [yaYear, setYaYear] = useState(Number((plan.today ?? '2026').slice(0, 4)));
+  const [yaPrint, setYaPrint] = useState<{ at: number; account: YearAccount } | null>(null);
+  useEffect(() => {
+    if (yaPrint) window.print();
+  }, [yaPrint]);
   // the instructions for a new driver (D-507): the important templates of this computer
   const firstTexts = loadTemplates().filter((t) => loadNoticeTemplateOpts()[t]?.confirm);
   const [firstPick, setFirstPick] = useState<string[] | null>(null);
@@ -3455,15 +3470,15 @@ function DriverExtras({ plan, driverId, name, names }: { plan: Plan; driverId: s
           ))}
         </p>
       )}
-      {perWeek > 0 && (
+      {(perWeek > 0 || wd.length > 0) && (
         // leave by law against what is entered this year (D-499)
         <div className="muted small" data-testid="driver-leave-taken">
-          Urlaub {(plan.today ?? '').slice(0, 4)}: eingetragen {String(leaveTakenDays(leave, Number((plan.today ?? '').slice(0, 4)), perWeek)).replace('.', ',')} von{' '}
-          {String(vacationDays(perWeek)).replace('.', ',')} Tagen
+          Urlaub {(plan.today ?? '').slice(0, 4)}: eingetragen {String(wd.length && ly ? ly.taken : leaveTakenDays(leave, Number((plan.today ?? '').slice(0, 4)), perWeek)).replace('.', ',')} von{' '}
+          {String(ly && (wd.length || ly.entitled !== vacationDays(perWeek)) ? ly.entitled : vacationDays(perWeek)).replace('.', ',')} Tagen
           {leave.map((x) => (
             <span key={x.from} data-testid="driver-leave-range">
               {' '}
-              · {dm(x.from)}–{dm(x.to)}{' '}
+              · {x.half ? `${dm(x.from)} ½` : `${dm(x.from)}–${dm(x.to)}`}{' '}
               <button
                 className="btn small"
                 onClick={() =>
@@ -3528,8 +3543,89 @@ function DriverExtras({ plan, driverId, name, names }: { plan: Plan; driverId: s
             <input type="date" value={exit} onChange={(e) => setExit(e.target.value)} aria-label="Austritt" data-testid="driver-exit" />{' '}
             <button
               className="btn small"
-              onClick={() => void b.employment(driverId, entry || null, exit || null).then((r) => setMsg('error' in r ? r.error : 'Ein- und Austritt gespeichert; der Urlaub im Jahr wird anteilig gerechnet (§ 5 BUrlG).'))}
+              onClick={() =>
+                void b.employment(driverId, entry || null, exit || null).then((r) => {
+                  setMsg('error' in r ? r.error : 'Ein- und Austritt gespeichert; der Urlaub im Jahr wird anteilig gerechnet (§ 5 BUrlG). Nach dem Austritt ist die App für ihn gesperrt.');
+                  if (!('error' in r)) setAfterExit((r.after_exit ?? []).filter((x) => x.driver_id === driverId).map((x) => x.day));
+                })
+              }
               data-testid="driver-employment-save"
+            >
+              Speichern
+            </button>{' '}
+            <button
+              className="btn small"
+              onClick={() =>
+                void b.driverCheck(driverId).then((r) => {
+                  if ('error' in r) setMsg(r.error);
+                  else setCheck(r);
+                })
+              }
+              data-testid="driver-check-go"
+            >
+              Ein- und Austritt prüfen
+            </button>
+          </span>
+          {afterExit.length > 0 && (
+            // confirmed shifts after his exit (D-556)
+            <span className="err" data-testid="driver-after-exit">
+              <br />
+              Nach dem Austritt noch bestätigt: {afterExit.map(dm).join(', ')} – absagen oder umbesetzen.
+            </span>
+          )}
+          {check && (
+            // what is open at entry and exit (D-564, D-565)
+            <span data-testid="driver-check">
+              {([['Eintritt', check.entry], ['Austritt', check.exit]] as const)
+                .filter(([, l]) => l.length)
+                .map(([head, l]) => (
+                  <span key={head}>
+                    <br />
+                    <b>{head}:</b>{' '}
+                    {l.map((x) => (
+                      <span key={x.key} className={x.ok === false ? 'warn' : 'muted'} data-testid={`driver-check-${x.key}`}>
+                        {x.ok === true ? '✓' : x.ok === false ? '✗' : '·'} {x.text}{' '}
+                      </span>
+                    ))}
+                  </span>
+                ))}
+            </span>
+          )}
+          <span data-testid="driver-workdays">
+            <br />
+            Arbeitstage pro Woche (für den Urlaub, wenn sie sich im Jahr ändern):{' '}
+            {wd.map((x) => (
+              <span key={x.from} data-testid="driver-workdays-entry">
+                ab {dm(x.from)}: {String(x.days).replace('.', ',')}{' '}
+                <button
+                  className="btn small"
+                  onClick={() =>
+                    void b.workDays(driverId, x.from, null).then((r) => {
+                      if ('error' in r) setMsg(r.error);
+                      else setWd(r.work_days_set[driverId] ?? []);
+                    })
+                  }
+                  aria-label={`Arbeitstage ab ${dm(x.from)} entfernen`}
+                >
+                  ×
+                </button>{' '}
+              </span>
+            ))}
+            ab <input type="date" value={wdFrom} onChange={(e) => setWdFrom(e.target.value)} aria-label="Arbeitstage ab" data-testid="driver-workdays-from" />{' '}
+            <input value={wdDays} onChange={(e) => setWdDays(e.target.value)} inputMode="decimal" placeholder="Tage" aria-label="Arbeitstage pro Woche" style={{ width: '3rem' }} data-testid="driver-workdays-days" />{' '}
+            <button
+              className="btn small"
+              disabled={!wdFrom || !wdDays.trim()}
+              onClick={() =>
+                void b.workDays(driverId, wdFrom, Number(wdDays.replace(',', '.'))).then((r) => {
+                  if ('error' in r) return setMsg(r.error);
+                  setWd(r.work_days_set[driverId] ?? []);
+                  setWdFrom('');
+                  setWdDays('');
+                  setMsg(r.leave ? `Urlaub ${r.leave.year}: ${String(r.leave.entitled).replace('.', ',')} Tage nach den Zeitabschnitten.` : 'Gespeichert.');
+                })
+              }
+              data-testid="driver-workdays-save"
             >
               Speichern
             </button>
@@ -3552,12 +3648,15 @@ function DriverExtras({ plan, driverId, name, names }: { plan: Plan; driverId: s
           )}
           <br />
           <input type="date" value={leaveFrom} onChange={(e) => setLeaveFrom(e.target.value)} aria-label="Urlaub von" data-testid="driver-leave-from" />–
-          <input type="date" value={leaveTo} onChange={(e) => setLeaveTo(e.target.value)} aria-label="Urlaub bis" data-testid="driver-leave-to" />{' '}
+          <input type="date" value={leaveHalf ? leaveFrom : leaveTo} disabled={leaveHalf} onChange={(e) => setLeaveTo(e.target.value)} aria-label="Urlaub bis" data-testid="driver-leave-to" />{' '}
+          <label>
+            <input type="checkbox" checked={leaveHalf} onChange={(e) => setLeaveHalf(e.target.checked)} data-testid="driver-leave-half" /> halber Tag
+          </label>{' '}
           <button
             className="btn small"
-            disabled={!leaveFrom || !leaveTo}
+            disabled={!leaveFrom || (!leaveTo && !leaveHalf)}
             onClick={() =>
-              void b.leave(driverId, leaveFrom, leaveTo).then((r) => {
+              void b.leave(driverId, leaveFrom, leaveHalf ? leaveFrom : leaveTo, leaveHalf).then((r) => {
                 if ('error' in r) setMsg(r.error);
                 else {
                   setLeave(r.leave[driverId] ?? []);
@@ -3590,6 +3689,30 @@ function DriverExtras({ plan, driverId, name, names }: { plan: Plan; driverId: s
         </button>
       </p>
       {wtPrint && createPortal(<WorktimePrint name={name} rows={wtPrint.rows} from={wtPrint.from} to={wtPrint.to} at={wtPrint.at} />, document.body)}
+      <p className="small row-btns" data-testid="driver-year-account">
+        Jahreskonto{' '}
+        <select value={yaYear} onChange={(e) => setYaYear(Number(e.target.value))} aria-label="Jahr für das Jahreskonto" data-testid="driver-year-account-year">
+          {[Number((plan.today ?? '2026').slice(0, 4)), Number((plan.today ?? '2026').slice(0, 4)) - 1].map((y) => (
+            <option key={y} value={y}>
+              {y}
+            </option>
+          ))}
+        </select>{' '}
+        <button
+          className="btn small"
+          onClick={() =>
+            void b.yearAccount(driverId, yaYear).then((r) => {
+              if ('error' in r) setMsg(r.error);
+              else setYaPrint({ at: Date.now(), account: r });
+            })
+          }
+          data-testid="driver-year-account-go"
+        >
+          Drucken
+        </button>{' '}
+        <span className="muted">Stunden, Verdienst, Aufstockung, Krank, Kind krank und Urlaub je Monat</span>
+      </p>
+      {yaPrint && createPortal(<YearAccountPrint account={yaPrint.account} at={yaPrint.at} />, document.body)}
       {firstTexts.length > 0 && (
         // the important templates at once for a new driver (D-507)
         <div className="small" data-testid="driver-first">

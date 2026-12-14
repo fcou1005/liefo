@@ -474,15 +474,47 @@ export function bonusCalendar(year: number): { day: string; name: string; rate: 
 }
 
 /** Days of leave taken in a year (D-499), as on the server: Monday to Saturday without holidays, scaled to the days per week. */
-export function leaveTakenDays(ranges: { from: string; to: string }[] | undefined, year: number, daysPerWeek: number): number {
+export function leaveTakenDays(ranges: { from: string; to: string; half?: boolean }[] | undefined, year: number, daysPerWeek: number): number {
   const holidays = new Set(holidaysBW(year).filter((h) => !h.busy).map((h) => h.day));
   let days = 0;
+  // half a day costs half a day (D-571)
+  let halves = 0;
   for (const r of ranges ?? [])
     for (let t = Date.parse(`${r.from}T12:00:00Z`); t <= Date.parse(`${r.to}T12:00:00Z`); t += 86_400_000) {
       const d = new Date(t).toISOString().slice(0, 10);
-      if (d.startsWith(String(year)) && new Date(t).getUTCDay() !== 0 && !holidays.has(d)) days++;
+      if (d.startsWith(String(year)) && new Date(t).getUTCDay() !== 0 && !holidays.has(d)) {
+        if (r.half) halves++;
+        else days++;
+      }
     }
-  return Math.round(((days * Math.min(6, Math.max(0, daysPerWeek))) / 6) * 2) / 2;
+  return Math.round(((days * Math.min(6, Math.max(0, daysPerWeek))) / 6) * 2) / 2 + halves / 2;
+}
+
+/** What a request costs over the years it touches (D-561), as the server's `leaveDaysFor`. */
+export function leaveCost(r: { from: string; to: string; half?: boolean }, daysPerWeek: number): number {
+  let n = 0;
+  for (let y = Number(r.from.slice(0, 4)); y <= Number(r.to.slice(0, 4)); y++) n += leaveTakenDays([r], y, daysPerWeek);
+  return n;
+}
+
+/** The leave rules a range breaks in words (D-558), as the server says it; null when none. */
+export function leaveRuleNote(
+  leave: Record<string, { from: string; to: string }[]> | undefined,
+  rules: { max?: number; blocked?: { from: string; to: string; note?: string }[] } | undefined,
+  driverId: string,
+  from: string,
+  to: string,
+): string | null {
+  const dm = (d: string) => `${d.slice(8, 10)}.${d.slice(5, 7)}.`;
+  const blocked = (rules?.blocked ?? []).filter((b) => b.from <= to && b.to >= from);
+  const full: string[] = [];
+  if (rules?.max)
+    for (let t = Date.parse(`${from}T12:00:00Z`); t <= Date.parse(`${to}T12:00:00Z`); t += 86_400_000) {
+      const d = new Date(t).toISOString().slice(0, 10);
+      if (Object.entries(leave ?? {}).filter(([id, l]) => id !== driverId && l.some((r) => r.from <= d && r.to >= d)).length >= rules.max) full.push(d);
+    }
+  const parts = [...blocked.map((b) => `Urlaubssperre ${dm(b.from)}–${dm(b.to)}${b.note ? ` (${b.note})` : ''}`), ...(full.length ? [`schon ${rules!.max} im Urlaub am ${full.slice(0, 5).map(dm).join(', ')}${full.length > 5 ? ' …' : ''}`] : [])];
+  return parts.length ? parts.join('; ') : null;
 }
 
 /** Hours of the week where the need by hand and the measured one differ (D-180), and the driver hours more and less. */

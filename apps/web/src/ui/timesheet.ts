@@ -693,7 +693,7 @@ export function duplicateCodes(codes: Partial<Record<PayrollColumn, string>> | u
  */
 export function leaveForMonth(
   reports: { day: string; data: DayReport }[],
-  leave: Record<string, { from: string; to: string }[]> | undefined,
+  leave: Record<string, { from: string; to: string; half?: boolean }[]> | undefined,
   month: string,
   perWeek: Record<string, number> | undefined,
 ): Record<string, { days: number; payCents: number }> {
@@ -704,13 +704,18 @@ export function leaveForMonth(
   const out: Record<string, { days: number; payCents: number }> = {};
   for (const [id, ranges] of Object.entries(leave ?? {})) {
     let n = 0;
+    // half a day is half a day (D-571)
+    let halves = 0;
     for (const r of ranges)
       for (let t = Date.parse(`${r.from < first ? first : r.from}T12:00:00Z`); t <= Date.parse(`${r.to > last ? last : r.to}T12:00:00Z`); t += 86_400_000) {
         const d = new Date(t).toISOString().slice(0, 10);
-        if (new Date(t).getUTCDay() !== 0 && !holidays.has(d)) n++;
+        if (new Date(t).getUTCDay() !== 0 && !holidays.has(d)) {
+          if (r.half) halves++;
+          else n++;
+        }
       }
-    if (!n) continue;
-    const days = Math.round(((n * Math.min(6, Math.max(0, perWeek?.[id] ?? 6))) / 6) * 2) / 2;
+    if (!n && !halves) continue;
+    const days = Math.round(((n * Math.min(6, Math.max(0, perWeek?.[id] ?? 6))) / 6) * 2) / 2 + halves / 2;
     const rows = reports.filter((r) => r.day >= since && r.day < first).flatMap((r) => (r.data.driverRows ?? []).filter((x) => x.driverId === id && x.hours > 0));
     const perDay = rows.length ? rows.reduce((a, x) => a + x.payCents - (x.tipsCents ?? 0), 0) / rows.length : 0;
     out[id] = { days, payCents: Math.round(perDay * days) };
@@ -916,4 +921,18 @@ export function parsePersonnelCsv(text: string, drivers: { id: string; name: str
     else unknown.push(a);
   }
   return { entries, unknown };
+}
+
+/**
+ * A guaranteed wage that falls to or under the minimum wage from a month on (D-566): the month, or null. Checked from
+ * its month to the next entry for the same drivers, at each step of the minimum wage.
+ */
+export function wageFloorLow(floor: { from: string; cents: number; driverId?: string }, all: { from: string; cents: number; driverId?: string }[]): string | null {
+  const next = all
+    .filter((f) => (f.driverId ?? '') === (floor.driverId ?? '') && f.from > floor.from)
+    .map((f) => f.from)
+    .sort()[0];
+  for (const m of [floor.from, '2025-01', '2026-01', '2027-01'].filter((x) => x >= floor.from && (!next || x < next)).sort())
+    if (minWageCents(m) >= floor.cents) return m;
+  return null;
 }

@@ -121,7 +121,9 @@ interface TodayAlarm {
   /** Late eAUs to tick here (D-513). */
   eau_open?: { driver_id: string; name: string; from: string; until: string }[];
   /** Leave requests to answer here (D-538). */
-  leave_open?: { driver_id: string; name: string; id: number; from: string; to: string; note?: string }[];
+  leave_open?: { driver_id: string; name: string; id: number; from: string; to: string; note?: string; half?: boolean; rule?: string }[];
+  /** Shifts of 7 days without work time, entered here (D-570). */
+  record_gaps?: { day: string; driver_id: string; name: string; due: string }[];
 }
 
 const hm = (m: number) => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
@@ -137,6 +139,9 @@ export function TodayShifts() {
   const [view, setView] = useState<TodayAlarm | null>(null);
   const [err, setErr] = useState('');
   const [note, setNote] = useState('');
+  // a grant against the leave rules needs a second tap (D-558); work time typed here (D-570)
+  const [force, setForce] = useState<number | null>(null);
+  const [rec, setRec] = useState<Record<string, { from: string; to: string; brk: string }>>({});
   // "Rest ausschreiben" for a missing driver (D-346): the same phone proves itself by its endpoint
   const openRest = async (driverId: string, name: string) => {
     const reg = await navigator.serviceWorker.ready;
@@ -277,15 +282,56 @@ export function TodayShifts() {
           <b>Urlaubsanträge:</b>
           {view!.leave_open!.map((x) => (
             <p key={x.id} className="row-btns">
-              {x.name} {x.from.slice(8, 10)}.{x.from.slice(5, 7)}.–{x.to.slice(8, 10)}.{x.to.slice(5, 7)}.{x.note ? ` („${x.note}“)` : ''}{' '}
-              <button className="btn small" onClick={() => void backupNow('/alarm/today-leave', { driver_id: x.driver_id, id: x.id, ok: true })} data-testid={`alarm-leave-ok-${x.id}`}>
-                Genehmigen
+              {x.name} {x.from.slice(8, 10)}.{x.from.slice(5, 7)}.{x.half ? ' (halber Tag)' : `–${x.to.slice(8, 10)}.${x.to.slice(5, 7)}.`}
+              {x.note ? ` („${x.note}“)` : ''}{' '}
+              {x.rule && (
+                <span className="err" data-testid={`alarm-leave-rule-${x.id}`}>
+                  ({x.rule}){' '}
+                </span>
+              )}
+              <button
+                className="btn small"
+                onClick={() => {
+                  if (x.rule && force !== x.id) return setForce(x.id);
+                  void backupNow('/alarm/today-leave', { driver_id: x.driver_id, id: x.id, ok: true, ...(x.rule ? { force: true } : {}) });
+                }}
+                data-testid={`alarm-leave-ok-${x.id}`}
+              >
+                {x.rule && force === x.id ? 'Trotzdem genehmigen' : 'Genehmigen'}
               </button>{' '}
               <button className="btn small" onClick={() => void backupNow('/alarm/today-leave', { driver_id: x.driver_id, id: x.id, ok: false })} data-testid={`alarm-leave-no-${x.id}`}>
                 Ablehnen
               </button>
             </p>
           ))}
+        </div>
+      )}
+      {(view?.record_gaps ?? []).length > 0 && (
+        // work time of the last 7 days entered here (D-570), § 17 MiLoG
+        <div className="small warn" data-testid="alarm-gaps">
+          <b>Arbeitszeit fehlt:</b>
+          {view!.record_gaps!.map((g) => {
+            const k = `${g.driver_id}|${g.day}`;
+            const f = rec[k] ?? { from: '', to: '', brk: '' };
+            const set = (p: Partial<typeof f>) => setRec({ ...rec, [k]: { ...f, ...p } });
+            const mins = (t: string) => Number(t.split(':')[0]) * 60 + Number(t.split(':')[1]);
+            return (
+              <p key={k} className="row-btns" data-testid={`alarm-gap-${g.driver_id}-${g.day}`}>
+                {g.name} {g.day.slice(8, 10)}.{g.day.slice(5, 7)}. (bis {g.due.slice(8, 10)}.{g.due.slice(5, 7)}.):{' '}
+                <input type="time" value={f.from} onChange={(e) => set({ from: e.target.value })} aria-label="Beginn" data-testid="alarm-gap-from" />–
+                <input type="time" value={f.to} onChange={(e) => set({ to: e.target.value })} aria-label="Ende" data-testid="alarm-gap-to" /> Pause{' '}
+                <input value={f.brk} onChange={(e) => set({ brk: e.target.value.replace(/\D/g, '') })} inputMode="numeric" placeholder="0" aria-label="Pause Minuten" style={{ width: '3rem' }} data-testid="alarm-gap-break" />{' '}
+                <button
+                  className="btn small"
+                  disabled={!f.from || !f.to}
+                  onClick={() => void backupNow('/alarm/today-record', { driver_id: g.driver_id, day: g.day, start_min: mins(f.from), end_min: mins(f.to), break_min: Number(f.brk || 0) })}
+                  data-testid="alarm-gap-save"
+                >
+                  Nachtragen
+                </button>
+              </p>
+            );
+          })}
         </div>
       )}
       {view?.todo && view.todo.length > 0 && (

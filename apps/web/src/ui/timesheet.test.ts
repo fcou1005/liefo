@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { DayDriver, DayReport } from './dayReport';
-import { holidayOffHours, payoutFor, duplicateCodes, payPerDay, leaveForMonth, wageFloor, ackText, breakCheck, correctionReasons, minWageCents, topupCents, datevUncoded, tariffCheck, cleanWageType, correctionCsv, correctionHistoryCsv, repeatCorrections, datevCorrections, datevLodas, datevSums, eauMissingDays, monthCashOpen, monthCheck, monthCorrections, monthRests, monthTotals, parsePersonnelCsv, payrollCsv, personnelCsv, sfnHours, sickHours, timesheet, timesheetCsv } from './timesheet';
+import { wageFloorLow, holidayOffHours, payoutFor, duplicateCodes, payPerDay, leaveForMonth, wageFloor, ackText, breakCheck, correctionReasons, minWageCents, topupCents, datevUncoded, tariffCheck, cleanWageType, correctionCsv, correctionHistoryCsv, repeatCorrections, datevCorrections, datevLodas, datevSums, eauMissingDays, monthCashOpen, monthCheck, monthCorrections, monthRests, monthTotals, parsePersonnelCsv, payrollCsv, personnelCsv, sfnHours, sickHours, timesheet, timesheetCsv } from './timesheet';
 
 const row = (name: string, hours: number, more: Partial<DayDriver> = {}): DayDriver => ({
   driverId: `drv_${name.toLowerCase()}`,
@@ -471,5 +471,24 @@ describe('holiday hours, leave paid out, a wage per driver, wage types twice (D-
   it('names a wage type given to two columns (D-553)', () => {
     expect(duplicateCodes({ pay: '200', tips: '200', topup: '250', night: '' })).toEqual([{ code: '200', columns: ['Verdienst EUR (inkl. Trinkgeld)', 'davon Trinkgeld EUR'] }]);
     expect(duplicateCodes({ pay: '200' })).toEqual([]);
+  });
+});
+
+describe('a guaranteed wage the minimum wage catches up with, half days in the payroll (D-566, D-571)', () => {
+  it('names the month a guaranteed wage is no longer above the minimum wage', () => {
+    const all = [
+      { from: '2026-03', cents: 1400 },
+      { from: '2026-06', cents: 1500, driverId: 'a' },
+      { from: '2027-03', cents: 1500 },
+    ];
+    expect(wageFloorLow(all[0]!, all)).toBe('2027-01');
+    expect(wageFloorLow(all[1]!, all)).toBeNull();
+    expect(wageFloorLow({ from: '2026-01', cents: 1390 }, [])).toBe('2026-01');
+    // replaced before the minimum wage reaches it
+    expect(wageFloorLow({ from: '2026-03', cents: 1400 }, [{ from: '2026-03', cents: 1400 }, { from: '2026-12', cents: 1500 }])).toBeNull();
+  });
+
+  it('counts half a day of leave in the month as half a day', () => {
+    expect(leaveForMonth([], { a: [{ from: '2026-12-15', to: '2026-12-15', half: true }, { from: '2026-12-16', to: '2026-12-16' }] }, '2026-12', { a: 3 })).toEqual({ a: { days: 1, payCents: 0 } });
   });
 });

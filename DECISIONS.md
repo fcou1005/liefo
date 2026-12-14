@@ -1188,3 +1188,42 @@ Die Spalten und die Tabelle kommen mit `20261210000001_bonus_free_swap.sql` (bis
 
 **D-555 Aufstockung im Wochenbericht.** Der Wochenbericht schätzt die Aufstockung der 7 Tage je Fahrer (`topupWeek`).
 
+**D-556 Zugang endet mit dem Austritt.** Ab dem Tag nach dem Austritt (D-540) antwortet jede Fahrer-Route mit 401 `employment_ended`, die PIN meldet nichts mehr an, ein Austritt in der Vergangenheit meldet die Handys sofort ab (`driver_sessions`). Austritte zählen als Abwesenheit (`exitAbsences`): keine Anfragen, Ausschreibungen und Vorschläge mehr. Bestätigte Schichten nach dem Austritt stehen in der Fahrerkarte (`after_exit`). Die Austrittstage liest die Function höchstens einmal je Minute und Worker (`exitedBefore`).
+
+**D-557 Urlaub nach Zeitabschnitten.** Ändern sich die Arbeitstage pro Woche im Jahr, trägt die Disposition sie mit Datum ein („Arbeitstage pro Woche ab …“, `/console/work-days`, `ops.workDays`). Der Anspruch wird je Abschnitt nach § 3 BUrlG gerechnet und nach Dauer gewichtet, ein Urlaubstag kostet so viel, wie an seinem Tag gilt (`leaveEntitlementSegs`, `perWeekOn`, `leaveTaken(…, perWeekOf)`). Ohne Eintrag bleibt es bei den gemessenen Tagen (D-490).
+
+**D-558 Urlaubsgrenzen.** Im Urlaubskalender: höchstens n gleichzeitig im Urlaub und Sperren mit Grund (`/console/leave-rules`, `ops.leaveRules`). Ein Antrag dagegen geht trotzdem, die App zeigt die Sperre vorher und den Treffer danach (`warn`); Genehmigen braucht in der Konsole und am Alarm-Handy ein zweites Ja (409 `leave_rule`, `force`). `leaveRuleHits`, `leaveRuleText`, im Browser `leaveRuleNote`.
+
+**D-559 Arbeitszeit selbst nachtragen.** Fehlt für eine geplante Schicht die Arbeitszeit (D-521), trägt der Fahrer in „Mein Monat“ Beginn, Ende und Pause ein (`/driver/record-request`, `ops.recordRequests`). Die Disposition übernimmt oder lehnt mit Grund ab (`/console/record-answer`), der Fahrer bekommt einen Push.
+
+**D-560 Nachträge sieht der Fahrer.** Trägt die Disposition Arbeitszeit nach (D-536), kommt ein Push mit den Zeiten; in „Mein Monat“ steht sie mit „Stimmt nicht“ (`/driver/record-dispute`). Die Disposition korrigiert (ein Eintrag von Hand darf überschrieben werden) oder antwortet „Bleibt so“ (`/console/record-dispute`, `recordDisputes`). Gemeinsamer Weg `fixRecord()` für Konsole, Alarm-Handy und Antrag.
+
+**D-561 Resturlaub im Antrag.** Die App zeigt vor dem Senden, was der Antrag kostet und was danach übrig ist (abzüglich offener Anträge, `pending`); jeder Antrag trägt seine Tage (`leaveDaysFor`, im Browser `leaveCost`), auch in der Konsole („danach übrig“).
+
+**D-562 Übertrag-Erinnerung am 1. März.** Mit dem Schalter „Hinweis auf Resturlaub selbst senden“ (D-542) bekommt am 1. März jeder mit übertragenem Urlaub eine Nachricht, dass er am 31.03. verfällt (§ 7 Abs. 3 BUrlG; `carryNoticeRun`, `ops.carryNoticeYear`). Der Urlaubskalender zeigt den Übertrag von Januar bis März.
+
+**D-563 Monatsnachweis in der App.** Beim ersten Abschließen eines Monats (D-379) bekommen die Fahrer des Monats einen Push „Dein Arbeitszeitnachweis“; in „Mein Monat“ steht dann „Arbeitszeitnachweis des Monats drucken“ (`proof`, `ops.monthProofSent`, `WorktimePrint` in eigener Datei).
+
+**D-564 Austritts-Checkliste.** „Ein- und Austritt prüfen“ in der Fahrerkarte: Schichten nach dem Austritt, Abgeltung, Bargeld, Stundenzettel, Monatsabschluss, Sperre der App, Löschen der Daten (`/console/driver-check`).
+
+**D-565 Eintritts-Checkliste.** Dieselbe Liste für den Eintritt: Eintrittstag, Personalnummer, Unterweisungen, Fahrzeug, Handy mit Push, erste Schicht, Monatsgrenze.
+
+**D-566 Garantielohn unter Mindestlohn.** Ein Garantielohn (D-522), den der Mindestlohn ab einem Monat einholt, ist rot markiert („ab 01/2027 nicht über dem Mindestlohn 14,60 €“, `wageFloorLow`).
+
+**D-567 Urlaub im Wochenbericht.** Der Wochenbericht nennt den Urlaub der nächsten 7 Tage und Tage, an denen so viele gleichzeitig weg sind wie die Grenze (ohne Grenze ab 2).
+
+**D-568 Kinderkrankentage beim Melden.** Mit dem Haken „Kind krank“ zeigt die App die bisherigen Tage gegen die der Krankenkasse (§ 45 SGB V, `child_sick` in den Wünschen); darüber hören Fahrer und Alarm-Handy davon (`child_over`).
+
+**D-569 Jahreskonto je Fahrer.** In der Fahrerkarte druckt „Jahreskonto“ je Monat Tage, Stunden, Arbeitszeit, Verdienst, Trinkgeld, Aufstockung, Krank, Kind krank und Urlaub (`/console/year-account`, `YearAccountPrint`, Datenschutz-Log).
+
+**D-570 Lücken am Alarm-Handy nachtragen.** „Heute“ am Alarm-Handy listet Schichten der letzten 7 Tage ohne Arbeitszeit mit Beginn, Ende und Pause (`/alarm/today-record`, `record_gaps`).
+
+**D-571 Halbe Urlaubstage.** Ein Tag kann halb sein, in der Fahrerkarte und im Antrag (`half`); er kostet einen halben Urlaubstag, unabhängig von den Tagen pro Woche, und hält den Fahrer nicht von Anfragen ab. Kalender „½“, Lohn-CSV halber Tag.
+
+**D-572 Urlaubskalender als Aushang.** „Als Aushang drucken“ im Urlaubskalender: der Monat mit Vornamen, U, ½, ? und den Sperren (`LeaveCalendarPrint`).
+
+**D-573 Jahressicherung prüfen.** Die Jahressicherung (D-554) wird gleich nach dem Anlegen gelesen und mit dem Geschriebenen verglichen (`ops.yearBackupCheck`); nicht lesbar meldet das Alarm-Handy. Unter „Sicherungen“ und im Wochenbericht steht das Ergebnis.
+
+**D-574 Lohnbüro-Paket.** „Lohnbüro-Paket (ZIP)“ lädt Lohn-CSV, Stundenzettel, Arbeitszeiten und mit Berater- und Mandanten-Nr. die DATEV-Datei des Monats in einer ZIP-Datei (`ui/zip.ts` ohne Komprimierung, ohne neue Abhängigkeit).
+
+**D-575 Urlaubsanträge im Push.** Ein Antrag innerhalb der Urlaubsregeln kommt mit „Genehmigen“ und „Ablehnen“ im Alarm-Push (`alarm_actions` Arten `leave_ok`, `leave_no`, in der offenen Migration ergänzt). Bis zur Migration bleiben Seite und Konsole.

@@ -134,7 +134,7 @@ alter table public.shift_wishes add column assigned_at timestamptz;
 -- buttons on an alarm push (D-173): one tap, one action, within 2 hours
 create table public.alarm_actions (
   token_hash text primary key,
-  kind text not null check (kind in ('call', 'open', 'template', 'bonus', 'return', 'gaps', 'unseen', 'remind', 'propose', 'rain')),
+  kind text not null check (kind in ('call', 'open', 'template', 'bonus', 'return', 'gaps', 'unseen', 'remind', 'propose', 'rain', 'leave_ok', 'leave_no')),
   title text,
   payload jsonb not null default '{}'::jsonb,
   result text,

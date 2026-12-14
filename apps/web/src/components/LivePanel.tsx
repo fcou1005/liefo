@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useRole } from '../hooks/useRole';
 import { sha256Hex } from '../live/b64';
 import { exportSettings, importSettings, SETTINGS_NAMES } from '../ui/consoleSettings';
-import { useBridge, type BackupCheck, type BridgeStatus, type ServerRun, type RestoreView, type SetupState } from '../live/bridge';
+import { useBridge, type BackupCheck, type BridgeStatus, type ServerRun, type RestoreView, type SetupState, type YearBackupCheck } from '../live/bridge';
 import { decryptBackup, encryptBackup, isEncrypted, MIN_PASSWORD } from '../ui/backupCrypto';
 import { appUrl, FUNCTION_URL } from '../live/config';
 import { callFn } from '../live/http';
@@ -620,12 +620,15 @@ function BackupBox({ state, onState, pw, setPw }: { state: SetupState; onState: 
   const [check, setCheck] = useState<BackupCheck | null>(state.backup_check ?? null);
   // the year-end backups (D-554)
   const [years, setYears] = useState<{ name: string; at: number; size: number }[] | null>(null);
+  // read back after it was made (D-573)
+  const [yearCheck, setYearCheck] = useState<YearBackupCheck | null>(null);
   const load = () =>
     void b.backups().then((r) => {
       if ('error' in r) setMsg(r.error);
       else {
         setList(r.backups);
         setYears(r.year_backups ?? []);
+        setYearCheck(r.year_backup_check ?? null);
         setUndo(r.undo?.name ?? null);
         if (r.backup_check !== undefined) setCheck(r.backup_check);
         if (!source && r.backups[0]) setSource(r.backups[0].name);
@@ -732,6 +735,11 @@ function BackupBox({ state, onState, pw, setPw }: { state: SetupState; onState: 
         // kept apart from the weekly ones, not cut by the cleanup (D-554)
         <p className="muted" data-testid="backup-years">
           Jahressicherungen (am 31.12. ab 18 Uhr, die letzten 10 bleiben):{' '}
+          {yearCheck && (
+            <span className={yearCheck.ok ? undefined : 'err'} data-testid="backup-year-check">
+              {yearCheck.ok ? `zuletzt gelesen ${yearCheck.name}: ${yearCheck.tables} Tabellen, ${yearCheck.rows} Zeilen ✓` : `${yearCheck.name} nicht lesbar: ${yearCheck.error}`}.{' '}
+            </span>
+          )}
           {years.length
             ? years.map((x) => (
                 <span key={x.name}>
@@ -758,7 +766,8 @@ function BackupBox({ state, onState, pw, setPw }: { state: SetupState; onState: 
               void b.backupYear().then((r) => {
                 if ('error' in r) return setMsg(r.error);
                 setYears(r.year_backups);
-                setMsg(r.name ? `Jahressicherung: ${r.name}` : '');
+                if (r.check) setYearCheck(r.check);
+                setMsg(r.name ? `Jahressicherung: ${r.name}${r.check ? (r.check.ok ? ', gelesen und vollständig' : `, nicht lesbar: ${r.check.error}`) : ''}` : '');
               })
             }
             data-testid="backup-year-now"

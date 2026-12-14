@@ -9,6 +9,7 @@ import { berlinDay } from '../ui/day';
 import { dayReportCsv, driverTrend, LATE_START_MIN, planCheck, type DayDriver, type DayHour, type DayReport } from '../ui/dayReport';
 import { downloadCsv, monthSettlement, reportMonths, settlementCsv } from '../ui/settlement';
 import { euro } from '../ui/format';
+import { downloadZip, zipFiles } from '../ui/zip';
 import { Copy } from './Copy';
 import { DayTrend } from './DayTrend';
 import { MonthStatement } from './MonthStatement';
@@ -38,6 +39,7 @@ import {
   payrollCsv,
   timesheet,
   timesheetCsv,
+  wageFloorLow,
   WAGE_TYPE_COLUMNS,
   type PayrollColumn,
   type PayrollSep,
@@ -392,6 +394,15 @@ function WageFloorBox({ floors, onChange }: { floors: WageFloor[]; onChange: (f:
         ? floors.map((f) => (
             <span key={`${f.from}|${f.driverId ?? ''}`} data-testid="wage-floor-entry">
               {f.driverId ? `${nameOf(f.driverId)} ` : ''}ab {f.from.slice(5)}/{f.from.slice(0, 4)} {(f.cents / 100).toFixed(2).replace('.', ',')} €{' '}
+              {(() => {
+                // no longer above the minimum wage from a month on (D-566)
+                const low = wageFloorLow(f, floors);
+                return low ? (
+                  <span className="err" data-testid="wage-floor-low">
+                    (ab {low.slice(5)}/{low.slice(0, 4)} nicht über dem Mindestlohn {euro(minWageCents(low))}){' '}
+                  </span>
+                ) : null;
+              })()}
               <button className="btn small" onClick={() => void save(f.from, null, f.driverId)} aria-label={`Garantielohn ab ${f.from} entfernen`}>
                 ×
               </button>{' '}
@@ -899,6 +910,42 @@ export function DayReports() {
     /** All closed months for the corrections file (D-455). */
     all?: Record<string, MonthClosed>;
   } | null>(null);
+  // the files of a month for the payroll office in one ZIP (D-574): payroll CSV, timesheets, work times, DATEV
+  const payrollZip = async () => {
+    if (!list) return;
+    const p = await b.wishes();
+    const plan = 'error' in p ? null : p;
+    const rows = timesheet(list, month, acks, { floors: plan?.wage_floor });
+    const personnel = plan?.personnel_no ?? {};
+    const last = new Date(Date.UTC(Number(month.slice(0, 4)), Number(month.slice(5, 7)), 0)).toISOString().slice(0, 10);
+    const wt = await b.worktime({ from: `${month}-01`, to: last });
+    const hm = (m: number | null) => (m == null ? '' : `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`);
+    const files: { name: string; data: string }[] = [
+      {
+        name: `liefo-lohn-${month}.csv`,
+        data: payrollCsv(rows, plan?.settings, {
+          ...payrollOpts,
+          personnel,
+          eauMissing: eauMissingDays(plan?.eau),
+          leave: leaveForMonth(list, plan?.leave, month, plan?.work_days),
+          holidayOff: holidayOffHours(list, month),
+          payout: payoutFor(list, plan?.leave_year, month),
+        }),
+      },
+      { name: `liefo-stundenzettel-${month}.csv`, data: timesheetCsv(rows) },
+      ...('error' in wt
+        ? []
+        : [
+            {
+              name: `liefo-arbeitszeiten-${month}.csv`,
+              data: `\uFEFF${['Datum;Fahrer;Fahrer-ID;Beginn;Ende;Pause Min.;Arbeitszeit Std.', ...wt.rows.map((x) => [x.day.split('-').reverse().join('.'), `"${x.name.replace(/"/g, '""')}"`, x.driver_id, hm(x.start_min), hm(x.end_min), String(x.break_min), (Math.round(x.work_min / 6) / 10).toString().replace('.', ',')].join(';'))].join('\r\n')}\r\n`,
+            },
+          ]),
+      ...(payrollOpts.berater && payrollOpts.mandant ? [{ name: `liefo-datev-${month}.txt`, data: datevLodas(rows, month, { codes: payrollOpts.codes, personnel, berater: payrollOpts.berater, mandant: payrollOpts.mandant }).text }] : []),
+    ];
+    downloadZip(`liefo-lohnbuero-${month}.zip`, zipFiles(files));
+    setPayrollMsg(`Lohnbüro-Paket ${month}: ${files.map((f) => f.name).join(', ')}.`);
+  };
   const payroll = async (kind: 'csv' | 'datev', opts: PayrollOpts = payrollOpts) => {
     if (!list) return;
     // the break rule from the shift plan's settings (D-246), the personnel numbers (D-336) and the eAU (D-359)
@@ -1085,6 +1132,9 @@ export function DayReports() {
             data-testid="payroll-datev"
           >
             DATEV
+          </button>{' '}
+          <button className="btn small" title="Lohn-CSV, Stundenzettel, Arbeitszeiten und (mit Berater- und Mandanten-Nr.) DATEV des Monats in einer ZIP-Datei" onClick={() => void payrollZip()} data-testid="payroll-zip">
+            Lohnbüro-Paket (ZIP)
           </button>{' '}
           <PayrollColumns value={payrollOpts} onChange={setPayrollOpts} />{' '}
           <label className="btn small" title="Eine Zeile je Fahrer: Vorname oder Fahrer-ID; Personalnummer">

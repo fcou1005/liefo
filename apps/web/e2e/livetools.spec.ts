@@ -4339,3 +4339,182 @@ test('live tab: a wage for one driver, holiday hours and leave paid out in the m
   expect(csv.find((l) => l.startsWith('"Lea"'))?.endsWith(';4;0,00')).toBe(true);
   expect(csv.find((l) => l.startsWith('"Can"'))?.endsWith(';0;90,00')).toBe(true);
 });
+
+test('live tab: leave rules with a second yes, what a request costs, the calendar as a notice, work time from a driver and disputed, days per week, shifts after the exit, the lists for entry and exit, the year account (D-556 to D-572)', async ({ page }) => {
+  await page.addInitScript(() => {
+    window.print = () => undefined;
+  });
+  let requests: Record<string, unknown[]> = { drv_02: [{ id: 701, from: '2027-01-05', to: '2027-01-07', at: Date.UTC(2026, 11, 20, 9), status: 'open', days: 1.5 }] };
+  let asked: Record<string, unknown[]> = { drv_01: [{ id: 801, day: '2026-12-18', start: 660, end: 900, brk: 15, at: Date.UTC(2026, 11, 19, 8), status: 'open' }] };
+  let disputes: unknown[] = [{ driver_id: 'drv_02', name: 'Can', day: '2026-12-15', start: 660, end: 900, brk: 15, reason: 'Ich war bis 16 Uhr da', at: Date.UTC(2026, 11, 19, 9) }];
+  const leave = {
+    drv_01: [
+      { from: '2027-01-05', to: '2027-01-06' },
+      { from: '2027-01-08', to: '2027-01-08', half: true },
+    ],
+  };
+  const plan = () => ({
+    today: '2026-12-21',
+    wishes: [
+      { day: '2026-12-23', driver_id: 'drv_01', first_name: 'Lea', from_min: 600, to_min: 1200, confirmed_from: null, confirmed_to: null, cancelled: false },
+      { day: '2026-12-22', driver_id: 'drv_02', first_name: 'Can', from_min: 660, to_min: 900, confirmed_from: null, confirmed_to: null, cancelled: false },
+    ],
+    week: Array.from({ length: 7 }, (_, i) => ({ day: `2026-12-${String(21 + i).padStart(2, '0')}`, need: null })),
+    month_minutes: { drv_01: { driven_min: 2400, planned_min: 0 }, drv_02: { driven_min: 300, planned_min: 0 } },
+    work_days: { drv_02: 2.5 },
+    work_days_set: { drv_02: [{ from: '2026-01-01', days: 2 }] },
+    leave,
+    leave_rules: { max: 1, blocked: [{ from: '2026-12-31', to: '2027-01-01', note: 'Silvester' }] },
+    leave_year: { drv_02: { year: 2026, per_week: 2.5, entitled: 9, taken: 0, sick_back: 0, carry: 0, carry_left: 0, carry_lapsed: 0, left: 9, ranges: [] } },
+    leave_requests: requests,
+    record_gaps: [],
+    record_requests: asked,
+    record_disputes: disputes,
+    employment: { drv_02: { exit: '2027-01-31' } },
+    after_exit: [{ driver_id: 'drv_02', day: '2027-02-01' }],
+    settings: { max_shift_min: null, min_rest_min: null, law_rest_min: 660 },
+  });
+  const months = Array.from({ length: 12 }, (_, i) => ({ month: `2026-${String(i + 1).padStart(2, '0')}`, days: 0, hours: 0, work: 0, pay_cents: 0, tips_cents: 0, topup_cents: 0, sick_days: 0, child_days: 0, leave_days: 0 }));
+  months[10] = { month: '2026-11', days: 6, hours: 30, work: 28.5, pay_cents: 42000, tips_cents: 3000, topup_cents: 0, sick_days: 2, child_days: 0, leave_days: 1.5 };
+  const calls = await mockFunction(page, (path, body) => {
+    if (path === '/console/wishes') return plan();
+    if (path === '/console/leave-answer') {
+      requests = {};
+      return { leave: { ...leave, drv_02: [{ from: '2027-01-05', to: '2027-01-07' }] }, leave_requests: {} };
+    }
+    if (path === '/console/record-answer') {
+      asked = {};
+      return { record_requests: {}, record_gaps: [] };
+    }
+    if (path === '/console/record-dispute') {
+      disputes = [];
+      return { record_disputes: [] };
+    }
+    if (path === '/console/leave-rules') return { leave_rules: { max: body.max, blocked: body.blocked } };
+    if (path === '/console/leave') return { leave: { ...leave, drv_02: [{ from: body.from_day, to: body.to_day, half: true }] } };
+    if (path === '/console/work-days')
+      return { work_days_set: { drv_02: [{ from: '2026-01-01', days: 2 }, { from: body.from_day, days: body.days }] }, leave: { year: 2026, per_week: 5, entitled: 13, taken: 0, sick_back: 0, carry: 0, carry_left: 0, carry_lapsed: 0, left: 13, ranges: [] } };
+    if (path === '/console/driver-check')
+      return {
+        entry: [
+          { key: 'entry_day', ok: false, text: 'Eintrittstag fehlt (für den Urlaub im ersten Jahr)' },
+          { key: 'pno', ok: true, text: 'Personalnummer 18' },
+        ],
+        exit: [
+          { key: 'after_exit', ok: false, text: '1 Schicht nach dem Austritt: Mo., 01.02.' },
+          { key: 'payout', ok: false, text: 'Urlaub abgelten: 7,5 Tage (Lohn-CSV 01/2027)' },
+          { key: 'access', ok: null, text: 'App gesperrt ab Mo., 01.02.' },
+        ],
+      };
+    if (path === '/console/year-account') return { year: body.year, name: 'Can', personnel_no: '18', months };
+    return undefined;
+  });
+  // a grant against the leave rules needs a yes (D-558)
+  await page.route('**/functions/v1/liefo/console/leave-answer', async (route) => {
+    if (route.request().method() === 'OPTIONS') return route.fallback();
+    const body = JSON.parse(route.request().postData() ?? '{}') as Record<string, unknown>;
+    if (body.force !== true)
+      return route.fulfill({ status: 409, contentType: 'application/json', headers: { 'access-control-allow-origin': '*' }, body: JSON.stringify({ error: { code: 'leave_rule', message: 'schon 1 im Urlaub am Di., 05.01., Mi., 06.01.. Trotzdem genehmigen?' } }) });
+    return route.fallback();
+  });
+  await page.clock.install({ time: new Date('2026-12-21T15:00:00Z') });
+  await startLive(page);
+  await expect(page.getByTestId('live-status')).toHaveText('live');
+  await page.getByTestId('wishes-load').click();
+  // the request against the rules and what it costs (D-558, D-561)
+  await expect(page.getByTestId('leave-request-rule-701')).toHaveText('(schon 1 im Urlaub am 05.01., 06.01.)');
+  await expect(page.getByTestId('leave-request-cost-701')).toHaveText(' · 1,5 Tage, danach übrig 7,5');
+  await page.getByTestId('leave-request-ok-701').click();
+  await expect(page.getByTestId('leave-requests')).toContainText('Trotzdem genehmigen?');
+  await page.getByTestId('leave-requests').screenshot({ path: 'test-results/leave-rule-42.png' });
+  await page.getByTestId('leave-request-force-701').click();
+  await expect.poll(() => calls.filter((c) => c.path === '/console/leave-answer').at(-1)?.body).toMatchObject({ driver_id: 'drv_02', id: 701, ok: true, force: true });
+  await expect(page.getByTestId('leave-requests')).toHaveCount(0);
+  // work time from a driver and a "Stimmt nicht" (D-559, D-560)
+  const rg = page.getByTestId('record-gaps');
+  await expect(rg.getByTestId('record-asked-801')).toContainText('Vom Fahrer: Lea 18.12. 11:00–15:00, Pause 15 min');
+  await expect(rg.getByTestId('record-dispute-drv_02-2026-12-15')).toContainText('Einwand: Can 15.12. nachgetragen 11:00–15:00, Pause 15 min: „Ich war bis 16 Uhr da“');
+  await rg.getByTestId('record-dispute-text').fill('Laut Kasse 15 min Pause');
+  await rg.screenshot({ path: 'test-results/record-asked-42.png' });
+  await rg.getByTestId('record-asked-ok-801').click();
+  await expect.poll(() => calls.find((c) => c.path === '/console/record-answer')?.body).toMatchObject({ driver_id: 'drv_01', id: 801, ok: true });
+  await rg.getByTestId('record-dispute-stays').click();
+  await expect.poll(() => calls.find((c) => c.path === '/console/record-dispute')?.body).toMatchObject({ driver_id: 'drv_02', day: '2026-12-15', text: 'Laut Kasse 15 min Pause' });
+  await expect(page.getByTestId('record-gaps')).toHaveCount(0);
+  // the calendar with half days, days without leave, the rules and the notice (D-558, D-571, D-572)
+  const cal = page.getByTestId('leave-calendar');
+  await cal.locator('> summary').click();
+  await cal.getByRole('button', { name: 'Monat vor' }).click();
+  await expect(cal.getByTestId('leave-calendar-month')).toHaveText('Januar 2027');
+  await expect(cal.getByTestId('leave-calendar-row').filter({ hasText: 'Lea' })).toContainText('½');
+  await expect(cal.locator('th.err')).toHaveText(['1']);
+  await expect(cal.getByTestId('leave-rules-max')).toHaveValue('1');
+  await cal.getByTestId('leave-rules-from').fill('2027-02-01');
+  await cal.getByTestId('leave-rules-to').fill('2027-02-02');
+  await cal.getByTestId('leave-rules-note').fill('Inventur');
+  await cal.getByTestId('leave-rules-save').click();
+  await expect.poll(() => calls.find((c) => c.path === '/console/leave-rules')?.body).toEqual(
+    expect.objectContaining({ max: 1, blocked: [{ from: '2026-12-31', to: '2027-01-01', note: 'Silvester' }, { from: '2027-02-01', to: '2027-02-02', note: 'Inventur' }] }),
+  );
+  await expect(cal.getByTestId('leave-rule-blocked')).toHaveCount(2);
+  await cal.screenshot({ path: 'test-results/leave-calendar-42.png' });
+  await cal.getByTestId('leave-calendar-print-btn').click();
+  await expect(page.getByTestId('leave-calendar-print')).toContainText('Januar 2027');
+  await expect(page.getByTestId('leave-calendar-print')).toContainText('Urlaubssperre: 01.01.');
+  // Can's card: after the exit, days per week, the lists, half a day, the year (D-556, D-557, D-564, D-565, D-569, D-571)
+  await page.getByTestId('driver-search').fill('Can');
+  const card = page.getByTestId('month-hours');
+  await expect(card.getByTestId('driver-after-exit')).toHaveText('Nach dem Austritt noch bestätigt: Mo., 01.02. – absagen oder umbesetzen.');
+  await expect(card.getByTestId('driver-workdays-entry')).toContainText('ab Do., 01.01.: 2');
+  await card.getByTestId('driver-workdays-from').fill('2026-07-01');
+  await card.getByTestId('driver-workdays-days').fill('5');
+  await card.getByTestId('driver-workdays-save').click();
+  await expect.poll(() => calls.find((c) => c.path === '/console/work-days')?.body).toMatchObject({ driver_id: 'drv_02', from_day: '2026-07-01', days: 5 });
+  await expect(card.getByTestId('driver-workdays-entry')).toHaveCount(2);
+  await card.getByTestId('driver-check-go').click();
+  await expect(card.getByTestId('driver-check')).toContainText('Eintritt: ✗ Eintrittstag fehlt (für den Urlaub im ersten Jahr) ✓ Personalnummer 18');
+  await expect(card.getByTestId('driver-check-after_exit')).toHaveClass(/warn/);
+  await card.getByTestId('driver-leave-from').fill('2027-01-11');
+  await card.getByTestId('driver-leave-half').check();
+  await card.getByTestId('driver-leave-add').click();
+  await expect.poll(() => calls.find((c) => c.path === '/console/leave')?.body).toMatchObject({ driver_id: 'drv_02', from_day: '2027-01-11', to_day: '2027-01-11', half: true });
+  await expect(card.getByTestId('driver-leave-range')).toContainText('Mo., 11.01. ½');
+  await card.screenshot({ path: 'test-results/driver-card-42.png' });
+  await card.getByTestId('driver-year-account-go').click();
+  await expect.poll(() => calls.find((c) => c.path === '/console/year-account')?.body).toMatchObject({ driver_id: 'drv_02', year: 2026 });
+  await expect(page.getByTestId('year-account-print')).toContainText('Jahreskonto 2026');
+  await expect(page.getByTestId('year-account-print')).toContainText('Personalnummer 18');
+  await expect(page.getByTestId('year-account-print').locator('tr').filter({ hasText: 'November' })).toContainText('6');
+});
+
+test('live tab: a guaranteed wage the minimum wage catches up with, the payroll office package as ZIP (D-566, D-574)', async ({ page }) => {
+  await page.addInitScript(() => {
+    localStorage.setItem('liefo-payroll-columns', JSON.stringify({ columns: ['name', 'pno', 'pay'], sep: ';', perMonth: true, codes: { pay: '200' }, berater: '1234', mandant: '56789' }));
+  });
+  const plan = () => ({ today: '2026-12-08', wishes: [], week: [], personnel_no: { drv_01: '17' }, cash_acks: {}, month_closed: {}, wage_floor: [{ from: '2026-03', cents: 1400 }], settings: { max_shift_min: null, min_rest_min: null, law_rest_min: 660 } });
+  const r = (driverId: string, name: string, hours: number, payCents: number) => ({ driverId, name, hours, delivered: 8, perHour: 2, km: 20, emptyKmShare: 0.3, avgDeliveryMin: 30, onTimeShare: 1, complaints: 0, tipsCents: 0, payCents, breakMin: 0, firstStartMin: 660, cashCents: null, handedCents: null });
+  const calls = await mockFunction(page, (path) => {
+    if (path === '/console/wishes') return plan();
+    if (path === '/console/reports') return { reports: [{ day: '2026-12-07', data: { day: '2026-12-07', orders: 8, delivered: 8, driverRows: [r('drv_01', 'Lea', 4, 6000)], shiftPlan: [] } }], acks: [] };
+    if (path === '/console/worktime') return { from: '2026-12-01', to: '2026-12-31', rows: [{ day: '2026-12-07', driver_id: 'drv_01', name: 'Lea', start_min: 660, end_min: 900, break_min: 0, work_min: 240 }] };
+    return undefined;
+  });
+  await page.clock.install({ time: new Date('2026-12-08T15:00:00Z') });
+  await startLive(page);
+  await expect(page.getByTestId('live-status')).toHaveText('live');
+  await page.getByTestId('reports-load').click();
+  // 14,00 € from March 2026: no longer above 14,60 € from January (D-566)
+  const wf = page.getByTestId('wage-floor');
+  await expect(wf.getByTestId('wage-floor-low')).toHaveText('(ab 01/2027 nicht über dem Mindestlohn 14,60 €)');
+  await wf.screenshot({ path: 'test-results/wage-floor-42.png' });
+  // all files of the month in one ZIP (D-574)
+  const dl = page.waitForEvent('download');
+  await page.getByTestId('payroll-zip').click();
+  const d = await dl;
+  expect(d.suggestedFilename()).toBe('liefo-lohnbuero-2026-12.zip');
+  const zip = await (await d.createReadStream()).toArray().then((b) => Buffer.concat(b));
+  expect(zip.subarray(0, 4).toString('hex')).toBe('504b0304');
+  for (const name of ['liefo-lohn-2026-12.csv', 'liefo-stundenzettel-2026-12.csv', 'liefo-arbeitszeiten-2026-12.csv', 'liefo-datev-2026-12.txt']) expect(zip.includes(Buffer.from(name))).toBe(true);
+  expect(zip.includes(Buffer.from('07.12.2026;"Lea";drv_01;11:00;15:00;0;4'))).toBe(true);
+  expect(calls.find((c) => c.path === '/console/worktime')?.body).toMatchObject({ from_day: '2026-12-01', to_day: '2026-12-31' });
+});
