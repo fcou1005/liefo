@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useBridge, type CashDay } from '../live/bridge';
 import { useMirror } from '../state/mirror';
 import { euro, parseEuro } from '../ui/format';
@@ -14,7 +14,24 @@ export function CashPanel() {
   const names = useMirror((m) => new Map(m.store.all('drivers').map((d) => [d.id, d.firstName])), []);
   const [cash, setCash] = useState<CashDay | null>(null);
   const [amount, setAmount] = useState<Record<string, string>>({});
-  const [msg, setMsg] = useState('');
+ const [msg, setMsg] = useState('');
+  // from the month check (D-412): a driver with cash open from earlier days, the amount ready to hand over
+  const [fromMonth, setFromMonth] = useState<Record<string, { name: string; cents: number }>>({});
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const on = (e: Event) => {
+      const d = (e as CustomEvent<{ driverId: string; name: string; cents: number }>).detail;
+      setFromMonth((x) => ({ ...x, [d.driverId]: { name: d.name, cents: d.cents } }));
+      setAmount((a) => ({ ...a, [d.driverId]: (d.cents / 100).toFixed(2).replace('.', ',') }));
+      if (!cash) void b.cash().then(apply);
+      setTimeout(() => {
+        box.current?.scrollIntoView({ block: 'center' });
+        box.current?.querySelector<HTMLInputElement>(`[data-driver="${d.driverId}"]`)?.focus();
+      }, 50);
+    };
+    window.addEventListener('liefo-cash-focus', on);
+    return () => window.removeEventListener('liefo-cash-focus', on);
+  });
   const apply = (r: CashDay | { error: string }) => {
     if ('error' in r) setMsg(r.error);
     else {
@@ -25,9 +42,9 @@ export function CashPanel() {
   };
   const handed = new Map<string, number>();
   for (const h of cash?.handovers ?? []) handed.set(h.driver_id, (handed.get(h.driver_id) ?? 0) + h.cents);
-  const ids = [...new Set([...collected.keys(), ...handed.keys()])].sort((a, c) => (names.get(a) ?? a).localeCompare(names.get(c) ?? c, 'de'));
+  const ids = [...new Set([...collected.keys(), ...handed.keys(), ...Object.keys(fromMonth)])].sort((a, c) => (names.get(a) ?? fromMonth[a]?.name ?? a).localeCompare(names.get(c) ?? fromMonth[c]?.name ?? c, 'de'));
   return (
-    <>
+    <div ref={box} data-testid="cash-panel">
       <h4>Bargeld der Fahrer</h4>
       <p className="muted small">Bar bezahlte Bestellungen, die heute zugestellt wurden, gegen das, was die Fahrer abgegeben haben. Den gezählten Betrag eintragen; ein negativer Betrag korrigiert eine Eingabe.</p>
       <button className="btn small" onClick={() => void b.cash().then(apply)} data-testid="cash-load">
@@ -52,17 +69,21 @@ export function CashPanel() {
               const cents = parseEuro(value);
               return (
                 <tr key={id} data-testid="cash-row">
-                  <td>{names.get(id) ?? id}</td>
+                  <td>
+                    {names.get(id) ?? fromMonth[id]?.name ?? id}
+                    {fromMonth[id] && <span className="muted"> · aus dem Monat offen {euro(fromMonth[id]!.cents)}</span>}
+                  </td>
                   <td>{euro(collected.get(id) ?? 0)}</td>
                   <td>{euro(handed.get(id) ?? 0)}</td>
                   <td className={open !== 0 ? 'gap' : ''}>{euro(open)}</td>
                   <td>
-                    <input className="cash-input" value={value} onChange={(e) => setAmount((a) => ({ ...a, [id]: e.target.value }))} aria-label={`Betrag ${names.get(id) ?? id}`} inputMode="decimal" />{' '}
+                    <input className="cash-input" value={value} onChange={(e) => setAmount((a) => ({ ...a, [id]: e.target.value }))} aria-label={`Betrag ${names.get(id) ?? id}`} inputMode="decimal" data-driver={id} />{' '}
                     <button
                       className="btn small"
                       disabled={cents === null || cents === 0}
                       onClick={() => {
                         setAmount(({ [id]: _typed, ...rest }) => rest);
+                        setFromMonth(({ [id]: _m, ...rest }) => rest);
                         void b.cashHandover(id, cents as number).then(apply);
                       }}
                       data-testid="cash-handover"
@@ -81,6 +102,6 @@ export function CashPanel() {
           {msg}
         </p>
       )}
-    </>
+    </div>
   );
 }

@@ -509,6 +509,88 @@ export function datevLodas(
   return { text: [...head, ...lines].join('\r\n') + '\r\n', lines: lines.length, skipped, rows: shown };
 }
 
+/** A correction of the month (D-396): what changed per driver since the month went to the payroll. */
+export type MonthCorrection = ReturnType<typeof monthCorrections>[number];
+
+/** The corrections as CSV for the payroll (D-396): one line per driver with the differences, signed. */
+export function correctionCsv(fix: MonthCorrection[], month: string, personnel: Record<string, string> = {}): string {
+  const signed = (v: number, f: (x: number) => string) => (v < 0 ? `-${f(-v)}` : f(v));
+  const lines = [
+    `Korrektur ${month.slice(5, 7)}/${month.slice(0, 4)};Personalnummer;Stunden;Verdienst EUR;Krank Std.`,
+    ...fix.map((x) => [`"${x.name.replace(/"/g, '""')}"`, personnel[x.driverId] ?? '', signed(x.hours, num), signed(x.payCents, eur), signed(x.sickHours, num)].join(';')),
+  ];
+  return `\uFEFF${lines.join('\r\n')}\r\n`;
+}
+
+/**
+ * The corrections for DATEV LODAS (D-396): the same file as for the month (D-356) with only the differences, signed;
+ * hours on the wage type of „Stunden“ or else „Arbeitszeit“, pay and sick hours on theirs.
+ */
+export function datevCorrections(
+  fix: MonthCorrection[],
+  month: string,
+  opts: { codes?: Partial<Record<PayrollColumn, string>>; personnel?: Record<string, string>; berater?: string; mandant?: string },
+): { text: string; lines: number; skipped: string[] } {
+  const code = (k: PayrollColumn) => (/^\d{1,4}$/.test(opts.codes?.[k] ?? '') ? opts.codes![k]! : null);
+  const hoursCode = code('hours') ?? code('work');
+  const period = `01.${month.slice(5, 7)}.${month.slice(0, 4)}`;
+  const skipped: string[] = [];
+  const lines: string[] = [];
+  const v2 = (v: number) => (v < 0 ? '-' : '') + Math.abs(v).toFixed(2).replace('.', ',');
+  for (const x of fix) {
+    const pno = opts.personnel?.[x.driverId] ?? '';
+    if (!/^\d{1,5}$/.test(pno) || Number(pno) < 1) {
+      skipped.push(x.name);
+      continue;
+    }
+    const put = (c: string | null, v: number, bs: number) => (c && v ? lines.push(`10;${Number(pno)};${period};${v2(v)};${bs};${c};`) : 0);
+    put(hoursCode, x.hours, 1);
+    put(code('pay'), x.payCents / 100, 2);
+    put(code('sick'), x.sickHours, 1);
+  }
+  const base = datevLodas([], month, opts).text.replace(/\r\n\[Satzbeschreibung\]/, `\r\n* Korrektur nach dem Monatsabschluss: nur Differenzen\r\n[Satzbeschreibung]`);
+  return { text: base + lines.map((l) => `${l}\r\n`).join(''), lines: lines.length, skipped };
+}
+
+/** Cash not handed over in the month per driver (D-412), as in the month check (D-376). */
+export function monthCashOpen(rows: TimesheetRow[]): { driverId: string; name: string; cents: number }[] {
+  return rows
+    .map((r) => ({ driverId: r.driverId ?? '', name: r.name, cents: r.perDay.reduce((a, d) => a + (d.cashCents !== null && d.handedCents !== null ? d.cashCents - d.handedCents : 0), 0) }))
+    .filter((x) => x.driverId && x.cents > 0);
+}
+
+/** Sums of the DATEV lines per wage type (D-406), against the month before where it has the same wage type. */
+export function datevSums(
+  now: { code: string; column: string; bs: number; value: string }[],
+  before: { code: string; column: string; bs: number; value: string }[] = [],
+): { code: string; column: string; bs: number; total: number; before: number | null; change: number | null }[] {
+  const sum = (list: typeof now) => {
+    const m = new Map<string, { code: string; column: string; bs: number; total: number }>();
+    for (const r of list) {
+      const x = m.get(r.code) ?? { code: r.code, column: r.column, bs: r.bs, total: 0 };
+      x.total = Math.round((x.total + Number(r.value.replace(',', '.'))) * 100) / 100;
+      m.set(r.code, x);
+    }
+    return m;
+  };
+  const a = sum(now);
+  const b = sum(before);
+  return [...a.values()]
+    .sort((x, y) => x.code.localeCompare(y.code, 'de', { numeric: true }))
+    .map((x) => {
+      const prev = b.get(x.code)?.total ?? null;
+      return { ...x, before: prev, change: prev ? Math.round(((x.total - prev) / prev) * 1000) / 10 : null };
+    });
+}
+
+/** The personnel numbers as CSV (D-414), the way back of D-380: first name; number. */
+export function personnelCsv(personnel: Record<string, string>, names: Map<string, string>): string {
+  const rows = Object.entries(personnel)
+    .map(([id, no]) => [names.get(id) ?? id, no] as const)
+    .sort((a, b) => a[0].localeCompare(b[0], 'de'));
+  return `\uFEFF${['Fahrer;Nummer', ...rows.map(([n, no]) => `${n};${no}`)].join('\r\n')}\r\n`;
+}
+
 /**
  * Personnel numbers from a CSV (D-380): one line per driver with name or driver id and the number, separated by
  * semicolon, comma or tab; a head line is skipped. Names are matched by first name, case aside.

@@ -111,6 +111,8 @@ export function TabletPage() {
   const arriveOn = useRef(arriveTone);
   arriveOn.current = arriveTone;
   const arrived = useRef<Set<string> | null>(null);
+  // orders whose driver was already announced as nearly here (D-409)
+  const nearSeen = useRef<Set<string> | null>(null);
   const [autoPrint, setAutoPrint] = useState(() => read(AUTO_PRINT) === '1');
   useEffect(() => {
     if (receipt) window.print();
@@ -157,6 +159,11 @@ export function TabletPage() {
     const come = waiting.filter((id) => arrived.current && !arrived.current.has(id));
     arrived.current = new Set(waiting);
     if (come.length && arriveOn.current && audio.current?.state === 'running') arriveBeep(audio.current);
+    // and two short high tones when a driver is 3 minutes away (D-409), once per order
+    const near = list.filter((x) => !x.driver?.waiting_since && x.driver?.eta_at_restaurant && soonHere(x.driver.eta_at_restaurant, Date.now()) && !['picked_up', ...FINAL].includes(x.status)).map((x) => x.id);
+    const nearNew = near.filter((id) => nearSeen.current && !nearSeen.current.has(id));
+    nearSeen.current = new Set([...[...(nearSeen.current ?? [])].filter((id) => list.some((x) => x.id === id)), ...near]);
+    if (nearNew.length && arriveOn.current && audio.current?.state === 'running') nearBeep(audio.current);
     setOrders(list);
   }, [key, call]);
 
@@ -545,6 +552,8 @@ interface WeekView {
   avg_counter_wait_min: number | null;
   late_ready: number;
   slow_reports_30: number | null;
+  /** The wait at the counter per hour of arrival (D-410). */
+  wait_by_hour?: { hour: number; avg_min: number; n: number }[];
 }
 
 /** The last 7 days for the restaurant (D-344): orders, wait at the counter, late orders and what drivers reported. */
@@ -575,6 +584,21 @@ function LastWeek({ call, onPrint }: { call: (m: 'GET', p: string) => Promise<{ 
           <dt>Fahrer meldeten „langsam“ (30 Tage)</dt>
           <dd>{view.slow_reports_30 === null ? '–' : view.slow_reports_30}</dd>
         </dl>
+      )}
+      {view?.wait_by_hour && view.wait_by_hour.length > 0 && (
+        // when drivers wait longest (D-410)
+        <p className="small" data-testid="tablet-week-hours">
+          Theke je Stunde:{' '}
+          {(() => {
+            const top = Math.max(...view.wait_by_hour!.map((x) => x.avg_min));
+            return view.wait_by_hour!.map((x, i) => (
+              <span key={x.hour} className={x.avg_min === top && top > WAIT_HINT_MIN ? 'warn' : ''}>
+                {i ? ' · ' : ''}
+                {x.hour} Uhr {String(x.avg_min).replace('.', ',')} min
+              </span>
+            ));
+          })()}
+        </p>
       )}
       {view && view.days === 0 && <p className="muted small">Noch keine Tagesberichte in den letzten 7 Tagen.</p>}
       {view && view.days > 0 && (
@@ -922,6 +946,23 @@ function SignIn({ current, message, onKey }: { current: string; message: string;
       {message && <p className="err">{message}</p>}
     </div>
   );
+}
+
+/** Two short high tones (D-409): a driver is 3 minutes away. */
+function nearBeep(a: AudioContext) {
+  const t = a.currentTime;
+  for (let i = 0; i < 2; i++) {
+    const o = a.createOscillator();
+    const g = a.createGain();
+    o.frequency.value = 1047;
+    o.type = 'sine';
+    g.gain.setValueAtTime(0.0001, t + i * 0.15);
+    g.gain.exponentialRampToValueAtTime(0.3, t + i * 0.15 + 0.02);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + i * 0.15 + 0.11);
+    o.connect(g).connect(a.destination);
+    o.start(t + i * 0.15);
+    o.stop(t + i * 0.15 + 0.12);
+  }
 }
 
 /** Three short low tones (D-369): a driver is at the counter. */

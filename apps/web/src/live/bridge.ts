@@ -588,11 +588,11 @@ class LiveBridge {
   }
 
   /** A notice to all drivers (D-302) or a group (D-322), or none. */
-  async notice(text: string | null, to: NoticeTo = 'all', confirm = false): Promise<{ notice: NoticeView | null; push?: { sent: number; failed: number }; drivers?: number } | { error: string }> {
+  async notice(text: string | null, to: NoticeTo = 'all', confirm = false, group?: string | null): Promise<{ notice: NoticeView | null; push?: { sent: number; failed: number }; drivers?: number } | { error: string }> {
     const r = await this.post<{ notice: NoticeView | null; push?: { sent: number; failed: number }; drivers?: number }>(
       '/console/notice',
-      // an important one to confirm (D-391)
-      text === null ? { clear: true } : { text, ...(to !== 'all' ? { to } : {}), ...(confirm ? { confirm: true } : {}) },
+      // an important one to confirm (D-391), to a saved group (D-402)
+      text === null ? { clear: true } : { text, ...(to !== 'all' && !group ? { to } : {}), ...(group ? { group } : {}), ...(confirm ? { confirm: true } : {}) },
     );
     return r.status === 200 ? r.body : { error: errorText(r) };
   }
@@ -616,8 +616,26 @@ class LiveBridge {
   }
 
   /** The weekly backups in the bucket (D-358), one more now, and on or off. */
-  async backups(): Promise<{ backups: { name: string; at: number; size: number }[]; backup_auto: boolean } | { error: string }> {
-    const r = await this.post<{ backups: { name: string; at: number; size: number }[]; backup_auto: boolean }>('/console/backups', {});
+  async backups(): Promise<BackupsView | { error: string }> {
+    const r = await this.post<BackupsView>('/console/backups', {});
+    return r.status === 200 ? r.body : { error: errorText(r) };
+  }
+
+  /** The last restore taken back (D-397). */
+  async restoreUndo(name: string): Promise<{ table: string; restored: number; removed: number } | { error: string }> {
+    const r = await this.post<{ table: string; restored: number; removed: number }>('/console/restore-undo', { name });
+    return r.status === 200 ? r.body : { error: errorText(r) };
+  }
+
+  /** Groups of drivers on the server (D-402): without a name only read; an empty list removes the group. */
+  async driverGroups(name?: string, ids?: string[]): Promise<{ driver_groups: Record<string, string[]> } | { error: string }> {
+    const r = await this.post<{ driver_groups: Record<string, string[]> }>('/console/driver-groups', name === undefined ? {} : { name, ids: ids ?? [] });
+    return r.status === 200 ? r.body : { error: errorText(r) };
+  }
+
+  /** The whole privacy log, newest first (D-403). */
+  async privacyLog(): Promise<{ privacy_log: PrivacyEntry[] } | { error: string }> {
+    const r = await this.post<{ privacy_log: PrivacyEntry[] }>('/console/privacy-log', {});
     return r.status === 200 ? r.body : { error: errorText(r) };
   }
   async backupNow(): Promise<{ name?: string; error?: string; backups: { name: string; at: number; size: number }[] } | { error: string }> {
@@ -1576,6 +1594,9 @@ export interface ShiftPlan {
   sick_12m?: Record<string, number>;
   reply_stats?: Record<string, { ok: number; no: number; call: number; none: number }>;
   month_closed?: Record<string, MonthClosed>;
+  /** 24-week averages over 45 h in minutes (D-399), groups of drivers (D-402). */
+  avg_24w?: Record<string, number>;
+  driver_groups?: Record<string, string[]>;
 }
 
 /** A driver's sums of a month as the payroll got them (D-379). */
@@ -1615,6 +1636,25 @@ export interface RestoreView {
   same: number;
   sample: string[];
   written?: number;
+  /** The way back (D-397), after writing. */
+  undo?: string;
+}
+
+/** The weekly backups (D-358) with the last error (D-377), the way back of the last restore (D-397) and the read test (D-398). */
+export interface BackupsView {
+  backups: { name: string; at: number; size: number }[];
+  backup_auto: boolean;
+  backup_error?: { at: number; message: string } | null;
+  undo?: { name: string; table: string; at: number; fresh: number; changed: number } | null;
+  backup_check?: BackupCheck | null;
+}
+export interface BackupCheck {
+  at: number;
+  name: string;
+  ok: boolean;
+  tables: number;
+  rows: number;
+  error?: string;
 }
 
 export interface DirectMessage {
@@ -1664,6 +1704,8 @@ export interface NoticeView {
   /** To confirm, with the time per name (D-391). */
   must_confirm?: boolean;
   read_at?: Record<string, number>;
+  /** Sent to a saved group (D-402). */
+  group?: string;
 }
 
 /** A button of an alarm push and what came of it (D-185). */
@@ -1726,6 +1768,12 @@ export interface SetupState {
   /** A failed backup (D-377) and the privacy log, newest first (D-390). */
   backup_error?: { at: number; message: string } | null;
   privacy_log?: PrivacyEntry[];
+  /** The read test of the newest backup (D-398), the month before not closed (D-405). */
+  backup_check?: BackupCheck | null;
+  month_open?: string | null;
+  /** The last important notice and the answers awaited by a time (D-415). */
+  notice_confirm?: { text: string; at: number; confirmed: number; total: number; missing: string[] } | null;
+  due_open?: { driver_id: string; name: string; due_at: number; late: boolean }[];
 }
 
 export interface CashDay {

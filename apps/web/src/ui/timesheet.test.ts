@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { DayDriver, DayReport } from './dayReport';
-import { ackText, breakCheck, cleanWageType, datevLodas, eauMissingDays, monthCheck, monthCorrections, monthRests, monthTotals, parsePersonnelCsv, payrollCsv, sfnHours, sickHours, timesheet, timesheetCsv } from './timesheet';
+import { ackText, breakCheck, cleanWageType, correctionCsv, datevCorrections, datevLodas, datevSums, eauMissingDays, monthCashOpen, monthCheck, monthCorrections, monthRests, monthTotals, parsePersonnelCsv, payrollCsv, personnelCsv, sfnHours, sickHours, timesheet, timesheetCsv } from './timesheet';
 
 const row = (name: string, hours: number, more: Partial<DayDriver> = {}): DayDriver => ({
   driverId: `drv_${name.toLowerCase()}`,
@@ -189,6 +189,36 @@ describe('timesheet per driver and month (D-138)', () => {
     const more = { ...closed, drv_lea: { ...lea, sick_hours: lea.sick_hours + 1, hours: lea.hours + 1 } };
     expect(monthCorrections(more, t).map((x) => x.text)).toEqual(['Lea −1 h −1 h krank']);
     expect(monthCheck(t, { month: '2026-12', personnel: { drv_lea: '1', drv_can: '2' }, closed: { at: 1, totals: before } })).toContain('Seit dem Abschluss geändert: Lea +0,5 h +7,00 €');
+  });
+
+  it('writes only the differences since the month was closed, as CSV and for DATEV (D-396)', () => {
+    const t = timesheet(reports, '2026-12');
+    const lea = monthTotals(t).drv_lea!;
+    const fix = monthCorrections({ ...monthTotals(t), drv_lea: { ...lea, hours: lea.hours - 0.5, pay_cents: lea.pay_cents + 700 } }, t);
+    expect(correctionCsv(fix, '2026-12', { drv_lea: '17' }).replace(/^\uFEFF/, '').split('\r\n')).toEqual(['Korrektur 12/2026;Personalnummer;Stunden;Verdienst EUR;Krank Std.', '"Lea";17;0,5;-7,00;0', '']);
+    const d = datevCorrections(fix, '2026-12', { codes: { work: '100', pay: '200' }, personnel: { drv_lea: '17' }, berater: '1', mandant: '2' });
+    expect(d.lines).toBe(2);
+    expect(d.text).toContain('* Korrektur nach dem Monatsabschluss: nur Differenzen');
+    expect(d.text.trim().split('\r\n').slice(-2)).toEqual(['10;17;01.12.2026;0,50;1;100;', '10;17;01.12.2026;-7,00;2;200;']);
+    expect(datevCorrections(fix, '2026-12', { codes: { pay: '200' } }).skipped).toEqual(['Lea']);
+  });
+
+  it('names the open cash per driver and sums the DATEV lines against the month before (D-406, D-412)', () => {
+    expect(monthCashOpen(timesheet(reports, '2026-12'))).toEqual([{ driverId: 'drv_lea', name: 'Lea', cents: 250 }]);
+    const row = (code: string, value: string, bs = 1) => ({ code, column: code === '100' ? 'Arbeitszeit Std.' : 'Verdienst', bs, value });
+    expect(datevSums([row('200', '91,00', 2), row('100', '5,75'), row('100', '4,25')], [row('100', '8,00')])).toEqual([
+      { code: '100', column: 'Arbeitszeit Std.', bs: 1, total: 10, before: 8, change: 25 },
+      { code: '200', column: 'Verdienst', bs: 2, total: 91, before: null, change: null },
+    ]);
+  });
+
+  it('writes the personnel numbers back as CSV that reads in again (D-414)', () => {
+    const csv = personnelCsv({ drv_can: '2', drv_lea: '1' }, new Map([['drv_lea', 'Lea'], ['drv_can', 'Can']]));
+    expect(csv.replace(/^\uFEFF/, '').split('\r\n')).toEqual(['Fahrer;Nummer', 'Can;2', 'Lea;1', '']);
+    expect(parsePersonnelCsv(csv, [{ id: 'drv_lea', name: 'Lea' }, { id: 'drv_can', name: 'Can' }]).entries).toEqual([
+      { driver_id: 'drv_can', no: '2' },
+      { driver_id: 'drv_lea', no: '1' },
+    ]);
   });
 
   it('reads personnel numbers from a CSV by name or id (D-380)', () => {

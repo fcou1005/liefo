@@ -2411,6 +2411,15 @@ details.setup {
   margin: 6px 0;
   white-space: pre-wrap;
 }
+/* the important notice at „Bin dabei“ (D-401) */
+.drv-must-confirm {
+  display: block;
+  margin-top: 6px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: #ffe9e3;
+  border: 1px solid #e8a090;
+}
 /* an important notice to confirm (D-391) */
 .drv-notice-must {
   background: #ffe9e3;

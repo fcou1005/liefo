@@ -866,3 +866,44 @@ Die Spalten und die Tabelle kommen mit `20261210000001_bonus_free_swap.sql` (bis
 **D-394 Fahrer suchen.** Über „Stunden diesen Monat“ steht „Fahrer suchen …“: der Anfang des Vornamens filtert die Tabelle, bei genau einem Treffer öffnet sich seine Karte.
 
 **D-395 Eigener 24-Wochen-Schnitt.** Die Fahrer-App zeigt „Schnitt der letzten 24 Wochen: X h pro Woche“ (gefahrene Zeit, wie D-364 aus den Tagesberichten); über 48 h mit „sprich mit der Disposition“ (§ 3 ArbZG).
+
+**D-396 Korrekturdatei.** Ist ein abgeschlossener Monat (D-379) seitdem geändert, stehen neben der Korrekturzeile „Korrektur-CSV“ (Fahrer, Personalnummer, Stunden, Verdienst, Krankstunden als Differenz mit Vorzeichen) und „Korrektur-DATEV“ (LODAS wie D-356, nur Differenzen, negative Werte mit Minus; Stunden auf die Lohnart von „Stunden“, sonst „Arbeitszeit“). Ob LODAS negative Bewegungsdaten so annimmt, mit dem Steuerbüro prüfen.
+
+**D-397 Zurückholen rückgängig.** Vor dem Schreiben legt `/console/restore` den Rückweg in den Bucket (`undo-<Tabelle>-<Datum>.json`: geänderte Zeilen wie vorher, Schlüssel der neuen). Geht das nicht, wird nichts geschrieben (503). „Zurückholen rückgängig“ (`/console/restore-undo`, nur das letzte, 7 Tage) schreibt die alten Zeilen zurück und löscht die neu angelegten (`db.deleteRows`). Rückwege zählen nicht als Sicherung (`isBackupName`) und werden nicht mitgezählt oder gelöscht.
+
+**D-398 Lesetest der Sicherung.** Einmal pro Woche und gleich nach jeder neuen Sicherung liest der Server die neueste ganz (`backupCheck`, `backupSummary`): Tabellen und Zeilen stehen unter „Sicherungen“; ist sie nicht lesbar, hören die Alarm-Handys einmal „Liefo: Sicherung nicht lesbar“.
+
+**D-399 24-Wochen-Schnitt in der Konsole.** Der Plan nennt Fahrer mit über 45 h Schnitt der letzten 24 Wochen (`avg_24w`, `avg24ByDriver`, je Worker 10 Minuten gemerkt): Zeile über „Stunden diesen Monat“, Pille „Ø 49,2 h“ und Zeile in der Fahrerkarte. Bestätigen einer Schicht, mit der der Schnitt über 48 h steigt, antwortet 409 `law` wie D-298 und geht nur mit „Trotzdem“ (§ 3 ArbZG).
+
+**D-400 Erinnerung vor der Antwortfrist.** 15 Minuten vor der Frist einer Einzelnachricht (D-383) bekommt der Fahrer einmal „Bitte antworten bis 18:00“ (`dueRemindedAt`); geprüft wie D-383 beim Abruf einer offenen Konsole und in der 18-Uhr-Prüfung.
+
+**D-401 Wichtige Nachricht bei „Bin dabei“.** Ist eine wichtige Nachricht (D-391) nicht bestätigt, steht sie in der Fahrer-App an der heutigen Schicht neben „Bin dabei“ mit „Gelesen und verstanden“. Nach einem Tag ohne Bestätigung geht sie einmal erneut an die, die fehlen; für wichtige Nachrichten sofort nach Ablauf des Tages, nicht erst um 18 Uhr.
+
+**D-402 Fahrergruppen für alle Konsolen.** Gruppen liegen im Betriebszustand (`/console/driver-groups`, höchstens 20, je 200 Fahrer), stehen unter „An“ als „Gruppe Abendteam“ und gehen dort als Nachricht an alle mit Lesebestätigung (D-391) an nur diese Fahrer. Gruppen von D-385 aus dem Browser übernimmt ein Knopf.
+
+**D-403 Datenschutz-Protokoll als CSV.** „Als CSV“ im Datenschutz-Protokoll lädt alle Einträge (`/console/privacy-log`, bis 200) mit Zeit, Art, Fahrer, Detail (Rechenschaftspflicht, Art. 5 Abs. 2 DSGVO). Dabei behoben: Einträge gingen verloren, solange es noch keinen Betriebszustand gab.
+
+**D-404 Sicherung mit Passwort.** Mit einem Passwort (mind. 8 Zeichen) unter „Sicherungen“ wird jede heruntergeladene Sicherung im Browser verschlüsselt (AES-GCM, Schlüssel per PBKDF2-SHA256, `ui/backupCrypto.ts`), Dateiname `….verschluesselt.json`. „Zurückholen aus Datei“ erkennt verschlüsselte Dateien und braucht dasselbe Passwort. Das Passwort wird nirgends gespeichert; ohne es ist die Datei verloren. „Sicherung herunterladen“ (D-351) bleibt unverschlüsselt.
+
+**D-405 Monat nicht abgeschlossen.** Ab dem 5. des Folgemonats zeigt die Checkliste „11/2026 ist noch nicht abgeschlossen“, wenn der Vormonat Tagesberichte hat und nicht abgeschlossen ist (`month_open`); die Alarm-Handys hören es einmal je Monat in der 18-Uhr-Prüfung.
+
+**D-406 DATEV-Summen.** Unter der DATEV-Vorschau (D-393) stehen die Summen je Lohnart mit dem Vormonat aus den geladenen Berichten (62 Tage) und der Änderung in Prozent; ab 25 % hervorgehoben.
+
+**D-407 Meine Nachrichten.** Die Fahrer-App zeigt unter „Meine Schichten“ die Nachrichten an alle (nur die an ihn gingen, `ops.noticeLog`, 30 Tage) und an ihn (D-347) mit Bestätigung und Antwort (`/driver/messages`).
+
+**D-408 Noch krank bis.** Wer krank gemeldet ist, sieht neben „Wieder gesund“ „Noch krank bis …“ (1 bis 7 Tage ab heute). Es bleibt dieselbe Krankmeldung (erster Tag und eAU-Prüfung bleiben); die Disposition hört „Liefo: Krankmeldung verlängert“.
+
+**D-409 Ton „Fahrer gleich da“.** Mit „Ton“ an spielt das Tablet zwei kurze hohe Töne, wenn ein Fahrer 3 Minuten entfernt ist (D-386), einmal je Bestellung und nicht für die beim Anmelden schon nahen.
+
+**D-410 Theke je Stunde.** Der Tagesbericht hält je Restaurant die Wartezeit an der Theke je Stunde der Ankunft (`counterByHour`, ab 14.12.2026). „Letzte 7 Tage“ am Tablet zeigt sie gewichtet (`wait_by_hour`), die längste über 6 Minuten hervorgehoben.
+
+**D-411 Zuschlagsstufen am Alarm-Handy.** „Heute“ am Alarm-Handy hat +3, +5 und +10 € je offener Schicht (bis zum Höchstwert der Schicht oder 20 €) und „zurück“ für den letzten Zuschlag vom Alarm-Handy, solange niemand übernommen hat; die Rücknahme schickt keinen Push (`ops.alarmBonus`, `/alarm/today-open-bonus-undo`).
+
+**D-412 Offenes Bargeld abrechnen.** Der Monats-Check nennt Fahrer mit offenem Bargeld als Knöpfe; ein Tipp öffnet die Bargeld-Abgabe des Tages mit diesem Fahrer, „aus dem Monat offen 2,50 €“ und dem Betrag vorausgefüllt.
+
+**D-413 Suche nach Personalnummer.** „Fahrer suchen“ findet auch die Personalnummer; die Auswahl beim Senden an Ausgewählte hat einen Filter nach Name oder Personalnummer.
+
+**D-414 Personalnummern als CSV.** „Personalnummern als CSV“ schreibt die eingetragenen Nummern im Format von D-380 (Fahrer;Nummer).
+
+**D-415 Nachrichten in der Checkliste.** Die Checkliste nennt die letzte wichtige Nachricht mit „5 von 7 bestätigt, fehlt: …“ und die Einzelnachrichten, deren Antwort erwartet wird, mit Frist und „überfällig“ (`notice_confirm`, `due_open`).
+

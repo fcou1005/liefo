@@ -569,6 +569,11 @@ class Remote {
     return this.planCall('/driver/notice-read', { id });
   }
 
+  /** "Meine Nachrichten" (D-407): notices and messages to him of 30 days. */
+  async messages(): Promise<MyMessages | { error: string }> {
+    return this.planCall<MyMessages>('/driver/messages', {});
+  }
+
   /** "30 min länger" from the end push (D-304). */
   async shiftLonger(minutes = 30): Promise<DriverPlan | { error: string }> {
     return this.planCall('/driver/shift-longer', { minutes });
@@ -796,6 +801,12 @@ export interface DriverPlan {
   avg_24w_min?: number;
   /** His sick calls over 3 days and whether the eAU is there (D-384). */
   sick_calls?: { from: string; until: string; eau_ok: boolean }[];
+}
+
+/** Notices and messages of 30 days (D-407), newest first. */
+export interface MyMessages {
+  notices: { at: number; text: string; must_confirm?: boolean; read?: boolean; confirmed_at?: number }[];
+  messages: { at: number; text: string; read: boolean; reply: 'ok' | 'no' | 'call' | null }[];
 }
 
 /** Cash taken for orders paid on delivery and what the dispatcher received (D-123). */

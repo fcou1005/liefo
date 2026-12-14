@@ -811,6 +811,13 @@ export class FakeDb implements Db {
     this.rawRows.set(table, list);
     return rows.length;
   }
+  async deleteRows(table: string, rows: Record<string, unknown>[], keys: string[]) {
+    if (this.missing.has(table)) throw new SchemaMissing(table);
+    const key = (r: Record<string, unknown>) => keys.map((k) => String(r[k] ?? '')).join('|');
+    const gone = new Set(rows.map(key));
+    this.rawRows.set(table, (this.rawRows.get(table) ?? []).filter((x) => !gone.has(key(x))));
+    return rows.length;
+  }
   async dump(table: string) {
     if (this.missing.has(table)) throw new SchemaMissing(table);
     if (this.rawRows.has(table)) return this.rawRows.get(table)!.map((r) => ({ ...r }));

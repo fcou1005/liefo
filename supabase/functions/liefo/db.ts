@@ -1044,6 +1044,11 @@ export function supabaseDb(url: string, serviceKey: string): Db {
       }
       throw new Error('Zu viele unbekannte Spalten');
     },
+    async deleteRows(table, rows, keys) {
+      // one call per row by its key; a way back holds the rows one restore added (D-397)
+      for (const r of rows) check(await sb.from(table).delete().match(Object.fromEntries(keys.map((k) => [k, r[k]])) as Record<string, string>));
+      return rows.length;
+    },
     async forgetDriver(driverId, tables) {
       const found: string[] = [];
       for (const t of tables) {

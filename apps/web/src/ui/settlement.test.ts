@@ -44,6 +44,9 @@ describe('daily settlement per restaurant (D-64)', () => {
       ratings: { ok: 0, missing: 0, cold: 1, not_arrived: 0 },
     });
     expect(b).toMatchObject({ orders: 1, rejected: 1, delivered: 0, avgDeliveryMin: null });
+    // the wait per hour of arrival (D-410): 1200 s is hour 0 of the live day
+    expect(a!.counterByHour).toEqual({ '0': [1, 5] });
+    expect(b!.counterByHour).toBeUndefined();
     expect(settlement(s, 0, 5000, 'rst_b')).toHaveLength(1);
 
     const csv = settlementCsv([a!, b!]);

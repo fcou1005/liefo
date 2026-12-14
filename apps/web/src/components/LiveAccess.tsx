@@ -15,7 +15,12 @@ import { MonthStatement } from './MonthStatement';
 import { TimesheetPrint } from './TimesheetPrint';
 import {
   cleanWageType,
+  correctionCsv,
+  datevCorrections,
   datevLodas,
+  datevSums,
+  monthCashOpen,
+  personnelCsv,
   eauMissingDays,
   monthCheck,
   monthCorrections,
@@ -764,10 +769,11 @@ export function DayReports() {
     }
   };
   // the month check before the payroll (D-357) and the DATEV file (D-356)
-  const [check, setCheck] = useState<{ issues: string[]; run: () => void; preview?: ReturnType<typeof datevLodas> } | null>(null);
+  // with the sums per wage type against the month before (D-406) and the open cash per driver (D-412)
+  const [check, setCheck] = useState<{ issues: string[]; run: () => void; preview?: ReturnType<typeof datevLodas>; sums?: ReturnType<typeof datevSums>; cash?: ReturnType<typeof monthCashOpen> } | null>(null);
   const [payrollMsg, setPayrollMsg] = useState('');
   // the month handed to the payroll (D-379): its sums then, and what can be closed now
-  const [closed, setClosed] = useState<{ month: string; info: MonthClosed | null; rows: ReturnType<typeof timesheet> } | null>(null);
+  const [closed, setClosed] = useState<{ month: string; info: MonthClosed | null; rows: ReturnType<typeof timesheet>; personnel?: Record<string, string> } | null>(null);
   const payroll = async (kind: 'csv' | 'datev') => {
     if (!list) return;
     // the break rule from the shift plan's settings (D-246), the personnel numbers (D-336) and the eAU (D-359)
@@ -792,11 +798,15 @@ export function DayReports() {
       );
     };
     const info = plan?.month_closed?.[month] ?? null;
-    setClosed({ month, info, rows });
+    setClosed({ month, info, rows, personnel });
     const issues = monthCheck(rows, { personnel, eauMissing, rests: monthRests(list, month), month, ...(info ? { closed: info } : {}) });
     // DATEV always with a preview of its lines (D-393)
     const preview = kind === 'datev' ? datevLodas(rows, month, { codes: payrollOpts.codes, personnel, berater: payrollOpts.berater, mandant: payrollOpts.mandant }) : undefined;
-    if (issues.length || preview) setCheck({ issues, run, ...(preview ? { preview } : {}) });
+    // the month before for the comparison (D-406), from the reports at hand
+    const prev = new Date(Date.UTC(Number(month.slice(0, 4)), Number(month.slice(5, 7)) - 2, 1)).toISOString().slice(0, 7);
+    const sums = preview ? datevSums(preview.rows, datevLodas(timesheet(list, prev, acks), prev, { codes: payrollOpts.codes, personnel }).rows) : undefined;
+    const cash = monthCashOpen(rows);
+    if (issues.length || preview) setCheck({ issues, run, ...(preview ? { preview, sums } : {}), ...(cash.length ? { cash } : {}) });
     else run();
   };
   const closeMonth = async () => {
@@ -887,6 +897,24 @@ export function DayReports() {
             Personalnummern aus CSV
             <input type="file" accept=".csv,text/csv,text/plain" hidden onChange={(e) => void e.target.files?.[0]?.text().then(importPersonnel)} data-testid="payroll-pno-import" />
           </label>{' '}
+          <button
+            className="btn small"
+            title="Die eingetragenen Personalnummern als CSV, im selben Format wie beim Einlesen"
+            onClick={() =>
+              // the way back of D-380 (D-414)
+              void b.wishes().then((p) => {
+                if ('error' in p) return setPayrollMsg(p.error);
+                const names = new Map<string, string>([...p.wishes.map((w) => [w.driver_id, w.first_name] as [string, string]), ...(list ? timesheet(list, month, acks).filter((r) => r.driverId).map((r) => [r.driverId!, r.name] as [string, string]) : [])]);
+                const n = Object.keys(p.personnel_no ?? {}).length;
+                if (!n) return setPayrollMsg('Noch keine Personalnummer eingetragen.');
+                downloadCsv(`liefo-personalnummern-${berlinDay(Date.now())}.csv`, personnelCsv(p.personnel_no ?? {}, names));
+                setPayrollMsg(`Personalnummern exportiert: ${n}.`);
+              })
+            }
+            data-testid="payroll-pno-export"
+          >
+            Personalnummern als CSV
+          </button>{' '}
           <span className="muted">Stunden geplant und gefahren, Verdienst nach Tarif, bar; Grundlage für die Lohnabrechnung.</span>
         </p>
       )}
@@ -898,7 +926,27 @@ export function DayReports() {
               Abgeschlossen am {new Date(closed.info.at).toLocaleDateString('de-DE', { timeZone: 'Europe/Berlin' })}
               {(() => {
                 const fix = monthCorrections(closed.info.totals, closed.rows);
-                return fix.length ? <span className="warn"> · seitdem geändert (Korrektur): {fix.map((x) => x.text).join(', ')}</span> : ' · seitdem unverändert';
+                if (!fix.length) return ' · seitdem unverändert';
+                return (
+                  <>
+                    <span className="warn"> · seitdem geändert (Korrektur): {fix.map((x) => x.text).join(', ')}</span>{' '}
+                    {/* only the differences for the payroll (D-396) */}
+                    <button className="btn small" onClick={() => downloadCsv(`liefo-korrektur-${closed.month}.csv`, correctionCsv(fix, closed.month, closed.personnel))} data-testid="payroll-fix-csv">
+                      Korrektur-CSV
+                    </button>{' '}
+                    <button
+                      className="btn small"
+                      onClick={() => {
+                        const d = datevCorrections(fix, closed.month, { codes: payrollOpts.codes, personnel: closed.personnel, berater: payrollOpts.berater, mandant: payrollOpts.mandant });
+                        downloadCsv(`liefo-datev-korrektur-${closed.month}.txt`, d.text);
+                        setPayrollMsg(`DATEV-Korrektur: ${d.lines} ${d.lines === 1 ? 'Zeile' : 'Zeilen'}${d.skipped.length ? `; ohne Personalnummer aus Ziffern nicht enthalten: ${d.skipped.join(', ')}` : ''}.`);
+                      }}
+                      data-testid="payroll-fix-datev"
+                    >
+                      Korrektur-DATEV
+                    </button>
+                  </>
+                );
               })()}{' '}
             </>
           ) : (
@@ -920,6 +968,22 @@ export function DayReports() {
                 ))}
               </ul>
             </>
+          )}
+          {check.cash && (
+            // open cash straight to the handover (D-412)
+            <p className="row-btns" data-testid="payroll-cash">
+              Bargeld abrechnen:{' '}
+              {check.cash.map((x) => (
+                <button
+                  key={x.driverId}
+                  className="btn small"
+                  onClick={() => window.dispatchEvent(new CustomEvent('liefo-cash-focus', { detail: { driverId: x.driverId, name: x.name, cents: x.cents } }))}
+                  data-testid={`payroll-cash-${x.driverId}`}
+                >
+                  {x.name} {euro(x.cents)}
+                </button>
+              ))}
+            </p>
           )}
           {check.preview && (
             // the DATEV lines before the download (D-393)
@@ -954,6 +1018,33 @@ export function DayReports() {
                 </table>
               )}
               {check.preview.skipped.length > 0 && <p className="muted">Nicht enthalten (keine Personalnummer aus Ziffern): {check.preview.skipped.join(', ')}</p>}
+              {check.sums && check.sums.length > 0 && (
+                // sums per wage type against the month before (D-406)
+                <table className="mini" data-testid="datev-sums">
+                  <thead>
+                    <tr>
+                      <th>Lohnart</th>
+                      <th>Spalte</th>
+                      <th>Summe</th>
+                      <th>Vormonat</th>
+                      <th>Änderung</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {check.sums.map((x) => (
+                      <tr key={x.code}>
+                        <td>{x.code}</td>
+                        <td>{x.column}</td>
+                        <td className="num">
+                          {x.total.toFixed(2).replace('.', ',')} {x.bs === 1 ? 'Std.' : '€'}
+                        </td>
+                        <td className="num">{x.before === null ? '–' : x.before.toFixed(2).replace('.', ',')}</td>
+                        <td className={`num${x.change !== null && Math.abs(x.change) >= 25 ? ' warn' : ''}`}>{x.change === null ? '–' : `${x.change > 0 ? '+' : ''}${String(x.change).replace('.', ',')} %`}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
             </div>
           )}
           <button className="btn small" onClick={check.run} data-testid="payroll-check-go">

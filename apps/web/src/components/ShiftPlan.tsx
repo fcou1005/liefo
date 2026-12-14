@@ -611,9 +611,10 @@ export function ShiftPlan() {
       {plan && (
         // a driver by name (D-394): the hours table opens with his card
         <p className="small row-btns">
-          <input type="search" value={driverQ} onChange={(e) => setDriverQ(e.target.value)} placeholder="Fahrer suchen …" aria-label="Fahrer suchen" style={{ width: '12rem' }} data-testid="driver-search" />
+          <input type="search" value={driverQ} onChange={(e) => setDriverQ(e.target.value)} placeholder="Fahrer suchen (Name, Pers.-Nr.) …" aria-label="Fahrer suchen" style={{ width: '14rem' }} data-testid="driver-search" />
         </p>
       )}
+      {plan && Object.keys(plan.avg_24w ?? {}).length > 0 && <Avg24List plan={plan} />}
       {plan && <MonthHours plan={plan} q={driverQ} />}
       {plan?.feedback_7 && plan.feedback_7.good + plan.feedback_7.bad > 0 && (
         // how the shifts of 7 days were (D-310)
@@ -1032,15 +1033,35 @@ function NoticeBox({ plan, onDone }: { plan: Plan; onDone: (n: NoticeView | null
   const [text, setText] = useState('');
   const [msg, setMsg] = useState('');
   // to a group (D-322), texts kept on this computer as templates; or to ticked drivers as single messages (D-362)
-  const [to, setTo] = useState<NoticeTo | 'pick'>('all');
+  // a saved group as „group:Name“ (D-402)
+  const [to, setTo] = useState<string>('all');
   const [templates, setTemplates] = useState(loadTemplates);
   const [picked, setPicked] = useState<string[]>([]);
-  // an important notice to confirm (D-391), groups of drivers kept here (D-385)
+  // an important notice to confirm (D-391); groups of drivers on the server for every console (D-402), before on this computer (D-385)
   const [confirm, setConfirm] = useState(false);
-  const [groups, setGroups] = useState(loadGroups);
+  const local = loadGroups();
+  const [groups, setGroups] = useState<Record<string, string[]>>(plan.driver_groups ?? local);
+  const onServer = plan.driver_groups !== undefined;
   const [groupName, setGroupName] = useState('');
+  // the pick list filtered by name or personnel number (D-413)
+  const [pickQ, setPickQ] = useState('');
   const mirrorDrivers = useMirror((m) => m.store.all('drivers').map((d) => [d.id, d.firstName] as const), []);
   const drivers = [...new Map<string, string>([...mirrorDrivers, ...plan.wishes.map((w) => [w.driver_id, w.first_name] as const)])].sort((a, c) => a[1].localeCompare(c[1], 'de'));
+  const q = pickQ.trim().toLowerCase();
+  const shownDrivers = q ? drivers.filter(([id, name]) => name.toLowerCase().startsWith(q) || plan.personnel_no?.[id] === pickQ.trim() || picked.includes(id)) : drivers;
+  const saveGroup = async (name: string, ids: string[]) => {
+    if (!onServer) {
+      const g = { ...groups };
+      if (ids.length) g[name] = ids;
+      else delete g[name];
+      setGroups(g);
+      saveGroups(g);
+      return;
+    }
+    const r = await b.driverGroups(name, ids);
+    if ('error' in r) setMsg(r.error);
+    else setGroups(r.driver_groups);
+  };
   const send = async (t: string | null) => {
     if (to === 'pick' && t !== null) {
       const r = await b.driverMessageMany(picked, t);
@@ -1052,7 +1073,8 @@ function NoticeBox({ plan, onDone }: { plan: Plan; onDone: (n: NoticeView | null
       }
       return;
     }
-    const r = await b.notice(t, to === 'pick' ? 'all' : to, confirm);
+    const group = to.startsWith('group:') ? to.slice(6) : null;
+    const r = await b.notice(t, to === 'pick' || group ? 'all' : (to as NoticeTo), confirm, group);
     if ('error' in r) setMsg(r.error);
     else {
       onDone(r.notice);
@@ -1066,7 +1088,7 @@ function NoticeBox({ plan, onDone }: { plan: Plan; onDone: (n: NoticeView | null
       <summary>Nachricht an alle Fahrer{n ? ` · ${n.read} gelesen` : ''}</summary>
       {n && (
         <p className="small" data-testid="notice-current">
-          „{n.text}“ ({timeBerlin(n.at)}){n.to && n.to !== 'all' ? ` an ${NOTICE_GROUPS.find(([k]) => k === n.to)?.[1] ?? n.to} (${n.targets ?? 0})` : ''} · gelesen:{' '}
+          „{n.text}“ ({timeBerlin(n.at)}){n.group ? ` an Gruppe ${n.group} (${n.targets ?? 0})` : n.to && n.to !== 'all' ? ` an ${NOTICE_GROUPS.find(([k]) => k === n.to)?.[1] ?? n.to} (${n.targets ?? 0})` : ''} · gelesen:{' '}
           {n.read_names.length ? n.read_names.join(', ') : 'noch niemand'}
           {/* confirmed with the time (D-391) */}
           {n.must_confirm && n.read_at && Object.keys(n.read_at).length > 0 && (
@@ -1103,12 +1125,18 @@ function NoticeBox({ plan, onDone }: { plan: Plan; onDone: (n: NoticeView | null
       )}
       <p className="row-btns small">
         An{' '}
-        <select value={to} onChange={(e) => setTo(e.target.value as NoticeTo | 'pick')} aria-label="Empfänger" data-testid="notice-to">
+        <select value={to} onChange={(e) => setTo(e.target.value)} aria-label="Empfänger" data-testid="notice-to">
           {NOTICE_GROUPS.map(([k, label]) => (
             <option key={k} value={k}>
               {label}
             </option>
           ))}
+          {onServer &&
+            Object.entries(groups).map(([g, ids]) => (
+              <option key={g} value={`group:${g}`}>
+                Gruppe {g} ({ids.length})
+              </option>
+            ))}
           <option value="pick">Ausgewählte Fahrer …</option>
         </select>{' '}
         {templates.length > 0 && (
@@ -1124,7 +1152,8 @@ function NoticeBox({ plan, onDone }: { plan: Plan; onDone: (n: NoticeView | null
       </p>
       {to === 'pick' && (
         <p className="row-btns small" data-testid="notice-pick">
-          {drivers.map(([id, name]) => (
+          <input type="search" value={pickQ} onChange={(e) => setPickQ(e.target.value)} placeholder="Name oder Pers.-Nr." aria-label="Fahrer filtern" style={{ width: '10rem' }} data-testid="notice-pick-filter" />{' '}
+          {shownDrivers.map(([id, name]) => (
             <label key={id} className="toggle">
               <input type="checkbox" checked={picked.includes(id)} onChange={(e) => setPicked(e.target.checked ? [...picked, id] : picked.filter((x) => x !== id))} data-testid={`notice-pick-${id}`} /> {name}
             </label>
@@ -1153,28 +1182,32 @@ function NoticeBox({ plan, onDone }: { plan: Plan; onDone: (n: NoticeView | null
           <button
             className="btn small"
             disabled={!groupName.trim() || !picked.length}
-            onClick={() => {
-              const g = { ...groups, [groupName.trim()]: picked };
-              setGroups(g);
-              saveGroups(g);
-              setGroupName('');
-            }}
+            onClick={() => void saveGroup(groupName.trim(), picked).then(() => setGroupName(''))}
             data-testid="notice-group-save"
           >
             Als Gruppe speichern
-          </button>
-          {Object.keys(groups).length > 0 && (
-            <button
-              className="btn small"
-              title="Gruppen auf diesem Rechner löschen"
-              onClick={() => {
-                setGroups({});
-                saveGroups({});
-              }}
-            >
-              Gruppen löschen
+          </button>{' '}
+          {groupName.trim() && groups[groupName.trim()] && (
+            <button className="btn small" onClick={() => void saveGroup(groupName.trim(), []).then(() => setGroupName(''))} data-testid="notice-group-delete">
+              Gruppe „{groupName.trim()}“ löschen
             </button>
           )}
+          {onServer && Object.keys(groups).length === 0 && Object.keys(local).length > 0 && (
+            // groups of this computer (D-385) to the server (D-402)
+            <button
+              className="btn small"
+              onClick={() =>
+                void (async () => {
+                  for (const [g, ids] of Object.entries(local)) await saveGroup(g, ids);
+                  saveGroups({});
+                })()
+              }
+              data-testid="notice-groups-upload"
+            >
+              {Object.keys(local).length} Gruppen dieses Rechners übernehmen
+            </button>
+          )}
+          <span className="muted">{onServer ? ' Gruppen gelten für alle Konsolen und stehen auch unter „An“.' : ' Gruppen bleiben auf diesem Rechner.'}</span>
         </p>
       )}
       {to !== 'pick' && (
@@ -2728,6 +2761,22 @@ function ShiftStart({ plan, reload }: { plan: Plan; reload: () => Promise<void> 
   );
 }
 
+/** 24-week averages over 45 h (D-399): § 3 ArbZG allows 48 h on average. */
+function Avg24List({ plan }: { plan: Plan }) {
+  const names = useMirror((m) => new Map(m.store.all('drivers').map((d) => [d.id, d.firstName])), []);
+  const name = (id: string) => names.get(id) || plan.wishes.find((w) => w.driver_id === id)?.first_name || id;
+  return (
+    <p className="small warn" data-testid="avg24-list">
+      Schnitt der letzten 24 Wochen über 45 h:{' '}
+      {Object.entries(plan.avg_24w ?? {})
+        .sort((a, c) => c[1] - a[1])
+        .map(([id, m]) => `${name(id)} ${String(Math.round(m / 6) / 10).replace('.', ',')} h`)
+        .join(', ')}
+      . Eine Schicht, die über 48 h führt, fragt beim Bestätigen nach.
+    </p>
+  );
+}
+
 function MonthHours({ plan, q = '' }: { plan: Plan; q?: string }) {
   const mirrorDrivers = useMirror((m) => m.store.all('drivers').map((d) => [d.id, d.firstName] as const), []);
   const names = new Map<string, string>([...mirrorDrivers, ...plan.wishes.map((w) => [w.driver_id, w.first_name] as const)]);
@@ -2743,7 +2792,8 @@ function MonthHours({ plan, q = '' }: { plan: Plan; q?: string }) {
   // a driver at a glance (D-287), found by the search above (D-394)
   const [card, setCard] = useState<string | null>(null);
   const needle = q.trim().toLowerCase();
-  const shown = needle ? rows.filter((r) => r.name.toLowerCase().startsWith(needle) || r.id === needle) : rows;
+  // by first name, driver id or personnel number (D-413)
+  const shown = needle ? rows.filter((r) => r.name.toLowerCase().startsWith(needle) || r.id === needle || plan.personnel_no?.[r.id]?.toLowerCase() === needle) : rows;
   useEffect(() => {
     if (needle && shown.length === 1) setCard(shown[0]!.id);
   }, [needle, shown.length === 1 ? shown[0]!.id : '']);
@@ -2797,6 +2847,13 @@ function MonthHours({ plan, q = '' }: { plan: Plan; q?: string }) {
                   </span>
                 )}
                 {plan.direct_messages?.[r.id] && !plan.direct_messages[r.id]!.read && <span className="muted"> · ✉</span>}
+                {/* 24-week average over 45 h (D-399) */}
+                {plan.avg_24w?.[r.id] != null && (
+                  <span className={`pill${plan.avg_24w[r.id]! > 48 * 60 ? ' warn' : ''}`} title="Schnitt der letzten 24 Wochen" data-testid="month-hours-avg24">
+                    {' '}
+                    Ø {String(Math.round(plan.avg_24w[r.id]! / 6) / 10).replace('.', ',')} h
+                  </span>
+                )}
                 {/* shortened rests not made up (D-337) */}
                 {plan.rest_short?.[r.id] && (
                   <span className="pill warn" title="verkürzte Ruhe noch nicht ausgeglichen" data-testid="month-hours-rest">
@@ -2894,6 +2951,12 @@ function DriverExtras({ plan, driverId, name }: { plan: Plan; driverId: string; 
         <p className={sick12 >= 42 ? 'warn' : 'muted'} data-testid="driver-sick12">
           Krank in 12 Monaten: {sick12} {sick12 === 1 ? 'Tag' : 'Tage'}
           {sick12 >= 42 ? ' – über 6 Wochen: Entgeltfortzahlung prüfen (§ 3 EFZG, je Krankheit)' : ''}
+        </p>
+      )}
+      {plan.avg_24w?.[driverId] != null && (
+        // the 24-week average over 45 h (D-399), § 3 ArbZG allows 48 h
+        <p className={plan.avg_24w[driverId]! > 48 * 60 ? 'warn' : 'muted'} data-testid="driver-avg24-console">
+          Schnitt der letzten 24 Wochen: {h(plan.avg_24w[driverId]!)} pro Woche{plan.avg_24w[driverId]! > 48 * 60 ? ' – über 48 h, keine weiteren Schichten bestätigen' : ' – nahe an 48 h'}
         </p>
       )}
       {replies && (

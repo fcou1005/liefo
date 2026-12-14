@@ -1368,3 +1368,65 @@ test('driver app live: an important notice to confirm, an answer by a time, his 
   await box.getByTestId('driver-sick-calls').screenshot({ path: 'test-results/driver-sick-calls.png' });
   await box.getByTestId('driver-avg24').screenshot({ path: 'test-results/driver-avg24.png' });
 });
+
+test('driver app live: the important notice at "Bin dabei", my messages of 30 days, still sick until (D-401, D-407, D-408)', async ({ page }) => {
+  const calls: { path: string; body: Record<string, unknown> }[] = [];
+  let read = false;
+  let away = false;
+  const plan = () => ({
+    wishes: [{ day: '2026-12-08', from_min: 1080, to_min: 1320, confirmed_from: 1080, confirmed_to: 1320, seen_at: 1, checked_in_at: null, checkin_via: null, late_min: null }],
+    offers: [],
+    open_shifts: [],
+    ...(read ? {} : { notice: { id: 4, at: Date.UTC(2026, 11, 8, 13), text: 'Ab Montag Helmpflicht auf dem E-Bike.', read: false, must_confirm: true } }),
+    ...(away ? { away_today: true } : {}),
+  });
+  await page.route('**/functions/v1/liefo/**', async (route) => {
+    const req = route.request();
+    const path = new URL(req.url()).pathname.replace(/.*\/liefo/, '');
+    if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': '*' } });
+    const json = (b: unknown) => route.fulfill({ status: 200, contentType: 'application/json', headers: { 'access-control-allow-origin': '*' }, body: JSON.stringify(b) });
+    if (path === '/driver/login') return json({ token: 'drv-token-e2e', driver_id: 'drv_lea', topic: 'drv-e2e' });
+    if (path === '/driver/state') return json({ now: 50_000, epoch_ms: Date.UTC(2026, 11, 8, 11), console_online: true, tables: { drivers: [driver], vehicles: [{ id: 'veh_lea', type: 'bike', speedFactor: 1, capacity: 2 }] } });
+    if (path === '/driver/cash') return json({ day: '2026-12-08', collected_cents: 0, shift_cents: 0, handed_cents: 0 });
+    const body = JSON.parse(req.postData() ?? '{}') as Record<string, unknown>;
+    calls.push({ path, body });
+    if (path === '/driver/notice-read') read = true;
+    if (path === '/driver/sick') away = true;
+    if (path === '/driver/messages')
+      return json({
+        notices: [{ at: Date.UTC(2026, 11, 8, 13), text: 'Ab Montag Helmpflicht auf dem E-Bike.', must_confirm: true, read: true, confirmed_at: Date.UTC(2026, 11, 8, 15, 46) }],
+        messages: [{ at: Date.UTC(2026, 11, 7, 16), text: 'Kannst du morgen früher?', read: true, reply: 'no' }],
+      });
+    if (path === '/driver/absences' || path === '/driver/prefs') return json({ absences: [], max_week_min: null, min_week_min: null, quiet_from_min: null, quiet_days: [], quiet_end_min: null, rest_until: null, rain_ok: false, more_until: null, ...plan() });
+    return json({ ...plan(), running: false });
+  });
+  await page.clock.install({ time: new Date('2026-12-08T15:45:00Z') });
+  await page.goto('./#/driver?live=1');
+  for (const k of '1001') await page.getByRole('button', { name: k, exact: true }).click();
+  const box = page.getByTestId('driver-wishes');
+  await box.locator('> summary').click();
+  // the important notice next to "Bin dabei" (D-401)
+  const mc = box.getByTestId('shift-must-confirm');
+  await expect(mc).toContainText('Wichtig: bitte bestätigen Ab Montag Helmpflicht auf dem E-Bike.');
+  await box.getByTestId('confirmed-shift').screenshot({ path: 'test-results/driver-checkin-confirm.png' });
+  await mc.getByTestId('shift-must-confirm-btn').click();
+  await expect(box.getByTestId('shift-must-confirm')).toHaveCount(0);
+  expect(calls.find((c) => c.path === '/driver/notice-read')?.body).toEqual({ id: 4 });
+  // my messages (D-407)
+  const mm = box.getByTestId('driver-my-messages');
+  await mm.locator('> summary').click();
+  await expect(mm.getByTestId('my-message')).toHaveText([
+    'Di., 08.12., 14:00 · an alle Ab Montag Helmpflicht auf dem E-Bike. · bestätigt Di., 08.12., 16:46',
+    'Mo., 07.12., 17:00 · an dich Kannst du morgen früher? · Antwort: Geht nicht',
+  ]);
+  await mm.screenshot({ path: 'test-results/driver-my-messages.png' });
+  // still sick until (D-408)
+  await page.getByTestId('sick-open').click();
+  await page.getByTestId('sick-1').click();
+  await expect(page.getByTestId('sick-longer')).toBeVisible();
+  await page.getByTestId('sick-longer').selectOption({ index: 3 });
+  await expect(page.getByTestId('sick')).toContainText('Krankmeldung verlängert. Gute Besserung!');
+  expect(calls.filter((c) => c.path === '/driver/sick').map((c) => c.body)).toEqual([{ days: 1 }, { days: 3 }]);
+  await page.getByTestId('sick').screenshot({ path: 'test-results/driver-sick-longer.png' });
+});
+

@@ -17,7 +17,7 @@ import {
 } from '@liefo/engine';
 import { useEffect, useRef, useState } from 'react';
 import { MiniMap } from '../components/MiniMap';
-import { remote, useRemote, type DriverCash, type DriverMonth, type DriverPlan, type ShiftWish } from '../live/remote';
+import { remote, useRemote, type DriverCash, type DriverMonth, type DriverPlan, type MyMessages, type ShiftWish } from '../live/remote';
 import type { DayReport } from '../ui/dayReport';
 import { timesheet } from '../ui/timesheet';
 import { shiftsIcs } from '../ui/ics';
@@ -840,19 +840,42 @@ function SickButton({ apply, away, auDue }: { apply: (r: DriverPlan | { error: s
   return (
     <div className="drv-sick" data-testid="sick">
       {away && !open ? (
-        // back earlier (D-319)
-        <button
-          className="btn small"
-          onClick={() =>
-            void remote.well().then((r) => {
-              apply(r);
-              setNote('error' in r ? r.error : tr('Wieder gesund gemeldet. Schön, dass du wieder da bist!'));
-            })
-          }
-          data-testid="well"
-        >
-          💪 {tr('Wieder gesund')}
-        </button>
+        <span className="row-btns">
+          {/* back earlier (D-319) */}
+          <button
+            className="btn small"
+            onClick={() =>
+              void remote.well().then((r) => {
+                apply(r);
+                setNote('error' in r ? r.error : tr('Wieder gesund gemeldet. Schön, dass du wieder da bist!'));
+              })
+            }
+            data-testid="well"
+          >
+            💪 {tr('Wieder gesund')}
+          </button>{' '}
+          {/* still sick (D-408): the same sick call, longer */}
+          <select
+            className="btn small"
+            value=""
+            onChange={(e) =>
+              e.target.value &&
+              void remote.sick(Number(e.target.value)).then((r) => {
+                apply(r);
+                setNote('error' in r ? `${tr('Nicht gemeldet:')} ${r.error}` : tr('Krankmeldung verlängert. Gute Besserung!'));
+              })
+            }
+            aria-label={tr('Noch krank bis …')}
+            data-testid="sick-longer"
+          >
+            <option value="">{tr('Noch krank bis …')}</option>
+            {Array.from({ length: 7 }, (_, i) => i + 1).map((n) => (
+              <option key={n} value={n}>
+                {dayText(addDaysTo(berlinToday(), n - 1))}
+              </option>
+            ))}
+          </select>
+        </span>
       ) : !open ? (
         <button className="btn small" onClick={() => setOpen(true)} data-testid="sick-open">
           🤒 {tr('Krank melden')}
@@ -1113,12 +1136,15 @@ function ConfirmedShift({
   label,
   apply,
   rain,
+  mustConfirm,
 }: {
   w: ShiftWish & { confirmed_from: number; confirmed_to: number };
   label: string;
   apply: (r: DriverPlan | { error: string }) => void;
   /** Rain hours in this shift (D-293). */
   rain?: number[];
+  /** An important notice not confirmed yet (D-401): shown at „Bin dabei“ first. */
+  mustConfirm?: { id: number; text: string } | null;
 }) {
   const [cancel, setCancel] = useState(false);
   const [reason, setReason] = useState('');
@@ -1169,6 +1195,15 @@ function ConfirmedShift({
           <button className="btn small btn-primary" onClick={() => void remote.shiftCheckin(w.day).then(apply)} data-testid="shift-checkin">
             {tr('Bin dabei')}
           </button>
+        )}
+        {/* an important notice first (D-401): read and confirmed right here */}
+        {w.day === today && minutesAhead > -60 && mustConfirm && (
+          <span className="drv-must-confirm" data-testid="shift-must-confirm">
+            <b>{tr('Wichtig: bitte bestätigen')}</b> {mustConfirm.text}{' '}
+            <button className="btn small" onClick={() => void remote.noticeRead(mustConfirm.id).then(apply)} data-testid="shift-must-confirm-btn">
+              {tr('Gelesen und verstanden')}
+            </button>
+          </span>
         )}
         {/* "Komme später" (D-259): up to 30 minutes after the start, once */}
         {w.day === today && !w.late_min && w.late_min !== undefined && minutesAhead > -30 && minutesAhead < 180 && (
@@ -1443,7 +1478,14 @@ function ShiftWishes() {
                 {label(w.day)}: Schicht {hhmm(w.confirmed_from ?? w.from_min)}–{hhmm(w.confirmed_to ?? w.to_min)} abgesagt ({w.cancel_reason}). Du kannst den Tag neu eintragen.
               </li>
             ) : w.confirmed_from != null && w.confirmed_to != null ? (
-              <ConfirmedShift key={w.day} w={w as ShiftWish & { confirmed_from: number; confirmed_to: number }} label={label(w.day)} apply={apply} rain={plan?.my_rain?.[w.day]} />
+              <ConfirmedShift
+                key={w.day}
+                w={w as ShiftWish & { confirmed_from: number; confirmed_to: number }}
+                label={label(w.day)}
+                apply={apply}
+                rain={plan?.my_rain?.[w.day]}
+                mustConfirm={plan?.notice?.must_confirm && !plan.notice.read ? { id: plan.notice.id, text: plan.notice.text } : null}
+              />
             ) : (
               <li key={w.day}>
                 {label(w.day)}: {hhmm(w.from_min)}–{hhmm(w.to_min)}{' '}
@@ -1498,6 +1540,7 @@ function ShiftWishes() {
           </ul>
         </div>
       )}
+      {list && <MyMessagesBox />}
       {list && <MyData />}
       {plan?.week && <MyWeek week={plan.week} />}
       {plan?.asks && (
@@ -1761,6 +1804,40 @@ function MyData() {
       <span className="muted">Alles, was Liefo über dich speichert: Schichten, Wünsche, Nachrichten, Krankmeldungen (DSGVO Art. 15).</span>
       {err && <span className="err"> {err}</span>}
     </p>
+  );
+}
+
+/** "Meine Nachrichten" (D-407): notices and messages to him of 30 days, loaded when opened. */
+function MyMessagesBox() {
+  const [data, setData] = useState<MyMessages | null>(null);
+  const [err, setErr] = useState('');
+  const when = (ms: number) => new Date(ms).toLocaleString('de-DE', { weekday: 'short', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Berlin' });
+  const REPLY: Record<string, string> = { ok: 'OK', no: 'Geht nicht', call: 'Bitte anrufen' };
+  const all = data
+    ? [
+        ...data.notices.map((n) => ({ at: n.at, kind: 'notice' as const, text: n.text, extra: n.must_confirm ? (n.confirmed_at ? `${tr('bestätigt')} ${when(n.confirmed_at)}` : tr('Wichtig')) : '' })),
+        ...data.messages.map((m) => ({ at: m.at, kind: 'message' as const, text: m.text, extra: m.reply ? `${tr('Antwort')}: ${tr(REPLY[m.reply] ?? m.reply)}` : '' })),
+      ].sort((a, b) => b.at - a.at)
+    : [];
+  return (
+    <details className="small" data-testid="driver-my-messages" onToggle={(e) => (e.currentTarget.open && !data ? void remote.messages().then((r) => ('error' in r ? setErr(r.error) : setData(r))) : undefined)}>
+      <summary>{tr('Meine Nachrichten')}</summary>
+      {data && !all.length && <p className="muted">{tr('Keine Nachrichten in den letzten 30 Tagen.')}</p>}
+      {all.length > 0 && (
+        <ul>
+          {all.map((x, i) => (
+            <li key={`${x.at}-${i}`} data-testid="my-message">
+              <span className="muted">
+                {when(x.at)} · {x.kind === 'notice' ? tr('an alle') : tr('an dich')}
+              </span>{' '}
+              {x.text}
+              {x.extra && <span className="muted"> · {x.extra}</span>}
+            </li>
+          ))}
+        </ul>
+      )}
+      {err && <p className="err">{err}</p>}
+    </details>
   );
 }
 

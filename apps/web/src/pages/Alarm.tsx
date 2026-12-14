@@ -112,7 +112,7 @@ export function AlarmPage() {
 interface TodayAlarm {
   day: string;
   shifts: { driver_id?: string; first_name: string; from_min: number; to_min: number; state: string; can_open?: boolean }[];
-  open: { id?: number; from_min: number; to_min: number; bonus_cents: number }[];
+  open: { id?: number; from_min: number; to_min: number; bonus_cents: number; bonus_undo?: boolean }[];
 }
 
 const hm = (m: number) => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
@@ -150,12 +150,15 @@ export function TodayShifts() {
       setNote(`An alle geschickt: ${r.body.asked} Fahrer gefragt.`);
     } else setNote((r.body as unknown as { error?: { message?: string } } | null)?.error?.message ?? errorText(r));
   };
-  // +5 € on an open shift today (D-388)
-  const addBonus = async (id: number) => {
+  // +3, +5 or +10 € on an open shift today (D-388, D-411), or the last step back
+  const addBonus = async (id: number, cents: number | 'undo' = 500) => {
     const reg = await navigator.serviceWorker.ready;
     const sub = await reg.pushManager.getSubscription();
     if (!sub) return;
-    const r = await callFn<TodayAlarm & { message: string }>('/alarm/today-open-bonus', { body: { endpoint: sub.endpoint, id } });
+    const r =
+      cents === 'undo'
+        ? await callFn<TodayAlarm & { message: string }>('/alarm/today-open-bonus-undo', { body: { endpoint: sub.endpoint, id } })
+        : await callFn<TodayAlarm & { message: string }>('/alarm/today-open-bonus', { body: { endpoint: sub.endpoint, id, cents } });
     if (r.status === 200) {
       setView(r.body);
       setNote(r.body.message);
@@ -246,9 +249,17 @@ export function TodayShifts() {
                   <button className="btn small" onClick={() => void openAll(o.id!)} data-testid="alarm-today-open-all">
                     Jetzt an alle
                   </button>{' '}
-                  <button className="btn small" onClick={() => void addBonus(o.id!)} data-testid="alarm-today-open-bonus">
-                    +5 € Zuschlag
-                  </button>
+                  Zuschlag{' '}
+                  {[300, 500, 1000].map((c) => (
+                    <button key={c} className="btn small" onClick={() => void addBonus(o.id!, c)} data-testid={c === 500 ? 'alarm-today-open-bonus' : `alarm-today-open-bonus-${c}`}>
+                      +{c / 100} €
+                    </button>
+                  ))}
+                  {o.bonus_undo && (
+                    <button className="btn small" onClick={() => void addBonus(o.id!, 'undo')} title="Den letzten Zuschlag vom Alarm-Handy zurücknehmen" data-testid="alarm-today-open-bonus-undo">
+                      zurück
+                    </button>
+                  )}
                 </>
               )}
             </li>

@@ -550,3 +550,93 @@ test('the tablet says the driver is nearly here and when drivers wait long on av
   await expect(page.getByTestId('tablet-wait-hint')).toHaveText('Fahrer warten hier diese Woche im Schnitt 7,5 min an der Theke. „Gleich fertig“ und früheres Fertigmelden helfen.');
   await page.screenshot({ path: 'test-results/tablet-33.png' });
 });
+
+test('the tablet plays two high tones when a driver is nearly here and shows the wait per hour (D-409, D-410)', async ({ page }) => {
+  const now = Date.now();
+  let eta: number | null = null;
+  await page.addInitScript(() => {
+    const played: string[] = [];
+    (window as unknown as { __tones: string[] }).__tones = played;
+    class FakeCtx {
+      state = 'running';
+      currentTime = 0;
+      destination = {};
+      resume() {
+        return Promise.resolve();
+      }
+      suspend() {
+        return Promise.resolve();
+      }
+      createGain() {
+        return { gain: { setValueAtTime() {}, exponentialRampToValueAtTime() {} }, connect: (x: unknown) => x };
+      }
+      createOscillator() {
+        const o = { type: 'sine', frequency: { value: 0 }, connect: (x: unknown) => x, start: () => played.push(`${o.frequency.value}/${o.type}`), stop() {} };
+        return o;
+      }
+    }
+    (window as unknown as { AudioContext: unknown }).AudioContext = FakeCtx;
+  });
+  const order = () => ({
+    id: 'ord_t3',
+    external_id: 'LIEFO-34',
+    status: 'preparing',
+    assignment_status: 'driver_assigned',
+    possible_duplicate_of: null,
+    duplicate_confirmed: false,
+    est_prep_min: 15,
+    ordered_at: new Date(now - 10 * 60_000).toISOString(),
+    ready_at: null,
+    accept_by: null,
+    driver: { first_name: 'Lea', eta_at_restaurant: eta ? new Date(eta).toISOString() : null, waiting_since: null },
+    dropoff: 'handover',
+    items: [{ name: 'Classic Burger', qty: 1 }],
+    customer_first_name: 'Mira',
+    total_cents: 1090,
+    paid: true,
+  });
+  await page.route('**/functions/v1/liefo/**', async (route) => {
+    const req = route.request();
+    const path = new URL(req.url()).pathname.replace(/.*\/liefo/, '');
+    if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': '*' } });
+    const json = (body: unknown) =>
+      route.fulfill({ status: 200, contentType: 'application/json', headers: { 'access-control-allow-origin': '*', 'access-control-expose-headers': 'x-liefo-console', 'x-liefo-console': 'online' }, body: JSON.stringify(body) });
+    if (path === '/api/v1/restaurant') return json({ id: 'rst_burgerwerk', name: 'Burgerwerk Rotebühl', paused_until: null, extra_prep_min: 0 });
+    if (path === '/api/v1/orders') return json({ orders: [order()] });
+    if (path === '/api/v1/week')
+      return json({
+        from: '2026-12-01',
+        to: '2026-12-07',
+        days: 7,
+        orders: 312,
+        delivered: 298,
+        avg_counter_wait_min: 4.1,
+        late_ready: 11,
+        slow_reports_30: 2,
+        wait_by_hour: [
+          { hour: 12, avg_min: 2.5, n: 40 },
+          { hour: 13, avg_min: 7.5, n: 52 },
+          { hour: 19, avg_min: 4, n: 61 },
+        ],
+      });
+    return json({});
+  });
+  await page.clock.install({ time: new Date(now) });
+  await page.goto('./#/tablet?key=lk_burgerwerk_fix_test');
+  await expect(page.getByTestId('tablet-order-LIEFO-34')).toBeVisible();
+  await page.getByLabel('Ton', { exact: true }).check();
+  // Lea is 2 minutes away at the next poll: two high tones, once
+  eta = now + 62_000 + 2 * 60_000;
+  await page.clock.fastForward(61_000);
+  await expect(page.getByTestId('tablet-here')).toBeVisible({ timeout: 70_000 });
+  await expect.poll(() => page.evaluate(() => (window as unknown as { __tones: string[] }).__tones.filter((x) => x === '1047/sine').length)).toBe(2);
+  await page.clock.fastForward(61_000);
+  await page.waitForTimeout(300);
+  expect(await page.evaluate(() => (window as unknown as { __tones: string[] }).__tones.filter((x) => x === '1047/sine').length)).toBe(2);
+  // the wait per hour (D-410)
+  await page.getByTestId('tablet-week').locator('> summary').click();
+  await expect(page.getByTestId('tablet-week-hours')).toHaveText('Theke je Stunde: 12 Uhr 2,5 min · 13 Uhr 7,5 min · 19 Uhr 4 min');
+  await expect(page.getByTestId('tablet-week-hours').locator('.warn')).toHaveText(' · 13 Uhr 7,5 min');
+  await page.getByTestId('tablet-week').screenshot({ path: 'test-results/tablet-week-hours.png' });
+});
+

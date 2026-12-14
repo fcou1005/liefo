@@ -3,7 +3,8 @@ import { useEffect, useRef, useState } from 'react';
 import { useRole } from '../hooks/useRole';
 import { sha256Hex } from '../live/b64';
 import { exportSettings, importSettings, SETTINGS_NAMES } from '../ui/consoleSettings';
-import { useBridge, type BridgeStatus, type ServerRun, type RestoreView, type SetupState } from '../live/bridge';
+import { useBridge, type BackupCheck, type BridgeStatus, type ServerRun, type RestoreView, type SetupState } from '../live/bridge';
+import { decryptBackup, encryptBackup, isEncrypted, MIN_PASSWORD } from '../ui/backupCrypto';
 import { appUrl, FUNCTION_URL } from '../live/config';
 import { callFn } from '../live/http';
 import { useMeta, useMirror } from '../state/mirror';
@@ -428,6 +429,28 @@ function SetupChecklist() {
           <span className="muted">Liefos eigene Tabellen als JSON, ohne Schlüssel und Push-Abos.</span>
         </p>
         <BackupBox state={state} onState={setState} />
+        {state.month_open && (
+          // the month before not closed by the 5th (D-405)
+          <p className="small warn" data-testid="setup-month-open">
+            {state.month_open.slice(5, 7)}/{state.month_open.slice(0, 4)} ist noch nicht abgeschlossen: nach dem Lohnexport unter „Tagesberichte“ „Monat abschließen“.
+          </p>
+        )}
+        {state.notice_confirm && (
+          // the last important notice (D-415)
+          <p className={`small ${state.notice_confirm.missing.length ? 'warn' : 'muted'}`} data-testid="setup-notice-confirm">
+            Wichtige Nachricht „{state.notice_confirm.text}“: {state.notice_confirm.confirmed} von {state.notice_confirm.total} bestätigt
+            {state.notice_confirm.missing.length ? `, fehlt: ${state.notice_confirm.missing.join(', ')}` : ''}.
+          </p>
+        )}
+        {state.due_open && state.due_open.length > 0 && (
+          // answers awaited by a time (D-415)
+          <p className="small" data-testid="setup-due-open">
+            Antwort erwartet:{' '}
+            {state.due_open
+              .map((x) => `${x.name} bis ${new Date(x.due_at).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Berlin' })}${x.late ? ' (überfällig)' : ''}`)
+              .join(', ')}
+          </p>
+        )}
         {state.push_gone ? (
           <p className="small warn" data-testid="setup-push-gone">
             {state.push_gone} {state.push_gone === 1 ? 'Fahrer-Handy bekommt' : 'Fahrer-Handys bekommen'} keine Pushes mehr (vom Push-Dienst abgelehnt); die Fahrer-App bittet um Neu-Aktivieren.
@@ -470,14 +493,31 @@ function BackupBox({ state, onState }: { state: SetupState; onState: (s: SetupSt
   const [confirm, setConfirm] = useState('');
   // only one driver's rows (D-389)
   const [onlyDriver, setOnlyDriver] = useState('');
+  // the way back of the last restore (D-397), the read test (D-398), a password for files (D-404)
+  const [undo, setUndo] = useState<string | null>(null);
+  const [check, setCheck] = useState<BackupCheck | null>(state.backup_check ?? null);
+  const [pw, setPw] = useState('');
   const load = () =>
     void b.backups().then((r) => {
       if ('error' in r) setMsg(r.error);
       else {
         setList(r.backups);
+        setUndo(r.undo?.name ?? null);
+        if (r.backup_check !== undefined) setCheck(r.backup_check);
         if (!source && r.backups[0]) setSource(r.backups[0].name);
       }
     });
+  const save = async (data: unknown, name: string) => {
+    // with a password the file is encrypted here, in the browser (D-404)
+    const out = pw ? await encryptBackup(JSON.stringify(data), pw) : data;
+    const url = URL.createObjectURL(new Blob([JSON.stringify(out)], { type: 'application/json' }));
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = pw ? name.replace(/\.json$/, '.verschluesselt.json') : name;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+  const dt = (ms: number) => new Date(ms).toLocaleString('de-DE', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Berlin' });
   const from = (): { backup: string } | { rows: Record<string, unknown>[] } | null => (source === 'file' ? (file ? { rows: file[table] ?? [] } : null) : source ? { backup: source } : null);
   const preview = () => {
     const f = from();
@@ -532,15 +572,11 @@ function BackupBox({ state, onState }: { state: SetupState; onState: (s: SetupSt
                   {x.name} ({kb(x.size)}){' '}
                   <button
                     className="link-btn"
+                    disabled={pw.length > 0 && pw.length < MIN_PASSWORD}
                     onClick={() =>
                       void b.backupGet(x.name).then((r) => {
                         if ('error' in r && typeof r.error === 'string') return setMsg(r.error);
-                        const url = URL.createObjectURL(new Blob([JSON.stringify(r)], { type: 'application/json' }));
-                        const a = document.createElement('a');
-                        a.href = url;
-                        a.download = x.name;
-                        a.click();
-                        setTimeout(() => URL.revokeObjectURL(url), 1000);
+                        void save(r, x.name).then(() => setMsg(pw ? `${x.name} verschlüsselt heruntergeladen; ohne das Passwort ist die Datei nicht lesbar.` : ''));
                       })
                     }
                     data-testid="backup-download"
@@ -553,6 +589,28 @@ function BackupBox({ state, onState }: { state: SetupState; onState: (s: SetupSt
             : 'Noch keine Sicherung im Speicher.'}
         </p>
       )}
+      {check && (
+        // the newest backup read once a week (D-398)
+        <p className={check.ok ? 'muted' : 'warn'} data-testid="backup-check">
+          {check.ok
+            ? `Lesetest ${dt(check.at)}: ${check.name} lesbar, ${check.tables} Tabellen, ${check.rows.toLocaleString('de-DE')} Zeilen.`
+            : `Lesetest ${dt(check.at)}: ${check.name} nicht lesbar (${check.error ?? 'unbekannt'}). „Jetzt sichern“ und die Datei herunterladen.`}
+        </p>
+      )}
+      <p className="row-btns">
+        {/* downloads and files with a password (D-404) */}
+        <input
+          type="password"
+          value={pw}
+          onChange={(e) => setPw(e.target.value)}
+          placeholder="Passwort für Dateien (optional)"
+          autoComplete="new-password"
+          aria-label="Passwort für Sicherungsdateien"
+          style={{ width: '14rem' }}
+          data-testid="backup-password"
+        />{' '}
+        <span className="muted">{pw && pw.length < MIN_PASSWORD ? `mindestens ${MIN_PASSWORD} Zeichen` : 'Mit Passwort wird die Datei im Browser verschlüsselt; es wird nirgends gespeichert.'}</span>
+      </p>
       <p className="row-btns">
         Zurückholen aus{' '}
         <select value={source} onChange={(e) => (setSource(e.target.value), setView(null))} aria-label="Sicherung" data-testid="restore-source">
@@ -571,14 +629,20 @@ function BackupBox({ state, onState }: { state: SetupState; onState: (s: SetupSt
             onChange={(e) => {
               const f = e.target.files?.[0];
               if (!f) return;
-              void f.text().then((t) => {
+              void f.text().then(async (t) => {
                 try {
-                  const x = JSON.parse(t) as { tables?: Record<string, Record<string, unknown>[]> };
+                  let raw = JSON.parse(t) as unknown;
+                  // an encrypted one needs the password (D-404)
+                  if (isEncrypted(raw)) {
+                    if (!pw) return setMsg('Verschlüsselte Sicherung: erst das Passwort eingeben, dann die Datei wählen.');
+                    raw = JSON.parse(await decryptBackup(raw, pw));
+                  }
+                  const x = raw as { tables?: Record<string, Record<string, unknown>[]> };
                   if (!x.tables) throw new Error('keine Sicherung');
                   setFile(x.tables);
                   setMsg('');
-                } catch {
-                  setMsg('Das ist keine Liefo-Sicherung.');
+                } catch (err) {
+                  setMsg(err instanceof Error && /Passwort/.test(err.message) ? err.message : 'Das ist keine Liefo-Sicherung.');
                 }
               });
             }}
@@ -628,7 +692,7 @@ function BackupBox({ state, onState }: { state: SetupState; onState: (s: SetupSt
                 disabled={confirm !== view.table}
                 onClick={() => {
                   const f = from();
-                  if (f) void b.restore(table, f, confirm, onlyDriver || null).then((r) => ('error' in r ? setMsg(r.error) : (setView(r), setConfirm(''))));
+                  if (f) void b.restore(table, f, confirm, onlyDriver || null).then((r) => ('error' in r ? setMsg(r.error) : (setView(r), setConfirm(''), setUndo(r.undo ?? null))));
                 }}
                 data-testid="restore-go"
               >
@@ -637,6 +701,26 @@ function BackupBox({ state, onState }: { state: SetupState; onState: (s: SetupSt
             </p>
           ) : null}
         </div>
+      )}
+      {undo && (
+        // the last restore taken back (D-397), 7 days
+        <p className="row-btns" data-testid="restore-undo-row">
+          Letztes Zurückholen ({undo.replace(/^undo-/, '').replace(/\.json$/, '')}):{' '}
+          <button
+            className="btn small"
+            onClick={() =>
+              void b.restoreUndo(undo).then((r) => {
+                if ('error' in r) return setMsg(r.error);
+                setUndo(null);
+                setView(null);
+                setMsg(`Rückgängig gemacht: ${r.restored} Zeilen wie vorher, ${r.removed} neu angelegte entfernt.`);
+              })
+            }
+            data-testid="restore-undo"
+          >
+            Zurückholen rückgängig
+          </button>
+        </p>
       )}
       <p>
         <label className="toggle">
@@ -691,6 +775,27 @@ function BackupBox({ state, onState }: { state: SetupState; onState: (s: SetupSt
         // information, deleting, restoring with the time (D-390)
         <details data-testid="privacy-log">
           <summary>Datenschutz-Protokoll ({state.privacy_log.length})</summary>
+          <button
+            className="btn small"
+            onClick={() =>
+              // all entries as CSV for the accountability (D-403)
+              void b.privacyLog().then((r) => {
+                if ('error' in r) return setMsg(r.error);
+                const name = (id?: string) => (id ? (drivers.find(([x]) => x === id)?.[1] ?? id) : '');
+                const q = (t: string) => `"${t.replace(/"/g, '""')}"`;
+                const csv = `\uFEFF${['Zeit;Art;Fahrer;Detail', ...r.privacy_log.map((e) => [new Date(e.at).toLocaleString('de-DE', { timeZone: 'Europe/Berlin' }), q(PRIVACY_WHAT[e.what] ?? e.what), q(name(e.driver_id)), q(e.detail ?? '')].join(';'))].join('\r\n')}\r\n`;
+                const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = `liefo-datenschutz-protokoll-${berlinDay(Date.now())}.csv`;
+                a.click();
+                setTimeout(() => URL.revokeObjectURL(url), 1000);
+              })
+            }
+            data-testid="privacy-csv"
+          >
+            Als CSV
+          </button>
           <ul>
             {state.privacy_log.map((e, i) => (
               <li key={`${e.at}-${i}`}>

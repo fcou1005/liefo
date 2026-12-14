@@ -22,13 +22,15 @@ export interface SettlementRow {
   avgCounterWaitMin: number | null;
   /** Ready later than planned, over orders that were ready late. */
   lateReady: number;
+  /** The wait at the counter per hour of the driver's arrival (D-410): pickups and average minutes; missing before 14.12.2026. */
+  counterByHour?: Record<string, [number, number]>;
   ratings: { ok: number; missing: number; cold: number; not_arrived: number };
 }
 
 const avg = (xs: number[]) => (xs.length ? Math.round((xs.reduce((a, b) => a + b, 0) / xs.length) * 10) / 10 : null);
 
 export function settlement(store: Store, from: SimTime, to: SimTime, restaurantId?: Id): SettlementRow[] {
-  const rows = new Map<Id, SettlementRow & { delivery: number[]; counter: number[] }>();
+  const rows = new Map<Id, SettlementRow & { delivery: number[]; counter: number[]; byHour: Map<number, number[]> }>();
   for (const r of store.values('restaurants')) {
     if (restaurantId && r.id !== restaurantId) continue;
     rows.set(r.id, {
@@ -48,6 +50,7 @@ export function settlement(store: Store, from: SimTime, to: SimTime, restaurantI
       ratings: { ok: 0, missing: 0, cold: 0, not_arrived: 0 },
       delivery: [],
       counter: [],
+      byHour: new Map(),
     });
   }
   const pickups = new Map<Id, { arrivedAt: SimTime | null; doneAt: SimTime | null }>();
@@ -68,9 +71,19 @@ export function settlement(store: Store, from: SimTime, to: SimTime, restaurantI
     if (o.paid === false) row.cashCents = (row.cashCents ?? 0) + o.totalCents;
     row.delivery.push((o.deliveredAt - o.orderedAt) / 60);
     const p = pickups.get(o.id);
-    if (p?.arrivedAt != null && p.doneAt != null) row.counter.push(Math.max(0, p.doneAt - p.arrivedAt) / 60);
+    if (p?.arrivedAt != null && p.doneAt != null) {
+      const m = Math.max(0, p.doneAt - p.arrivedAt) / 60;
+      row.counter.push(m);
+      const h = Math.floor(p.arrivedAt / 3600) % 24;
+      row.byHour.set(h, [...(row.byHour.get(h) ?? []), m]);
+    }
   }
-  return [...rows.values()].map(({ delivery, counter, ...row }) => ({ ...row, avgDeliveryMin: avg(delivery), avgCounterWaitMin: avg(counter) }));
+  return [...rows.values()].map(({ delivery, counter, byHour, ...row }) => ({
+    ...row,
+    avgDeliveryMin: avg(delivery),
+    avgCounterWaitMin: avg(counter),
+    ...(byHour.size ? { counterByHour: Object.fromEntries([...byHour].sort(([a], [b]) => a - b).map(([h, xs]) => [String(h), [xs.length, avg(xs) ?? 0] as [number, number]])) } : {}),
+  }));
 }
 
 const num = (x: number | null, digits = 1) => (x === null ? '' : x.toFixed(digits).replace('.', ','));
