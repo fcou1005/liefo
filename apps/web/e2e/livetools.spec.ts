@@ -4414,7 +4414,7 @@ test('live tab: leave rules with a second yes, what a request costs, the calenda
     if (route.request().method() === 'OPTIONS') return route.fallback();
     const body = JSON.parse(route.request().postData() ?? '{}') as Record<string, unknown>;
     if (body.force !== true)
-      return route.fulfill({ status: 409, contentType: 'application/json', headers: { 'access-control-allow-origin': '*' }, body: JSON.stringify({ error: { code: 'leave_rule', message: 'schon 1 im Urlaub am Di., 05.01., Mi., 06.01.. Trotzdem genehmigen?' } }) });
+      return route.fulfill({ status: 409, contentType: 'application/json', headers: { 'access-control-allow-origin': '*' }, body: JSON.stringify({ error: { code: 'leave_rule', message: 'schon 1 im Urlaub am Di., 05.01., Mi., 06.01. Trotzdem genehmigen?' } }) });
     return route.fallback();
   });
   await page.clock.install({ time: new Date('2026-12-21T15:00:00Z') });

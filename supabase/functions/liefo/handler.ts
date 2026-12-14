@@ -7376,7 +7376,7 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
       if (list.some((x) => x.from <= req.to && x.to >= req.from)) return { status: 409, code: 'overlap', error: 'Überschneidet sich mit eingetragenem Urlaub' };
       // against the leave rules only with a yes (D-558)
       const rule = leaveRuleText(leaveRuleHits(leave, ops.leaveRules, driverId, req.from, req.to), ops.leaveRules?.max);
-      if (rule && !force) return { status: 409, code: 'leave_rule', error: `${rule}. Trotzdem genehmigen?` };
+      if (rule && !force) return { status: 409, code: 'leave_rule', error: `${rule}${rule.endsWith('.') ? '' : '.'} Trotzdem genehmigen?` };
       leave = { ...leave, [driverId]: [...list, { from: req.from, to: req.to, ...(req.half ? { half: true } : {}) }].sort((a, b) => a.from.localeCompare(b.from)) };
     }
     const done: LeaveRequest = { ...req, status: ok ? 'ok' : 'no', answeredAt: deps.now(), ...(answer ? { answer } : {}) };

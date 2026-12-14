@@ -6288,7 +6288,7 @@ describe('leaving closes the app, leave in parts, leave rules, work time from th
     const id = r.leave.requests[0].id;
     const no = await t.post('/console/leave-answer', { driver_id: lea.id, id, ok: true });
     expect(no.status).toBe(409);
-    expect(await no.json()).toMatchObject({ error: { code: 'leave_rule', message: 'schon 1 im Urlaub am Di., 22.12.. Trotzdem genehmigen?' } });
+    expect(await no.json()).toMatchObject({ error: { code: 'leave_rule', message: 'schon 1 im Urlaub am Di., 22.12. Trotzdem genehmigen?' } });
     const ok = await (await t.post('/console/leave-answer', { driver_id: lea.id, id, ok: true, force: true })).json();
     expect(ok.leave[lea.id]).toEqual([{ from: '2026-12-22', to: '2026-12-23' }]);
     // within the rules: buttons in the push
