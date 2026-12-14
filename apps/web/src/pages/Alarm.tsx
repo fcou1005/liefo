@@ -118,6 +118,8 @@ interface TodayAlarm {
   notice_missing?: { text: string; missing: string[] };
   /** What is to do today besides (D-471). */
   todo?: string[];
+  /** Late eAUs to tick here (D-513). */
+  eau_open?: { driver_id: string; name: string; from: string; until: string }[];
 }
 
 const hm = (m: number) => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
@@ -155,12 +157,12 @@ export function TodayShifts() {
       setNote(`An alle geschickt: ${r.body.asked} Fahrer gefragt.`);
     } else setNote((r.body as unknown as { error?: { message?: string } } | null)?.error?.message ?? errorText(r));
   };
-  // "Sicherung prüfen": a backup now from here (D-491)
-  const backupNow = async () => {
+  // "Sicherung prüfen": a backup now from here (D-491); an eAU ticked (D-513)
+  const backupNow = async (path = '/alarm/today-backup', extra: Record<string, string> = {}) => {
     const reg = await navigator.serviceWorker.ready;
     const sub = await reg.pushManager.getSubscription();
     if (!sub) return;
-    const r = await callFn<TodayAlarm & { message: string }>('/alarm/today-backup', { body: { endpoint: sub.endpoint } });
+    const r = await callFn<TodayAlarm & { message: string }>(path, { body: { endpoint: sub.endpoint, ...extra } });
     if (r.status === 200) {
       setView(r.body);
       setNote(r.body.message);
@@ -275,6 +277,16 @@ export function TodayShifts() {
               Jetzt sichern
             </button>
           )}{' '}
+          {(view.eau_open ?? []).map((x) => (
+            <button
+              key={`${x.driver_id}-${x.from}`}
+              className="btn small"
+              onClick={() => void backupNow('/alarm/today-eau', { driver_id: x.driver_id, from: x.from })}
+              data-testid={`alarm-todo-eau-${x.driver_id}`}
+            >
+              eAU {x.name} ({x.from.slice(8, 10)}.{x.from.slice(5, 7)}.–{x.until.slice(8, 10)}.{x.until.slice(5, 7)}.) abgerufen
+            </button>
+          ))}{' '}
           <a className="btn small" href="#/dispatch?live=1" data-testid="alarm-todo-console">
             In der Konsole erledigen
           </a>

@@ -604,8 +604,28 @@ class LiveBridge {
   }
 
   /** The eAU of a sick call fetched, or not (D-359). */
-  async eau(driverId: string, from: string, done: boolean): Promise<{ eau: EauSpell[] } | { error: string }> {
-    const r = await this.post<{ eau: EauSpell[] }>('/console/eau', { driver_id: driverId, from, done });
+  async eau(driverId: string, from: string, done: boolean): Promise<{ eau: EauSpell[]; child_cert?: EauSpell[] } | { error: string }> {
+    const r = await this.post<{ eau: EauSpell[]; child_cert?: EauSpell[] }>('/console/eau', { driver_id: driverId, from, done });
+    return r.status === 200 ? r.body : { error: errorText(r) };
+  }
+  /** Leave of a driver (D-499): a range, or with clear the one starting that day. */
+  async leave(driverId: string, from: string, to: string | null): Promise<{ leave: Record<string, { from: string; to: string }[]> } | { error: string }> {
+    const r = await this.post<{ leave: Record<string, { from: string; to: string }[]> }>('/console/leave', to ? { driver_id: driverId, from_day: from, to_day: to } : { driver_id: driverId, from_day: from, clear: true });
+    return r.status === 200 ? r.body : { error: errorText(r) };
+  }
+  /** The instructions for a new driver at once (D-507), each to confirm. */
+  async firstInstruction(driverId: string, texts: string[]): Promise<{ sent: number; push: { sent: number; failed: number } } | { error: string }> {
+    const r = await this.post<{ sent: number; push: { sent: number; failed: number } }>('/console/first-instruction', { driver_id: driverId, texts });
+    return r.status === 200 ? r.body : { error: errorText(r) };
+  }
+  /** The kept lists cut every Monday (D-505). */
+  async retentionAuto(on: boolean): Promise<{ retention_auto: boolean } | { error: string }> {
+    const r = await this.post<{ retention_auto: boolean }>('/console/retention-auto', { on });
+    return r.status === 200 ? r.body : { error: errorText(r) };
+  }
+  /** Work time records of two years for an inspection (D-498). */
+  async worktime(): Promise<{ from: string; to: string; rows: { day: string; driver_id: string; name: string; start_min: number | null; end_min: number | null; break_min: number; work_min: number }[] } | { error: string }> {
+    const r = await this.post<{ from: string; to: string; rows: { day: string; driver_id: string; name: string; start_min: number | null; end_min: number | null; break_min: number; work_min: number }[] }>('/console/worktime', {});
     return r.status === 200 ? r.body : { error: errorText(r) };
   }
 
@@ -644,8 +664,9 @@ class LiveBridge {
     return r.status === 200 ? r.body : { error: errorText(r) };
   }
   /** DATEV lines ticked as checked for a month, for every console (D-489). */
-  async datevChecked(month: string, keys: string[]): Promise<{ datev_checked: Record<string, string[]> } | { error: string }> {
-    const r = await this.post<{ datev_checked: Record<string, string[]> }>('/console/datev-checked', { month, keys });
+  async datevChecked(month: string, keys: string[]): Promise<{ datev_checked: Record<string, string[]>; datev_checked_by?: Record<string, { by: string; at: number }> } | { error: string }> {
+    // with this console's name (D-515)
+    const r = await this.post<{ datev_checked: Record<string, string[]>; datev_checked_by?: Record<string, { by: string; at: number }> }>('/console/datev-checked', { month, keys, by: browserLabel() });
     return r.status === 200 ? r.body : { error: errorText(r) };
   }
   /** Children of a driver for the days of Kinderkrankengeld (D-492); null removes them. */
@@ -1645,6 +1666,11 @@ export interface ShiftPlan {
   datev_checked?: Record<string, string[]>;
   child_info?: Record<string, { kids: number; single?: boolean }>;
   work_days?: Record<string, number>;
+  /** Who ticked DATEV last (D-515), leave entered (D-499), minutes per week for the 60 h (D-501, D-508), sick child calls (D-506). */
+  datev_checked_by?: Record<string, { by: string; at: number }>;
+  leave?: Record<string, { from: string; to: string }[]>;
+  week_law?: Record<string, Record<string, number>>;
+  child_cert?: Record<string, EauSpell[]>;
 }
 
 /** An important notice as proof of instruction (D-440). */
@@ -1664,6 +1690,8 @@ export interface CashAck {
   at: number;
   collected_cents: number;
   handed_cents: number;
+  /** "Stimmt nicht" with what is wrong (D-503). */
+  disputed?: string;
 }
 
 /** A driver's sums of a month as the payroll got them (D-379). */
@@ -1683,7 +1711,7 @@ export interface MonthClosed {
 /** One entry of the privacy log (D-390). */
 export interface PrivacyEntry {
   at: number;
-  what: 'export' | 'self_export' | 'forget' | 'forget_auto' | 'restore';
+  what: 'export' | 'self_export' | 'forget' | 'forget_auto' | 'restore' | 'worktime';
   driver_id?: string;
   detail?: string;
 }
@@ -1862,6 +1890,8 @@ export interface SetupState {
   /** eAUs late (D-417) and how long what is kept (D-426). */
   eau_late?: { driver_id: string; name: string; from: string; until: string }[];
   retention?: { what: string; keep: string; count?: number; oldest?: string | null; stale?: boolean }[];
+  /** Cut every Monday (D-505). */
+  retention_auto?: boolean;
   /** Instructions due again (D-438), rows gone in the core tables since the day before (D-453). */
   notice_repeat?: { id: number; at: number; text: string }[];
   row_check?: { day: string; drops?: { table: string; before: number; now: number }[]; history?: { day: string; counts: Record<string, number> }[] } | null;

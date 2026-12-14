@@ -47,6 +47,10 @@ import {
   childSickLimit,
   minijobCap,
   vacationDays,
+  bonusRateNote,
+  overWeekLaw,
+  yearPay,
+  leaveTakenDays,
   ruleProblems,
   specialGapText,
   standing,
@@ -258,6 +262,11 @@ function weekWarning(plan: Plan, w: ShiftWishRow, window: { fromMin: number; toM
 }
 
 const rulesOf = (plan: Plan): PlanRules | undefined => (plan.settings ? { maxShiftMin: plan.settings.max_shift_min, minRestMin: plan.settings.min_rest_min } : undefined);
+/** For the proposal (D-501): the dispatcher's limits, but never above 10 h a shift or under the rest of the law. */
+const lawRulesOf = (plan: Plan): PlanRules => ({
+  maxShiftMin: Math.min(plan.settings?.max_shift_min ?? 600, 600),
+  minRestMin: Math.max(plan.settings?.min_rest_min ?? 0, plan.settings?.law_rest_min ?? 660),
+});
 const timeBerlin = (ms: number) => new Intl.DateTimeFormat('de-DE', { timeZone: 'Europe/Berlin', weekday: 'short', hour: '2-digit', minute: '2-digit' }).format(ms);
 
 /** The dispatcher's own limits (D-150) in words. */
@@ -329,7 +338,16 @@ function WishRow({ w, plan, onDone }: { w: ShiftWishRow; plan: Plan; onDone: (r:
   };
   return (
     <tr data-testid="wish-row">
-      <td>{dayLabel(w.day)}</td>
+      <td>
+        {dayLabel(w.day)}
+        {bonusRateNote(w.day) && (
+          // the § 3b rate of the day (D-510)
+          <span className="muted small" data-testid="wish-rate">
+            {' '}
+            · {bonusRateNote(w.day)}
+          </span>
+        )}
+      </td>
       <td title={relText ?? undefined}>
         {w.first_name}
         {relIssues && (
@@ -340,6 +358,13 @@ function WishRow({ w, plan, onDone }: { w: ShiftWishRow; plan: Plan; onDone: (r:
       </td>
       <td>
         {hhmm(w.from_min)}–{hhmm(w.to_min)}
+        {!w.cancelled && overWeekLaw(plan.week_law, w) && (
+          // over the 60 hours of the week with it (D-508)
+          <span className="warn small" data-testid="wish-over-60" title="Mit dieser Schicht über 60 Stunden in der Woche (§ 3 ArbZG)">
+            {' '}
+            · über 60 h/Woche
+          </span>
+        )}
       </td>
       <td>
         {w.cancelled ? (
@@ -761,6 +786,25 @@ function Limits({ plan, onChange }: { plan: Plan; onChange: (limits: Record<stri
           </button>
         </p>
       )}
+      {(() => {
+        // the year of those with a mini job limit (D-504): 12 times the monthly limit
+        const rows = sorted
+          .filter((d) => plan.limits?.[d.id] != null && plan.limits[d.id]! <= minijobCap(year))
+          .map((d) => ({ d, pay: yearPay(plan.earnings, plan.month_closed, d.id, year, month) }))
+          .filter((x) => x.pay > 0);
+        return rows.length > 0 ? (
+          <p className="small" data-testid="limits-year">
+            Jahr {year} bisher (inkl. Trinkgeld, Grenze 12 × {euro(minijobCap(year))} = {euro(12 * minijobCap(year))}):{' '}
+            {rows.map((x, i) => (
+              <span key={x.d.id} className={x.pay > 12 * minijobCap(year) ? 'warn' : undefined}>
+                {i ? ', ' : ''}
+                {x.d.name} {euro(x.pay)}
+                {x.pay > 12 * minijobCap(year) ? ' – über der Jahresgrenze' : ''}
+              </span>
+            ))}
+          </p>
+        ) : null;
+      })()}
       <p className="muted small">
         Monatsgrenze in Euro, z. B. für einen Minijob; die gültige Grenze trägst du selbst ein. Beim Bestätigen warnt der Plan, wenn der Fahrer mit der Schicht voraussichtlich darüber käme: Verdienst laut Tagesberichten plus bestätigte
         Schichten ab heute, mal seinem Stundenverdienst (ohne eigene Daten: dem der Flotte).
@@ -856,10 +900,12 @@ function ProposalBox({
         fleet_rate_cents_per_h: plan.fleet_rate_cents_per_h,
         limits: plan.limits,
         week: weekOf(plan),
-        rules: rulesOf(plan),
+        // the dispatcher's limits, at least the law's: 10 h a shift, the rest of § 5 ArbZG (D-501)
+        rules: lawRulesOf(plan),
         reliability: plan.reliability,
         monthMinutes: Object.fromEntries(Object.entries(plan.month_minutes ?? {}).map(([id, m]) => [id, m.driven_min + m.planned_min])),
         avg24: plan.avg_24w,
+        weekLaw: plan.week_law,
       },
       plan.wishes,
       day,
@@ -943,13 +989,19 @@ function ProposalBox({
               </tbody>
             </table>
           )}
-          {(shown.gaps.length > 0 || shown.overLimit.length > 0 || shown.overWeek.length > 0 || shown.overRules.length > 0 || shown.overAvg.length > 0) && (
+          {(shown.gaps.length > 0 || shown.overLimit.length > 0 || shown.overWeek.length > 0 || shown.overRules.length > 0 || shown.overAvg.length > 0 || shown.overLaw.length > 0) && (
             <p className="small" data-testid="proposal-gaps">
               {shown.gaps.length > 0 && <span className="err">Danach fehlen noch Fahrer: {hoursText(shown.gaps)}. </span>}
               {shown.overLimit.length > 0 && <span className="warn">Über der Verdienstgrenze, nicht vorgeschlagen: {shown.overLimit.join(', ')}. </span>}
               {shown.overWeek.length > 0 && <span className="warn">Über den gewünschten Wochenstunden, nicht vorgeschlagen: {shown.overWeek.join(', ')}. </span>}
               {shown.overRules.length > 0 && <span className="warn">Gegen Schichtlänge oder Ruhezeit, nicht vorgeschlagen: {shown.overRules.join(', ')}. </span>}
               {shown.overAvg.length > 0 && <span className="warn" data-testid="propose-over-avg">Über 46 h im 24-Wochen-Schnitt, nicht vorgeschlagen: {shown.overAvg.join(', ')}.</span>}
+              {shown.overLaw.length > 0 && (
+                <span className="warn" data-testid="propose-over-law">
+                  {' '}
+                  Damit über 60 h in der Woche, nicht vorgeschlagen: {shown.overLaw.join(', ')}.
+                </span>
+              )}
               {shown.gaps.length > 0 && (
                 <>
                   {' '}
@@ -1150,6 +1202,11 @@ function NoticeBox({ plan, onDone }: { plan: Plan; onDone: (n: NoticeView | null
   const b = useBridge();
   const [text, setText] = useState('');
   const [msg, setMsg] = useState('');
+  // all proofs of instruction to print (D-509)
+  const [printAll, setPrintAll] = useState<{ at: number; pages: [string, { id: number; at: number; text: string; confirmedAt: number | null }[]][] } | null>(null);
+  useEffect(() => {
+    if (printAll) window.print();
+  }, [printAll]);
   // to a group (D-322), texts kept on this computer as templates; or to ticked drivers as single messages (D-362)
   // a saved group as „group:Name“ (D-402)
   const [to, setTo] = useState<string>('all');
@@ -1411,9 +1468,34 @@ function NoticeBox({ plan, onDone }: { plan: Plan; onDone: (n: NoticeView | null
         >
           Bestätigungen als CSV
         </button>{' '}
+        <button
+          className="btn small"
+          onClick={() =>
+            void b.noticeConfirmations().then((r) => {
+              if ('error' in r) return setMsg(r.error);
+              if (!r.notices.length) return setMsg('Noch keine wichtige Nachricht mit Bestätigung.');
+              // one page per driver (D-509), as "Nachweis drucken" in his card (D-484)
+              const by = new Map<string, { id: number; at: number; text: string; confirmedAt: number | null }[]>();
+              r.notices.forEach((n, i) => n.drivers.forEach((d) => by.set(d.name, [...(by.get(d.name) ?? []), { id: i, at: n.at, text: n.text, confirmedAt: d.confirmed_at ?? null }])));
+              setPrintAll({ at: Date.now(), pages: [...by].sort(([a], [c]) => a.localeCompare(c, 'de')) });
+            })
+          }
+          data-testid="notice-print-all"
+        >
+          Nachweise aller Fahrer drucken
+        </button>{' '}
         <span className="muted">Nachweis für Unterweisungen: wichtige Nachrichten der letzten 3 Jahre, wer wann bestätigt hat.</span>
       </p>
       {msg && <p className="small">{msg}</p>}
+      {printAll &&
+        createPortal(
+          <div data-testid="notice-print-pages">
+            {printAll.pages.map(([name, list]) => (
+              <InstructionPrint key={name} name={name} list={list} generatedAt={printAll.at} />
+            ))}
+          </div>,
+          document.body,
+        )}
     </details>
   );
 }
@@ -3105,6 +3187,15 @@ function DriverExtras({ plan, driverId, name, names }: { plan: Plan; driverId: s
   const [log, setLog] = useState<DirectMessage[] | null>(null);
   // sick calls that need an eAU (D-359), templates with {Name} (D-365)
   const [eau, setEau] = useState(plan.eau?.[driverId] ?? []);
+  // the doctor's note for a sick child (D-506)
+  const [cert, setCert] = useState(plan.child_cert?.[driverId] ?? []);
+  // leave entered (D-499)
+  const [leave, setLeave] = useState(plan.leave?.[driverId] ?? []);
+  const [leaveFrom, setLeaveFrom] = useState('');
+  const [leaveTo, setLeaveTo] = useState('');
+  // the instructions for a new driver (D-507): the important templates of this computer
+  const firstTexts = loadTemplates().filter((t) => loadNoticeTemplateOpts()[t]?.confirm);
+  const [firstPick, setFirstPick] = useState<string[] | null>(null);
   const [templates, setTemplates] = useState(loadMessageTemplates);
   // after "Geht nicht" his next shift, to offer it to the others (D-375)
   const next =
@@ -3262,6 +3353,104 @@ function DriverExtras({ plan, driverId, name, names }: { plan: Plan; driverId: s
           </span>
         )}
       </p>
+      {cert.length > 0 && (
+        <p data-testid="driver-child-cert">
+          {cert.map((x) => (
+            <label key={x.from}>
+              <input
+                type="checkbox"
+                checked={x.eau_at != null}
+                onChange={(e) =>
+                  void b.eau(driverId, x.from, e.target.checked).then((r) => {
+                    if ('error' in r) setMsg(r.error);
+                    else setCert(r.child_cert ?? []);
+                  })
+                }
+                data-testid={`driver-child-cert-${x.from}`}
+              />{' '}
+              Kind krank {dm(x.from)}–{dm(x.until)}: ärztliche Bescheinigung liegt vor
+            </label>
+          ))}
+        </p>
+      )}
+      {perWeek > 0 && (
+        // leave by law against what is entered this year (D-499)
+        <div className="muted small" data-testid="driver-leave-taken">
+          Urlaub {(plan.today ?? '').slice(0, 4)}: eingetragen {String(leaveTakenDays(leave, Number((plan.today ?? '').slice(0, 4)), perWeek)).replace('.', ',')} von{' '}
+          {String(vacationDays(perWeek)).replace('.', ',')} Tagen
+          {leave.map((x) => (
+            <span key={x.from} data-testid="driver-leave-range">
+              {' '}
+              · {dm(x.from)}–{dm(x.to)}{' '}
+              <button
+                className="btn small"
+                onClick={() =>
+                  void b.leave(driverId, x.from, null).then((r) => {
+                    if ('error' in r) setMsg(r.error);
+                    else setLeave(r.leave[driverId] ?? []);
+                  })
+                }
+                aria-label={`Urlaub ab ${dm(x.from)} entfernen`}
+              >
+                ×
+              </button>
+            </span>
+          ))}
+          <br />
+          <input type="date" value={leaveFrom} onChange={(e) => setLeaveFrom(e.target.value)} aria-label="Urlaub von" data-testid="driver-leave-from" />–
+          <input type="date" value={leaveTo} onChange={(e) => setLeaveTo(e.target.value)} aria-label="Urlaub bis" data-testid="driver-leave-to" />{' '}
+          <button
+            className="btn small"
+            disabled={!leaveFrom || !leaveTo}
+            onClick={() =>
+              void b.leave(driverId, leaveFrom, leaveTo).then((r) => {
+                if ('error' in r) setMsg(r.error);
+                else {
+                  setLeave(r.leave[driverId] ?? []);
+                  setLeaveFrom('');
+                  setLeaveTo('');
+                }
+              })
+            }
+            data-testid="driver-leave-add"
+          >
+            Urlaub eintragen
+          </button>
+        </div>
+      )}
+      {firstTexts.length > 0 && (
+        // the important templates at once for a new driver (D-507)
+        <div className="small" data-testid="driver-first">
+          {firstPick === null ? (
+            <button className="btn small" onClick={() => setFirstPick(firstTexts)} data-testid="driver-first-open">
+              Erstunterweisung senden …
+            </button>
+          ) : (
+            <>
+              {firstTexts.map((t) => (
+                <label key={t} className="block">
+                  <input type="checkbox" checked={firstPick.includes(t)} onChange={(e) => setFirstPick(e.target.checked ? [...firstPick, t] : firstPick.filter((x) => x !== t))} />{' '}
+                  {t.length > 60 ? `${t.slice(0, 59)}…` : t}
+                </label>
+              ))}
+              <button
+                className="btn small"
+                disabled={!firstPick.length}
+                onClick={() =>
+                  void b.firstInstruction(driverId, firstPick).then((r) => {
+                    if ('error' in r) return setMsg(r.error);
+                    setFirstPick(null);
+                    setMsg(`${r.sent} ${r.sent === 1 ? 'Unterweisung' : 'Unterweisungen'} an ${name} geschickt${r.push.sent ? ', per Push benachrichtigt' : ', kein Push zugestellt'}; er bestätigt sie in der App.`);
+                  })
+                }
+                data-testid="driver-first-send"
+              >
+                {firstPick.length} senden
+              </button>
+            </>
+          )}
+        </div>
+      )}
       {eau.length > 0 && (
         <p data-testid="driver-eau">
           {eau.map((x) => (

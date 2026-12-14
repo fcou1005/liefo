@@ -575,8 +575,9 @@ class Remote {
   }
 
   /** He confirms his cash of a month (D-444). */
-  async cashAck(month: string): Promise<{ month: string; cash: MonthCash; cash_ack: CashAckView } | { error: string }> {
-    return this.planCall('/driver/cash-ack', { month });
+  async cashAck(month: string, wrong?: string): Promise<{ month: string; cash: MonthCash; cash_ack: CashAckView } | { error: string }> {
+    // or "stimmt nicht" with what is wrong (D-503)
+    return this.planCall('/driver/cash-ack', wrong ? { month, wrong: true, reason: wrong } : { month });
   }
 
   /** "Früher anfangen" (D-326). */
@@ -754,6 +755,8 @@ export interface DriverMonth {
   /** His cash of the month and whether he confirmed it (D-444). */
   cash?: MonthCash;
   cash_ack?: CashAckView | null;
+  /** His leave by law and what the dispatcher entered this year (D-512). */
+  leave?: { year: number; per_week: number; entitled: number; taken: number; ranges: { from: string; to: string }[] } | null;
 }
 export interface MonthCash {
   collected_cents: number;
@@ -761,6 +764,8 @@ export interface MonthCash {
 }
 export interface CashAckView extends MonthCash {
   at: number;
+  /** "Stimmt nicht" with what is wrong (D-503). */
+  disputed?: string;
 }
 
 export interface DriverPlan {

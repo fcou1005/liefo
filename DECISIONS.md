@@ -1067,3 +1067,43 @@ Die Spalten und die Tabelle kommen mit `20261210000001_bonus_free_swap.sql` (bis
 **D-494 Krank im Stundenzettel.** Die Stundenzettel-CSV hat die Spalten „krank (Tage)“ und „Kind krank (Tage)“ mit den Tagen abgesagter Schichten („28.12.“).
 
 **D-495 Gründe der Korrekturen.** Beim abgeschlossenen Monat steht „Gründe: Tag nachgetragen 2×, Bericht nachgetragen 1×“ über alle abgeschlossenen Monate (`correctionReasons`).
+
+**D-496 Aufstockung auf Mindestlohn.** Liegt ein Fahrer unter dem Mindestlohn des Monats (D-477), nennt der Monats-Check den Betrag: „Aufstockung auf Mindestlohn: Can 1,70 €“ (Mindestlohn × Arbeitsstunden minus Verdienst ohne Trinkgeld; Zuschläge zählen nicht). Die Lohn-CSV je Monat und DATEV haben dafür die Spalte „Aufstockung Mindestlohn EUR“ (Betrag, BS 2); in der CSV je Tag bleibt sie leer (`topupCents`).
+
+**D-497 Tarif-Check zum Jahreswechsel.** Im November und Dezember steht unter den Tagesberichten, welche Fahrer mit dem App-Tarif (D-63) im Monat unter dem Mindestlohn des neuen Jahres lagen (ohne Trinkgeld, je Arbeitsstunde; 14,60 € ab 01.01.2027), mit dem Hinweis, Tarif oder Stundenlohn anzupassen (`tariffCheck`).
+
+**D-498 Arbeitszeitnachweis.** „Arbeitszeitnachweis (2 Jahre)“ lädt je Fahrer und Tag Beginn, Ende, Pause, Arbeitszeit und „über 8 Std.“ der letzten zwei Jahre als CSV, für eine Prüfung (§ 16 Abs. 2 ArbZG). Die Tagesberichte bleiben ohnehin (D-426); der Abruf steht im Datenschutz-Protokoll (`/console/worktime`, `workTimeRows`).
+
+**D-499 Urlaub eintragen.** In der Fahrerkarte trägt die Disposition Urlaub von–bis ein (`/console/leave`, `ops.leave`, dieses und letztes Jahr). Die Karte zeigt „eingetragen 1,5 von 10 Tagen“: Montag bis Samstag ohne Feiertage, umgerechnet auf seine Tage pro Woche (D-490), auf halbe Tage (`leaveTaken`).
+
+**D-500 DATEV ohne Lohnart.** Die DATEV-Vorschau nennt Spalten mit Werten im Monat, aber ohne Lohnart, mit ihrer Summe: „Ohne Lohnart, nicht in der Datei: Std. 150 % Weihnachten/1. Mai 4,50 Std.“ (`datevUncoded`).
+
+**D-501 Vorschlag nach Gesetz.** Der Vorschlag (D-137) hält mindestens die Grenzen des Gesetzes ein, auch wenn die Disposition keine eigenen eingestellt hat: höchstens 10 h je Schicht, mindestens die Ruhezeit (D-318), höchstens 60 h in der Woche. Wer darüber käme, steht unter „Damit über 60 h in der Woche, nicht vorgeschlagen“ (`week_law`, `overLaw`).
+
+**D-502 Neue Gruppenmitglieder bekommen offene Unterweisungen sofort.** Kommt ein Fahrer in eine Gruppe mit offener Unterweisung (D-483), bekommt er sie gleich per Push, nicht erst nach 3 Tagen (D-463).
+
+**D-503 Bargeld „stimmt nicht“.** Unter „Mein Monat“ kann der Fahrer statt „Bargeld stimmt“ auch „Stimmt nicht“ mit einem kurzen Grund senden (`disputed`). Der Monats-Check nennt „Bargeld vom Fahrer bestritten: Lea („…“)“, der Stundenzettel schreibt „bestritten“.
+
+**D-504 Minijob im Jahr.** Unter „Verdienstgrenzen“ steht für Fahrer mit Minijob-Grenze die Summe des Jahres gegen 12 × Monatsgrenze (7.236 € 2026, 7.596 € 2027), aus den Tagesberichten und abgeschlossenen Monaten (inkl. Trinkgeld, wie Liefo sie summiert; `yearPay`).
+
+**D-505 Automatisch aufräumen.** Unter den Löschfristen schaltet „Jeden Montag um 18 Uhr nach diesen Fristen aufräumen“ das Aufräumen von D-487 wöchentlich ein (`/console/retention-auto`, `ops.retentionAuto`).
+
+**D-506 Bescheinigung bei Kind krank.** In der Fahrerkarte steht bei Kind-krank-Meldungen „ärztliche Bescheinigung liegt vor“ zum Abhaken, wie die eAU (D-359). Für das Kinderkrankengeld braucht der Fahrer sie bei seiner Kasse; die Disposition hält fest, dass sie vorliegt (`child_cert`).
+
+**D-507 Erstunterweisung.** „Erstunterweisung senden …“ in der Fahrerkarte schickt die wichtigen Vorlagen (D-451) auf einmal nur an diesen Fahrer, jede zum Bestätigen. Die Nachricht an alle bleibt unverändert (`/console/first-instruction`).
+
+**D-508 Wünsche über 60 h im Plan.** Ein Wunsch, mit dem die Woche über 60 Stunden käme, steht im Schichtplan mit „über 60 h/Woche“ (`overWeekLaw`).
+
+**D-509 Alle Nachweise drucken.** „Nachweise aller Fahrer drucken“ bei den Bestätigungen druckt je Fahrer eine Seite wie D-484.
+
+**D-510 Zuschlagssätze im Plan.** Wunschzeilen an 24.12. und 31.12. zeigen „150 % ab 14 Uhr“ bzw. „125 % ab 14 Uhr“, an 25./26.12. und 1.5. „150 %“, an anderen Feiertagen „125 %“ (D-476, `bonusRateNote`).
+
+**D-511 Mindestlohn im Wochenbericht.** Der Wochenbericht nennt Fahrer, deren Verdienst ohne Trinkgeld in den letzten 7 Tagen unter dem Mindestlohn lag (`underMinWage`).
+
+**D-512 „Mein Urlaub“.** Unter „Mein Monat“ sieht der Fahrer seinen gesetzlichen Mindesturlaub, den eingetragenen Urlaub und den Rest.
+
+**D-513 eAU am Alarm-Handy abhaken.** Überfällige eAUs (D-381) stehen am Alarm-Handy unter „Zu tun“ mit „eAU Ida (08.12.–11.12.) abgerufen“ (`/alarm/today-eau`, `eau_open`).
+
+**D-514 Bargeld-Tage in der App.** Unter „Mein Monat“ stehen die Tage mit Bargeld, kassiert und abgegeben.
+
+**D-515 Wer hat „geprüft“ abgehakt.** Die DATEV-Vorschau zeigt „„Geprüft“ zuletzt geändert: Edge · Mac, 27.12., 09:10“ mit dem Namen der Konsole (`ops.datevCheckedBy`).

@@ -20,6 +20,9 @@ import {
   correctionHistoryCsv,
   repeatCorrections,
   correctionReasons,
+  datevUncoded,
+  tariffCheck,
+  minWageCents,
   datevCorrections,
   datevLodas,
   datevSums,
@@ -805,6 +808,10 @@ export function DayReports() {
     cash?: ReturnType<typeof monthCashOpen>;
     /** Lines over 50 % off the month before (D-428), to tick as checked (D-450). */
     odd?: string[];
+    /** Columns with values but no wage type (D-500). */
+    uncoded?: ReturnType<typeof datevUncoded>;
+    /** Who ticked last and when (D-515). */
+    by?: { by: string; at: number };
   } | null>(null);
   const [oddOk, setOddOk] = useState<string[]>([]);
   const [oddWarned, setOddWarned] = useState(false);
@@ -865,7 +872,8 @@ export function DayReports() {
     // and those of the other consoles (D-489)
     setOddOk([...new Set([...loadDatevChecked(month), ...(plan?.datev_checked?.[month] ?? [])])].filter((k) => odd.includes(k)));
     setOddWarned(false);
-    if (issues.length || preview) setCheck({ issues, run, ...(preview ? { preview, sums, before } : {}), ...(cash.length ? { cash } : {}), ...(odd.length ? { odd } : {}) });
+    const uncoded = preview ? datevUncoded(rows, month, payrollOpts.codes) : [];
+    if (issues.length || preview) setCheck({ issues, run, ...(preview ? { preview, sums, before } : {}), ...(cash.length ? { cash } : {}), ...(odd.length ? { odd } : {}), ...(uncoded.length ? { uncoded } : {}), ...(plan?.datev_checked_by?.[month] ? { by: plan.datev_checked_by[month] } : {}) });
     else run();
   };
   // the reason when a changed month is closed again (D-424)
@@ -951,7 +959,7 @@ export function DayReports() {
                 const cashOf = (id: string) => rows.find((r) => r.driverId === id)?.perDay.some((d) => (d.cashCents ?? 0) > 0 || (d.handedCents ?? 0) > 0);
                 downloadCsv(
                   `liefo-stundenzettel-${month}.csv`,
-                  timesheetCsv(rows, ca ? (id) => (!cashOf(id) ? '' : ca[id]?.[month] ? `ja, ${day(ca[id]![month]!.at)}` : 'nein') : undefined),
+                  timesheetCsv(rows, ca ? (id) => (!cashOf(id) ? '' : ca[id]?.[month]?.disputed ? 'bestritten' : ca[id]?.[month] ? `ja, ${day(ca[id]![month]!.at)}` : 'nein') : undefined),
                 );
               })
             }
@@ -1015,9 +1023,40 @@ export function DayReports() {
           >
             Personalnummern als CSV
           </button>{' '}
+          <button
+            className="btn small"
+            title="Je Fahrer und Tag Beginn, Ende, Pausen und Arbeitszeit der letzten 2 Jahre, für eine Prüfung (§ 16 Abs. 2 ArbZG)"
+            onClick={() =>
+              // the work time records of two years (D-498)
+              void b.worktime().then((r) => {
+                if ('error' in r) return setPayrollMsg(r.error);
+                const hm = (m: number | null) => (m == null ? '' : `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`);
+                const h = (m: number) => (Math.round(m / 6) / 10).toString().replace('.', ',');
+                const lines = r.rows.map((x) => [x.day.split('-').reverse().join('.'), `"${x.name.replace(/"/g, '""')}"`, x.driver_id, hm(x.start_min), hm(x.end_min), String(x.break_min), h(x.work_min), x.work_min > 480 ? 'ja' : ''].join(';'));
+                downloadCsv(`liefo-arbeitszeiten-${r.from}-${r.to}.csv`, `\uFEFF${['Datum;Fahrer;Fahrer-ID;Beginn;Ende;Pause Min.;Arbeitszeit Std.;über 8 Std.', ...lines].join('\r\n')}\r\n`);
+                setPayrollMsg(`Arbeitszeitnachweis ${r.from.split('-').reverse().join('.')} bis ${r.to.split('-').reverse().join('.')}: ${r.rows.length} Zeilen.`);
+              })
+            }
+            data-testid="worktime-csv"
+          >
+            Arbeitszeitnachweis (2 Jahre)
+          </button>{' '}
           <span className="muted">Stunden geplant und gefahren, Verdienst nach Tarif, bar; Grundlage für die Lohnabrechnung.</span>
         </p>
       )}
+      {list &&
+        (() => {
+          // the app's tariff against next year's minimum wage, in November and December (D-497)
+          const next = `${Number(month.slice(0, 4)) + 1}-01`;
+          if (month.slice(5) < '11' || minWageCents(next) <= minWageCents(month)) return null;
+          const low = tariffCheck(timesheet(list, month, acks), minWageCents(next));
+          return low.length ? (
+            <p className="small warn" data-testid="tariff-check">
+              Ab 01.01.{next.slice(0, 4)} gelten {(minWageCents(next) / 100).toFixed(2).replace('.', ',')} €/h Mindestlohn. Mit dem App-Tarif lagen {month.slice(5)}/{month.slice(0, 4)} darunter (ohne Trinkgeld, je Arbeitsstunde):{' '}
+              {low.map((x) => `${x.name} ${(x.rate / 100).toFixed(2).replace('.', ',')} €`).join(', ')}. Tarif oder Stundenlohn zum Jahreswechsel anpassen.
+            </p>
+          ) : null;
+        })()}
       {closed?.month === month && (
         // closed for the payroll (D-379): when, and what changed since
         <p className="small" data-testid="payroll-closed">
@@ -1169,8 +1208,11 @@ export function DayReports() {
                                   const next = e.target.checked ? [...oddOk, key] : oddOk.filter((k) => k !== key);
                                   setOddOk(next);
                                   saveDatevChecked(month, next);
-                                  // for every console (D-489)
-                                  void b.datevChecked(month, next);
+                                  // for every console (D-489), with who and when (D-515)
+                                  void b.datevChecked(month, next).then((r) => {
+                                    const by = 'error' in r ? undefined : r.datev_checked_by?.[month];
+                                    if (by) setCheck((c) => (c ? { ...c, by } : c));
+                                  });
                                 }}
                                 title="Geprüft"
                                 aria-label={`${x.name} ${x.code} geprüft`}
@@ -1185,6 +1227,18 @@ export function DayReports() {
                 </table>
               )}
               {check.preview.skipped.length > 0 && <p className="muted">Nicht enthalten (keine Personalnummer aus Ziffern): {check.preview.skipped.join(', ')}</p>}
+              {check.uncoded && (
+                // values without a wage type are not in the file (D-500)
+                <p className="warn" data-testid="datev-uncoded">
+                  Ohne Lohnart, nicht in der Datei: {check.uncoded.map((x) => `${x.column} ${x.value.toFixed(2).replace('.', ',')} ${x.unit}`).join(', ')}. Unter „Spalten“ → „Lohnarten“ eine Nummer eintragen.
+                </p>
+              )}
+              {check.odd?.length && check.by ? (
+                // who ticked last and when (D-515)
+                <p className="muted" data-testid="datev-checked-by">
+                  „Geprüft“ zuletzt geändert: {check.by.by}, {new Date(check.by.at).toLocaleString('de-DE', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Berlin' })}
+                </p>
+              ) : null}
               {check.sums && check.sums.length > 0 && (
                 // sums per wage type against the month before (D-406)
                 <table className="mini" data-testid="datev-sums">

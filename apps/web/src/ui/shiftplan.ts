@@ -1,5 +1,6 @@
 import type { SimTime, Store } from '@liefo/engine';
 import { trf, type Lang } from './lang';
+import { holidaysBW } from './holidays';
 
 /** A wish as the console gets it (D-120 to D-130). */
 export interface PlanWish {
@@ -280,24 +281,34 @@ export interface Proposal {
 export const AVG24_PROPOSE_MAX_MIN = 46 * 60;
 
 export function proposePlan(
-  basis: PayBasis & { limits?: Record<string, number>; week?: WeekBasis; rules?: PlanRules; reliability?: Record<string, Reliability>; monthMinutes?: Record<string, number>; avg24?: Record<string, number> },
+  basis: PayBasis & {
+    limits?: Record<string, number>;
+    week?: WeekBasis;
+    rules?: PlanRules;
+    reliability?: Record<string, Reliability>;
+    monthMinutes?: Record<string, number>;
+    avg24?: Record<string, number>;
+    /** Minutes per week by reports and confirmed shifts (D-501): the 60 hours of § 3 ArbZG. */
+    weekLaw?: Record<string, Record<string, number>>;
+  },
   wishes: (PlanWish & { first_name: string })[],
   day: string,
   need: Map<number, number>,
-): { proposals: Proposal[]; overLimit: string[]; overWeek: string[]; overRules: string[]; overAvg: string[]; gaps: number[] } {
+): { proposals: Proposal[]; overLimit: string[]; overWeek: string[]; overRules: string[]; overAvg: string[]; overLaw: string[]; gaps: number[] } {
   const missing = new Map(PLAN_HOURS.map((h) => [h, Math.max(0, (need.get(h) ?? 0) - hourCounts(wishes, day, h).confirmed)]));
   const open = wishes.filter((w) => w.day === day && !w.cancelled && w.confirmed_from === null);
   const proposals: Proposal[] = [];
   const overLimit: string[] = [];
   const overWeek: string[] = [];
   const overRules: string[] = [];
+  const overLaw: string[] = [];
   // over 46 h on average of 24 weeks (D-421): close to the 48 h of § 3 ArbZG, not proposed
   const overAvg = [...new Set(open.filter((w) => (basis.avg24?.[w.driver_id] ?? 0) > AVG24_PROPOSE_MAX_MIN).map((w) => w.first_name))];
   const confirmedSoFar: PlanWish[] = [...basis.wishes];
   for (;;) {
     let best: (Proposal & { len: number; weekMin: number }) | null = null;
     for (const w of open) {
-      if (proposals.some((p) => p.driver_id === w.driver_id) || [overLimit, overWeek, overRules, overAvg].some((l) => l.includes(w.first_name))) continue;
+      if (proposals.some((p) => p.driver_id === w.driver_id) || [overLimit, overWeek, overRules, overAvg, overLaw].some((l) => l.includes(w.first_name))) continue;
       const hours = PLAN_HOURS.filter((h) => (missing.get(h) ?? 0) > 0 && covers(w.from_min, w.to_min, h));
       if (hours.length === 0) continue;
       let fromMin = Math.max(w.from_min, (hours[0] as number) * 60);
@@ -331,6 +342,11 @@ export function proposePlan(
       overRules.push(best.first_name);
       continue;
     }
+    // more than 60 hours in the week with this shift (D-501)
+    if ((basis.weekLaw?.[best.driver_id]?.[weekStartOf(day)] ?? 0) + best.len > LAW_WEEK_MIN) {
+      overLaw.push(best.first_name);
+      continue;
+    }
     const cap = basis.limits?.[best.driver_id];
     if (cap) {
       const p = projectedPay({ ...basis, wishes: confirmedSoFar }, best.driver_id, { day, fromMin: best.fromMin, toMin: best.toMin });
@@ -344,7 +360,54 @@ export function proposePlan(
     confirmedSoFar.push({ day, driver_id: best.driver_id, from_min: best.fromMin, to_min: best.toMin, confirmed_from: best.fromMin, confirmed_to: best.toMin });
     for (const h of PLAN_HOURS) if (covers(best.fromMin, best.toMin, h) && (missing.get(h) ?? 0) > 0) missing.set(h, (missing.get(h) ?? 0) - 1);
   }
-  return { proposals, overLimit, overWeek, overRules, overAvg, gaps: PLAN_HOURS.filter((h) => (missing.get(h) ?? 0) > 0) };
+  return { proposals, overLimit, overWeek, overRules, overAvg, overLaw, gaps: PLAN_HOURS.filter((h) => (missing.get(h) ?? 0) > 0) };
+}
+
+/** At most 60 hours of work in a week (D-501, D-508), § 3 ArbZG, in minutes. */
+export const LAW_WEEK_MIN = 60 * 60;
+
+/**
+ * A wish over the 60 hours of its week (D-508): an open wish if its length added to the week passes them, a
+ * confirmed shift if the week already does (it is counted in the week).
+ */
+export function overWeekLaw(weekLaw: Record<string, Record<string, number>> | undefined, w: PlanWish): boolean {
+  const used = weekLaw?.[w.driver_id]?.[weekStartOf(w.day)] ?? 0;
+  return w.confirmed_from != null ? used > LAW_WEEK_MIN : used + (w.to_min - w.from_min) > LAW_WEEK_MIN;
+}
+
+/** The § 3b EStG rate of a day for the plan (D-510): "150 % ab 14 Uhr" on 24.12., "125 %" on public holidays. */
+export function bonusRateNote(day: string): string | null {
+  const md = day.slice(5);
+  if (md === '12-24') return '150 % ab 14 Uhr';
+  if (md === '12-25' || md === '12-26' || md === '05-01') return '150 %';
+  if (md === '12-31') return '125 % ab 14 Uhr';
+  return holidaysBW(Number(day.slice(0, 4))).some((h) => h.day === day && !h.busy) ? '125 %' : null;
+}
+
+/**
+ * Pay of a driver in a year (D-504): per month the day reports of the plan's 60 days, else the closed month's
+ * total; tips included, as Liefo keeps them in these sums.
+ */
+export function yearPay(earnings: PayBasis['earnings'], closed: Record<string, { totals?: Record<string, { pay_cents: number }> }> | undefined, driverId: string, year: number, upTo: string): number {
+  let sum = 0;
+  for (let m = 1; m <= 12; m++) {
+    const month = `${year}-${String(m).padStart(2, '0')}`;
+    if (month > upTo) break;
+    sum += earnings?.[driverId]?.months[month] ?? closed?.[month]?.totals?.[driverId]?.pay_cents ?? 0;
+  }
+  return sum;
+}
+
+/** Days of leave taken in a year (D-499), as on the server: Monday to Saturday without holidays, scaled to the days per week. */
+export function leaveTakenDays(ranges: { from: string; to: string }[] | undefined, year: number, daysPerWeek: number): number {
+  const holidays = new Set(holidaysBW(year).filter((h) => !h.busy).map((h) => h.day));
+  let days = 0;
+  for (const r of ranges ?? [])
+    for (let t = Date.parse(`${r.from}T12:00:00Z`); t <= Date.parse(`${r.to}T12:00:00Z`); t += 86_400_000) {
+      const d = new Date(t).toISOString().slice(0, 10);
+      if (d.startsWith(String(year)) && new Date(t).getUTCDay() !== 0 && !holidays.has(d)) days++;
+    }
+  return Math.round(((days * Math.min(6, Math.max(0, daysPerWeek))) / 6) * 2) / 2;
 }
 
 /** Hours of the week where the need by hand and the measured one differ (D-180), and the driver hours more and less. */

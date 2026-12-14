@@ -61,6 +61,14 @@ const TEXTS: Record<string, [string, string, string]> = {
   Du: ['You', 'Sen', 'أنت'],
   'Meine Unterweisungen': ['My instructions', 'Talimatlarım', 'تعليماتي'],
   'noch nicht bestätigt': ['not confirmed yet', 'henüz onaylanmadı', 'لم يتم التأكيد بعد'],
+  'Stimmt nicht': ['Not right', 'Doğru değil', 'غير صحيح'],
+  'Was stimmt nicht?': ['What is wrong?', 'Ne yanlış?', 'ما الخطأ؟'],
+  'Von dir als „stimmt nicht“ gemeldet am {at}: {why}': ['Reported by you as not right on {at}: {why}', '{at} tarihinde yanlış olarak bildirdin: {why}', 'أبلغت بأنه غير صحيح في {at}: {why}'],
+  'Urlaub {year}: mindestens {n} Tage nach Gesetz bei Ø {w} Tagen pro Woche, eingetragen {taken}, übrig {left}.': [
+    'Leave {year}: at least {n} days by law at {w} days a week on average, entered {taken}, left {left}.',
+    'İzin {year}: haftada ortalama {w} günde yasaya göre en az {n} gün, girilen {taken}, kalan {left}.',
+    'الإجازة {year}: {n} أيام على الأقل حسب القانون بمعدل {w} أيام في الأسبوع، المسجل {taken}، المتبقي {left}.',
+  ],
   'Eingetragen – in dieser Woche gehen für dich aber nur noch {h} (höchstens 60 h).': [
     'Saved – but only {h} are left for you this week (60 h at most).',
     'Kaydedildi – ama bu hafta senin için yalnızca {h} kaldı (en fazla 60 saat).',

@@ -1635,3 +1635,57 @@ test('driver app live: an instruction confirmed in my instructions, a wish over 
   await mm.screenshot({ path: 'test-results/driver-my-instructions-38.png' });
 });
 
+test('driver app live: "stimmt nicht" for the cash, the cash days, my leave (D-503, D-512, D-514)', async ({ page }) => {
+  const calls: { path: string; body: unknown }[] = [];
+  let cashAck: Record<string, unknown> | null = null;
+  const row = (day: string, cash: number, handed: number) => ({ driverId: 'drv_lea', name: 'Lea', hours: 6, delivered: 12, perHour: 2, km: 30, emptyKmShare: 0.3, avgDeliveryMin: 30, onTimeShare: 1, complaints: 0, tipsCents: 0, payCents: 8400, breakMin: 30, firstStartMin: 660, cashCents: cash, handedCents: handed });
+  await page.route('**/functions/v1/liefo/**', async (route) => {
+    const req = route.request();
+    const path = new URL(req.url()).pathname.replace(/.*\/liefo/, '');
+    if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': '*' } });
+    const json = (b: unknown) => route.fulfill({ status: 200, contentType: 'application/json', headers: { 'access-control-allow-origin': '*' }, body: JSON.stringify(b) });
+    calls.push({ path, body: req.postData() ? JSON.parse(req.postData() as string) : null });
+    const plan = { wishes: [], offers: [], open_shifts: [] };
+    if (path === '/driver/login') return json({ token: 'drv-token-e2e', driver_id: 'drv_lea', topic: 'drv-e2e' });
+    if (path === '/driver/state') return json({ now: 50_000, epoch_ms: Date.UTC(2026, 11, 8, 11), console_online: true, tables: { drivers: [driver], vehicles: [{ id: 'veh_lea', type: 'bike', speedFactor: 1, capacity: 2 }] } });
+    if (path === '/driver/cash') return json({ day: '2026-12-08', collected_cents: 0, shift_cents: 0, handed_cents: 0 });
+    if (path === '/driver/month')
+      return json({
+        month: '2026-12',
+        months: ['2026-11', '2026-12'],
+        days: [
+          { day: '2026-12-03', row: row('2026-12-03', 0, 0), plan: null },
+          { day: '2026-12-05', row: row('2026-12-05', 1200, 1200), plan: null },
+          { day: '2026-12-07', row: row('2026-12-07', 3000, 2500), plan: null },
+        ],
+        ack: null,
+        cash: { collected_cents: 4200, handed_cents: 3700 },
+        cash_ack: cashAck,
+        leave: { year: 2026, per_week: 2.5, entitled: 10, taken: 1.5, ranges: [{ from: '2026-12-21', to: '2026-12-23' }] },
+      });
+    if (path === '/driver/cash-ack') {
+      cashAck = { at: Date.UTC(2026, 11, 8, 15, 50), collected_cents: 4200, handed_cents: 3700, disputed: 'Am 7.12. 30 € abgegeben' };
+      return json({ month: '2026-12', cash: { collected_cents: 4200, handed_cents: 3700 }, cash_ack: cashAck });
+    }
+    if (path === '/driver/absences' || path === '/driver/prefs') return json({ absences: [], max_week_min: null, min_week_min: null, quiet_from_min: null, quiet_days: [], quiet_end_min: null, rest_until: null, rain_ok: false, more_until: null, ...plan });
+    return json({ ...plan, running: false });
+  });
+  await page.clock.install({ time: new Date('2026-12-08T15:45:00Z') });
+  await page.goto('./#/driver?live=1');
+  for (const k of '1001') await page.getByRole('button', { name: k, exact: true }).click();
+  const month = page.getByTestId('driver-month');
+  await month.locator('> summary').click();
+  // the days with cash (D-514)
+  await expect(month.getByTestId('month-cash-days').locator('li')).toHaveText(['05.12.: 12,00 € kassiert, 12,00 € abgegeben', '07.12.: 30,00 € kassiert, 25,00 € abgegeben']);
+  // my leave (D-512)
+  await expect(month.getByTestId('month-leave')).toHaveText('Urlaub 2026: mindestens 10 Tage nach Gesetz bei Ø 2,5 Tagen pro Woche, eingetragen 1,5, übrig 8,5.');
+  // "stimmt nicht" with what is wrong (D-503)
+  await month.getByTestId('month-cash-wrong').click();
+  await expect(month.getByTestId('month-cash-wrong-send')).toBeDisabled();
+  await month.getByTestId('month-cash-wrong-text').fill('Am 7.12. 30 € abgegeben');
+  await month.getByTestId('month-cash-wrong-send').click();
+  await expect(month.getByTestId('month-cash-disputed')).toHaveText('Von dir als „stimmt nicht“ gemeldet am 08.12.: Am 7.12. 30 € abgegeben');
+  expect(calls.find((c) => c.path === '/driver/cash-ack')?.body).toEqual({ month: '2026-12', wrong: true, reason: 'Am 7.12. 30 € abgegeben' });
+  await month.screenshot({ path: 'test-results/driver-month-39.png' });
+});
+

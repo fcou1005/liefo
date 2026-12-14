@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { DayDriver, DayReport } from './dayReport';
-import { ackText, breakCheck, correctionReasons, minWageCents, cleanWageType, correctionCsv, correctionHistoryCsv, repeatCorrections, datevCorrections, datevLodas, datevSums, eauMissingDays, monthCashOpen, monthCheck, monthCorrections, monthRests, monthTotals, parsePersonnelCsv, payrollCsv, personnelCsv, sfnHours, sickHours, timesheet, timesheetCsv } from './timesheet';
+import { ackText, breakCheck, correctionReasons, minWageCents, topupCents, datevUncoded, tariffCheck, cleanWageType, correctionCsv, correctionHistoryCsv, repeatCorrections, datevCorrections, datevLodas, datevSums, eauMissingDays, monthCashOpen, monthCheck, monthCorrections, monthRests, monthTotals, parsePersonnelCsv, payrollCsv, personnelCsv, sfnHours, sickHours, timesheet, timesheetCsv } from './timesheet';
 
 const row = (name: string, hours: number, more: Partial<DayDriver> = {}): DayDriver => ({
   driverId: `drv_${name.toLowerCase()}`,
@@ -78,7 +78,7 @@ describe('timesheet per driver and month (D-138)', () => {
   it('writes one payroll line per driver and day with the break rule (D-245, D-246)', () => {
     const csv = payrollCsv(timesheet(reports, '2026-12'), { break_after_min: 240, break_min: 30 }).split('\r\n');
     expect(csv[0]).toBe(
-      'Datum;Fahrer;Fahrer-ID;Personalnummer;geplant von;geplant bis;Std. gefahren;Pause Min.;Arbeitszeit Std.;Verdienst EUR (inkl. Trinkgeld);davon Trinkgeld EUR;Zuschlag EUR;Pausenregel;Std. ab 20 Uhr;Std. Sonntag;Std. Feiertag;Std. 150 % Weihnachten/1. Mai;Krank (Std. laut Plan);eAU fehlt;Kind krank (Std. laut Plan)',
+      'Datum;Fahrer;Fahrer-ID;Personalnummer;geplant von;geplant bis;Std. gefahren;Pause Min.;Arbeitszeit Std.;Verdienst EUR (inkl. Trinkgeld);davon Trinkgeld EUR;Zuschlag EUR;Pausenregel;Std. ab 20 Uhr;Std. Sonntag;Std. Feiertag;Std. 150 % Weihnachten/1. Mai;Krank (Std. laut Plan);eAU fehlt;Kind krank (Std. laut Plan);Aufstockung Mindestlohn EUR',
     );
     const line = (start: string) => csv.find((l) => l.startsWith(start));
     expect(line('08.12.2026;"Lea";drv_lea;;11:00;15:00;4;30;3,5;56,00;2,00;0,00;erfüllt;')).toBeDefined();
@@ -103,7 +103,7 @@ describe('timesheet per driver and month (D-138)', () => {
     expect(tab[0]).toBe('Fahrer-ID\tStd. gefahren');
     expect(tab).toContain('drv_lea\t2,5');
     // without options: as before
-    expect(payrollCsv(t).split('\r\n')[0]?.split(';')).toHaveLength(20);
+    expect(payrollCsv(t).split('\r\n')[0]?.split(';')).toHaveLength(21);
   });
 
   it('writes the personnel number per driver (D-336)', () => {
@@ -188,11 +188,15 @@ describe('timesheet per driver and month (D-138)', () => {
       'Stundenzettel nicht bestätigt: Lea',
       // pay without tips per hour of work (D-477): Can 40 € in 3 h
       'Unter Mindestlohn (13,90 €/h, ohne Trinkgeld und Zuschläge): Can 13,33 €/h',
+      // 3 h × 13,90 € less 40,00 € (D-496)
+      'Aufstockung auf Mindestlohn: Can 1,70 €',
     ]);
     const okAcks = ['drv_lea', 'drv_can'].map((driver_id) => ({ driver_id, month: '2026-12', status: 'ok' as const, reason: null, pay_cents: 0, driven_min: 0, at: 0 }));
     expect(monthCheck(timesheet(reports, '2026-12', okAcks), { month: '2026-12', personnel: { drv_lea: '1', drv_can: '2' } })).toEqual([
       'Bargeld offen: Lea 2,50 € (08.12.)',
       'Unter Mindestlohn (13,90 €/h, ohne Trinkgeld und Zuschläge): Can 13,33 €/h',
+      // 3 h × 13,90 € less 40,00 € (D-496)
+      'Aufstockung auf Mindestlohn: Can 1,70 €',
     ]);
     const r = (d: string, from: number, to: number) => day(d, { shiftPlan: [{ driverId: 'drv_lea', name: 'Lea', from, to, cancelled: false, noShow: false }] });
     expect(monthRests([r('2026-12-01', 900, 1440), r('2026-12-02', 600, 1200), r('2026-12-03', 900, 1440)], '2026-12')).toEqual({ drv_lea: { short: 1, long: 1 } });
@@ -365,6 +369,34 @@ describe('the minimum wage, cash changed since it was confirmed, sick days in th
       { reason: 'Tag nachgetragen', n: 2 },
       { reason: 'Bericht nachgetragen', n: 1 },
     ]);
+  });
+});
+
+describe('the top-up to the minimum wage, columns without a wage type, the tariff check, cash disputed (D-496, D-497, D-500, D-503)', () => {
+  it('computes what is missing to the minimum wage (D-496) and writes it in the month CSV', () => {
+    const t = timesheet([day('2026-12-08', { driverRows: [row('Can', 3, { payCents: 4200, tipsCents: 200 })] })], '2026-12');
+    expect(topupCents(t[0]!.perDay)).toBe(170);
+    expect(topupCents([])).toBe(0);
+    const csv = payrollCsv(t, undefined, { perMonth: true }).split('\r\n');
+    expect(csv[0]?.endsWith(';Aufstockung Mindestlohn EUR')).toBe(true);
+    expect(csv[1]?.endsWith(';1,70')).toBe(true);
+    expect(payrollCsv(t).split('\r\n')[1]?.endsWith(';')).toBe(true);
+  });
+  it('names columns with values but no wage type (D-500)', () => {
+    const t = timesheet([day('2026-12-24', { driverRows: [row('Lea', 6.5, { firstStartMin: 720, payCents: 9100 })] })], '2026-12');
+    const u = datevUncoded(t, '2026-12', { pay: '200', hours: '100', work: '101', tips: '210', night: '300', sunday: '301', holiday: '302' });
+    expect(u.map((x) => x.column)).toContain('Std. 150 % Weihnachten/1. Mai');
+    expect(u.find((x) => x.column.startsWith('Std. 150'))).toEqual({ column: 'Std. 150 % Weihnachten/1. Mai', value: 4.5, unit: 'Std.' });
+  });
+  it('checks the tariff against a minimum wage (D-497)', () => {
+    const t = timesheet([day('2026-12-08', { driverRows: [row('Lea', 4, { payCents: 5600, tipsCents: 200 }), row('Can', 4, { payCents: 6000, tipsCents: 0 })] })], '2026-12');
+    expect(tariffCheck(t, 1460)).toEqual([{ name: 'Lea', rate: 1350 }]);
+  });
+  it('names cash the driver disputed and does not call it changed (D-503)', () => {
+    const t = timesheet([day('2026-12-08', { driverRows: [row('Lea', 4, { cashCents: 4250, handedCents: 4000, payCents: 6000 })] })], '2026-12');
+    const issues = monthCheck(t, { month: '2026-12', personnel: { drv_lea: '1' }, cashAcks: { drv_lea: { '2026-12': { at: 1, collected_cents: 1, handed_cents: 1, disputed: 'Am 8.12. 42,50 € abgegeben' } } } });
+    expect(issues).toContain('Bargeld vom Fahrer bestritten: Lea („Am 8.12. 42,50 € abgegeben“)');
+    expect(issues.some((x) => x.startsWith('Bargeld seit'))).toBe(false);
   });
 });
 

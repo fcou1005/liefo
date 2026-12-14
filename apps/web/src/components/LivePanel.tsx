@@ -492,6 +492,22 @@ function SetupChecklist() {
                 ))}
               </tbody>
             </table>
+            <p className="small">
+              <label>
+                <input
+                  type="checkbox"
+                  checked={!!state.retention_auto}
+                  onChange={(e) =>
+                    void b.retentionAuto(e.target.checked).then((r) => {
+                      if ('error' in r) setCleaned(r.error);
+                      else setState({ ...state, retention_auto: r.retention_auto });
+                    })
+                  }
+                  data-testid="retention-auto"
+                />{' '}
+                Jeden Montag um 18 Uhr nach diesen Fristen aufräumen
+              </label>
+            </p>
             {state.retention.some((x) => x.stale) && (
               // the lists cut to their time now (D-487)
               <p className="row-btns">
@@ -1080,6 +1096,7 @@ const PRIVACY_WHAT: Record<string, string> = {
   self_export: 'Auskunft (Fahrer selbst)',
   forget: 'Daten gelöscht',
   forget_auto: 'Daten gelöscht (12 Monate ohne Schicht)',
+  worktime: 'Arbeitszeitnachweis heruntergeladen',
   restore: 'Aus Sicherung zurückgeholt',
 };
 

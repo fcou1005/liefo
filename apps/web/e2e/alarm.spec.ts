@@ -263,3 +263,31 @@ test('the alarm phone backs up from its todo and opens the console for the rest 
   await expect(today.getByTestId('alarm-todo-backup')).toHaveCount(0);
 });
 
+test('the alarm phone ticks a late eAU (D-513)', async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'serviceWorker', {
+      configurable: true,
+      value: { ready: Promise.resolve({ pushManager: { getSubscription: async () => ({ endpoint: 'https://push.example.test/alarm-e2e' }) } }), register: async () => ({}) },
+    });
+  });
+  let ticked: Record<string, unknown> | null = null;
+  await page.route('**/functions/v1/liefo/**', async (route) => {
+    const req = route.request();
+    const path = new URL(req.url()).pathname.replace(/.*\/liefo/, '');
+    if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': '*' } });
+    if (path === '/alarm/today-eau') ticked = JSON.parse(req.postData() ?? '{}') as Record<string, unknown>;
+    const view = ticked
+      ? { day: '2026-12-15', shifts: [], open: [], due_late: [], message: 'eAU als abgerufen vermerkt.' }
+      : { day: '2026-12-15', shifts: [], open: [], due_late: [], todo: ['eAU fehlt: Ida'], eau_open: [{ driver_id: 'drv_ida', name: 'Ida', from: '2026-12-08', until: '2026-12-11' }] };
+    return route.fulfill({ status: 200, contentType: 'application/json', headers: { 'access-control-allow-origin': '*' }, body: JSON.stringify(view) });
+  });
+  await page.goto('./#/alarm');
+  const today = page.getByTestId('alarm-today');
+  await expect(today.getByTestId('alarm-todo-eau-drv_ida')).toHaveText('eAU Ida (08.12.–11.12.) abgerufen');
+  await today.screenshot({ path: 'test-results/alarm-eau-39.png' });
+  await today.getByTestId('alarm-todo-eau-drv_ida').click();
+  await expect(today.getByTestId('alarm-today-note')).toHaveText('eAU als abgerufen vermerkt.');
+  expect(ticked).toEqual({ endpoint: 'https://push.example.test/alarm-e2e', driver_id: 'drv_ida', from: '2026-12-08' });
+  await expect(today.getByTestId('alarm-todo-eau-drv_ida')).toHaveCount(0);
+});
+

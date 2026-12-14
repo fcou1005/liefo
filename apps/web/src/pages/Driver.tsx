@@ -2203,6 +2203,18 @@ function MyMonth() {
           <p className="muted small">Nach dem App-Tarif aus den Tagesberichten der Disposition, keine Lohnabrechnung. Tage ohne Bericht fehlen.</p>
           {data && <MonthAck data={data} onAck={(ack) => setData({ ...data, ack })} />}
           {data?.cash && (data.cash.collected_cents > 0 || data.cash.handed_cents > 0) && <MonthCashAck data={data} onAck={(cash_ack) => setData({ ...data, cash_ack })} />}
+          {data?.leave && (
+            // his leave by law and what the dispatcher entered (D-512)
+            <p className="small" data-testid="month-leave">
+              {trf('Urlaub {year}: mindestens {n} Tage nach Gesetz bei Ø {w} Tagen pro Woche, eingetragen {taken}, übrig {left}.', {
+                year: String(data.leave.year),
+                n: String(data.leave.entitled).replace('.', ','),
+                w: String(data.leave.per_week).replace('.', ','),
+                taken: String(data.leave.taken).replace('.', ','),
+                left: String(Math.max(0, data.leave.entitled - data.leave.taken)).replace('.', ','),
+              })}
+            </p>
+          )}
         </>
       )}
       {err && <p className="err small">{err}</p>}
@@ -2213,37 +2225,70 @@ function MyMonth() {
 /** His cash of the month confirmed (D-444): taken, handed over, open; the dispatcher sees it on the monthly receipt. */
 function MonthCashAck({ data, onAck }: { data: DriverMonth; onAck: (ack: NonNullable<DriverMonth['cash_ack']>) => void }) {
   const [err, setErr] = useState('');
+  // "stimmt nicht" with what is wrong (D-503)
+  const [wrong, setWrong] = useState<string | null>(null);
   const c = data.cash!;
   const ack = data.cash_ack;
   const when = (ms: number) => new Intl.DateTimeFormat('de-DE', { timeZone: 'Europe/Berlin', day: '2-digit', month: '2-digit' }).format(ms);
   const changed = ack && (ack.collected_cents !== c.collected_cents || ack.handed_cents !== c.handed_cents);
+  // the days with cash (D-514), as the console's month check
+  const cashDays = data.days.filter((x) => x.row && ((x.row.cashCents ?? 0) > 0 || (x.row.handedCents ?? 0) > 0));
+  const send = (why?: string) =>
+    void remote.cashAck(data.month, why).then((r) => {
+      if ('error' in r) setErr(r.error);
+      else {
+        setErr('');
+        setWrong(null);
+        onAck(r.cash_ack);
+      }
+    });
   return (
+    <>
     <p className="small row-btns" data-testid="month-cash">
       {tr('Bargeld im Monat')}: {euro(c.collected_cents)} {tr('kassiert')}, {euro(c.handed_cents)} {tr('abgegeben')}, {tr('offen')} <b>{euro(c.collected_cents - c.handed_cents)}</b>.{' '}
-      {ack && !changed ? (
+      {ack?.disputed && !changed ? (
+        <span className="warn" data-testid="month-cash-disputed">
+          {trf('Von dir als „stimmt nicht“ gemeldet am {at}: {why}', { at: when(ack.at), why: ack.disputed })}
+        </span>
+      ) : ack && !changed ? (
         <span data-testid="month-cash-acked">{trf('✓ Von dir bestätigt am {at}', { at: when(ack.at) })}</span>
       ) : (
         <>
           {changed && <span className="warn">{tr('Seit deiner Bestätigung geändert.')} </span>}
           <button
             className="btn small"
-            onClick={() =>
-              void remote.cashAck(data.month).then((r) => {
-                if ('error' in r) setErr(r.error);
-                else {
-                  setErr('');
-                  onAck(r.cash_ack);
-                }
-              })
-            }
+            onClick={() => send()}
             data-testid="month-cash-ack"
           >
             {tr('Bargeld stimmt')}
           </button>
+          {wrong === null && (
+            <button className="btn small" onClick={() => setWrong('')} data-testid="month-cash-wrong">
+              {tr('Stimmt nicht')}
+            </button>
+          )}
         </>
       )}
       {err && <span className="err"> {err}</span>}
     </p>
+    {wrong !== null && (
+      <p className="small row-btns" data-testid="month-cash-wrong-form">
+        <input value={wrong} onChange={(e) => setWrong(e.target.value)} maxLength={200} placeholder={tr('Was stimmt nicht?')} aria-label={tr('Was stimmt nicht?')} data-testid="month-cash-wrong-text" />{' '}
+        <button className="btn small" disabled={wrong.trim().length < 3} onClick={() => send(wrong.trim())} data-testid="month-cash-wrong-send">
+          {tr('Senden')}
+        </button>
+      </p>
+    )}
+    {cashDays.length > 0 && (
+      <ul className="small muted" data-testid="month-cash-days">
+        {cashDays.map((x) => (
+          <li key={x.day}>
+            {x.day.slice(8, 10)}.{x.day.slice(5, 7)}.: {euro(x.row?.cashCents ?? 0)} {tr('kassiert')}, {euro(x.row?.handedCents ?? 0)} {tr('abgegeben')}
+          </li>
+        ))}
+      </ul>
+    )}
+    </>
   );
 }
 

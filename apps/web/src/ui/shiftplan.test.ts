@@ -1,6 +1,6 @@
 import { Store, type Shift } from '@liefo/engine';
 import { describe, expect, it } from 'vitest';
-import { askResultText, breakHint, checkinText, checkinVia, coverDraft, coverDrafts, driverCardLines, partSuggestion, routesText, skipText, startRows, asksText, bonusExperience, callsText, coverCell, cellStatus, plannedFactor, previewText, rainText, weekAskText, confirmedExtra, hourCounts, needDiff, projectedPay, proposePlan, quietAnswers, reliabilityText, instructionCount, samePersonnelNo, childSickLimit, minijobCap, vacationDays, ruleProblems, specialGapText, unreliable, weekMinutes, weekStartOf, type PlanWish } from './shiftplan';
+import { askResultText, breakHint, checkinText, checkinVia, coverDraft, coverDrafts, driverCardLines, partSuggestion, routesText, skipText, startRows, asksText, bonusExperience, callsText, coverCell, cellStatus, plannedFactor, previewText, rainText, weekAskText, confirmedExtra, hourCounts, needDiff, projectedPay, proposePlan, quietAnswers, reliabilityText, instructionCount, samePersonnelNo, childSickLimit, minijobCap, vacationDays, overWeekLaw, bonusRateNote, yearPay, leaveTakenDays, ruleProblems, specialGapText, unreliable, weekMinutes, weekStartOf, type PlanWish } from './shiftplan';
 
 const wish = (driver_id: string, from_min: number, to_min: number, more: Partial<PlanWish> = {}): PlanWish => ({
   day: '2026-12-10',
@@ -473,6 +473,38 @@ describe('the mini job limit, leave by law, the Kinderkrankengeld for his childr
     const list = [{ at: now - 86_400_000, all: false, targets: ['a'], read: { a: now }, group: 'Nacht' }];
     expect(instructionCount(list, 'b', now, null, { Nacht: ['a', 'b'] })).toEqual({ ok: 0, of: 1 });
     expect(instructionCount(list, 'b', now, null, { Nacht: ['a'] })).toEqual({ ok: 0, of: 0 });
+  });
+});
+
+describe('the law in the proposal, wishes over 60 h, the rates of the days, a mini job year, leave taken (D-499, D-501, D-504, D-508, D-510)', () => {
+  const day = '2026-12-10';
+  const w = (driver_id: string, first_name: string, from_min: number, to_min: number, more: Partial<PlanWish> = {}) => ({ ...wish(driver_id, from_min, to_min, more), first_name, day });
+  it('leaves out a driver the shift would take over 60 h in the week (D-501)', () => {
+    const wishes = [w('lea', 'Lea', 660, 1260), w('can', 'Can', 690, 900)];
+    const r = proposePlan({ today: '2026-12-09', wishes, weekLaw: { lea: { '2026-12-07': 3580 } } }, wishes, day, new Map([[12, 2]]));
+    expect(r.overLaw).toEqual(['Lea']);
+    expect(r.proposals.map((p) => p.driver_id)).toEqual(['can']);
+  });
+  it('marks wishes over 60 h (D-508)', () => {
+    const law = { lea: { '2026-12-07': 3300 } };
+    expect(overWeekLaw(law, wish('lea', 660, 1080, { day }))).toBe(true);
+    expect(overWeekLaw(law, wish('lea', 660, 900, { day }))).toBe(false);
+    expect(overWeekLaw(law, wish('lea', 660, 1080, { day, confirmed_from: 660, confirmed_to: 1080 }))).toBe(false);
+    expect(overWeekLaw(undefined, wish('lea', 0, 1440, { day }))).toBe(false);
+  });
+  it('names the rate of the special days (D-510)', () => {
+    expect(['2026-12-24', '2026-12-25', '2026-12-31', '2027-01-01', '2027-05-01', '2026-12-10'].map(bonusRateNote)).toEqual(['150 % ab 14 Uhr', '150 %', '125 % ab 14 Uhr', '125 %', '150 %', null]);
+  });
+  it('sums the pay of a year from the reports and the closed months (D-504)', () => {
+    const earnings = { lea: { months: { '2026-11': 30000, '2026-12': 20000 }, rate_cents_per_h: 1400 } };
+    const closed = { '2026-10': { totals: { lea: { pay_cents: 50000 } } }, '2026-11': { totals: { lea: { pay_cents: 1 } } }, '2025-12': { totals: { lea: { pay_cents: 99999 } } } };
+    expect(yearPay(earnings, closed, 'lea', 2026, '2026-12')).toBe(100000);
+    expect(yearPay(earnings, closed, 'lea', 2026, '2026-11')).toBe(80000);
+  });
+  it('counts leave taken as the server does (D-499)', () => {
+    expect(leaveTakenDays([{ from: '2026-12-21', to: '2026-12-27' }], 2026, 3)).toBe(2);
+    expect(leaveTakenDays([{ from: '2026-12-28', to: '2027-01-03' }], 2026, 6)).toBe(4);
+    expect(leaveTakenDays(undefined, 2026, 3)).toBe(0);
   });
 });
 

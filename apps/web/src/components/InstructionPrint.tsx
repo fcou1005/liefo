@@ -1,5 +1,3 @@
-import type { Instruction } from '../live/bridge';
-
 const dmy = (ms: number) => new Intl.DateTimeFormat('de-DE', { timeZone: 'Europe/Berlin', day: '2-digit', month: '2-digit', year: 'numeric' }).format(ms);
 const dmyhm = (ms: number) =>
   new Intl.DateTimeFormat('de-DE', { timeZone: 'Europe/Berlin', day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' }).format(ms);
@@ -8,7 +6,7 @@ const dmyhm = (ms: number) =>
  * Proof of instruction for one driver to print (D-484), § 12 ArbSchG: the important notices for him with the day sent
  * and when he confirmed them in the app, and lines to sign. Uses the month statement's print styles.
  */
-export function InstructionPrint({ name, list, generatedAt }: { name: string; list: (Instruction & { confirmedAt: number | null })[]; generatedAt: number }) {
+export function InstructionPrint({ name, list, generatedAt }: { name: string; list: { id: number | string; at: number; text: string; confirmedAt: number | null }[]; generatedAt: number }) {
   return (
     <div className="statement" data-testid="instruction-print">
       <section className="st-page">
