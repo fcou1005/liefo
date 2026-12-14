@@ -3461,6 +3461,8 @@ test('live tab: sick child apart, instructions per driver, same personnel number
   await expect(page.getByTestId('payroll-msg')).toHaveText('1 auffällige Zeile (über 50 % zum Vormonat) nicht als geprüft markiert. Noch einmal klicken lädt trotzdem herunter.');
   await check.getByTestId('datev-odd-ok').check();
   await expect(check.getByTestId('datev-row-odd')).not.toHaveClass(/warn/);
+  // the narrow panel scrolls the table sideways (D-450)
+  await check.getByTestId('datev-preview').evaluate((e) => (e.scrollLeft = 1000));
   await check.screenshot({ path: 'test-results/datev-36.png' });
   const dl = page.waitForEvent('download');
   await check.getByTestId('payroll-check-go').click();

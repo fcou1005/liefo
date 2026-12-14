@@ -1067,7 +1067,7 @@ export function DayReports() {
           )}
           {check.preview && (
             // the DATEV lines before the download (D-393)
-            <div data-testid="datev-preview">
+            <div className="table-scroll" data-testid="datev-preview">
               <strong>
                 DATEV {month.slice(5, 7)}/{month.slice(0, 4)}: {check.preview.lines} {check.preview.lines === 1 ? 'Zeile' : 'Zeilen'}
               </strong>
