@@ -121,7 +121,7 @@ interface TodayAlarm {
   /** Late eAUs to tick here (D-513). */
   eau_open?: { driver_id: string; name: string; from: string; until: string }[];
   /** Leave requests to answer here (D-538). */
-  leave_open?: { driver_id: string; name: string; id: number; from: string; to: string; note?: string; half?: boolean; rule?: string }[];
+  leave_open?: { driver_id: string; name: string; id: number; from: string; to: string; note?: string; half?: boolean | 'am' | 'pm'; rule?: string }[];
   /** Shifts of 7 days without work time, entered here (D-570). */
   record_gaps?: { day: string; driver_id: string; name: string; due: string }[];
 }
@@ -282,7 +282,7 @@ export function TodayShifts() {
           <b>Urlaubsanträge:</b>
           {view!.leave_open!.map((x) => (
             <p key={x.id} className="row-btns">
-              {x.name} {x.from.slice(8, 10)}.{x.from.slice(5, 7)}.{x.half ? ' (halber Tag)' : `–${x.to.slice(8, 10)}.${x.to.slice(5, 7)}.`}
+              {x.name} {x.from.slice(8, 10)}.{x.from.slice(5, 7)}.{x.half ? ` (${x.half === 'am' ? 'vormittags' : x.half === 'pm' ? 'nachmittags' : 'halber Tag'})` : `–${x.to.slice(8, 10)}.${x.to.slice(5, 7)}.`}
               {x.note ? ` („${x.note}“)` : ''}{' '}
               {x.rule && (
                 <span className="err" data-testid={`alarm-leave-rule-${x.id}`}>

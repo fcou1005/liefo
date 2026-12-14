@@ -1,7 +1,7 @@
 import { RESTAURANTS, type Id } from '@liefo/engine';
 import { Fragment, useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { useBridge, type AlarmLogRow, type AlarmPhonesView, type CashAck, type HealthView, type MonthClosed, type WageFloor } from '../live/bridge';
+import { useBridge, type AlarmLogRow, type AlarmPhonesView, type CashAck, type HealthView, type MonthClosed, type RecordLogRow, type WageFloor } from '../live/bridge';
 import { appUrl, FUNCTION_URL } from '../live/config';
 import { integrationSnippets } from '../ui/integration';
 import { useMirror } from '../state/mirror';
@@ -49,7 +49,11 @@ import {
   holidayOffHours,
   payoutFor,
   duplicateCodes,
+  payrollReadme,
+  yearAccountsCsv,
 } from '../ui/timesheet';
+import { browserLabel } from '../live/http';
+import { RecordLogPrint } from './RecordLogPrint';
 import { callsText, routesText } from '../ui/shiftplan';
 import { QrCode, QrToggle } from './Qr';
 
@@ -943,9 +947,24 @@ export function DayReports() {
           ]),
       ...(payrollOpts.berater && payrollOpts.mandant ? [{ name: `liefo-datev-${month}.txt`, data: datevLodas(rows, month, { codes: payrollOpts.codes, personnel, berater: payrollOpts.berater, mandant: payrollOpts.mandant }).text }] : []),
     ];
-    downloadZip(`liefo-lohnbuero-${month}.zip`, zipFiles(files));
-    setPayrollMsg(`Lohnbüro-Paket ${month}: ${files.map((f) => f.name).join(', ')}.`);
+    // what is in it (D-589), and the package noted in the privacy log
+    const at = Date.now();
+    const names = files.map((f) => f.name);
+    downloadZip(`liefo-lohnbuero-${month}.zip`, zipFiles([{ name: 'liesmich.txt', data: payrollReadme(month, names, at, browserLabel()) }, ...files]));
+    const noted = await b.payrollHandover(month, names);
+    setPayrollMsg(`Lohnbüro-Paket ${month}: liesmich.txt, ${names.join(', ')}.${'error' in noted ? '' : ' Im Datenschutz-Protokoll vermerkt.'}`);
   };
+  // the year of all drivers (D-588) and every entry by hand of the month to print (D-595)
+  const yearAccounts = async () => {
+    const r = await b.yearAccounts(Number(month.slice(0, 4)));
+    if ('error' in r) return setPayrollMsg(r.error);
+    downloadCsv(`liefo-jahreskonten-${r.year}.csv`, yearAccountsCsv(r));
+    setPayrollMsg(`Jahreskonten ${r.year}: ${r.drivers.length} Fahrer.`);
+  };
+  const [logPrint, setLogPrint] = useState<{ month: string; rows: RecordLogRow[]; at: number } | null>(null);
+  useEffect(() => {
+    if (logPrint) window.print();
+  }, [logPrint]);
   const payroll = async (kind: 'csv' | 'datev', opts: PayrollOpts = payrollOpts) => {
     if (!list) return;
     // the break rule from the shift plan's settings (D-246), the personnel numbers (D-336) and the eAU (D-359)
@@ -1135,6 +1154,22 @@ export function DayReports() {
           </button>{' '}
           <button className="btn small" title="Lohn-CSV, Stundenzettel, Arbeitszeiten und (mit Berater- und Mandanten-Nr.) DATEV des Monats in einer ZIP-Datei" onClick={() => void payrollZip()} data-testid="payroll-zip">
             Lohnbüro-Paket (ZIP)
+          </button>{' '}
+          <button className="btn small" title="Je Fahrer und Monat Tage, Stunden, Verdienst, Krank- und Urlaubstage des Jahres, für den Jahresabschluss im Lohnbüro" onClick={() => void yearAccounts()} data-testid="year-accounts-csv">
+            Jahreskonten {month.slice(0, 4)} (CSV)
+          </button>{' '}
+          <button
+            className="btn small"
+            title="Alle von Hand nachgetragenen Arbeitszeiten des Monats mit wer, wann und Einwänden, für eine Prüfung"
+            onClick={() =>
+              void b.recordLog(month).then((r) => {
+                if ('error' in r) setPayrollMsg(r.error);
+                else setLogPrint({ month: r.month, rows: r.rows, at: Date.now() });
+              })
+            }
+            data-testid="record-log-print-btn"
+          >
+            Nachträge drucken
           </button>{' '}
           <PayrollColumns value={payrollOpts} onChange={setPayrollOpts} />{' '}
           <label className="btn small" title="Eine Zeile je Fahrer: Vorname oder Fahrer-ID; Personalnummer">
@@ -1499,6 +1534,7 @@ export function DayReports() {
           ),
           document.body,
         )}
+      {logPrint && createPortal(<RecordLogPrint key={logPrint.at} month={logPrint.month} rows={logPrint.rows} at={logPrint.at} />, document.body)}
       {list && list.length > 1 && <DayTrend reports={list.slice(0, 31)} />}
       {list?.some((r) => r.data.driverRows?.length) && (
         <p>

@@ -1908,3 +1908,74 @@ test('driver app live: half a day and what it costs, days without leave, work ti
   await expect(page.getByTestId('worktime-print')).not.toContainText('30.11.2026');
   await expect(page.getByTestId('worktime-print')).toContainText('Summe: 3,8 h');
 });
+
+test('driver app live: the welcome after the entry, the leave round, the morning off and the time account (D-581, D-582, D-583, D-587)', async ({ page }) => {
+  const calls: { path: string; body: Record<string, unknown> }[] = [];
+  let plan: Record<string, unknown> = {
+    wishes: [],
+    offers: [],
+    open_shifts: [],
+    welcome: { entry: '2026-12-20', instructions: '1 Unterweisung vor der ersten Schicht noch nicht bestätigt', next_shift: { day: '2026-12-23', from_min: 660, to_min: 900 } },
+  };
+  let leave: Record<string, unknown> = { year: 2026, per_week: 5, entitled: 20, taken: 10, ranges: [], left: 10, pending: 0, requests: [], round: { year: 2027, until: '2027-01-15' } };
+  await page.route('**/functions/v1/liefo/**', async (route) => {
+    const req = route.request();
+    const path = new URL(req.url()).pathname.replace(/.*\/liefo/, '');
+    if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': '*' } });
+    const json = (b: unknown) => route.fulfill({ status: 200, contentType: 'application/json', headers: { 'access-control-allow-origin': '*' }, body: JSON.stringify(b) });
+    const body = req.postData() ? (JSON.parse(req.postData() as string) as Record<string, unknown>) : {};
+    calls.push({ path, body });
+    if (path === '/driver/login') return json({ token: 'drv-token-e2e', driver_id: 'drv_lea', topic: 'drv-e2e' });
+    if (path === '/driver/state') return json({ now: 50_000, epoch_ms: Date.UTC(2026, 11, 22, 11), console_online: true, tables: { drivers: [driver], vehicles: [{ id: 'veh_lea', type: 'bike', speedFactor: 1, capacity: 2 }] } });
+    if (path === '/driver/cash') return json({ day: '2026-12-22', collected_cents: 0, shift_cents: 0, handed_cents: 0 });
+    if (path === '/driver/welcome-done') {
+      plan = { wishes: [], offers: [], open_shifts: [] };
+      return json(plan);
+    }
+    if (path === '/driver/month')
+      return json({
+        month: '2026-12',
+        months: ['2026-12'],
+        days: [],
+        ack: null,
+        cash: { collected_cents: 0, handed_cents: 0 },
+        cash_ack: null,
+        leave,
+        topup_cents: 0,
+        child_sick: null,
+        account: { week_min: 600, month: { due_min: 2000, done_min: 1880, diff_min: -120 }, year: { due_min: 2000, done_min: 2090, diff_min: 90 } },
+      });
+    if (path === '/driver/leave-request') {
+      leave = { ...leave, pending: 0.5, requests: [{ id: 7, from: body.from_day, to: body.to_day, at: Date.UTC(2026, 11, 22, 9), status: 'open', days: 0.5, half: body.half, round: 2027 }] };
+      return json({ leave });
+    }
+    return json({ ...plan, running: false });
+  });
+  await page.clock.install({ time: new Date('2026-12-22T09:00:00Z') });
+  await page.goto('./#/driver?live=1');
+  for (const k of '1001') await page.getByRole('button', { name: k, exact: true }).click();
+  // the welcome, once (D-587)
+  const w = page.getByTestId('driver-welcome');
+  await expect(w).toContainText('Willkommen bei Liefo!');
+  await expect(w.getByTestId('driver-welcome-shift')).toHaveText('Deine erste Schicht: Mi., 23.12. 11:00–15:00. ');
+  await expect(w).toContainText('1 Unterweisung vor der ersten Schicht noch nicht bestätigt.');
+  await w.screenshot({ path: 'test-results/driver-welcome-43.png' });
+  await w.getByTestId('driver-welcome-done').click();
+  await expect.poll(() => calls.some((c) => c.path === '/driver/welcome-done')).toBe(true);
+  await expect(page.getByTestId('driver-welcome')).toHaveCount(0);
+  const month = page.getByTestId('driver-month');
+  await month.locator('> summary').click();
+  // agreed hours against worked (D-581)
+  await expect(month.getByTestId('month-account')).toHaveText('Zeitkonto: vereinbart 33,3 h, gearbeitet 31,3 h, −2 h im Monat (+1,5 h im Jahr).');
+  // the round for next year and the morning off (D-582, D-583)
+  const lr = month.getByTestId('month-leave-request');
+  await expect(lr.getByTestId('month-leave-round')).toHaveText('Urlaubsplanung 2027: Trag deine Wünsche bis 15.01. ein, sie werden zusammen beantwortet.');
+  await lr.getByTestId('month-leave-open').click();
+  await lr.getByTestId('month-leave-from').fill('2027-03-02');
+  await lr.getByTestId('month-leave-half').check();
+  await lr.getByTestId('month-leave-part').selectOption('am');
+  await lr.screenshot({ path: 'test-results/month-leave-43.png' });
+  await lr.getByTestId('month-leave-send').click();
+  await expect.poll(() => calls.find((c) => c.path === '/driver/leave-request')?.body).toEqual({ from_day: '2027-03-02', to_day: '2027-03-02', half: 'am' });
+  await expect(lr).toContainText('02.03. (vormittags) (0,5 Tage): offen');
+});

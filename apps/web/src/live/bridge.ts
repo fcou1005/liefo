@@ -609,8 +609,8 @@ class LiveBridge {
     return r.status === 200 ? r.body : { error: errorText(r) };
   }
   /** Leave of a driver (D-499): a range, or with clear the one starting that day. */
-  async leave(driverId: string, from: string, to: string | null, half = false): Promise<{ leave: Record<string, LeaveRange[]> } | { error: string }> {
-    const r = await this.post<{ leave: Record<string, LeaveRange[]> }>('/console/leave', to ? { driver_id: driverId, from_day: from, to_day: to, ...(half ? { half: true } : {}) } : { driver_id: driverId, from_day: from, clear: true });
+  async leave(driverId: string, from: string, to: string | null, half: Half = false): Promise<{ leave: Record<string, LeaveRange[]> } | { error: string }> {
+    const r = await this.post<{ leave: Record<string, LeaveRange[]> }>('/console/leave', to ? { driver_id: driverId, from_day: from, to_day: to, ...(half ? { half } : {}) } : { driver_id: driverId, from_day: from, clear: true });
     return r.status === 200 ? r.body : { error: errorText(r) };
   }
   /** The instructions for a new driver at once (D-507), each to confirm. */
@@ -629,9 +629,49 @@ class LiveBridge {
     return r.status === 200 ? r.body : { error: errorText(r) };
   }
   /** Grant or refuse a leave request from the app (D-517). */
-  async leaveAnswer(driverId: string, id: number, ok: boolean, text?: string, force = false): Promise<{ leave: Record<string, LeaveRange[]>; leave_requests: Record<string, LeaveRequest[]> } | { error: string; rule?: true }> {
-    const r = await this.post<{ leave: Record<string, LeaveRange[]>; leave_requests: Record<string, LeaveRequest[]> }>('/console/leave-answer', { driver_id: driverId, id, ok, ...(text ? { text } : {}), ...(force ? { force: true } : {}) });
+  async leaveAnswer(driverId: string, id: number, ok: boolean, text?: string, force = false): Promise<{ leave: Record<string, LeaveRange[]>; leave_requests: Record<string, LeaveRequest[]>; shifts_in_leave?: { day: string; from_min: number; to_min: number }[] } | { error: string; rule?: true }> {
+    const r = await this.post<{ leave: Record<string, LeaveRange[]>; leave_requests: Record<string, LeaveRequest[]>; shifts_in_leave?: { day: string; from_min: number; to_min: number }[] }>('/console/leave-answer', { driver_id: driverId, id, ok, ...(text ? { text } : {}), ...(force ? { force: true } : {}) });
     if (r.status === 409 && (r.body as unknown as { error?: { code?: string } })?.error?.code === 'leave_rule') return { error: (r.body as unknown as { error: { message: string } }).error.message, rule: true };
+    return r.status === 200 ? r.body : { error: errorText(r) };
+  }
+  /** The round for next year's leave (D-582), or closed with null. */
+  async leaveRound(year: number | null, until?: string): Promise<{ leave_round: LeaveRound | null; push?: { sent: number; failed: number } } | { error: string }> {
+    const r = await this.post<{ leave_round: LeaveRound | null; push?: { sent: number; failed: number } }>('/console/leave-round', year === null ? { close: true } : { year, until });
+    return r.status === 200 ? r.body : { error: errorText(r) };
+  }
+  /** All open requests within the rules granted at once (D-582). */
+  async leaveAnswerAll(year?: number): Promise<{ granted: { driver_id: string; id: number }[]; skipped: { driver_id: string; id: number; why: string }[]; leave: Record<string, LeaveRange[]>; leave_requests: Record<string, LeaveRequest[]> } | { error: string }> {
+    const r = await this.post<{ granted: { driver_id: string; id: number }[]; skipped: { driver_id: string; id: number; why: string }[]; leave: Record<string, LeaveRange[]>; leave_requests: Record<string, LeaveRequest[]> }>('/console/leave-answer-all', year ? { year } : {});
+    return r.status === 200 ? r.body : { error: errorText(r) };
+  }
+  /** The confirmed shifts in a granted leave given to the others (D-579). */
+  async leaveCover(driverId: string, from: string): Promise<(ShiftPlan & { message: string }) | { error: string }> {
+    const r = await this.post<ShiftPlan & { message: string }>('/console/leave-cover', { driver_id: driverId, from });
+    return r.status === 200 ? r.body : { error: errorText(r) };
+  }
+  /** The team's leave as a calendar link (D-591); a new one stops the old. */
+  async leaveFeed(revoke = false): Promise<{ token: string | null } | { error: string }> {
+    const r = await this.post<{ token: string | null }>('/console/leave-feed', revoke ? { revoke: true } : {});
+    return r.status === 200 ? r.body : { error: errorText(r) };
+  }
+  /** Agreed hours per week from a day on (D-581); null removes them. */
+  async contractHours(driverId: string, weekMin: number | null, from?: string): Promise<{ contract_hours: Record<string, { from: string; weekMin: number }>; account: TimeAccountView | null } | { error: string }> {
+    const r = await this.post<{ contract_hours: Record<string, { from: string; weekMin: number }>; account: TimeAccountView | null }>('/console/contract-hours', { driver_id: driverId, week_min: weekMin, ...(from ? { from_day: from } : {}) });
+    return r.status === 200 ? r.body : { error: errorText(r) };
+  }
+  /** The year of all drivers per month (D-588). */
+  async yearAccounts(year: number): Promise<{ year: number; drivers: { driver_id: string; name: string; personnel_no: string | null; months: YearAccount['months'] }[] } | { error: string }> {
+    const r = await this.post<{ year: number; drivers: { driver_id: string; name: string; personnel_no: string | null; months: YearAccount['months'] }[] }>('/console/year-accounts', { year });
+    return r.status === 200 ? r.body : { error: errorText(r) };
+  }
+  /** Every entry by hand of a month (D-595). */
+  async recordLog(month: string): Promise<{ month: string; rows: RecordLogRow[] } | { error: string }> {
+    const r = await this.post<{ month: string; rows: RecordLogRow[] }>('/console/record-log', { month });
+    return r.status === 200 ? r.body : { error: errorText(r) };
+  }
+  /** The payroll package noted in the privacy log (D-589). */
+  async payrollHandover(month: string, files: string[]): Promise<{ ok: true } | { error: string }> {
+    const r = await this.post<{ ok: true }>('/console/payroll-handover', { month, files, by: browserLabel() });
     return r.status === 200 ? r.body : { error: errorText(r) };
   }
   /** At most so many on leave on a day, and days without leave (D-558). */
@@ -693,12 +733,19 @@ class LiveBridge {
     const r = await this.post<{ record_gaps: NonNullable<ShiftPlan['record_gaps']>; record_disputes?: RecordDispute[] }>('/console/record-fix', { driver_id: driverId, day, start_min: startMin, end_min: endMin, break_min: breakMin, by: browserLabel() });
     return r.status === 200 ? r.body : { error: errorText(r) };
   }
-  /** Entry and exit day of a driver (D-539, D-540); null removes one. */
-  async employment(driverId: string, entry: string | null | undefined, exit: string | null | undefined): Promise<{ employment: Record<string, { entry?: string; exit?: string }>; after_exit?: { driver_id: string; day: string }[] } | { error: string }> {
-    const r = await this.post<{ employment: Record<string, { entry?: string; exit?: string }>; after_exit?: { driver_id: string; day: string }[] }>('/console/employment', {
+  /** Entry and exit day of a driver (D-539, D-540), end of probation and contract (D-585); null removes one. */
+  async employment(
+    driverId: string,
+    entry: string | null | undefined,
+    exit: string | null | undefined,
+    more: { probation?: string | null; contractEnd?: string | null } = {},
+  ): Promise<{ employment: Record<string, Employment>; after_exit?: { driver_id: string; day: string }[] } | { error: string }> {
+    const r = await this.post<{ employment: Record<string, Employment>; after_exit?: { driver_id: string; day: string }[] }>('/console/employment', {
       driver_id: driverId,
       ...(entry !== undefined ? { entry_day: entry } : {}),
       ...(exit !== undefined ? { exit_day: exit } : {}),
+      ...(more.probation !== undefined ? { probation_day: more.probation } : {}),
+      ...(more.contractEnd !== undefined ? { contract_end_day: more.contractEnd } : {}),
     });
     return r.status === 200 ? r.body : { error: errorText(r) };
   }
@@ -1769,7 +1816,7 @@ export interface ShiftPlan {
   record_gaps?: { day: string; driver_id: string; name: string; due: string }[];
   wage_floor?: WageFloor[];
   /** Entry and exit (D-539, D-540), the note by itself (D-542), rates to the drivers (D-550). */
-  employment?: Record<string, { entry?: string; exit?: string }>;
+  employment?: Record<string, Employment>;
   leave_notice_auto?: boolean;
   show_rates?: boolean;
   /** Shifts after an exit (D-556), days per week by hand (D-557), the leave rules (D-558). */
@@ -1780,13 +1827,59 @@ export interface ShiftPlan {
   record_requests?: Record<string, RecordRequest[]>;
   record_disputes?: RecordDispute[];
   carry_notice_year?: number | null;
+  /** Sundays and holidays worked without a replacement day off (D-580), agreed hours (D-581), the leave round (D-582), closed restaurants (D-592), the leave calendar on (D-591). */
+  replacement_rest?: { driver_id: string; day: string; until: string; kind: 'sunday' | 'holiday' }[];
+  contract_hours?: Record<string, { from: string; weekMin: number }>;
+  leave_round?: LeaveRound | null;
+  closed_days?: { restaurant_id: string; name: string; from: string; to: string }[];
+  leave_feed?: boolean;
 }
 
-/** A range of leave; half a day (D-571). */
+/** Half a day (D-571): in the morning or afternoon (D-583); true is either. */
+export type Half = boolean | 'am' | 'pm';
+/** A range of leave; half a day (D-571, D-583). */
 export interface LeaveRange {
   from: string;
   to: string;
-  half?: boolean;
+  half?: Half;
+}
+/** Entry, exit, probation and the end of a fixed-term contract (D-539, D-540, D-585). */
+export interface Employment {
+  entry?: string;
+  exit?: string;
+  probation?: string;
+  contractEnd?: string;
+}
+/** The round for next year's leave (D-582). */
+export interface LeaveRound {
+  year: number;
+  until: string;
+  at: number;
+}
+/** Agreed against done, in minutes (D-581). */
+export interface TimeAccount {
+  due_min: number;
+  done_min: number;
+  diff_min: number;
+}
+export interface TimeAccountView {
+  week_min: number;
+  month: TimeAccount;
+  year: TimeAccount;
+}
+/** An entry by hand (D-595). */
+export interface RecordLogRow {
+  day: string;
+  driver_id: string;
+  name: string;
+  start: number;
+  end: number;
+  brk: number;
+  by: string;
+  at: number;
+  asked?: boolean;
+  disputed?: { at: number; reason: string };
+  resolved?: { at: number; answer: 'fixed' | 'stays'; text?: string };
 }
 /** At most so many on leave on a day, and days without leave (D-558). */
 export interface LeaveRules {
@@ -1860,6 +1953,8 @@ export interface LeaveYear {
   /** The exit in this year and the days to pay out (D-540). */
   exit?: string;
   payout?: number;
+  /** Earned and taken at each change of the days per week (D-578). */
+  switches?: { from: string; days_before: number; days_after: number; earned: number; taken: number; rest: number }[];
 }
 /** Leave asked for in the app (D-517). */
 export interface LeaveRequest {
@@ -1868,9 +1963,10 @@ export interface LeaveRequest {
   to: string;
   at: number;
   note?: string;
-  /** Half a day (D-571), what it costs (D-561). */
-  half?: boolean;
+  /** Half a day (D-571, D-583), what it costs (D-561), asked in the round (D-582). */
+  half?: Half;
   days?: number;
+  round?: number;
   status: 'open' | 'ok' | 'no';
   answeredAt?: number;
   answer?: string;
@@ -1916,7 +2012,7 @@ export interface MonthClosed {
 /** One entry of the privacy log (D-390). */
 export interface PrivacyEntry {
   at: number;
-  what: 'export' | 'self_export' | 'forget' | 'forget_auto' | 'restore' | 'worktime';
+  what: 'export' | 'self_export' | 'forget' | 'forget_auto' | 'restore' | 'worktime' | 'record_fix' | 'payroll_zip';
   driver_id?: string;
   detail?: string;
 }
@@ -2001,6 +2097,9 @@ export interface DriverYear {
   weeks_over: { week_start: string; minutes: number }[];
   /** The average week over 24 weeks (D-343). */
   avg_24w_min?: number;
+  /** Days with night work this year, and from how many a night worker (D-584). */
+  night_days?: number;
+  night_worker_from?: number;
 }
 
 export interface NoticeView {
@@ -2103,6 +2202,8 @@ export interface SetupState {
   /** Instructions due again (D-438), rows gone in the core tables since the day before (D-453). */
   notice_repeat?: { id: number; at: number; text: string }[];
   row_check?: { day: string; drops?: { table: string; before: number; now: number }[]; history?: { day: string; counts: Record<string, number> }[] } | null;
+  /** What is open in the work time, as names (D-576). */
+  work_todo?: { records: string[]; disputes: string[]; after_exit: string[]; leave_rule: string[] };
 }
 
 export interface CashDay {

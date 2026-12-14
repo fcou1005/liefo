@@ -8,6 +8,7 @@ import {
   type DriverYear,
   type CheckItem,
   type YearAccount,
+  type TimeAccountView,
   type NeedProfileView,
   type NeedView,
   type NoticeTo,
@@ -585,6 +586,14 @@ export function ShiftPlan() {
       {plan && <LeaveRequests plan={plan} onChange={(p) => setPlan({ ...plan, ...p })} />}
       {plan && <CashDisputes plan={plan} onChange={(p) => setPlan({ ...plan, ...p })} />}
       {plan && <RecordGaps plan={plan} onChange={(p) => setPlan({ ...plan, ...p })} />}
+      {plan && (plan.replacement_rest?.length ?? 0) > 0 && (
+        // a Sunday or holiday worked needs a replacement day off (D-580), § 11 (3) ArbZG: Sunday within 2 weeks, holiday within 8
+        <p className="small warn" data-testid="replacement-rest">
+          Ersatzruhetag fehlt:{' '}
+          {plan.replacement_rest!.map((x) => `${plan.wishes.find((w) => w.driver_id === x.driver_id)?.first_name ?? x.driver_id} (${x.kind === 'sunday' ? 'Sonntag' : 'Feiertag'} ${dm(x.day)}, frei bis ${dm(x.until)})`).join(', ')}
+          <span className="muted"> · einen Werktag ohne Schicht einplanen (§ 11 Abs. 3 ArbZG)</span>
+        </p>
+      )}
       {plan && (plan.free_today?.length ?? 0) > 0 && (
         <p className="small" data-testid="free-today">
           Heute noch frei: {plan.free_today?.map((f) => `${f.first_name} bis ${hhmm(f.until_min)}`).join(', ')}
@@ -3283,6 +3292,14 @@ function DriverExtras({ plan, driverId, name, names }: { plan: Plan; driverId: s
   const [wdFrom, setWdFrom] = useState('');
   const [wdDays, setWdDays] = useState('');
   const [leaveHalf, setLeaveHalf] = useState(false);
+  // which half (D-583): either, in the morning or in the afternoon, split at 13:00
+  const [leavePart, setLeavePart] = useState<'' | 'am' | 'pm'>('');
+  // end of probation and of a fixed-term contract (D-585), agreed hours per week and the time account (D-581)
+  const [probation, setProbation] = useState(plan.employment?.[driverId]?.probation ?? '');
+  const [contractEnd, setContractEnd] = useState(plan.employment?.[driverId]?.contractEnd ?? '');
+  const [weekH, setWeekH] = useState(plan.contract_hours?.[driverId] ? String(plan.contract_hours[driverId]!.weekMin / 60).replace('.', ',') : '');
+  const [weekFrom, setWeekFrom] = useState(plan.contract_hours?.[driverId]?.from ?? `${(plan.today ?? '2026').slice(0, 4)}-01-01`);
+  const [account, setAccount] = useState<TimeAccountView | null>(null);
   // what is open at entry and exit (D-564, D-565), the year per month (D-569)
   const [check, setCheck] = useState<{ entry: CheckItem[]; exit: CheckItem[] } | null>(null);
   const [yaYear, setYaYear] = useState(Number((plan.today ?? '2026').slice(0, 4)));
@@ -3447,6 +3464,18 @@ function DriverExtras({ plan, driverId, name, names }: { plan: Plan; driverId: s
             {year.sundays_worked + year.sundays_planned > year.sundays_year - year.sundays_free_min ? ' – zu viele!' : ` (noch ${year.sundays_year - year.sundays_free_min - year.sundays_worked - year.sundays_planned} möglich)`}
             {year.weeks_over.length ? ` · Wochen über 48 h: ${year.weeks_over.length}` : ' · keine Woche über 48 h'}
             {year.avg_24w_min != null ? ` · Ø 24 Wochen ${h(year.avg_24w_min)}${year.avg_24w_min > 48 * 60 ? ' – über 48 h!' : ''}` : ''}
+            {year.night_days != null && (
+              // more than 2 hours between 23 and 6 h; from 48 days a night worker (D-584), § 2 (5), § 6 ArbZG
+              <span data-testid="driver-year-night" className={year.night_days >= (year.night_worker_from ?? 48) ? 'warn' : undefined}>
+                {' '}
+                · Nachtarbeit an {year.night_days} {year.night_days === 1 ? 'Tag' : 'Tagen'}
+                {year.night_days >= (year.night_worker_from ?? 48)
+                  ? ' – Nachtarbeitnehmer: arbeitsmedizinische Untersuchung anbieten (§ 6 Abs. 3 ArbZG)'
+                  : year.night_days >= (year.night_worker_from ?? 48) - 10
+                    ? ` – ab ${year.night_worker_from ?? 48} Tagen Nachtarbeitnehmer`
+                    : ''}
+              </span>
+            )}
           </span>
         )}
       </p>
@@ -3478,7 +3507,7 @@ function DriverExtras({ plan, driverId, name, names }: { plan: Plan; driverId: s
           {leave.map((x) => (
             <span key={x.from} data-testid="driver-leave-range">
               {' '}
-              · {x.half ? `${dm(x.from)} ½` : `${dm(x.from)}–${dm(x.to)}`}{' '}
+              · {x.half ? `${dm(x.from)} ½${x.half === 'am' ? ' vorm.' : x.half === 'pm' ? ' nachm.' : ''}` : `${dm(x.from)}–${dm(x.to)}`}{' '}
               <button
                 className="btn small"
                 onClick={() =>
@@ -3505,6 +3534,14 @@ function DriverExtras({ plan, driverId, name, names }: { plan: Plan; driverId: s
             </span>
           )}
           {ly && <span data-testid="driver-leave-left"> · übrig {String(ly.left).replace('.', ',')}</span>}
+          {(ly?.switches ?? []).map((x) => (
+            // earned leave kept when the days per week change (D-578), EuGH C-415/12
+            <span key={x.from} data-testid="driver-leave-switch">
+              <br />
+              Wechsel {dm(x.from)} ({String(x.days_before).replace('.', ',')} → {String(x.days_after).replace('.', ',')} Tage/Woche): bis dahin erworben {String(x.earned).replace('.', ',')}, genommen{' '}
+              {String(x.taken).replace('.', ',')}, {x.rest > 0 ? `${String(x.rest).replace('.', ',')} bleiben als Tage erhalten` : 'nichts offen'}
+            </span>
+          ))}
           {(leaveNotice || (ly?.left ?? 0) > 0) && (
             // the note on leave left (D-516): without it the leave by law does not lapse
             <span data-testid="driver-leave-notice">
@@ -3540,11 +3577,13 @@ function DriverExtras({ plan, driverId, name, names }: { plan: Plan; driverId: s
           <span data-testid="driver-employment">
             <br />
             Eintritt <input type="date" value={entry} onChange={(e) => setEntry(e.target.value)} aria-label="Eintritt" data-testid="driver-entry" /> Austritt{' '}
-            <input type="date" value={exit} onChange={(e) => setExit(e.target.value)} aria-label="Austritt" data-testid="driver-exit" />{' '}
+            <input type="date" value={exit} onChange={(e) => setExit(e.target.value)} aria-label="Austritt" data-testid="driver-exit" /> Probezeit bis{' '}
+            <input type="date" value={probation} onChange={(e) => setProbation(e.target.value)} aria-label="Probezeit bis" data-testid="driver-probation" /> befristet bis{' '}
+            <input type="date" value={contractEnd} onChange={(e) => setContractEnd(e.target.value)} aria-label="Befristet bis" data-testid="driver-contract-end" />{' '}
             <button
               className="btn small"
               onClick={() =>
-                void b.employment(driverId, entry || null, exit || null).then((r) => {
+                void b.employment(driverId, entry || null, exit || null, { probation: probation || null, contractEnd: contractEnd || null }).then((r) => {
                   setMsg('error' in r ? r.error : 'Ein- und Austritt gespeichert; der Urlaub im Jahr wird anteilig gerechnet (§ 5 BUrlG). Nach dem Austritt ist die App für ihn gesperrt.');
                   if (!('error' in r)) setAfterExit((r.after_exit ?? []).filter((x) => x.driver_id === driverId).map((x) => x.day));
                 })
@@ -3565,6 +3604,34 @@ function DriverExtras({ plan, driverId, name, names }: { plan: Plan; driverId: s
             >
               Ein- und Austritt prüfen
             </button>
+          </span>
+          <span data-testid="driver-contract-hours">
+            <br />
+            Vereinbart{' '}
+            <input value={weekH} onChange={(e) => setWeekH(e.target.value)} inputMode="decimal" placeholder="–" aria-label="Vereinbarte Stunden pro Woche" style={{ width: '3rem' }} data-testid="driver-contract-hours-h" /> h pro
+            Woche ab <input type="date" value={weekFrom} onChange={(e) => setWeekFrom(e.target.value)} aria-label="Vereinbart ab" data-testid="driver-contract-hours-from" />{' '}
+            <button
+              className="btn small"
+              onClick={() =>
+                void b.contractHours(driverId, weekH.trim() ? Math.round(Number(weekH.replace(',', '.')) * 60) : null, weekFrom || undefined).then((r) => {
+                  if ('error' in r) return setMsg(r.error);
+                  setAccount(r.account);
+                  setMsg(r.account ? 'Gespeichert; der Fahrer sieht sein Zeitkonto in „Mein Monat“.' : 'Vereinbarte Stunden entfernt.');
+                })
+              }
+              data-testid="driver-contract-hours-save"
+            >
+              Speichern
+            </button>
+            {account && (
+              // agreed against done (D-581): leave and sick days count as done
+              <span data-testid="driver-time-account">
+                {' '}
+                · Zeitkonto {account.month.diff_min >= 0 ? '+' : '−'}
+                {h(Math.abs(account.month.diff_min))} im Monat, {account.year.diff_min >= 0 ? '+' : '−'}
+                {h(Math.abs(account.year.diff_min))} im Jahr
+              </span>
+            )}
           </span>
           {afterExit.length > 0 && (
             // confirmed shifts after his exit (D-556)
@@ -3652,11 +3719,20 @@ function DriverExtras({ plan, driverId, name, names }: { plan: Plan; driverId: s
           <label>
             <input type="checkbox" checked={leaveHalf} onChange={(e) => setLeaveHalf(e.target.checked)} data-testid="driver-leave-half" /> halber Tag
           </label>{' '}
+          {leaveHalf && (
+            <>
+              <select value={leavePart} onChange={(e) => setLeavePart(e.target.value as '' | 'am' | 'pm')} aria-label="Welche Hälfte" data-testid="driver-leave-part">
+                <option value="">offen</option>
+                <option value="am">vormittags (bis 13 Uhr)</option>
+                <option value="pm">nachmittags (ab 13 Uhr)</option>
+              </select>{' '}
+            </>
+          )}
           <button
             className="btn small"
             disabled={!leaveFrom || (!leaveTo && !leaveHalf)}
             onClick={() =>
-              void b.leave(driverId, leaveFrom, leaveHalf ? leaveFrom : leaveTo, leaveHalf).then((r) => {
+              void b.leave(driverId, leaveFrom, leaveHalf ? leaveFrom : leaveTo, leaveHalf ? leavePart || true : false).then((r) => {
                 if ('error' in r) setMsg(r.error);
                 else {
                   setLeave(r.leave[driverId] ?? []);

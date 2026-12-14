@@ -1230,6 +1230,7 @@ const hoursText = (min: number) => `${(min / 60).toLocaleString('de-DE', { maxim
 
 const WISH_TIMES = Array.from({ length: 29 }, (_, i) => 600 + i * 30);
 const hhmm = (min: number) => `${String(Math.floor(min / 60)).padStart(2, '0')}:${String(min % 60).padStart(2, '0')}`;
+const hoursOf = (min: number) => `${String(Math.round(min / 6) / 10).replace('.', ',')} h`;
 
 /** Next seven days in Berlin as YYYY-MM-DD with a short label. */
 function nextDays(): { day: string; label: string }[] {
@@ -1524,6 +1525,22 @@ function ShiftWishes() {
   };
   return (
     <>
+    {plan?.welcome && (
+      // the welcome after the entry, once (D-587): the first shift and the instructions still open
+      <div className="drv-special" data-testid="driver-welcome">
+        <b>{tr('Willkommen bei Liefo!')}</b>{' '}
+        {plan.welcome.next_shift && (
+          <span data-testid="driver-welcome-shift">
+            {trf('Deine erste Schicht: {day} {from}–{to}.', { day: dateLabel(plan.welcome.next_shift.day), from: hhmm(plan.welcome.next_shift.from_min), to: hhmm(plan.welcome.next_shift.to_min) })}{' '}
+          </span>
+        )}
+        {plan.welcome.instructions && <span className="warn">{plan.welcome.instructions}. </span>}
+        <span className="small">{tr('So geht es: Wünsche unter „Meine Wünsche“ eintragen, bestätigte Schichten stehen oben, krank melden mit dem roten Knopf. Fragen? Schreib der Disposition.')}</span>{' '}
+        <button className="btn small" onClick={() => void remote.welcomeDone().then(apply)} data-testid="driver-welcome-done">
+          {tr('Verstanden')}
+        </button>
+      </div>
+    )}
     <SickButton apply={apply} away={!!plan?.away_today} auDue={plan?.au_due} inLeave={(plan?.leave_soon ?? []).some((r) => r.from <= berlinToday() && r.to >= berlinToday())} childSick={plan?.child_sick} />
     {coming.length > 0 && (
       <div className="drv-special" data-testid="driver-special">
@@ -2266,6 +2283,17 @@ function MyMonth() {
           )}
         </p>
       )}
+      {data?.account && (
+        // agreed hours against done (D-581): leave and sick days count as worked
+        <p className="small" data-testid="month-account">
+          {trf('Zeitkonto: vereinbart {due}, gearbeitet {done}, {diff} im Monat ({year} im Jahr).', {
+            due: hoursOf(data.account.month.due_min),
+            done: hoursOf(data.account.month.done_min),
+            diff: `${data.account.month.diff_min >= 0 ? '+' : '−'}${hoursOf(Math.abs(data.account.month.diff_min))}`,
+            year: `${data.account.year.diff_min >= 0 ? '+' : '−'}${hoursOf(Math.abs(data.account.year.diff_min))}`,
+          })}
+        </p>
+      )}
       {data?.child_sick && (
         // days with a sick child against the health insurance's (D-551)
         <p className="small" data-testid="month-child-sick">
@@ -2290,8 +2318,11 @@ function LeaveRequest({ data, onLeave }: { data: DriverMonth; onLeave: (leave: D
   const [open, setOpen] = useState(false);
   // half a day (D-571), a warning of the leave rules after sending (D-558)
   const [half, setHalf] = useState(false);
+  // which half (D-583): split at 13:00
+  const [part, setPart] = useState<'' | 'am' | 'pm'>('');
   const [warn, setWarn] = useState('');
   const reqs = data.leave?.requests ?? [];
+  const halfLabel = (h: boolean | 'am' | 'pm' | undefined) => `(${h === 'am' ? tr('vormittags') : h === 'pm' ? tr('nachmittags') : tr('halber Tag')})`;
   const dmy = (d: string) => `${d.slice(8, 10)}.${d.slice(5, 7)}.`;
   const until = half ? from : to;
   // what it costs and what is left after it and the open requests (D-561)
@@ -2306,14 +2337,21 @@ function LeaveRequest({ data, onLeave }: { data: DriverMonth; onLeave: (leave: D
     setTo('');
     setNote('');
     setHalf(false);
+    setPart('');
     setOpen(false);
     onLeave(r.leave);
   };
   return (
     <div className="small" data-testid="month-leave-request">
+      {data.leave?.round && (
+        // the round for next year's leave (D-582)
+        <p className="ok" data-testid="month-leave-round">
+          {trf('Urlaubsplanung {year}: Trag deine Wünsche bis {until} ein, sie werden zusammen beantwortet.', { year: String(data.leave.round.year), until: dmy(data.leave.round.until) })}
+        </p>
+      )}
       {reqs.map((x) => (
         <p key={x.id} className={x.status === 'no' ? 'warn' : 'muted'} data-testid={`month-leave-req-${x.status}`}>
-          {tr('Urlaubsantrag')} {x.half ? `${dmy(x.from)} ${tr('(halber Tag)')}` : `${dmy(x.from)}–${dmy(x.to)}`}
+          {tr('Urlaubsantrag')} {x.half ? `${dmy(x.from)} ${halfLabel(x.half)}` : `${dmy(x.from)}–${dmy(x.to)}`}
           {x.days != null ? ` (${String(x.days).replace('.', ',')} ${tr('Tage')})` : ''}: {x.status === 'open' ? tr('offen') : x.status === 'ok' ? tr('genehmigt') : tr('abgelehnt')}
           {x.answer ? ` – ${x.answer}` : ''}{' '}
           {x.status === 'open' && (
@@ -2330,8 +2368,17 @@ function LeaveRequest({ data, onLeave }: { data: DriverMonth; onLeave: (leave: D
           <label>
             <input type="checkbox" checked={half} onChange={(e) => setHalf(e.target.checked)} data-testid="month-leave-half" /> {tr('halber Tag')}
           </label>{' '}
+          {half && (
+            <>
+              <select value={part} onChange={(e) => setPart(e.target.value as '' | 'am' | 'pm')} aria-label={tr('halber Tag')} data-testid="month-leave-part">
+                <option value="">{tr('Hälfte offen')}</option>
+                <option value="am">{tr('vormittags')}</option>
+                <option value="pm">{tr('nachmittags')}</option>
+              </select>{' '}
+            </>
+          )}
           <input value={note} onChange={(e) => setNote(e.target.value)} maxLength={200} placeholder={tr('Notiz (optional)')} aria-label={tr('Notiz (optional)')} data-testid="month-leave-note" />{' '}
-          <button className="btn small" disabled={!from || !until} onClick={() => void remote.leaveRequest(from, until, note.trim() || undefined, half).then(done)} data-testid="month-leave-send">
+          <button className="btn small" disabled={!from || !until} onClick={() => void remote.leaveRequest(from, until, note.trim() || undefined, half ? part || true : false).then(done)} data-testid="month-leave-send">
             {tr('Beantragen')}
           </button>
           {cost != null && (

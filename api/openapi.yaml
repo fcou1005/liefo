@@ -126,7 +126,7 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '409':
-          description: external_id existiert bereits für dieses Restaurant
+          description: 'external_id existiert bereits für dieses Restaurant; closed: das Restaurant hat an diesem Tag Betriebsferien eingetragen (D-592)'
           content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
         '422':
           description: >-
@@ -283,6 +283,41 @@ paths:
           content: { application/json: { schema: { $ref: '#/components/schemas/RestaurantSettings' } } }
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/v1/closed:
+    get:
+      tags: [Restaurant]
+      operationId: getClosedDays
+      summary: Betriebsferien
+      description: Eingetragene Zeiträume, an denen das Restaurant geschlossen ist, ab heute (D-592). Bestellungen an diesen Tagen bekommen 409 closed.
+      responses:
+        '200':
+          description: Zeiträume
+          content: { application/json: { schema: { $ref: '#/components/schemas/ClosedDays' } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+    post:
+      tags: [Restaurant]
+      operationId: setClosedDays
+      summary: Betriebsferien eintragen oder entfernen
+      description: '`from` und `to` (ab heute, höchstens 60 Tage) tragen einen Zeitraum ein, `remove` mit dem ersten Tag entfernt ihn; höchstens 10 (D-592).'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                from: { type: string, format: date }
+                to: { type: string, format: date }
+                remove: { type: string, format: date }
+      responses:
+        '200':
+          description: Alle Zeiträume ab heute
+          content: { application/json: { schema: { $ref: '#/components/schemas/ClosedDays' } } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '409':
+          description: 'overlap: überschneidet sich mit einem eingetragenen Zeitraum; too_many: schon 10'
+          content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
   /api/v1/orders/{id}:
     parameters:
       - $ref: '#/components/parameters/OrderId'
@@ -554,6 +589,18 @@ components:
         kind: { type: string, enum: [photo] }
         reason: { type: string, enum: [leave_at_door, customer_unreachable] }
         at: { type: string, format: date-time }
+    ClosedDays:
+      type: object
+      required: [closed]
+      properties:
+        closed:
+          type: array
+          items:
+            type: object
+            required: [from, to]
+            properties:
+              from: { type: string, format: date }
+              to: { type: string, format: date }
     RestaurantSettings:
       type: object
       properties:

@@ -719,3 +719,39 @@ test('the tablet shows the long hours of last week once a week until ticked off 
   await expect(page.getByTestId('tablet-week-slow')).toHaveCount(0);
 });
 
+
+test('the restaurant enters its closed days on the tablet (D-592)', async ({ page }) => {
+  const calls: { path: string; body: unknown }[] = [];
+  let closed: { from: string; to: string }[] = [];
+  await page.route('**/functions/v1/liefo/**', async (route) => {
+    const req = route.request();
+    const path = new URL(req.url()).pathname.replace(/.*\/liefo/, '');
+    if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': '*' } });
+    const json = (body: unknown) => route.fulfill({ status: 200, contentType: 'application/json', headers: { 'access-control-allow-origin': '*', 'access-control-expose-headers': 'x-liefo-console', 'x-liefo-console': 'online' }, body: JSON.stringify(body) });
+    const body = req.postData() ? (JSON.parse(req.postData() as string) as Record<string, unknown>) : {};
+    calls.push({ path, body });
+    if (path === '/api/v1/restaurant') return json({ id: 'rst_burgerwerk', name: 'Burgerwerk Rotebühl', paused_until: null, extra_prep_min: 0 });
+    if (path === '/api/v1/orders') return json({ orders: [] });
+    if (path === '/api/v1/today') return json({ orders: 0, delivered: 0, drivers_today: [], drivers_missing: [] });
+    if (path === '/api/v1/closed' && req.method() === 'POST') {
+      closed = body.remove ? closed.filter((x) => x.from !== body.remove) : [...closed, { from: String(body.from), to: String(body.to) }];
+      return json({ closed });
+    }
+    if (path === '/api/v1/closed') return json({ closed });
+    return json({});
+  });
+  await page.clock.install({ time: new Date('2026-12-08T10:00:00Z') });
+  await page.goto('./#/tablet?key=lk_burgerwerk_fix_test');
+  const box = page.getByTestId('tablet-closed');
+  await box.locator('summary').click();
+  await expect(box).toContainText('Keine eingetragen.');
+  await box.getByTestId('tablet-closed-from').fill('2026-12-24');
+  await box.getByTestId('tablet-closed-to').fill('2026-12-26');
+  await box.getByTestId('tablet-closed-add').click();
+  await expect.poll(() => calls.find((c) => c.path === '/api/v1/closed' && (c.body as { from?: string }).from)?.body).toEqual({ from: '2026-12-24', to: '2026-12-26' });
+  await expect(box.getByTestId('tablet-closed-row')).toHaveText('Geschlossen 24.12.–26.12. ×');
+  await expect(box.locator('summary')).toHaveText('Betriebsferien (1)');
+  await box.screenshot({ path: 'test-results/tablet-closed-43.png' });
+  await box.getByRole('button', { name: 'Betriebsferien ab 24.12. entfernen' }).click();
+  await expect(box.getByTestId('tablet-closed-row')).toHaveCount(0);
+});

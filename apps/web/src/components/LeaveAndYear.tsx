@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { useBridge, type LeaveRange, type ShiftPlan as Plan, type YearAccount } from '../live/bridge';
+import { useBridge, type Half, type LeaveRange, type ShiftPlan as Plan, type YearAccount } from '../live/bridge';
+import { FUNCTION_URL } from '../live/config';
+import { Copy } from './Copy';
 import { useMirror } from '../state/mirror';
 import { euro } from '../ui/format';
 import { bonusCalendar, leaveRuleNote, minijobCap, yearPay } from '../ui/shiftplan';
@@ -15,6 +17,8 @@ function useNames(plan: Plan): Map<string, string> {
 const dm = (day: string) => `${day.slice(8, 10)}.${day.slice(5, 7)}.`;
 const days = (n: number) => String(n).replace('.', ',');
 const dayAt = (ms: number) => new Date(ms).toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit', timeZone: 'Europe/Berlin' });
+/** Half a day as text (D-571, D-583). */
+export const halfText = (h: Half | undefined) => (h === 'am' ? 'vormittags' : h === 'pm' ? 'nachmittags' : 'halber Tag');
 
 /** Leave asked for in the app (D-517): granted it is entered, refused with a short reason; the driver hears either way. */
 export function LeaveRequests({ plan, onChange }: { plan: Plan; onChange: (p: Partial<Plan>) => void }) {
@@ -23,9 +27,14 @@ export function LeaveRequests({ plan, onChange }: { plan: Plan; onChange: (p: Pa
   const [msg, setMsg] = useState('');
   // against the leave rules: a second "Trotzdem genehmigen" (D-558)
   const [rule, setRule] = useState<number | null>(null);
+  // confirmed shifts in a leave just granted, to give to the others (D-579)
+  const [cover, setCover] = useState<{ id: string; from: string; n: number } | null>(null);
   const names = useNames(plan);
   const open = Object.entries(plan.leave_requests ?? {}).flatMap(([id, l]) => l.filter((r) => r.status === 'open').map((r) => ({ id, r })));
-  if (!open.length) return null;
+  // the round for next year (D-582): its wishes answered together
+  const round = plan.leave_round ?? null;
+  const inRound = round ? open.filter(({ r }) => r.round === round.year) : [];
+  if (!open.length && !cover) return null;
   const answer = async (id: string, reqId: number, ok: boolean, force = false) => {
     const r = await b.leaveAnswer(id, reqId, ok, why[reqId]?.trim() || undefined, force);
     if ('error' in r) {
@@ -33,16 +42,49 @@ export function LeaveRequests({ plan, onChange }: { plan: Plan; onChange: (p: Pa
       return setMsg(r.error);
     }
     setRule(null);
-    setMsg(ok ? 'Eingetragen, der Fahrer hat eine Nachricht.' : 'Abgelehnt, der Fahrer hat eine Nachricht.');
+    const shifts = r.shifts_in_leave ?? [];
+    const req = open.find((x) => x.r.id === reqId)?.r;
+    setCover(ok && shifts.length && req ? { id, from: req.from, n: shifts.length } : null);
+    setMsg(
+      ok
+        ? `Eingetragen, der Fahrer hat eine Nachricht.${shifts.length ? ` Darin ${shifts.length === 1 ? 'liegt 1 bestätigte Schicht' : `liegen ${shifts.length} bestätigte Schichten`}: ${shifts.map((x) => dm(x.day)).join(', ')}` : ''}`
+        : 'Abgelehnt, der Fahrer hat eine Nachricht.',
+    );
+    onChange({ leave: r.leave, leave_requests: r.leave_requests });
+  };
+  const coverNow = async () => {
+    if (!cover) return;
+    const r = await b.leaveCover(cover.id, cover.from);
+    if ('error' in r) return setMsg(r.error);
+    setCover(null);
+    setMsg(r.message);
+    onChange(r);
+  };
+  const all = async () => {
+    const r = await b.leaveAnswerAll(round?.year);
+    if ('error' in r) return setMsg(r.error);
+    setMsg(
+      `${r.granted.length} genehmigt${r.skipped.length ? `; offen geblieben: ${r.skipped.map((x) => `${names.get(x.driver_id) ?? x.driver_id} (${x.why})`).join(', ')}` : ''}.`,
+    );
     onChange({ leave: r.leave, leave_requests: r.leave_requests });
   };
   return (
     <div className="small" data-testid="leave-requests">
       <b>Urlaubsanträge:</b>
+      {round && inRound.length > 0 && (
+        <div className="row-btns" data-testid="leave-round-head">
+          Urlaubsrunde {round.year}, Wünsche bis {dm(round.until)}: {inRound.length} {inRound.length === 1 ? 'Antrag' : 'Anträge'}{' '}
+          <button className="btn small" onClick={() => void all()} data-testid="leave-answer-all">
+            Alle innerhalb der Regeln genehmigen
+          </button>{' '}
+          <span className="muted">der früher gestellte zuerst; was gegen die Urlaubsregeln geht, bleibt offen</span>
+        </div>
+      )}
       {open.map(({ id, r }) => (
         <div key={r.id} className="row-btns" data-testid={`leave-request-${r.id}`}>
-          {names.get(id) ?? id} {r.half ? `${dm(r.from)} (halber Tag)` : `${dm(r.from)}–${dm(r.to)}`}
+          {names.get(id) ?? id} {r.half ? `${dm(r.from)} (${halfText(r.half)})` : `${dm(r.from)}–${dm(r.to)}`}
           {r.note ? ` („${r.note}“)` : ''}, gestellt {dayAt(r.at)}
+          {r.round ? ' · Runde' : ''}
           {r.days != null && (
             // what it costs and leaves (D-561)
             <span data-testid={`leave-request-cost-${r.id}`}>
@@ -88,7 +130,20 @@ export function LeaveRequests({ plan, onChange }: { plan: Plan; onChange: (p: Pa
           </button>
         </div>
       ))}
-      {msg && <span className="muted"> {msg}</span>}
+      {msg && (
+        <span className="muted" data-testid="leave-requests-msg">
+          {' '}
+          {msg}
+        </span>
+      )}
+      {cover && (
+        <>
+          {' '}
+          <button className="btn small" onClick={() => void coverNow()} data-testid="leave-cover">
+            {cover.n === 1 ? 'Schicht' : 'Schichten'} im Urlaub ausschreiben
+          </button>
+        </>
+      )}
     </div>
   );
 }
@@ -286,6 +341,8 @@ export { WorktimePrint } from './WorktimePrint';
  * Leave per month at a glance (D-545): a day grid per driver with entered leave (U) and open requests (?); and the note
  * on leave left by itself on 1 October and 1 December (D-542).
  */
+const LEAVE_FEED_KEY = 'liefo.leaveFeed';
+
 export function LeaveCalendar({ plan, onChange }: { plan: Plan; onChange: (p: Partial<Plan>) => void }) {
   const b = useBridge();
   const names = useNames(plan);
@@ -303,6 +360,16 @@ export function LeaveCalendar({ plan, onChange }: { plan: Plan; onChange: (p: Pa
   const [bFrom, setBFrom] = useState('');
   const [bTo, setBTo] = useState('');
   const [bNote, setBNote] = useState('');
+  // the round for next year's leave (D-582)
+  const [roundUntil, setRoundUntil] = useState('');
+  // the team's leave as a calendar link (D-591), kept on this browser like the plan link
+  const [feed, setFeed] = useState<string | null>(() => {
+    try {
+      return localStorage.getItem(LEAVE_FEED_KEY);
+    } catch {
+      return null;
+    }
+  });
   if (!today) return null;
   const y = Number(month.slice(0, 4));
   const m = Number(month.slice(5, 7));
@@ -320,11 +387,35 @@ export function LeaveCalendar({ plan, onChange }: { plan: Plan; onChange: (p: Pa
   };
   const mark = (id: string, d: string) => {
     const r = (plan.leave?.[id] ?? []).find((x) => x.from <= d && x.to >= d);
-    // half a day (D-571)
-    if (r) return r.half ? '½' : 'U';
+    // half a day (D-571), in the morning or afternoon (D-583)
+    if (r) return r.half ? (r.half === 'am' ? '½v' : r.half === 'pm' ? '½n' : '½') : 'U';
     return (plan.leave_requests?.[id] ?? []).some((x) => x.status === 'open' && x.from <= d && x.to >= d) ? '?' : '';
   };
   const isBlocked = (d: string) => (plan.leave_rules?.blocked ?? []).some((x) => x.from <= d && x.to >= d);
+  // days a restaurant is closed, from its tablet (D-592)
+  const closedOn = (d: string) => (plan.closed_days ?? []).filter((x) => x.from <= d && x.to >= d).map((x) => x.name);
+  // special days with a need by hand and no block yet (D-594): a block keeps leave off the busy days
+  const specials = Object.keys(plan.settings?.need_profile ?? {})
+    .filter((k) => /^\d{4}-\d{2}-\d{2}$/.test(k) && k >= today && !isBlocked(k))
+    .sort();
+  const saveFeed = async (revoke: boolean) => {
+    const r = await b.leaveFeed(revoke);
+    if ('error' in r) return setMsg(r.error);
+    setFeed(r.token);
+    try {
+      if (r.token) localStorage.setItem(LEAVE_FEED_KEY, r.token);
+      else localStorage.removeItem(LEAVE_FEED_KEY);
+    } catch {
+      // private mode: the link is only shown now
+    }
+  };
+  const feedUrl = feed && plan.leave_feed !== false ? `${FUNCTION_URL}/leave/${feed}.ics` : '';
+  const startRound = async (close: boolean) => {
+    const r = await b.leaveRound(close ? null : Number(today.slice(0, 4)) + 1, roundUntil);
+    if ('error' in r) return setMsg(r.error);
+    setMsg(close ? 'Urlaubsrunde beendet.' : `Urlaubsrunde gestartet, ${r.push?.sent ?? 0} Fahrer benachrichtigt.`);
+    onChange({ leave_round: r.leave_round });
+  };
   const saveRules = async (list: typeof blocked) => {
     const r = await b.leaveRules(max.trim() ? Number(max) : null, list);
     if ('error' in r) return setMsg(r.error);
@@ -360,7 +451,11 @@ export function LeaveCalendar({ plan, onChange }: { plan: Plan; onChange: (p: Pa
               <tr>
                 <th />
                 {days.map((d) => (
-                  <th key={d} className={isBlocked(d) ? 'err' : new Date(`${d}T12:00:00Z`).getUTCDay() === 0 ? 'muted' : undefined} title={isBlocked(d) ? 'Urlaubssperre' : undefined}>
+                  <th
+                    key={d}
+                    className={isBlocked(d) ? 'err' : closedOn(d).length ? 'warn' : new Date(`${d}T12:00:00Z`).getUTCDay() === 0 ? 'muted' : undefined}
+                    title={isBlocked(d) ? 'Urlaubssperre' : closedOn(d).length ? `Geschlossen: ${closedOn(d).join(', ')}` : undefined}
+                  >
                     {Number(d.slice(8))}
                   </th>
                 ))}
@@ -371,7 +466,7 @@ export function LeaveCalendar({ plan, onChange }: { plan: Plan; onChange: (p: Pa
                 <tr key={id} data-testid="leave-calendar-row">
                   <td>{names.get(id) ?? id}</td>
                   {days.map((d) => (
-                    <td key={d} className={mark(id, d) === 'U' || mark(id, d) === '½' ? 'ok' : mark(id, d) ? 'warn' : undefined}>
+                    <td key={d} className={mark(id, d) === 'U' || mark(id, d).startsWith('½') ? 'ok' : mark(id, d) ? 'warn' : undefined}>
                       {mark(id, d)}
                     </td>
                   ))}
@@ -384,11 +479,47 @@ export function LeaveCalendar({ plan, onChange }: { plan: Plan; onChange: (p: Pa
         <p className="muted small">In diesem Monat kein Urlaub eingetragen oder beantragt.</p>
       )}
       <p className="small muted">
-        U = eingetragen, ½ = halber Tag, ? = beantragt (offen), rote Tage = Urlaubssperre.{' '}
+        U = eingetragen, ½ = halber Tag (v vormittags, n nachmittags), ? = beantragt (offen), rote Tage = Urlaubssperre, gelbe = Restaurant geschlossen.{' '}
         {ids.length > 0 && (
           <button className="btn small" onClick={() => setPrintAt(Date.now())} data-testid="leave-calendar-print-btn">
             Als Aushang drucken
           </button>
+        )}
+      </p>
+      {(plan.closed_days ?? []).length > 0 && (
+        // days a restaurant is closed (D-592): fewer drivers needed, a good time for leave
+        <p className="small" data-testid="leave-calendar-closed">
+          Geschlossen: {(plan.closed_days ?? []).map((x) => `${x.name} ${dm(x.from)}–${dm(x.to)}`).join(', ')}{' '}
+          <button
+            className="btn small"
+            onClick={() =>
+              void b
+                .notice(`Betriebsferien: ${(plan.closed_days ?? []).map((x) => `${x.name} ${dm(x.from)}–${dm(x.to)}`).join(', ')} – in der Zeit gibt es dort keine Aufträge, gut für Urlaub.`)
+                .then((r) => setMsg('error' in r ? r.error : `Hinweis an ${r.drivers ?? 0} Fahrer geschickt.`))
+            }
+            data-testid="leave-calendar-closed-notice"
+          >
+            Fahrer informieren
+          </button>
+        </p>
+      )}
+      <p className="small row-btns" data-testid="leave-round">
+        {plan.leave_round ? (
+          <>
+            Urlaubsrunde {plan.leave_round.year} offen, Wünsche bis {dm(plan.leave_round.until)}.{' '}
+            <button className="btn small" onClick={() => void startRound(true)} data-testid="leave-round-close">
+              Runde beenden
+            </button>
+          </>
+        ) : (
+          <>
+            Urlaubsrunde {Number(today.slice(0, 4)) + 1}: Wünsche bis{' '}
+            <input type="date" value={roundUntil} onChange={(e) => setRoundUntil(e.target.value)} aria-label="Wünsche bis" data-testid="leave-round-until" />{' '}
+            <button className="btn small" disabled={!roundUntil} onClick={() => void startRound(false)} data-testid="leave-round-start">
+              Runde starten
+            </button>{' '}
+            <span className="muted">alle Fahrer bekommen eine Nachricht; ihre Anträge kommen ohne Alarm und werden zusammen beantwortet</span>
+          </>
         )}
       </p>
       {carried.length > 0 && (
@@ -427,7 +558,35 @@ export function LeaveCalendar({ plan, onChange }: { plan: Plan; onChange: (p: Pa
           Speichern
         </button>{' '}
         <span className="muted">Anträge dagegen zeigen es, Genehmigen braucht dann ein zweites Ja.</span>
+        {specials.length > 0 && (
+          <span data-testid="leave-rules-specials">
+            {' '}
+            · Sondertage ohne Sperre: {specials.map(dm).join(', ')}{' '}
+            <button className="btn small" onClick={() => void saveRules([...blocked, ...specials.map((d) => ({ from: d, to: d, note: 'Sondertag' }))])} data-testid="leave-rules-specials-add">
+              Als Sperren übernehmen
+            </button>
+          </span>
+        )}
       </div>
+      <p className="small row-btns" data-testid="leave-feed">
+        Urlaub als Kalender-Abo:{' '}
+        {feedUrl ? (
+          <>
+            <code data-testid="leave-feed-url">{feedUrl}</code> <Copy text={feedUrl} />{' '}
+            <button className="btn small" onClick={() => void saveFeed(false)} data-testid="leave-feed-new">
+              Neuer Link
+            </button>{' '}
+            <button className="btn small" onClick={() => void saveFeed(true)} data-testid="leave-feed-revoke">
+              Link sperren
+            </button>
+          </>
+        ) : (
+          <button className="btn small" onClick={() => void saveFeed(false)} data-testid="leave-feed-make">
+            Link erzeugen
+          </button>
+        )}{' '}
+        <span className="muted">für Outlook oder Google Kalender: Urlaub aller und geschlossene Tage, nur Vornamen</span>
+      </p>
       <label className="small">
         <input
           type="checkbox"

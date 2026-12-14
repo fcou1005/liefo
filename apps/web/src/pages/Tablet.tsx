@@ -346,6 +346,7 @@ export function TabletPage() {
       <Today call={call} onTestPrint={() => print(TEST_ORDER())} onDayClose={printDay} />
       <Yesterday call={call} />
       <LastWeek call={call} onPrint={printWeek} />
+      <Closed call={call} />
       <details className="tablet-done">
         <summary>Abgeschlossen in den letzten 3 Stunden ({done.length})</summary>
         <ul>
@@ -607,6 +608,46 @@ function LastWeek({ call, onPrint }: { call: (m: 'GET', p: string) => Promise<{ 
           Als Bon drucken
         </button>
       )}
+      {err && <p className="err small">{err}</p>}
+    </details>
+  );
+}
+
+/** Days the restaurant is closed (D-592): no orders then, the dispatcher plans fewer drivers and sees it in the leave calendar. */
+function Closed({ call }: { call: (m: 'GET' | 'POST', p: string, body?: unknown) => Promise<{ status: number; body: unknown }> }) {
+  const [list, setList] = useState<{ from: string; to: string }[] | null>(null);
+  const [from, setFrom] = useState('');
+  const [to, setTo] = useState('');
+  const [err, setErr] = useState('');
+  const done = (r: { status: number; body: unknown }) => {
+    if (r.status === 200) {
+      setList((r.body as { closed: { from: string; to: string }[] }).closed);
+      setErr('');
+      setFrom('');
+      setTo('');
+    } else setErr(errorText(r as Parameters<typeof errorText>[0]));
+  };
+  const dm = (d: string) => d.split('-').reverse().slice(0, 2).join('.') + '.';
+  return (
+    <details className="tablet-today" onToggle={(e) => (e.currentTarget.open && !list ? void call('GET', '/api/v1/closed').then(done) : undefined)} data-testid="tablet-closed">
+      <summary>Betriebsferien{list?.length ? ` (${list.length})` : ''}</summary>
+      {list && list.length === 0 && <p className="muted small">Keine eingetragen.</p>}
+      {list?.map((x) => (
+        <p key={x.from} className="small" data-testid="tablet-closed-row">
+          Geschlossen {dm(x.from)}–{dm(x.to)}{' '}
+          <button className="btn small" onClick={() => void call('POST', '/api/v1/closed', { remove: x.from }).then(done)} aria-label={`Betriebsferien ab ${dm(x.from)} entfernen`}>
+            ×
+          </button>
+        </p>
+      ))}
+      <p className="small row-btns">
+        <input type="date" value={from} onChange={(e) => setFrom(e.target.value)} aria-label="Geschlossen von" data-testid="tablet-closed-from" />–
+        <input type="date" value={to} onChange={(e) => setTo(e.target.value)} aria-label="Geschlossen bis" data-testid="tablet-closed-to" />{' '}
+        <button className="btn small" disabled={!from || !to} onClick={() => void call('POST', '/api/v1/closed', { from, to }).then(done)} data-testid="tablet-closed-add">
+          Eintragen
+        </button>
+      </p>
+      <p className="muted small">In dieser Zeit nimmt Liefo keine Bestellungen an; die Disposition sieht es im Urlaubskalender.</p>
       {err && <p className="err small">{err}</p>}
     </details>
   );

@@ -18,7 +18,14 @@ const stamp = (ms: number) => new Date(ms).toISOString().replace(/[-:]/g, '').re
  * that is called off or taken back is no longer in the feed, so the subscribed calendar drops it. Same event ids as
  * the one-off file of the driver app (D-148).
  */
-export function feedIcs(shifts: { day: string; fromMin: number; toMin: number }[], driverId: string, now: number, appUrl: string, refresh = 'PT1H'): string {
+export function feedIcs(
+  shifts: { day: string; fromMin: number; toMin: number }[],
+  driverId: string,
+  now: number,
+  appUrl: string,
+  refresh = 'PT1H',
+  leave: { from: string; to: string; half?: boolean | 'am' | 'pm' }[] = [],
+): string {
   const lines = [
     'BEGIN:VCALENDAR',
     'VERSION:2.0',
@@ -48,6 +55,26 @@ export function feedIcs(shifts: { day: string; fromMin: number; toMin: number }[
       'END:VEVENT',
     );
   }
+  // his leave as whole days (D-591)
+  for (const r of leave) lines.push(...allDay(`liefo-leave-${driverId}-${r.from}@liefo`, now, r.from, r.to, r.half ? `Urlaub (${r.half === 'am' ? 'vormittags' : r.half === 'pm' ? 'nachmittags' : 'halber Tag'})` : 'Urlaub'));
+  lines.push('END:VCALENDAR');
+  return lines.join('\r\n') + '\r\n';
+}
+
+const ymd = (day: string) => day.replace(/-/g, '');
+const nextDay = (day: string) => new Date(Date.parse(`${day}T12:00:00Z`) + 86_400_000).toISOString().slice(0, 10);
+/** An all-day event over days, the end exclusive as RFC 5545 has it. */
+function allDay(uid: string, now: number, from: string, to: string, summary: string): string[] {
+  const esc = summary.replace(/[\\;,]/g, (c) => `\\${c}`);
+  return ['BEGIN:VEVENT', `UID:${uid}`, `DTSTAMP:${stamp(now)}`, `DTSTART;VALUE=DATE:${ymd(from)}`, `DTEND;VALUE=DATE:${ymd(nextDay(to))}`, `SUMMARY:${esc}`, 'TRANSP:TRANSPARENT', 'END:VEVENT'];
+}
+
+/** The team's leave for the dispatcher's calendar (D-591): first names, whole days, days restaurants are closed. */
+export function leaveIcs(entries: { id: string; name: string; from: string; to: string; half?: boolean | 'am' | 'pm' }[], closed: { name: string; from: string; to: string }[], now: number, refresh = 'PT4H'): string {
+  const lines = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Liefo//Urlaub//DE', 'CALSCALE:GREGORIAN', 'METHOD:PUBLISH', 'X-WR-CALNAME:Liefo-Urlaub', `REFRESH-INTERVAL;VALUE=DURATION:${refresh}`, `X-PUBLISHED-TTL:${refresh}`];
+  for (const e of [...entries].sort((a, b) => a.from.localeCompare(b.from)))
+    lines.push(...allDay(`liefo-leave-${e.id}-${e.from}@liefo`, now, e.from, e.to, `Urlaub: ${e.name}${e.half ? ` (${e.half === 'am' ? 'vormittags' : e.half === 'pm' ? 'nachmittags' : 'halb'})` : ''}`));
+  for (const c of closed) lines.push(...allDay(`liefo-closed-${c.name.replace(/[^A-Za-z0-9]/g, '')}-${c.from}@liefo`, now, c.from, c.to, `Geschlossen: ${c.name}`));
   lines.push('END:VCALENDAR');
   return lines.join('\r\n') + '\r\n';
 }

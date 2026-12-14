@@ -693,7 +693,7 @@ export function duplicateCodes(codes: Partial<Record<PayrollColumn, string>> | u
  */
 export function leaveForMonth(
   reports: { day: string; data: DayReport }[],
-  leave: Record<string, { from: string; to: string; half?: boolean }[]> | undefined,
+  leave: Record<string, { from: string; to: string; half?: boolean | 'am' | 'pm' }[]> | undefined,
   month: string,
   perWeek: Record<string, number> | undefined,
 ): Record<string, { days: number; payCents: number }> {
@@ -935,4 +935,38 @@ export function wageFloorLow(floor: { from: string; cents: number; driverId?: st
   for (const m of [floor.from, '2025-01', '2026-01', '2027-01'].filter((x) => x >= floor.from && (!next || x < next)).sort())
     if (minWageCents(m) >= floor.cents) return m;
   return null;
+}
+
+/** The year of all drivers per month as CSV for the payroll office's year-end (D-588): one line per driver and month. */
+export function yearAccountsCsv(r: {
+  year: number;
+  drivers: { driver_id: string; name: string; personnel_no: string | null; months: { month: string; days: number; hours: number; work: number; pay_cents: number; tips_cents: number; topup_cents: number; sick_days: number; child_days: number; leave_days: number }[] }[];
+}): string {
+  const n = (v: number) => String(Math.round(v * 100) / 100).replace('.', ',');
+  const lines = r.drivers.flatMap((d) =>
+    d.months
+      .filter((m) => m.days || m.hours || m.pay_cents || m.sick_days || m.child_days || m.leave_days)
+      .map((m) => [`"${d.name.replace(/"/g, '""')}"`, d.personnel_no ?? '', d.driver_id, `${m.month.slice(5, 7)}/${m.month.slice(0, 4)}`, String(m.days), n(m.hours), n(m.work), n(m.pay_cents / 100), n(m.tips_cents / 100), n(m.topup_cents / 100), n(m.sick_days), n(m.child_days), n(m.leave_days)].join(';')),
+  );
+  return `﻿${['Fahrer;Personalnr.;Fahrer-ID;Monat;Tage;Stunden;Arbeitszeit Std.;Verdienst EUR;Trinkgeld EUR;Aufstockung EUR;Krank Tage;Kind krank Tage;Urlaub Tage', ...lines].join('\r\n')}\r\n`;
+}
+
+/** The note in the payroll office's package (D-589): what is in it, for which month, made when and by whom. */
+export function payrollReadme(month: string, files: string[], at: number, by: string): string {
+  const dmy = new Intl.DateTimeFormat('de-DE', { timeZone: 'Europe/Berlin', day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' }).format(at);
+  const what: Record<string, string> = {
+    lohn: 'Lohnarten je Fahrer (Stunden, Zuschläge, Krank, Urlaub, Abgeltung), Semikolon, UTF-8',
+    stundenzettel: 'Tage je Fahrer mit Beginn, Ende, Pause, Verdienst und Bestätigung des Fahrers',
+    arbeitszeiten: 'Beginn, Ende und Pause je Fahrer und Tag (§ 17 MiLoG, § 16 Abs. 2 ArbZG)',
+    datev: 'DATEV LODAS ASCII-Import mit Berater- und Mandanten-Nr.',
+  };
+  return [
+    `Liefo – Lohnbüro-Paket ${month.slice(5, 7)}/${month.slice(0, 4)}`,
+    `Erstellt ${dmy} (${by})`,
+    '',
+    ...files.map((f) => `${f}: ${Object.entries(what).find(([k]) => f.startsWith(`liefo-${k}`))?.[1] ?? ''}`),
+    '',
+    'Die Dateien enthalten Personaldaten. Nach der Abrechnung im Lohnbüro aufbewahren und hier löschen.',
+    '',
+  ].join('\r\n');
 }

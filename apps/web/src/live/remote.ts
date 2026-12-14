@@ -621,8 +621,12 @@ class Remote {
   }
 
   /** Leave asked for in the app (D-517), or an open request taken back. */
-  async leaveRequest(fromDay: string, toDay: string, note?: string, half = false): Promise<{ leave: DriverLeave | null; warn?: string } | { error: string }> {
-    return this.planCall('/driver/leave-request', { from_day: fromDay, to_day: toDay, ...(note ? { note } : {}), ...(half ? { half: true } : {}) });
+  async leaveRequest(fromDay: string, toDay: string, note?: string, half: boolean | 'am' | 'pm' = false): Promise<{ leave: DriverLeave | null; warn?: string } | { error: string }> {
+    return this.planCall('/driver/leave-request', { from_day: fromDay, to_day: toDay, ...(note ? { note } : {}), ...(half ? { half } : {}) });
+  }
+  /** The welcome seen (D-587). */
+  async welcomeDone(): Promise<DriverPlan | { error: string }> {
+    return this.planCall('/driver/welcome-done', {});
   }
   /** Work time for a shift without hours, entered by himself (D-559), or taken back. */
   async recordRequest(day: string, startMin: number, endMin: number, breakMin: number): Promise<{ records: DriverRecords } | { error: string }> {
@@ -787,6 +791,8 @@ export interface DriverMonth {
   /** His work time entries (D-559, D-560), the proof of a closed month (D-563). */
   records?: DriverRecords;
   proof?: boolean;
+  /** Agreed hours against done (D-581). */
+  account?: { week_min: number; month: { due_min: number; done_min: number; diff_min: number }; year: { due_min: number; done_min: number; diff_min: number } } | null;
 }
 /** Shifts without hours, what he entered, what was entered for him (D-559, D-560). */
 export interface DriverRecords {
@@ -800,7 +806,7 @@ export interface DriverLeave {
   per_week: number;
   entitled: number;
   taken: number;
-  ranges: { from: string; to: string; half?: boolean }[];
+  ranges: { from: string; to: string; half?: boolean | 'am' | 'pm' }[];
   sick_back?: number;
   carry?: number;
   carry_left?: number;
@@ -811,8 +817,10 @@ export interface DriverLeave {
   blocked?: { from: string; to: string; note?: string }[];
   per_week_raw?: number;
   segments?: { from: string; days: number }[];
-  requests?: { id: number; from: string; to: string; at: number; status: 'open' | 'ok' | 'no'; note?: string; answer?: string; days?: number; half?: boolean }[];
+  requests?: { id: number; from: string; to: string; at: number; status: 'open' | 'ok' | 'no'; note?: string; answer?: string; days?: number; half?: boolean | 'am' | 'pm'; round?: number }[];
   notice_at?: number;
+  /** The round for next year's leave, while open (D-582). */
+  round?: { year: number; until: string };
 }
 export interface MonthCash {
   collected_cents: number;
@@ -883,6 +891,8 @@ export interface DriverPlan {
   in_leave?: boolean;
   /** His days with a sick child this year (D-568). */
   child_sick?: { used: number; limit: number };
+  /** The welcome after the entry, once (D-587). */
+  welcome?: { entry: string; instructions: string | null; next_shift: { day: string; from_min: number; to_min: number } | null };
   /** The last ten requests of 30 days (D-270). */
   recent_asks?: { at: number; day: string; from_min: number | null; to_min: number | null; result: string }[];
   /** His record of 30 days (D-288). */

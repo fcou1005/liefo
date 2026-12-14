@@ -1227,3 +1227,43 @@ Die Spalten und die Tabelle kommen mit `20261210000001_bonus_free_swap.sql` (bis
 **D-574 Lohnbüro-Paket.** „Lohnbüro-Paket (ZIP)“ lädt Lohn-CSV, Stundenzettel, Arbeitszeiten und mit Berater- und Mandanten-Nr. die DATEV-Datei des Monats in einer ZIP-Datei (`ui/zip.ts` ohne Komprimierung, ohne neue Abhängigkeit).
 
 **D-575 Urlaubsanträge im Push.** Ein Antrag innerhalb der Urlaubsregeln kommt mit „Genehmigen“ und „Ablehnen“ im Alarm-Push (`alarm_actions` Arten `leave_ok`, `leave_no`, in der offenen Migration ergänzt). Bis zur Migration bleiben Seite und Konsole.
+
+**D-576 Offenes zur Arbeitszeit oben.** „Heute zu tun“ in der Konsole und „Heute“ am Alarm-Handy nennen mit Namen: Arbeitszeit vom Fahrer zu übernehmen, Einwände, Schichten nach dem Austritt, Urlaubsanträge gegen die Regeln (`workTodo`, `work_todo` in `/console/setup`, `workTodoLines`).
+
+**D-577 Lücke am 5. Tag beim Fahrer.** Fehlt zu einer geplanten Schicht nach 5 Tagen noch die Arbeitszeit, bekommt der Fahrer beim 18-Uhr-Check einmal einen Push „Arbeitszeit fehlt“ mit der Frist (7. Tag, § 17 MiLoG), außer er hat schon selbst etwas eingetragen (`gapReminders`, `ops.gapReminded`).
+
+**D-578 Erworbener Urlaub bleibt beim Wechsel.** Ändern sich die Arbeitstage pro Woche, zeigt die Fahrerkarte je Wechsel, was bis dahin erworben, genommen und übrig ist; der Rest bleibt als Tage erhalten und wird nicht umgerechnet (EuGH C-415/12, BAG 9 AZR 53/14; `leaveSwitches`, `switches` im Urlaubsjahr).
+
+**D-579 Schichten im Urlaub ausschreiben.** Liegen in einem genehmigten Urlaub bestätigte Schichten, nennt die Konsole sie gleich beim Genehmigen; „Schichten im Urlaub ausschreiben“ sagt sie ab, gibt sie an die Warteliste oder schreibt sie aus, der Fahrer bekommt einen Push (`shifts_in_leave`, `/console/leave-cover`, Grund „Neu ausgeschrieben: Urlaub“).
+
+**D-580 Ersatzruhetag.** Wer an einem Sonntag gearbeitet hat und in den zwei Wochen um ihn keinen freien Werktag hat (an einem Feiertag acht Wochen), steht oben im Schichtplan und im Wochenbericht (§ 11 Abs. 3 ArbZG; `replacementRestGaps`, `replacement_rest`).
+
+**D-581 Zeitkonto.** In der Fahrerkarte vereinbarte Stunden pro Woche ab einem Tag; daraus ein Soll je Werktag (Woche durch 6), gegen gearbeitet, Urlaub und Krankheit zählen als gearbeitet. Der Fahrer sieht sein Konto in „Mein Monat“ (`/console/contract-hours`, `timeAccount`, `account` in `/driver/month`).
+
+**D-582 Urlaubsrunde.** Die Konsole startet eine Runde fürs nächste Jahr mit „Wünsche bis“; alle Fahrer bekommen einen Push, Anträge darin kommen ohne einzelnen Alarm. „Alle innerhalb der Regeln genehmigen“ genehmigt in der Reihenfolge der Anträge, was die Urlaubsregeln zulassen; der Rest bleibt offen mit Grund (`/console/leave-round`, `/console/leave-answer-all`, `round` am Antrag).
+
+**D-583 Halber Tag vormittags oder nachmittags.** Ein halber Urlaubstag kann vormittags (bis 13 Uhr) oder nachmittags (ab 13 Uhr) sein; die andere Hälfte bleibt planbar, eine Schicht in der freien Hälfte wird mit dem Grund abgelehnt (`half: 'am' | 'pm'`, `onLeave`, `HALF_SPLIT_MIN`).
+
+**D-584 Nachtarbeit.** „Sonntage und lange Wochen“ zählt Tage mit mehr als 2 Stunden zwischen 23 und 6 Uhr; ab 48 im Jahr ist der Fahrer Nachtarbeitnehmer mit Anspruch auf eine arbeitsmedizinische Untersuchung (§ 2 Abs. 4 und 5, § 6 Abs. 3 ArbZG; `isNightShift`, `night_days`).
+
+**D-585 Probezeit und Befristung.** Ende der Probezeit und eines befristeten Vertrags in der Fahrerkarte; vier Wochen vorher hört das Alarm-Handy davon, einmal (`probation`, `contractEnd`, `employmentReminders`).
+
+**D-586 Löschen nach dem Austritt.** Die Austritts-Liste nennt die Fristen: App-Daten nach 3 Monaten löschen, Arbeitszeiten 2 Jahre (§ 17 MiLoG), Lohnunterlagen bis zum Ende des 6. Jahres nach der letzten Lohnzahlung (§ 41 EStG); am Tag der App-Daten erinnert das Alarm-Handy (`exitRetention`).
+
+**D-587 Willkommen.** In den ersten 30 Tagen nach dem Eintritt zeigt die App einmal eine Willkommenskarte mit der ersten Schicht, offenen Unterweisungen und wie die App geht (`welcome`, `/driver/welcome-done`).
+
+**D-588 Jahreskonten aller Fahrer.** „Jahreskonten (CSV)“ bei den Tagesberichten: je Fahrer und Monat Tage, Stunden, Verdienst, Krank und Urlaub für den Jahresabschluss im Lohnbüro (`/console/year-accounts`, `yearAccountsCsv`, Datenschutz-Log).
+
+**D-589 Lohnbüro-Paket mit Beipackzettel.** Das ZIP (D-574) enthält `liesmich.txt` mit Monat, Zeit, Browser und Inhalt je Datei; das Erstellen steht im Datenschutz-Protokoll (`payrollReadme`, `/console/payroll-handover`).
+
+**D-590 Arbeitszeit vom Fahrer im Alarm-Push.** Trägt ein Fahrer seine Arbeitszeit selbst ein (D-559), kommt sie mit „Übernehmen“ und „Nicht übernehmen“ im Alarm-Push (`alarm_actions` Arten `record_ok`, `record_no`, in der offenen Migration ergänzt).
+
+**D-591 Urlaub im Kalender.** Das Kalender-Abo des Fahrers (D-153) enthält seinen Urlaub als ganztägige Termine; die Konsole erzeugt ein Abo mit dem Urlaub aller (Vornamen) und den geschlossenen Tagen der Restaurants (`feedIcs`, `leaveIcs`, `/console/leave-feed`, `GET /leave/<token>.ics`).
+
+**D-592 Betriebsferien.** Das Tablet trägt Tage ein, an denen das Restaurant geschlossen ist; Bestellungen bekommen dann 409 `closed`, die Disposition sieht die Tage im Urlaubskalender und kann die Fahrer informieren (`GET/POST /api/v1/closed`, `ops.restaurantClosed`, `closed_days`).
+
+**D-593 Urlaub zurück per eAU.** Wird die eAU für eine Krankheit im Urlaub vermerkt, bekommt der Fahrer einen Push, wie viele Urlaubstage zurückkommen (§ 9 BUrlG; `leave_back`).
+
+**D-594 Sondertage als Urlaubssperre.** Kommende Sondertage mit Bedarf von Hand ohne Sperre schlägt der Urlaubskalender als Sperren vor („Als Sperren übernehmen“).
+
+**D-595 Nachträge drucken.** „Nachträge drucken“ bei den Tagesberichten: jede von Hand nachgetragene Arbeitszeit des Monats mit wer, wann, vom Fahrer eingetragen, Einwand und Antwort, für eine Prüfung (`/console/record-log`, `RecordLogPrint`).

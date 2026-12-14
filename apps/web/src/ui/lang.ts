@@ -362,6 +362,27 @@ const TEXTS: Record<string, [string, string, string]> = {
   'Von dir gemeldet: {why}': ['Reported by you: {why}', 'Senin bildirdiğin: {why}', 'أبلغت عنه: {why}'],
   'Arbeitszeitnachweis des Monats drucken': ['Print the month\'s work time record', 'Ayın çalışma süresi belgesini yazdır', 'اطبع سجل وقت العمل للشهر'],
   'Mein Arbeitszeitnachweis': ['My work time record', 'Çalışma süresi belgem', 'سجل وقت عملي'],
+  'vormittags': ['morning', 'sabah', 'صباحًا'],
+  'nachmittags': ['afternoon', 'öğleden sonra', 'بعد الظهر'],
+  'Hälfte offen': ['either half', 'yarı fark etmez', 'أي نصف'],
+  'Urlaubsplanung {year}: Trag deine Wünsche bis {until} ein, sie werden zusammen beantwortet.': [
+    'Leave planning {year}: enter your wishes by {until}, they are answered together.',
+    'İzin planlaması {year}: isteklerini {until} tarihine kadar gir, birlikte yanıtlanır.',
+    'تخطيط الإجازة {year}: أدخل رغباتك حتى {until}، وسيتم الرد عليها معًا.',
+  ],
+  'Zeitkonto: vereinbart {due}, gearbeitet {done}, {diff} im Monat ({year} im Jahr).': [
+    'Time account: agreed {due}, worked {done}, {diff} this month ({year} this year).',
+    'Zaman hesabı: anlaşılan {due}, çalışılan {done}, bu ay {diff} (yılda {year}).',
+    'حساب الوقت: المتفق عليه {due}، المعمول {done}، {diff} هذا الشهر ({year} هذا العام).',
+  ],
+  'Willkommen bei Liefo!': ['Welcome to Liefo!', "Liefo'ya hoş geldin!", 'مرحبًا بك في Liefo!'],
+  'Deine erste Schicht: {day} {from}–{to}.': ['Your first shift: {day} {from}–{to}.', 'İlk vardiyan: {day} {from}–{to}.', 'ورديتك الأولى: {day} {from}–{to}.'],
+  'So geht es: Wünsche unter „Meine Wünsche“ eintragen, bestätigte Schichten stehen oben, krank melden mit dem roten Knopf. Fragen? Schreib der Disposition.': [
+    'How it works: enter wishes under "My wishes", confirmed shifts are at the top, call in sick with the red button. Questions? Write to dispatch.',
+    'Nasıl çalışır: istekleri „İsteklerim“ bölümüne gir, onaylı vardiyalar üstte, kırmızı düğmeyle hastalık bildir. Sorular? Sevke yaz.',
+    'طريقة العمل: أدخل رغباتك في „رغباتي“، الورديات المؤكدة في الأعلى، أبلغ عن المرض بالزر الأحمر. أسئلة؟ اكتب للإرسال.',
+  ],
+  'Verstanden': ['Got it', 'Anladım', 'فهمت'],
 };
 
 const COL: Record<Exclude<Lang, 'de'>, 0 | 1 | 2> = { en: 0, tr: 1, ar: 2 };

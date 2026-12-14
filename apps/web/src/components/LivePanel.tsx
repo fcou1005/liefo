@@ -1119,6 +1119,12 @@ function todoItems(state: SetupState, today: string): { key: string; text: strin
     out.push({ key: 'backup', text: 'Sicherung prüfen', go: go('[data-testid="setup-backups"]', ['[data-testid="setup"]', '[data-testid="setup-backups"]']) });
   const soon = (state.former ?? []).filter((f) => f.delete_on && f.delete_on <= berlinDayPlus(today, 14));
   if (soon.length) out.push({ key: 'former', text: `${soon.length} Ehemalige werden bald gelöscht`, go: go('[data-testid="setup-former"]', ['[data-testid="setup"]', '[data-testid="setup-former"]']) });
+  // what is open in the work time (D-576): entries from the drivers, disputes, shifts after an exit, leave against the rules
+  const wt = state.work_todo;
+  if (wt?.records.length) out.push({ key: 'records', text: `Arbeitszeit vom Fahrer übernehmen: ${wt.records.join(', ')}`, go: go('[data-testid="record-gaps"]') });
+  if (wt?.disputes.length) out.push({ key: 'disputes', text: `Einwand zur Arbeitszeit: ${wt.disputes.join(', ')}`, go: go('[data-testid="record-gaps"]') });
+  if (wt?.after_exit.length) out.push({ key: 'after-exit', text: `Schicht nach dem Austritt: ${wt.after_exit.join(', ')}`, go: go('[data-testid="driver-search"]') });
+  if (wt?.leave_rule.length) out.push({ key: 'leave-rule', text: `Urlaubsantrag gegen die Regeln: ${wt.leave_rule.join(', ')}`, go: go('[data-testid="leave-requests"]') });
   return out;
 }
 /** "Heute zu tun" entries hidden until tomorrow (D-446): key → the day they were hidden. */
@@ -1149,6 +1155,8 @@ const PRIVACY_WHAT: Record<string, string> = {
   forget_auto: 'Daten gelöscht (12 Monate ohne Schicht)',
   worktime: 'Arbeitszeitnachweis heruntergeladen',
   restore: 'Aus Sicherung zurückgeholt',
+  record_fix: 'Arbeitszeit nachgetragen',
+  payroll_zip: 'Paket fürs Lohnbüro erstellt',
 };
 
 /** Long waits at the counter (D-325): a driver arrived at a pickup over 10 minutes ago and the food is not handed over. */

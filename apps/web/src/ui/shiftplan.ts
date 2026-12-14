@@ -474,7 +474,7 @@ export function bonusCalendar(year: number): { day: string; name: string; rate: 
 }
 
 /** Days of leave taken in a year (D-499), as on the server: Monday to Saturday without holidays, scaled to the days per week. */
-export function leaveTakenDays(ranges: { from: string; to: string; half?: boolean }[] | undefined, year: number, daysPerWeek: number): number {
+export function leaveTakenDays(ranges: { from: string; to: string; half?: boolean | 'am' | 'pm' }[] | undefined, year: number, daysPerWeek: number): number {
   const holidays = new Set(holidaysBW(year).filter((h) => !h.busy).map((h) => h.day));
   let days = 0;
   // half a day costs half a day (D-571)
@@ -491,7 +491,7 @@ export function leaveTakenDays(ranges: { from: string; to: string; half?: boolea
 }
 
 /** What a request costs over the years it touches (D-561), as the server's `leaveDaysFor`. */
-export function leaveCost(r: { from: string; to: string; half?: boolean }, daysPerWeek: number): number {
+export function leaveCost(r: { from: string; to: string; half?: boolean | 'am' | 'pm' }, daysPerWeek: number): number {
   let n = 0;
   for (let y = Number(r.from.slice(0, 4)); y <= Number(r.to.slice(0, 4)); y++) n += leaveTakenDays([r], y, daysPerWeek);
   return n;

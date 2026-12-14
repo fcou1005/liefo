@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { DayDriver, DayReport } from './dayReport';
-import { wageFloorLow, holidayOffHours, payoutFor, duplicateCodes, payPerDay, leaveForMonth, wageFloor, ackText, breakCheck, correctionReasons, minWageCents, topupCents, datevUncoded, tariffCheck, cleanWageType, correctionCsv, correctionHistoryCsv, repeatCorrections, datevCorrections, datevLodas, datevSums, eauMissingDays, monthCashOpen, monthCheck, monthCorrections, monthRests, monthTotals, parsePersonnelCsv, payrollCsv, personnelCsv, sfnHours, sickHours, timesheet, timesheetCsv } from './timesheet';
+import { wageFloorLow, holidayOffHours, payoutFor, duplicateCodes, payPerDay, leaveForMonth, wageFloor, ackText, breakCheck, correctionReasons, minWageCents, topupCents, datevUncoded, tariffCheck, cleanWageType, correctionCsv, correctionHistoryCsv, repeatCorrections, datevCorrections, datevLodas, datevSums, eauMissingDays, monthCashOpen, monthCheck, monthCorrections, monthRests, monthTotals, parsePersonnelCsv, payrollCsv, personnelCsv, sfnHours, sickHours, timesheet, timesheetCsv, yearAccountsCsv, payrollReadme } from './timesheet';
 
 const row = (name: string, hours: number, more: Partial<DayDriver> = {}): DayDriver => ({
   driverId: `drv_${name.toLowerCase()}`,
@@ -490,5 +490,25 @@ describe('a guaranteed wage the minimum wage catches up with, half days in the p
 
   it('counts half a day of leave in the month as half a day', () => {
     expect(leaveForMonth([], { a: [{ from: '2026-12-15', to: '2026-12-15', half: true }, { from: '2026-12-16', to: '2026-12-16' }] }, '2026-12', { a: 3 })).toEqual({ a: { days: 1, payCents: 0 } });
+  });
+});
+
+describe('the year of all drivers and the note in the payroll package (D-588, D-589)', () => {
+  it('writes one line per driver and month with something in it', () => {
+    const empty = { days: 0, hours: 0, work: 0, pay_cents: 0, tips_cents: 0, topup_cents: 0, sick_days: 0, child_days: 0, leave_days: 0 };
+    const csv = yearAccountsCsv({
+      year: 2026,
+      drivers: [{ driver_id: 'd1', name: 'Lea "L"', personnel_no: '1001', months: [{ month: '2026-01', ...empty }, { month: '2026-02', ...empty, days: 3, hours: 12.5, work: 12, pay_cents: 15050, leave_days: 0.5 }] }],
+    });
+    const lines = csv.replace('﻿', '').trim().split('\r\n');
+    expect(lines).toHaveLength(2);
+    expect(lines[1]).toBe('"Lea ""L""";1001;d1;02/2026;3;12,5;12;150,5;0;0;0;0;0,5');
+  });
+  it('names each file of the package', () => {
+    const t = payrollReadme('2026-11', ['liefo-lohn-2026-11.csv', 'liefo-datev-2026-11.txt'], Date.UTC(2026, 11, 3, 9), 'Edge · Mac');
+    expect(t).toContain('Liefo – Lohnbüro-Paket 11/2026');
+    expect(t).toContain('Erstellt 03.12.2026, 10:00 (Edge · Mac)');
+    expect(t).toContain('liefo-lohn-2026-11.csv: Lohnarten je Fahrer');
+    expect(t).toContain('liefo-datev-2026-11.txt: DATEV LODAS');
   });
 });
