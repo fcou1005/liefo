@@ -18,6 +18,7 @@ import {
   cleanWageType,
   correctionCsv,
   correctionHistoryCsv,
+  repeatCorrections,
   datevCorrections,
   datevLodas,
   datevSums,
@@ -42,6 +43,28 @@ import { callsText, routesText } from '../ui/shiftplan';
 import { QrCode, QrToggle } from './Qr';
 
 /** This browser has no working token yet: redeem a code from a registered console (D-70). */
+/** DATEV lines far off the month before ticked as checked, per month on this computer (D-465): name|pno|code|value. */
+const DATEV_CHECKED_KEY = 'liefo-datev-checked';
+function loadDatevChecked(month: string): string[] {
+  try {
+    const v = JSON.parse(localStorage.getItem(DATEV_CHECKED_KEY) ?? '{}') as Record<string, unknown>;
+    const l = v?.[month];
+    return Array.isArray(l) ? l.filter((x): x is string => typeof x === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+function saveDatevChecked(month: string, keys: string[]) {
+  try {
+    const v = JSON.parse(localStorage.getItem(DATEV_CHECKED_KEY) ?? '{}') as Record<string, string[]>;
+    // 13 months at most
+    const next = Object.fromEntries(Object.entries({ ...(v && typeof v === 'object' ? v : {}), [month]: keys }).sort(([a], [b]) => a.localeCompare(b)).slice(-13));
+    localStorage.setItem(DATEV_CHECKED_KEY, JSON.stringify(next));
+  } catch {
+    /* private mode */
+  }
+}
+
 export function PairWithCode() {
   const b = useBridge();
   const [code, setCode] = useState('');
@@ -821,7 +844,7 @@ export function DayReports() {
     };
     const info = plan?.month_closed?.[month] ?? null;
     setClosed({ month, info, rows, personnel, all: plan?.month_closed ?? {} });
-    const issues = monthCheck(rows, { personnel, eauMissing, rests: monthRests(list, month), month, ...(info ? { closed: info } : {}) });
+    const issues = monthCheck(rows, { personnel, eauMissing, rests: monthRests(list, month), month, ...(info ? { closed: info } : {}), ...(plan?.cash_acks ? { cashAcks: plan.cash_acks } : {}) });
     // DATEV always with a preview of its lines (D-393)
     const preview = kind === 'datev' ? datevLodas(rows, month, { codes: payrollOpts.codes, personnel, berater: payrollOpts.berater, mandant: payrollOpts.mandant }) : undefined;
     // the month before for the comparison (D-406), from the reports at hand
@@ -836,8 +859,9 @@ export function DayReports() {
         const was = before.get(`${x.pno}|${x.code}`);
         return was !== undefined && was > 0 && Math.abs(Number(x.value.replace(',', '.')) - was) / was > 0.5;
       })
-      .map((x) => `${x.name}|${x.pno}|${x.code}`);
-    setOddOk([]);
+      .map((x) => `${x.name}|${x.pno}|${x.code}|${x.value}`);
+    // ticked before for this month on this computer, the same value (D-465)
+    setOddOk(loadDatevChecked(month).filter((k) => odd.includes(k)));
     setOddWarned(false);
     if (issues.length || preview) setCheck({ issues, run, ...(preview ? { preview, sums, before } : {}), ...(cash.length ? { cash } : {}), ...(odd.length ? { odd } : {}) });
     else run();
@@ -914,7 +938,23 @@ export function DayReports() {
       {list && months.length > 0 && timesheet(list, month).length > 0 && (
         <p className="row-btns small" data-testid="timesheet">
           Stundenzettel je Fahrer, {month}:{' '}
-          <button className="btn small" onClick={() => downloadCsv(`liefo-stundenzettel-${month}.csv`, timesheetCsv(timesheet(list, month, acks)))} data-testid="timesheet-csv">
+          <button
+            className="btn small"
+            onClick={() =>
+              // with whether each driver confirmed his cash (D-464)
+              void b.wishes().then((p) => {
+                const ca = 'error' in p ? undefined : p.cash_acks;
+                const rows = timesheet(list, month, acks);
+                const day = (ms: number) => new Date(ms).toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit', year: 'numeric', timeZone: 'Europe/Berlin' });
+                const cashOf = (id: string) => rows.find((r) => r.driverId === id)?.perDay.some((d) => (d.cashCents ?? 0) > 0 || (d.handedCents ?? 0) > 0);
+                downloadCsv(
+                  `liefo-stundenzettel-${month}.csv`,
+                  timesheetCsv(rows, ca ? (id) => (!cashOf(id) ? '' : ca[id]?.[month] ? `ja, ${day(ca[id]![month]!.at)}` : 'nein') : undefined),
+                );
+              })
+            }
+            data-testid="timesheet-csv"
+          >
             CSV
           </button>{' '}
           <button
@@ -1022,6 +1062,15 @@ export function DayReports() {
               {closed.info.history.map((x) => `${new Date(x.at).toLocaleDateString('de-DE', { timeZone: 'Europe/Berlin' })} ${x.changes} (${x.reason})`).join('; ')}
             </span>
           ) : null}{' '}
+          {(() => {
+            // the same driver corrected in more than one month (D-474)
+            const rep = repeatCorrections(closed.all ?? {});
+            return rep.length ? (
+              <span className="warn" data-testid="payroll-repeat">
+                Mehrfach korrigiert: {rep.map((x) => `${x.name} (${x.months.map((m) => `${m.slice(5, 7)}/${m.slice(0, 4)}`).join(', ')})`).join('; ')}{' '}
+              </span>
+            ) : null;
+          })()}
           {/* all corrections of all closed months for the tax adviser (D-455) */}
           <button
             className="btn small"
@@ -1088,7 +1137,7 @@ export function DayReports() {
                   <tbody>
                     {check.preview.rows.slice(0, 60).map((x) => {
                       const was = check.before?.get(`${x.pno}|${x.code}`);
-                      const key = `${x.name}|${x.pno}|${x.code}`;
+                      const key = `${x.name}|${x.pno}|${x.code}|${x.value}`;
                       const odd = !!check.odd?.includes(key);
                       return (
                         <tr key={`${x.pno}-${x.code}`} className={odd && !oddOk.includes(key) ? 'warn' : ''} data-testid={odd ? 'datev-row-odd' : undefined}>
@@ -1105,7 +1154,11 @@ export function DayReports() {
                               <input
                                 type="checkbox"
                                 checked={oddOk.includes(key)}
-                                onChange={(e) => setOddOk(e.target.checked ? [...oddOk, key] : oddOk.filter((k) => k !== key))}
+                                onChange={(e) => {
+                                  const next = e.target.checked ? [...oddOk, key] : oddOk.filter((k) => k !== key);
+                                  setOddOk(next);
+                                  saveDatevChecked(month, next);
+                                }}
                                 title="Geprüft"
                                 aria-label={`${x.name} ${x.code} geprüft`}
                                 data-testid="datev-odd-ok"

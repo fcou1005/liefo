@@ -33,6 +33,15 @@ self.addEventListener('push', (event) => {
   } catch {
     data = { title: 'Liefo', body: event.data ? event.data.text() : '' };
   }
+  // a number on the app icon for messages (D-460), where the phone has it (iPhone as a home screen web app): how many
+  // Liefo notifications are shown; the app sets the exact number when it opens (D-443)
+  const badge = () =>
+    data.badge && self.navigator && typeof self.navigator.setAppBadge === 'function'
+      ? self.registration
+          .getNotifications()
+          .then((list) => self.navigator.setAppBadge(Math.max(1, list.length)))
+          .catch(() => undefined)
+      : undefined;
   event.waitUntil(
     self.registration.showNotification(data.title || 'Liefo', {
       body: data.body || '',
@@ -48,7 +57,7 @@ self.addEventListener('push', (event) => {
         url: data.url || `${self.registration.scope}#/driver?live=1`,
         actions: Object.fromEntries((Array.isArray(data.actions) ? data.actions : []).map((a) => [String(a.action), String(a.url)])),
       },
-    }),
+    }).then(badge),
   );
 });
 

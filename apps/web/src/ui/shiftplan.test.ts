@@ -1,6 +1,6 @@
 import { Store, type Shift } from '@liefo/engine';
 import { describe, expect, it } from 'vitest';
-import { askResultText, breakHint, checkinText, checkinVia, coverDraft, coverDrafts, driverCardLines, partSuggestion, routesText, skipText, startRows, asksText, bonusExperience, callsText, coverCell, cellStatus, plannedFactor, previewText, rainText, weekAskText, confirmedExtra, hourCounts, needDiff, projectedPay, proposePlan, quietAnswers, reliabilityText, instructionCount, samePersonnelNo, ruleProblems, specialGapText, unreliable, weekMinutes, weekStartOf, type PlanWish } from './shiftplan';
+import { askResultText, breakHint, checkinText, checkinVia, coverDraft, coverDrafts, driverCardLines, partSuggestion, routesText, skipText, startRows, asksText, bonusExperience, callsText, coverCell, cellStatus, plannedFactor, previewText, rainText, weekAskText, confirmedExtra, hourCounts, needDiff, projectedPay, proposePlan, quietAnswers, reliabilityText, instructionCount, samePersonnelNo, childSickLimit, ruleProblems, specialGapText, unreliable, weekMinutes, weekStartOf, type PlanWish } from './shiftplan';
 
 const wish = (driver_id: string, from_min: number, to_min: number, more: Partial<PlanWish> = {}): PlanWish => ({
   day: '2026-12-10',
@@ -432,6 +432,20 @@ describe('child sick apart, instructions per driver, the same personnel number (
   it('finds the same personnel number at another driver (D-441)', () => {
     expect(samePersonnelNo({ a: '17', b: ' 17', c: '18' }, 'a', '17')).toEqual(['b']);
     expect(samePersonnelNo({ a: '17' }, 'a', '')).toEqual([]);
+  });
+});
+
+describe('instructions by vehicle, the days of Kinderkrankengeld (D-461, D-473)', () => {
+  it('counts an instruction to e-bikes for an e-bike driver who came later, not for others', () => {
+    const now = Date.UTC(2026, 11, 8);
+    const list = [{ at: now - 5 * 86_400_000, all: false, targets: ['a'], read: {}, vehicle: 'ebike' }];
+    expect(instructionCount(list, 'b', now, 'ebike')).toEqual({ ok: 0, of: 1 });
+    expect(instructionCount(list, 'b', now, 'bike')).toEqual({ ok: 0, of: 0 });
+  });
+
+  it('knows 15 days per child for 2024 to 2026 and 10 otherwise', () => {
+    expect(childSickLimit(2026)).toBe(15);
+    expect(childSickLimit(2027)).toBe(10);
   });
 });
 

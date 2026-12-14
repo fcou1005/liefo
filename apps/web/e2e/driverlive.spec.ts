@@ -1551,3 +1551,46 @@ test('driver app live: instructions of the year, the answer to his words, the ba
   await month.getByTestId('month-cash').screenshot({ path: 'test-results/driver-month-cash.png' });
 });
 
+test('driver app live: my instructions with the date confirmed, the thread of a message (D-462, D-468)', async ({ page }) => {
+  await page.route('**/functions/v1/liefo/**', async (route) => {
+    const req = route.request();
+    const path = new URL(req.url()).pathname.replace(/.*\/liefo/, '');
+    if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': '*' } });
+    const json = (b: unknown) => route.fulfill({ status: 200, contentType: 'application/json', headers: { 'access-control-allow-origin': '*' }, body: JSON.stringify(b) });
+    const plan = { wishes: [], offers: [], open_shifts: [] };
+    if (path === '/driver/login') return json({ token: 'drv-token-e2e', driver_id: 'drv_lea', topic: 'drv-e2e' });
+    if (path === '/driver/state') return json({ now: 50_000, epoch_ms: Date.UTC(2026, 11, 8, 11), console_online: true, tables: { drivers: [driver], vehicles: [{ id: 'veh_lea', type: 'bike', speedFactor: 1, capacity: 2 }] } });
+    if (path === '/driver/cash') return json({ day: '2026-12-08', collected_cents: 0, shift_cents: 0, handed_cents: 0 });
+    if (path === '/driver/messages')
+      return json({
+        notices: [],
+        messages: [
+          { at: Date.UTC(2026, 11, 8, 13), text: 'Ok, ab 10.', read: true, reply: null, re: 'Erst ab 10 Uhr' },
+          { at: Date.UTC(2026, 11, 8, 12), text: 'Kannst du morgen früh?', read: true, reply: 'text', reply_text: 'Erst ab 10 Uhr' },
+        ],
+        instructions: [
+          { id: 5, at: Date.UTC(2026, 10, 2, 9), text: 'Unterweisung: Helm und Licht.', confirmed_at: Date.UTC(2026, 10, 2, 10) },
+          { id: 6, at: Date.UTC(2026, 11, 1, 9), text: 'Akkus vor der Schicht voll laden.', confirmed_at: null },
+        ],
+      });
+    if (path === '/driver/absences' || path === '/driver/prefs') return json({ absences: [], max_week_min: null, min_week_min: null, quiet_from_min: null, quiet_days: [], quiet_end_min: null, rest_until: null, rain_ok: false, more_until: null, ...plan });
+    return json({ ...plan, running: false });
+  });
+  await page.clock.install({ time: new Date('2026-12-08T15:45:00Z') });
+  await page.goto('./#/driver?live=1');
+  for (const k of '1001') await page.getByRole('button', { name: k, exact: true }).click();
+  const box = page.getByTestId('driver-wishes');
+  await box.locator('> summary').click();
+  const mm = box.getByTestId('driver-my-messages');
+  await mm.locator('> summary').click();
+  await expect(mm.getByTestId('my-message')).toHaveText([
+    'Di., 08.12., 14:00 · an dich Auf deine Antwort „Erst ab 10 Uhr“: Ok, ab 10.',
+    'Di., 08.12., 13:00 · an dich Kannst du morgen früh? · Du: „Erst ab 10 Uhr“',
+  ]);
+  await expect(mm.getByTestId('my-instruction')).toHaveText([
+    '02.11.2026 Unterweisung: Helm und Licht. · bestätigt Mo., 02.11., 11:00',
+    '01.12.2026 Akkus vor der Schicht voll laden. · noch nicht bestätigt',
+  ]);
+  await mm.screenshot({ path: 'test-results/driver-my-messages-37.png' });
+});
+

@@ -210,12 +210,23 @@ export const INSTRUCTION_NEW_DAYS = 365;
 
 /** His important notices (D-440): those sent to him, confirmed by him, or to all within a year; how many he confirmed. */
 export function instructionCount(
-  list: { at: number; all: boolean; targets: string[]; read: Record<string, number> }[] | undefined,
+  list: { at: number; all: boolean; targets: string[]; read: Record<string, number>; vehicle?: string }[] | undefined,
   driverId: string,
   now: number,
+  vehicle?: string | null,
 ): { ok: number; of: number } {
-  const mine = (list ?? []).filter((x) => x.read[driverId] || x.targets.includes(driverId) || (x.all && x.at > now - INSTRUCTION_NEW_DAYS * 86_400_000));
+  const fresh = (at: number) => at > now - INSTRUCTION_NEW_DAYS * 86_400_000;
+  // to one kind of vehicle (D-461): also for a driver of that kind who came later
+  const mine = (list ?? []).filter((x) => x.read[driverId] || x.targets.includes(driverId) || (x.vehicle ? fresh(x.at) && vehicle === x.vehicle : x.all && fresh(x.at)));
   return { ok: mine.filter((x) => x.read[driverId]).length, of: mine.length };
+}
+
+/**
+ * Days of Kinderkrankengeld per child and parent in a year (D-473), § 45 SGB V: 15 in 2024 to 2026 (Abs. 2a), else 10
+ * (Abs. 2). Single parents and several children have more; the health insurance counts working days.
+ */
+export function childSickLimit(year: number): number {
+  return year >= 2024 && year <= 2026 ? 15 : 10;
 }
 
 /** Other drivers with the same personnel number (D-441). */

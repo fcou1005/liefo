@@ -44,6 +44,7 @@ import {
   reliabilityText,
   instructionCount,
   samePersonnelNo,
+  childSickLimit,
   ruleProblems,
   specialGapText,
   standing,
@@ -1022,6 +1023,42 @@ function saveTemplates(list: string[]) {
   }
 }
 
+/** Templates renamed or deleted (D-469): the list on this computer, a change at a time. */
+function TemplateEditor({ list, onChange, id }: { list: string[]; onChange: (next: string[], renamed?: { from: string; to: string }) => void; id: string }) {
+  const [edit, setEdit] = useState<Record<string, string>>({});
+  if (!list.length) return null;
+  return (
+    <details className="small" data-testid={`${id}-edit`}>
+      <summary>Vorlagen bearbeiten ({list.length})</summary>
+      {list.map((x, i) => {
+        const v = edit[x] ?? x;
+        return (
+          <p key={x} className="row-btns">
+            <input value={v} maxLength={500} onChange={(e) => setEdit({ ...edit, [x]: e.target.value })} aria-label={`Vorlage ${i + 1}`} style={{ width: '16rem' }} data-testid={`${id}-edit-text`} />{' '}
+            <button
+              className="btn small"
+              disabled={v.trim().length < 3 || v.trim() === x || list.includes(v.trim())}
+              onClick={() => {
+                onChange(
+                  list.map((y) => (y === x ? v.trim() : y)),
+                  { from: x, to: v.trim() },
+                );
+                setEdit({});
+              }}
+              data-testid={`${id}-edit-save`}
+            >
+              Umbenennen
+            </button>{' '}
+            <button className="btn small" onClick={() => onChange(list.filter((y) => y !== x))} aria-label={`Vorlage ${i + 1} löschen`} data-testid={`${id}-edit-delete`}>
+              Löschen
+            </button>
+          </p>
+        );
+      })}
+    </details>
+  );
+}
+
 /** Deadlines for an answer (D-383), in minutes. */
 const DUE_CHOICES: [number, string][] = [
   [0, 'ohne Frist'],
@@ -1221,6 +1258,22 @@ function NoticeBox({ plan, onDone }: { plan: Plan; onDone: (n: NoticeView | null
           </select>
         )}
       </p>
+      <TemplateEditor
+        id="notice-templates"
+        list={templates}
+        onChange={(next, renamed) => {
+          setTemplates(next);
+          saveTemplates(next);
+          // important and to whom go along (D-451)
+          const o = Object.fromEntries(
+            Object.entries(opts)
+              .map(([k, v]) => [renamed && k === renamed.from ? renamed.to : k, v] as const)
+              .filter(([k]) => next.includes(k)),
+          );
+          setOpts(o);
+          saveNoticeTemplateOpts(o);
+        }}
+      />
       {to === 'pick' && (
         <p className="row-btns small" data-testid="notice-pick">
           <input type="search" value={pickQ} onChange={(e) => setPickQ(e.target.value)} placeholder="Name oder Pers.-Nr." aria-label="Fahrer filtern" style={{ width: '10rem' }} data-testid="notice-pick-filter" />{' '}
@@ -3041,7 +3094,14 @@ function DriverExtras({ plan, driverId, name, names }: { plan: Plan; driverId: s
   const replies = plan.reply_stats?.[driverId];
   const [due, setDue] = useState(0);
   // important notices confirmed (D-440), days with a sick child this year (D-448), an answer to his words (D-445)
-  const inst = instructionCount(plan.instructions, driverId, Date.now());
+  const vehicleType = useMirror(
+    (m) => {
+      const d = m.store.all('drivers').find((x) => x.id === driverId);
+      return (d && m.store.all('vehicles').find((v) => v.id === d.vehicleId)?.type) ?? null;
+    },
+    [driverId],
+  );
+  const inst = instructionCount(plan.instructions, driverId, Date.now(), vehicleType);
   const childDays = plan.child_sick_year?.[driverId] ?? 0;
   const [re, setRe] = useState('');
   // the same personnel number at another driver (D-441)
@@ -3058,6 +3118,13 @@ function DriverExtras({ plan, driverId, name, names }: { plan: Plan; driverId: s
       {childDays > 0 && (
         <p className="muted" data-testid="driver-child-sick">
           Kind krank {(plan.today ?? '').slice(0, 4)}: {childDays} {childDays === 1 ? 'Tag' : 'Tage'} (§ 45 SGB V, nicht seine eigene Krankheit)
+          {childDays >= childSickLimit(Number((plan.today ?? '').slice(0, 4))) && (
+            // more than the Kinderkrankengeld of one child (D-473): the health insurance decides
+            <span className="warn" data-testid="driver-child-sick-limit">
+              {' '}
+              – über {childSickLimit(Number((plan.today ?? '').slice(0, 4)))} Tage je Kind und Elternteil; mehr nur bei mehreren Kindern oder Alleinerziehenden, die Kasse zählt Arbeitstage
+            </span>
+          )}
         </p>
       )}
       {inst.of > 0 && (
@@ -3215,6 +3282,22 @@ function DriverExtras({ plan, driverId, name, names }: { plan: Plan; driverId: s
         >
           Als Vorlage
         </button>
+        <TemplateEditor
+          id="message-templates"
+          list={templates}
+          onChange={(next, renamed) => {
+            setTemplates(next);
+            saveMessageTemplates(next);
+            // the deadline goes along (D-433)
+            saveTemplateDue(
+              Object.fromEntries(
+                Object.entries(loadTemplateDue())
+                  .map(([k, v]) => [renamed && k === renamed.from ? renamed.to : k, v] as const)
+                  .filter(([k]) => next.includes(k)),
+              ),
+            );
+          }}
+        />
         {sent && (
           <span className="muted" data-testid="driver-message-state">
             {' '}

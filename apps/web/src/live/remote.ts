@@ -842,7 +842,9 @@ export interface DriverPlan {
 /** Notices and messages of 30 days (D-407), newest first. */
 export interface MyMessages {
   notices: { at: number; text: string; must_confirm?: boolean; read?: boolean; confirmed_at?: number }[];
-  messages: { at: number; text: string; read: boolean; reply: 'ok' | 'no' | 'call' | null }[];
+  messages: { at: number; text: string; read: boolean; reply: 'ok' | 'no' | 'call' | 'text' | null; reply_text?: string; re?: string }[];
+  /** His instructions with when he confirmed them (D-462). */
+  instructions?: { id: number; at: number; text: string; confirmed_at: number | null }[];
 }
 
 /** Cash taken for orders paid on delivery and what the dispatcher received (D-123). */

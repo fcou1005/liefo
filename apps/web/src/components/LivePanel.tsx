@@ -481,7 +481,11 @@ function SetupChecklist() {
                     <td>{x.what}</td>
                     <td>{x.keep}</td>
                     {/* how many now and the oldest, where Liefo can count them (D-447) */}
-                    <td className="muted">{x.count == null ? '' : x.count === 0 ? 'leer' : `${x.count}, ältester ${x.oldest ? `${dmy(x.oldest)}${x.oldest.slice(0, 4)}` : '–'}`}</td>
+                    <td className={x.stale ? 'warn' : 'muted'} data-testid={x.stale ? 'retention-stale' : undefined}>
+                      {x.count == null ? '' : x.count === 0 ? 'leer' : `${x.count}, ältester ${x.oldest ? `${dmy(x.oldest)}${x.oldest.slice(0, 4)}` : '–'}`}
+                      {/* older than kept (D-472): the cleanup hangs */}
+                      {x.stale ? ' – älter als die Frist, Aufräumen prüfen' : ''}
+                    </td>
                   </tr>
                 ))}
               </tbody>
@@ -600,6 +604,7 @@ function BackupBox({ state, onState, pw, setPw }: { state: SetupState; onState: 
     const f = from();
     if (!f) return setMsg('Erst eine Sicherung wählen.');
     setView(null);
+    setDiffShown(5);
     void b.restore(table, f, undefined, onlyDriver || null, only?.length ? only : null).then((r) => ('error' in r ? setMsg(r.error) : (setView(r), setMsg(''))));
   };
   // a table that lost rows, from the backup before (D-442)
@@ -609,9 +614,11 @@ function BackupBox({ state, onState, pw, setPw }: { state: SetupState; onState: 
     setOnlyDriver('');
     setFields([]);
     setView(null);
+    setDiffShown(5);
     void b.restore(t, { backup: prev }).then((r) => ('error' in r ? setMsg(r.error) : (setView(r), setMsg(''))));
   };
   const diffFields = [...new Set((view?.diff ?? []).flatMap((d) => d.fields.map((f) => f.name)))];
+  const [diffShown, setDiffShown] = useState(5);
   const kb = (n: number) => `${Math.max(1, Math.round(n / 1024)).toLocaleString('de-DE')} KB`;
   const drivers = useMirror((m) => m.store.all('drivers').map((d) => [d.id, d.firstName] as const), []);
   return (
@@ -705,6 +712,36 @@ function BackupBox({ state, onState, pw, setPw }: { state: SetupState; onState: 
           Seit gestern weniger Zeilen: {state.row_check.drops.map((d) => `${d.table} ${d.before} → ${d.now}`).join(', ')}. Mit der letzten Sicherung vergleichen und bei Bedarf zurückholen.
         </p>
       ) : null}
+      {state.row_check?.history && state.row_check.history.length > 1 && (
+        // the counts of the last 7 days (D-467)
+        <details data-testid="row-check-history">
+          <summary>Zeilen der letzten {state.row_check.history.length} Tage</summary>
+          <div className="table-scroll">
+            <table className="mini">
+              <thead>
+                <tr>
+                  <th>Tabelle</th>
+                  {state.row_check.history.map((h) => (
+                    <th key={h.day}>{dmy(h.day)}</th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {[...new Set(state.row_check.history.flatMap((h) => Object.keys(h.counts)))].map((t) => (
+                  <tr key={t}>
+                    <td>{t}</td>
+                    {state.row_check!.history!.map((h) => (
+                      <td key={h.day} className="num">
+                        {h.counts[t] ?? '–'}
+                      </td>
+                    ))}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </details>
+      )}
       <p className="row-btns">
         {/* downloads and files with a password (D-404) */}
         <input
@@ -801,7 +838,7 @@ function BackupBox({ state, onState, pw, setPw }: { state: SetupState; onState: 
                 </tr>
               </thead>
               <tbody>
-                {view.diff.flatMap((d) =>
+                {view.diff.slice(0, diffShown).flatMap((d) =>
                   d.fields.map((f, i) => (
                     <tr key={`${d.key}-${f.name}`}>
                       <td>{i === 0 ? d.key : ''}</td>
@@ -813,6 +850,12 @@ function BackupBox({ state, onState, pw, setPw }: { state: SetupState; onState: 
                 )}
               </tbody>
             </table>
+          )}
+          {view.diff && view.diff.length > diffShown && (
+            // 5 more at a time, up to 30 (D-466)
+            <button className="btn small" onClick={() => setDiffShown(diffShown + 5)} data-testid="restore-diff-more">
+              Weitere {Math.min(5, view.diff.length - diffShown)} Zeilen ({view.diff.length - diffShown} übrig{view.changed > view.diff.length ? `, von ${view.changed} geänderten` : ''})
+            </button>
           )}
           {diffFields.length > 1 && view.written === undefined && (
             // only some fields (D-452): the rest of each row stays as it is, new rows stay out

@@ -987,3 +987,43 @@ Die Spalten und die Tabelle kommen mit `20261210000001_bonus_free_swap.sql` (bis
 
 **D-455 Korrekturen als CSV.** „Korrekturen als CSV“ beim abgeschlossenen Monat schreibt alle Korrekturen mit Grund (D-424) aller abgeschlossenen Monate: Monat, neu abgeschlossen am, Änderung, Grund, für das Steuerbüro.
 
+
+**D-456 Disposition bestätigt mit Blick auf 60 h pro Woche.** Bestätigt die Disposition eine Schicht, rechnet der Server die Woche des Fahrers aus Tagesberichten und bestätigten Schichten. Würde sie über 60 Stunden gehen, kommt „Arbeitszeitgesetz: in dieser Woche gehen noch X h (höchstens 60 h pro Woche, im Schnitt 48 h)“; „Trotzdem bestätigen“ bleibt möglich, wie bei der Ruhezeit (D-150).
+
+**D-457 Offene Schichten nur an Fahrer mit genug Wochenrest.** Der Push zu einer offenen Schicht (D-146, Wellen D-183) geht nur an Fahrer, deren Woche danach unter 60 Stunden bleibt. Die Wochensummen rechnet der Server aus den letzten 200 Tagesberichten und hält sie 5 Minuten im Speicher.
+
+**D-458 Gleiche Personalnummer im Monats-Check.** Haben zwei Fahrer dieselbe Personalnummer (D-336), steht vor der DATEV-Datei „Gleiche Personalnummer: Can und Lea (17)“ als erste Auffälligkeit.
+
+**D-459 Bargeld nicht in der App bestätigt.** Der Monats-Check (D-357) nennt Fahrer mit Bargeld im Monat, die den Betrag in der App nicht bestätigt haben (D-444).
+
+**D-460 Zahl am App-Symbol.** Nachrichten an alle und Einzelnachrichten setzen über den Service Worker die Zahl der offenen Mitteilungen ans App-Symbol (`setAppBadge`). Auf dem iPhone geht das nur als Web-App auf dem Home-Bildschirm mit erlaubten Mitteilungen (iOS 16.4+); Android zeigt stattdessen seinen eigenen Punkt.
+
+**D-461 Unterweisung je Fahrzeugart gilt für neue Fahrer.** Eine Unterweisung, die nur an Fahrer mit Fahrrad, E-Bike oder Auto geht (D-425, ohne Gruppe), gilt auch für Fahrer, die später mit diesem Fahrzeug dazukommen. Sie sehen sie in der App und bestätigen sie wie die anderen (`vehicle` am Eintrag).
+
+**D-462 „Meine Unterweisungen“.** Unter „Meine Nachrichten“ listet die Fahrer-App alle Unterweisungen mit Datum und „bestätigt …“ oder „noch nicht bestätigt“.
+
+**D-463 Erinnerung an offene Unterweisungen.** Die 18-Uhr-Prüfung erinnert Fahrer einmal per Push, wenn eine Unterweisung seit 3 Tagen offen ist. Nach 7 Tagen hören die Alarm-Handys einmal ruhig „Liefo: Unterweisung nicht bestätigt“ mit den Namen.
+
+**D-464 „Bargeld bestätigt“ im Stundenzettel.** Die Stundenzettel-CSV hat eine letzte Spalte „Bargeld bestätigt“: „ja, 02.01.2027“, „nein“ oder leer, wenn der Fahrer im Monat kein Bargeld hatte.
+
+**D-465 „Geprüft“ bleibt für den Monat.** Die Häkchen der DATEV-Vorschau (D-450) merkt sich der Rechner je Monat (`liefo-datev-checked`, 13 Monate). Wer die Vorschau schließt und wieder öffnet, sieht sie noch.
+
+**D-466 Mehr geänderte Zeilen beim Zurückholen.** Die Vorschau zeigt erst 5 geänderte Zeilen, „Weitere 5 Zeilen“ blättert weiter. Der Server schickt bis zu 30.
+
+**D-467 Zeilenzählung über 7 Tage.** Unter „Sicherungen“ zeigt eine Tabelle die Zeilen der gezählten Tabellen (D-453) der letzten 7 Tage.
+
+**D-468 Gesprächsverlauf in der Fahrer-App.** „Meine Nachrichten“ zeigt die eigene Antwort (D-420) („Du: „Erst ab 10 Uhr““) und bei einer Rückmeldung der Disposition, worauf sie antwortet.
+
+**D-469 Vorlagen umbenennen und löschen.** Unter „Vorlagen bearbeiten“ lassen sich Vorlagen für Nachrichten an alle und Einzelnachrichten umbenennen und löschen; Optionen und Fristen ziehen mit.
+
+**D-470 Lange Theken-Stunden im Wochenbericht.** Der Wochenbericht (D-108) nennt am Ende die Stunden über 6 Minuten an der Theke (D-449): „Theke lang: Burgerwerk 13 Uhr 7,5 min.“
+
+**D-471 „Zu tun“ am Alarm-Handy.** „Heute“ am Alarm-Handy (D-308) zeigt eine Zeile „Zu tun“: fehlende eAU, Monat abschließen, Sicherung prüfen, Unterweisung offen.
+
+**D-472 Aufbewahrung überschritten.** Die Aufbewahrungsliste (D-426, D-447) markiert Listen, deren ältester Eintrag älter als die Frist ist: „älter als die Frist, Aufräumen prüfen“. Liefo löscht dabei nichts.
+
+**D-473 Hinweis bei vielen Kind-krank-Tagen.** Ab 15 Kind-krank-Tagen im Jahr steht an der Fahrerkarte ein Hinweis. Grundlage: Kinderkrankengeld 2024 bis 2026 15 Arbeitstage je Kind und Elternteil (Alleinerziehende 30), höchstens 35 bzw. 70 (§ 45 Abs. 2a SGB V, Quelle Bundesgesundheitsministerium); ab 2027 wieder 10, falls nicht verlängert. Liefo kennt die Zahl der Kinder nicht und zählt Kalendertage, die Kasse Arbeitstage.
+
+**D-474 Mehrfach korrigierte Fahrer.** Beim abgeschlossenen Monat nennt „Mehrfach korrigiert: Lea (11/2026, 12/2026)“ Fahrer, deren Stunden in mehr als einem Monat nachträglich geändert wurden (D-424).
+
+**D-475 Bargeld des Vormonats am Monatsersten.** Die Erinnerung am Monatsanfang (D-152) fragt Fahrer mit Bargeld im Vormonat, die es noch nicht bestätigt haben, zusätzlich nach dem Bargeld (D-444): im selben Push wie der Stundenzettel oder als eigener „Liefo: Bargeld Dezember“.

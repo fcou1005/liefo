@@ -116,6 +116,8 @@ interface TodayAlarm {
   /** Answers overdue and the important notice not confirmed (D-431). */
   due_late?: { name: string; due_at: number }[];
   notice_missing?: { text: string; missing: string[] };
+  /** What is to do today besides (D-471). */
+  todo?: string[];
 }
 
 const hm = (m: number) => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
@@ -246,6 +248,12 @@ export function TodayShifts() {
         <p className="small warn" data-testid="alarm-today-due">
           Antwort überfällig:{' '}
           {view.due_late.map((x) => `${x.name} (bis ${new Date(x.due_at).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Berlin' })})`).join(', ')}
+        </p>
+      )}
+      {view?.todo && view.todo.length > 0 && (
+        // the same as the console's bar "Heute zu tun" (D-471)
+        <p className="small warn" data-testid="alarm-today-todo">
+          Zu tun: {view.todo.join(' · ')}
         </p>
       )}
       {view?.notice_missing && (

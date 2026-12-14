@@ -216,3 +216,22 @@ test('the alarm phone shows overdue answers and who did not confirm (D-431)', as
   await today.screenshot({ path: 'test-results/alarm-35.png' });
 });
 
+test('the alarm phone lists what is to do today (D-471)', async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'serviceWorker', {
+      configurable: true,
+      value: { ready: Promise.resolve({ pushManager: { getSubscription: async () => ({ endpoint: 'https://push.example.test/alarm-e2e' }) } }), register: async () => ({}) },
+    });
+  });
+  await page.route('**/functions/v1/liefo/**', async (route) => {
+    const req = route.request();
+    if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': '*' } });
+    const view = { day: '2026-12-08', shifts: [], open: [], due_late: [], todo: ['eAU fehlt: Ida', 'Monat 11/2026 abschließen', 'Sicherung prüfen'] };
+    return route.fulfill({ status: 200, contentType: 'application/json', headers: { 'access-control-allow-origin': '*' }, body: JSON.stringify(view) });
+  });
+  await page.goto('./#/alarm');
+  const today = page.getByTestId('alarm-today');
+  await expect(today.getByTestId('alarm-today-todo')).toHaveText('Zu tun: eAU fehlt: Ida · Monat 11/2026 abschließen · Sicherung prüfen');
+  await today.screenshot({ path: 'test-results/alarm-37.png' });
+});
+

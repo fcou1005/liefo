@@ -129,9 +129,11 @@ const num = (v: number) => String(v).replace('.', ',');
 const eur = (cents: number) => (cents / 100).toFixed(2).replace('.', ',');
 
 /** CSV with semicolons and decimal commas, as the other exports (D-118). */
-export function timesheetCsv(rows: TimesheetRow[]): string {
+export function timesheetCsv(rows: TimesheetRow[], cashAck?: (driverId: string) => string): string {
   const head =
-    'Fahrer;Tage gefahren;Std. geplant;Std. gefahren;später gestartet;nicht erschienen;zugestellt;Verdienst EUR (inkl. Trinkgeld);davon Trinkgeld EUR;bar kassiert EUR;bar abgegeben EUR;vom Fahrer;Pausen Std.;Zuschläge EUR';
+    'Fahrer;Tage gefahren;Std. geplant;Std. gefahren;später gestartet;nicht erschienen;zugestellt;Verdienst EUR (inkl. Trinkgeld);davon Trinkgeld EUR;bar kassiert EUR;bar abgegeben EUR;vom Fahrer;Pausen Std.;Zuschläge EUR' +
+    // whether the driver confirmed his cash in the app (D-464)
+    (cashAck ? ';Bargeld bestätigt' : '');
   const lines = rows.map((r) =>
     [
       `"${r.name.replace(/"/g, '""')}"`,
@@ -148,9 +150,24 @@ export function timesheetCsv(rows: TimesheetRow[]): string {
       `"${ackText(r).replace(/"/g, '""')}"`,
       num(r.breakHours),
       eur(r.bonusCents),
+      ...(cashAck ? [cashAck(r.driverId ?? '')] : []),
     ].join(';'),
   );
   return [head, ...lines].join('\r\n') + '\r\n';
+}
+
+/** Drivers corrected in more than one closed month (D-474), by the names of the totals: name → months. */
+export function repeatCorrections(closed: Record<string, { totals?: Record<string, { name: string }>; history?: { changes: string }[] }>): { name: string; months: string[] }[] {
+  const names = new Set(Object.values(closed).flatMap((c) => Object.values(c.totals ?? {}).map((t) => t.name)));
+  const by = new Map<string, Set<string>>();
+  for (const [month, c] of Object.entries(closed))
+    for (const h of c.history ?? [])
+      for (const n of names)
+        if (new RegExp(`(^|[;,] ?)${n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} [+−-]`).test(h.changes)) by.set(n, new Set([...(by.get(n) ?? []), month]));
+  return [...by]
+    .filter(([, m]) => m.size > 1)
+    .map(([name, m]) => ({ name, months: [...m].sort() }))
+    .sort((a, b) => b.months.length - a.months.length || a.name.localeCompare(b.name, 'de'));
 }
 
 /** The dispatcher's break rule (D-246) for one day: empty without the rule or below its shift length. */
@@ -388,9 +405,19 @@ export function monthCheck(
     month: string;
     /** The month as it went to the payroll (D-379). */
     closed?: { at: number; totals: Record<string, { name: string; hours: number; pay_cents: number; sick_hours: number }> };
+    /** Cash of the month the drivers confirmed in their app (D-459). */
+    cashAcks?: Record<string, Record<string, unknown>>;
   },
 ): string[] {
   const out: string[] = [];
+  // the same personnel number at two drivers of the month (D-458): DATEV would add them up
+  const byNo = new Map<string, string[]>();
+  for (const r of rows) {
+    const no = r.driverId ? opts.personnel?.[r.driverId]?.trim() : '';
+    if (no) byNo.set(no, [...(byNo.get(no) ?? []), r.name]);
+  }
+  const twice = [...byNo].filter(([, names]) => names.length > 1);
+  if (twice.length) out.push(`Gleiche Personalnummer: ${twice.map(([no, names]) => `${names.join(' und ')} (${no})`).join(', ')}`);
   const disputed = rows.filter((r) => r.ack?.status === 'disputed');
   if (disputed.length) out.push(`Einwand offen: ${disputed.map((r) => `${r.name} („${r.ack?.reason ?? ''}“)`).join(', ')}`);
   const noPno = rows.filter((r) => r.driverId && r.perDay.some((d) => d.hours > 0) && !opts.personnel?.[r.driverId]);
@@ -409,6 +436,11 @@ export function monthCheck(
   // timesheets the drivers did not confirm (D-376)
   const unconfirmed = rows.filter((r) => r.driverId && r.perDay.some((d) => d.hours > 0) && !r.ack);
   if (unconfirmed.length) out.push(`Stundenzettel nicht bestätigt: ${unconfirmed.map((r) => r.name).join(', ')}`);
+  // cash of the month not confirmed in the app (D-459), when the console knows the confirmations
+  if (opts.cashAcks) {
+    const unacked = rows.filter((r) => r.driverId && r.perDay.some((d) => (d.cashCents ?? 0) > 0 || (d.handedCents ?? 0) > 0) && !opts.cashAcks?.[r.driverId]?.[opts.month]);
+    if (unacked.length) out.push(`Bargeld nicht in der App bestätigt: ${unacked.map((r) => r.name).join(', ')}`);
+  }
   // changed since the month went to the payroll (D-379)
   if (opts.closed) {
     const fix = monthCorrections(opts.closed.totals, rows);

@@ -1929,7 +1929,13 @@ function MyMessagesBox() {
   const all = data
     ? [
         ...data.notices.map((n) => ({ at: n.at, kind: 'notice' as const, text: n.text, extra: n.must_confirm ? (n.confirmed_at ? `${tr('bestätigt')} ${when(n.confirmed_at)}` : tr('Wichtig')) : '' })),
-        ...data.messages.map((m) => ({ at: m.at, kind: 'message' as const, text: m.text, extra: m.reply ? `${tr('Antwort')}: ${tr(REPLY[m.reply] ?? m.reply)}` : '' })),
+        // the thread (D-468): his words below the message, the quoted words above an answer
+        ...data.messages.map((m) => ({
+          at: m.at,
+          kind: 'message' as const,
+          text: m.re ? `${trf('Auf deine Antwort „{text}“:', { text: m.re })} ${m.text}` : m.text,
+          extra: m.reply === 'text' && m.reply_text ? `${tr('Du')}: „${m.reply_text}“` : m.reply ? `${tr('Antwort')}: ${tr(REPLY[m.reply] ?? m.reply)}` : '',
+        })),
       ].sort((a, b) => b.at - a.at)
     : [];
   return (
@@ -1948,6 +1954,20 @@ function MyMessagesBox() {
             </li>
           ))}
         </ul>
+      )}
+      {data?.instructions && data.instructions.length > 0 && (
+        // his instructions with when he confirmed them (D-462)
+        <>
+          <b>{tr('Meine Unterweisungen')}</b>
+          <ul data-testid="my-instructions">
+            {data.instructions.map((x) => (
+              <li key={x.id} data-testid="my-instruction">
+                <span className="muted">{new Date(x.at).toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit', year: 'numeric', timeZone: 'Europe/Berlin' })}</span> {x.text}{' '}
+                <span className={x.confirmed_at ? 'muted' : 'warn'}>· {x.confirmed_at ? `${tr('bestätigt')} ${when(x.confirmed_at)}` : tr('noch nicht bestätigt')}</span>
+              </li>
+            ))}
+          </ul>
+        </>
       )}
       {err && <p className="err">{err}</p>}
     </details>

@@ -3483,3 +3483,155 @@ test('live tab: sick child apart, instructions per driver, same personnel number
   await expect(page.getByTestId('payroll-msg')).toContainText('gleiche Nummer bei Lea und Can (17)');
 });
 
+test('live tab: same personnel number and unconfirmed cash before payroll, DATEV ticks kept, drivers corrected again, timesheet with cash confirmed, templates renamed and deleted, the days of Kinderkrankengeld (D-458, D-459, D-464, D-465, D-469, D-473, D-474)', async ({ page }) => {
+  const plan = () => ({
+    today: '2026-12-08',
+    wishes: [
+      { day: '2026-12-09', driver_id: 'drv_01', first_name: 'Lea', from_min: 660, to_min: 900, confirmed_from: null, confirmed_to: null, cancelled: false },
+      { day: '2026-12-09', driver_id: 'drv_02', first_name: 'Can', from_min: 660, to_min: 900, confirmed_from: null, confirmed_to: null, cancelled: false },
+    ],
+    week: Array.from({ length: 7 }, (_, i) => ({ day: `2026-12-${String(8 + i).padStart(2, '0')}`, need: null })),
+    month_minutes: { drv_01: { driven_min: 2400, planned_min: 0 }, drv_02: { driven_min: 300, planned_min: 0 } },
+    personnel_no: { drv_01: '17', drv_02: '17' },
+    child_sick_year: { drv_02: 16 },
+    month_closed: {
+      '2026-11': { at: Date.UTC(2026, 11, 2, 9), totals: { drv_01: { name: 'Lea', hours: 2, pay_cents: 2800, sick_hours: 0 } }, history: [{ at: Date.UTC(2026, 11, 3, 10), reason: 'Bericht nachgetragen', changes: 'Lea +1 h' }] },
+      '2026-12': {
+        at: Date.UTC(2026, 11, 8, 9),
+        totals: { drv_01: { name: 'Lea', hours: 6.5, pay_cents: 9100, sick_hours: 0 }, drv_02: { name: 'Can', hours: 2, pay_cents: 2800, sick_hours: 0 } },
+        history: [{ at: Date.UTC(2026, 11, 8, 10), reason: 'Tag nachgetragen', changes: 'Lea +0,5 h' }],
+      },
+    },
+    cash_acks: {},
+    settings: { max_shift_min: null, min_rest_min: null, law_rest_min: 600 },
+  });
+  const lea = { driverId: 'drv_01', name: 'Lea', hours: 6.5, delivered: 13, perHour: 2, km: 30, emptyKmShare: 0.3, avgDeliveryMin: 30, onTimeShare: 1, complaints: 0, tipsCents: 600, payCents: 9100, breakMin: 30, firstStartMin: 660, cashCents: 3000, handedCents: 2500 };
+  const can = { ...lea, driverId: 'drv_02', name: 'Can', hours: 2, payCents: 2800, tipsCents: 0, cashCents: null, handedCents: null };
+  const leaNov = { ...lea, hours: 2, payCents: 2800, tipsCents: 0, cashCents: null, handedCents: null };
+  await mockFunction(page, (path) => {
+    if (path === '/console/wishes') return plan();
+    if (path === '/console/reports')
+      return {
+        reports: [
+          { day: '2026-12-07', data: { day: '2026-12-07', orders: 20, delivered: 20, driverRows: [lea, can], shiftPlan: [{ driverId: 'drv_01', name: 'Lea', from: 660, to: 1050, cancelled: false, noShow: false }] } },
+          { day: '2026-11-28', data: { day: '2026-11-28', orders: 5, delivered: 5, driverRows: [leaNov], shiftPlan: [] } },
+        ],
+        acks: [],
+      };
+    return undefined;
+  });
+  await page.clock.install({ time: new Date('2026-12-08T15:00:00Z') });
+  await startLive(page);
+  await expect(page.getByTestId('live-status')).toHaveText('live');
+  await page.getByTestId('wishes-load').click();
+  // over the days of Kinderkrankengeld of one child (D-473)
+  await page.getByTestId('driver-search').fill('Can');
+  await expect(page.getByTestId('month-hours').getByTestId('driver-child-sick-limit')).toContainText('über 15 Tage je Kind und Elternteil');
+  // a template renamed and deleted (D-469)
+  const nb = page.getByTestId('notice-box');
+  await nb.locator('> summary').click();
+  await nb.getByTestId('notice-text').fill('Helm auf!');
+  await nb.getByTestId('notice-save-template').click();
+  const ed = nb.getByTestId('notice-templates-edit');
+  await ed.locator('> summary').click();
+  await ed.getByTestId('notice-templates-edit-text').fill('Helm auf, bitte!');
+  await ed.getByTestId('notice-templates-edit-save').click();
+  await expect(nb.getByTestId('notice-template').locator('option')).toHaveText(['Vorlage …', 'Helm auf, bitte!']);
+  await ed.screenshot({ path: 'test-results/templates-37.png' });
+  await ed.getByTestId('notice-templates-edit-delete').click();
+  await expect(nb.getByTestId('notice-template')).toHaveCount(0);
+  expect(await page.evaluate(() => localStorage.getItem('liefo-notice-templates'))).toBe('[]');
+
+  await page.getByTestId('reports-load').click();
+  // the timesheet says whether the cash was confirmed (D-464)
+  const tdl = page.waitForEvent('download');
+  await page.getByTestId('timesheet-csv').click();
+  const ts = (await (await (await tdl).createReadStream()).toArray().then((b) => Buffer.concat(b).toString('utf8'))).split('\r\n');
+  expect(ts[0]?.endsWith(';Bargeld bestätigt')).toBe(true);
+  expect(ts.find((l) => l.startsWith('"Lea"'))?.endsWith(';nein')).toBe(true);
+  // before DATEV: the same number twice, cash not confirmed (D-458, D-459)
+  const pc = page.getByTestId('payroll-columns');
+  await pc.locator('> summary').click();
+  await page.getByTestId('payroll-codes').locator('> summary').click();
+  await pc.getByTestId('payroll-code-pay').fill('200');
+  await page.getByTestId('payroll-datev').click();
+  const check = page.getByTestId('payroll-check');
+  await expect(check).toContainText('Gleiche Personalnummer: Can und Lea (17)');
+  await expect(check).toContainText('Bargeld nicht in der App bestätigt: Lea');
+  // the tick stays for this month on this computer (D-465)
+  await check.getByTestId('datev-odd-ok').first().check();
+  await check.screenshot({ path: 'test-results/payroll-check-37.png' });
+  await check.getByRole('button', { name: 'Abbrechen' }).click();
+  await page.getByTestId('payroll-datev').click();
+  await expect(page.getByTestId('payroll-check').getByTestId('datev-odd-ok').first()).toBeChecked();
+  // the same driver corrected in two months (D-474)
+  await expect(page.getByTestId('payroll-closed').getByTestId('payroll-repeat')).toHaveText('Mehrfach korrigiert: Lea (11/2026, 12/2026) ');
+});
+
+test('live tab: kept lists older than their time, rows of 7 days, more changed rows to see (D-466, D-467, D-472)', async ({ page }) => {
+  const setup = {
+    missing: [],
+    migration: '',
+    push_configured: true,
+    alarm_phones: 1,
+    driver_devices: {},
+    integration_keys: 1,
+    selftest: null,
+    last_report: '2026-12-07',
+    former: [],
+    former_auto: false,
+    backup_auto: true,
+    backup_at: Date.UTC(2026, 11, 7, 17),
+    backup_error: null,
+    privacy_log: [],
+    backup_check: { at: Date.UTC(2026, 11, 7, 17, 1), name: 'liefo-2026-12-07-1800.json', ok: true, tables: 14, rows: 3412 },
+    month_open: null,
+    notice_confirm: null,
+    due_open: [],
+    eau_late: [],
+    row_check: { day: '2026-12-08', history: [{ day: '2026-12-07', counts: { driver_prefs: 30, wish_patterns: 12 } }, { day: '2026-12-08', counts: { driver_prefs: 31, wish_patterns: 12 } }] },
+    retention: [
+      { what: 'Zustellfotos', keep: '7 Tage' },
+      { what: 'Einzelnachrichten', keep: '30 Tage, 10 je Fahrer', count: 4, oldest: '2026-10-20', stale: true },
+    ],
+  };
+  await mockFunction(page, (path) => {
+    if (path === '/console/setup') return setup;
+    if (path === '/console/backups') return { backups: [{ name: 'liefo-2026-12-07-1800.json', at: Date.UTC(2026, 11, 7, 17), size: 184_000 }], backup_auto: true, backup_error: null, undo: null, backup_check: setup.backup_check };
+    if (path === '/console/restore')
+      return {
+        table: 'driver_prefs',
+        rows_backup: 8,
+        rows_now: 8,
+        fresh: 0,
+        changed: 8,
+        same: 0,
+        sample: ['drv_x0'],
+        diff: Array.from({ length: 8 }, (_, i) => ({ key: `drv_x${i}`, fields: [{ name: 'max_week_min', now: '600', backup: '1200' }] })),
+      };
+    return undefined;
+  });
+  await page.clock.install({ time: new Date('2026-12-08T15:00:00Z') });
+  await startLive(page);
+  await expect(page.getByTestId('live-status')).toHaveText('live');
+  await page.getByTestId('setup').locator('> summary').click();
+  // a list older than its time (D-472)
+  const rt = page.getByTestId('setup-retention');
+  await rt.locator('> summary').click();
+  await expect(rt.getByTestId('retention-stale')).toHaveText('4, ältester 20.10.2026 – älter als die Frist, Aufräumen prüfen');
+  // rows of the last days (D-467)
+  const bk = page.getByTestId('setup-backups');
+  await bk.locator('> summary').click();
+  const h = bk.getByTestId('row-check-history');
+  await h.locator('> summary').click();
+  await expect(h.locator('tbody tr')).toHaveText(['driver_prefs3031', 'wish_patterns1212']);
+  // 5 changed rows, then 3 more (D-466)
+  await bk.getByTestId('restore-table').selectOption('driver_prefs');
+  await bk.getByTestId('restore-preview').click();
+  await expect(bk.getByTestId('restore-diff').locator('tbody tr')).toHaveCount(5);
+  await bk.getByTestId('restore-diff-more').click();
+  await expect(bk.getByTestId('restore-diff').locator('tbody tr')).toHaveCount(8);
+  await expect(bk.getByTestId('restore-diff-more')).toHaveCount(0);
+  await bk.screenshot({ path: 'test-results/backups-37.png' });
+});
+

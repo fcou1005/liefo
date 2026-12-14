@@ -1636,6 +1636,8 @@ export interface Instruction {
   all: boolean;
   targets: string[];
   read: Record<string, number>;
+  /** To one kind of vehicle (D-461). */
+  vehicle?: string;
 }
 /** The driver confirmed his cash of a month (D-444). */
 export interface CashAck {
@@ -1839,10 +1841,10 @@ export interface SetupState {
   due_open?: { driver_id: string; name: string; due_at: number; late: boolean }[];
   /** eAUs late (D-417) and how long what is kept (D-426). */
   eau_late?: { driver_id: string; name: string; from: string; until: string }[];
-  retention?: { what: string; keep: string; count?: number; oldest?: string | null }[];
+  retention?: { what: string; keep: string; count?: number; oldest?: string | null; stale?: boolean }[];
   /** Instructions due again (D-438), rows gone in the core tables since the day before (D-453). */
   notice_repeat?: { id: number; at: number; text: string }[];
-  row_check?: { day: string; drops?: { table: string; before: number; now: number }[] } | null;
+  row_check?: { day: string; drops?: { table: string; before: number; now: number }[]; history?: { day: string; counts: Record<string, number> }[] } | null;
 }
 
 export interface CashDay {

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { DayDriver, DayReport } from './dayReport';
-import { ackText, breakCheck, cleanWageType, correctionCsv, correctionHistoryCsv, datevCorrections, datevLodas, datevSums, eauMissingDays, monthCashOpen, monthCheck, monthCorrections, monthRests, monthTotals, parsePersonnelCsv, payrollCsv, personnelCsv, sfnHours, sickHours, timesheet, timesheetCsv } from './timesheet';
+import { ackText, breakCheck, cleanWageType, correctionCsv, correctionHistoryCsv, repeatCorrections, datevCorrections, datevLodas, datevSums, eauMissingDays, monthCashOpen, monthCheck, monthCorrections, monthRests, monthTotals, parsePersonnelCsv, payrollCsv, personnelCsv, sfnHours, sickHours, timesheet, timesheetCsv } from './timesheet';
 
 const row = (name: string, hours: number, more: Partial<DayDriver> = {}): DayDriver => ({
   driverId: `drv_${name.toLowerCase()}`,
@@ -279,6 +279,41 @@ describe('corrections of all closed months (D-455)', () => {
       '',
     ]);
     expect(correctionHistoryCsv({}).lines).toBe(0);
+  });
+});
+
+describe('the same personnel number, cash confirmed, drivers corrected again (D-458, D-459, D-464, D-474)', () => {
+  const reports = [
+    day('2026-12-08', {
+      driverRows: [row('Lea', 4, { cashCents: 4250, handedCents: 4000 }), row('Can', 3)],
+      shiftPlan: [{ driverId: 'drv_lea', name: 'Lea', from: 660, to: 900, cancelled: false, noShow: false }],
+    }),
+  ];
+  it('checks the month for the same number and cash not confirmed in the app', () => {
+    const okAcks = ['drv_lea', 'drv_can'].map((driver_id) => ({ driver_id, month: '2026-12', status: 'ok' as const, reason: null, pay_cents: 0, driven_min: 0, at: 0 }));
+    const t = timesheet(reports, '2026-12', okAcks);
+    expect(monthCheck(t, { month: '2026-12', personnel: { drv_lea: '7', drv_can: '7' } })).toContain('Gleiche Personalnummer: Can und Lea (7)');
+    expect(monthCheck(t, { month: '2026-12', personnel: { drv_lea: '1', drv_can: '2' }, cashAcks: {} })).toContain('Bargeld nicht in der App bestätigt: Lea');
+    expect(monthCheck(t, { month: '2026-12', personnel: { drv_lea: '1', drv_can: '2' }, cashAcks: { drv_lea: { '2026-12': { at: 1 } } } })).not.toContain('Bargeld nicht in der App bestätigt: Lea');
+  });
+
+  it('adds whether the cash was confirmed to the timesheet CSV', () => {
+    const csv = timesheetCsv(timesheet(reports, '2026-12'), (id) => (id === 'drv_lea' ? 'ja, 01.01.2027' : ''));
+    const [head, ...lines] = csv.split('\r\n');
+    expect(head?.endsWith(';Zuschläge EUR;Bargeld bestätigt')).toBe(true);
+    expect(lines.find((l) => l.startsWith('"Lea"'))?.endsWith(';ja, 01.01.2027')).toBe(true);
+    expect(timesheetCsv(timesheet(reports, '2026-12')).split('\r\n')[0]?.endsWith(';Zuschläge EUR')).toBe(true);
+  });
+
+  it('names drivers corrected in more than one month', () => {
+    const totals = { a: { name: 'Lea' }, b: { name: 'Can' }, c: { name: 'Leander' } };
+    expect(
+      repeatCorrections({
+        '2026-10': { totals, history: [{ changes: 'Lea +1 h' }] },
+        '2026-11': { totals, history: [{ changes: 'Can +1 h, Lea −0,5 h' }] },
+        '2026-12': { totals, history: [{ changes: 'Leander +2 h' }] },
+      }),
+    ).toEqual([{ name: 'Lea', months: ['2026-10', '2026-11'] }]);
   });
 });
 
