@@ -638,6 +638,21 @@ class LiveBridge {
     const r = await this.post<{ privacy_log: PrivacyEntry[] }>('/console/privacy-log', {});
     return r.status === 200 ? r.body : { error: errorText(r) };
   }
+  /** The kept lists cut to their time now (D-487): what went, and the list again. */
+  async retentionClean(): Promise<{ removed: Record<string, number>; retention: NonNullable<SetupState['retention']> } | { error: string }> {
+    const r = await this.post<{ removed: Record<string, number>; retention: NonNullable<SetupState['retention']> }>('/console/retention-clean', {});
+    return r.status === 200 ? r.body : { error: errorText(r) };
+  }
+  /** DATEV lines ticked as checked for a month, for every console (D-489). */
+  async datevChecked(month: string, keys: string[]): Promise<{ datev_checked: Record<string, string[]> } | { error: string }> {
+    const r = await this.post<{ datev_checked: Record<string, string[]> }>('/console/datev-checked', { month, keys });
+    return r.status === 200 ? r.body : { error: errorText(r) };
+  }
+  /** Children of a driver for the days of Kinderkrankengeld (D-492); null removes them. */
+  async childInfo(driverId: string, kids: number | null, single = false): Promise<{ child_info: Record<string, { kids: number; single?: boolean }> } | { error: string }> {
+    const r = await this.post<{ child_info: Record<string, { kids: number; single?: boolean }> }>('/console/child-info', { driver_id: driverId, kids, single });
+    return r.status === 200 ? r.body : { error: errorText(r) };
+  }
   async backupNow(): Promise<{ name?: string; error?: string; backups: { name: string; at: number; size: number }[] } | { error: string }> {
     const r = await this.post<{ name?: string; error?: string; backups: { name: string; at: number; size: number }[] }>('/console/backup-now', {});
     return r.status === 200 ? r.body : { error: errorText(r) };
@@ -1626,6 +1641,10 @@ export interface ShiftPlan {
   /** Days with a sick child this year (D-448), cash of a month confirmed by the driver (D-444). */
   child_sick_year?: Record<string, number>;
   cash_acks?: Record<string, Record<string, CashAck>>;
+  /** DATEV lines checked for every console (D-489), children entered for the Kinderkrankengeld (D-492), days worked per week (D-490). */
+  datev_checked?: Record<string, string[]>;
+  child_info?: Record<string, { kids: number; single?: boolean }>;
+  work_days?: Record<string, number>;
 }
 
 /** An important notice as proof of instruction (D-440). */
@@ -1636,8 +1655,9 @@ export interface Instruction {
   all: boolean;
   targets: string[];
   read: Record<string, number>;
-  /** To one kind of vehicle (D-461). */
+  /** To one kind of vehicle (D-461), to a group (D-483). */
   vehicle?: string;
+  group?: string;
 }
 /** The driver confirmed his cash of a month (D-444). */
 export interface CashAck {

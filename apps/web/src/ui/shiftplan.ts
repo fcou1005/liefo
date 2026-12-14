@@ -210,23 +210,43 @@ export const INSTRUCTION_NEW_DAYS = 365;
 
 /** His important notices (D-440): those sent to him, confirmed by him, or to all within a year; how many he confirmed. */
 export function instructionCount(
-  list: { at: number; all: boolean; targets: string[]; read: Record<string, number>; vehicle?: string }[] | undefined,
+  list: { at: number; all: boolean; targets: string[]; read: Record<string, number>; vehicle?: string; group?: string }[] | undefined,
   driverId: string,
   now: number,
   vehicle?: string | null,
+  groups?: Record<string, string[]>,
 ): { ok: number; of: number } {
   const fresh = (at: number) => at > now - INSTRUCTION_NEW_DAYS * 86_400_000;
-  // to one kind of vehicle (D-461): also for a driver of that kind who came later
-  const mine = (list ?? []).filter((x) => x.read[driverId] || x.targets.includes(driverId) || (x.vehicle ? fresh(x.at) && vehicle === x.vehicle : x.all && fresh(x.at)));
+  // to one kind of vehicle (D-461) or a group (D-483): also for a driver of that kind or put into it later
+  const mine = (list ?? []).filter(
+    (x) =>
+      x.read[driverId] ||
+      x.targets.includes(driverId) ||
+      (x.vehicle ? fresh(x.at) && vehicle === x.vehicle : x.group ? fresh(x.at) && !!groups?.[x.group]?.includes(driverId) : x.all && fresh(x.at)),
+  );
   return { ok: mine.filter((x) => x.read[driverId]).length, of: mine.length };
 }
 
 /**
  * Days of Kinderkrankengeld per child and parent in a year (D-473), § 45 SGB V: 15 in 2024 to 2026 (Abs. 2a), else 10
- * (Abs. 2). Single parents and several children have more; the health insurance counts working days.
+ * (Abs. 2). Single parents twice as many; with several children at most 35 (70) in 2024 to 2026, else 25 (50) (D-492).
+ * The health insurance counts working days.
  */
-export function childSickLimit(year: number): number {
-  return year >= 2024 && year <= 2026 ? 15 : 10;
+export function childSickLimit(year: number, kids = 1, single = false): number {
+  const high = year >= 2024 && year <= 2026;
+  const per = (high ? 15 : 10) * (single ? 2 : 1);
+  const max = (high ? 35 : 25) * (single ? 2 : 1);
+  return Math.min(per * Math.max(1, kids), max);
+}
+
+/** The mini job limit per month in cents (D-478), § 8 (1a) SGB IV: 10 hours a week at the minimum wage, 603 € 2026, 633 € 2027. */
+export function minijobCap(year: number): number {
+  return year >= 2027 ? 63300 : year === 2026 ? 60300 : year === 2025 ? 55600 : 53800;
+}
+
+/** Leave by law per year for days worked per week (D-490), § 3 BUrlG: 24 working days in a 6-day week, to the half day. */
+export function vacationDays(daysPerWeek: number): number {
+  return Math.round(((24 * Math.min(6, Math.max(0, daysPerWeek))) / 6) * 2) / 2;
 }
 
 /** Other drivers with the same personnel number (D-441). */

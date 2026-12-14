@@ -675,6 +675,8 @@ export const soonHere = (eta: string, now: number) => {
 
 /** Drivers wait at this counter more than 6 minutes on average over the week (D-387): one line, loaded once. */
 export const WAIT_HINT_MIN = 6;
+/** The Monday of the week the kitchen ticked off the long hours (D-493). */
+const SLOW_SEEN_KEY = 'liefo-tablet-slow-week';
 function WaitHint({ call, now }: { call: (m: 'GET', p: string) => Promise<{ status: number; body: unknown }>; now: number }) {
   const [avg, setAvg] = useState<number | null>(null);
   // the waits per hour (D-429): a hint in the hour that is long here
@@ -694,9 +696,43 @@ function WaitHint({ call, now }: { call: (m: 'GET', p: string) => Promise<{ stat
   }, []);
   const hour = Number(new Intl.DateTimeFormat('en-GB', { hour: '2-digit', hourCycle: 'h23', timeZone: 'Europe/Berlin' }).format(now));
   const thisHour = hours?.find((x) => x.hour === hour && x.avg_min > WAIT_HINT_MIN);
-  if (!thisHour && (avg == null || avg <= WAIT_HINT_MIN)) return null;
+  // the long hours of the last 7 days once a week, until the kitchen ticks it off (D-493)
+  const slow = (hours ?? [])
+    .filter((x) => x.avg_min > WAIT_HINT_MIN)
+    .sort((a, b) => b.avg_min - a.avg_min)
+    .slice(0, 3);
+  const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Berlin' }).format(now);
+  const monday = new Date(Date.parse(`${today}T12:00:00Z`) - ((new Date(`${today}T12:00:00Z`).getUTCDay() + 6) % 7) * 86_400_000).toISOString().slice(0, 10);
+  const [seen, setSeen] = useState<string | null>(() => {
+    try {
+      return localStorage.getItem(SLOW_SEEN_KEY);
+    } catch {
+      return null;
+    }
+  });
+  const showWeek = slow.length > 0 && seen !== monday;
+  if (!thisHour && (avg == null || avg <= WAIT_HINT_MIN) && !showWeek) return null;
   return (
     <>
+      {showWeek && (
+        <p className="tab-wait-hint small" data-testid="tablet-week-slow">
+          Letzte 7 Tage warteten Fahrer bei euch lange an der Theke: {slow.map((x) => `${x.hour} Uhr ${String(x.avg_min).replace('.', ',')} min`).join(', ')}. Zu diesen Zeiten das Essen früher fertig melden.{' '}
+          <button
+            className="btn small"
+            onClick={() => {
+              setSeen(monday);
+              try {
+                localStorage.setItem(SLOW_SEEN_KEY, monday);
+              } catch {
+                /* private mode */
+              }
+            }}
+            data-testid="tablet-week-slow-ok"
+          >
+            Gesehen
+          </button>
+        </p>
+      )}
       {thisHour && (
         <p className="tab-wait-hint small" data-testid="tablet-hour-hint">
           Jetzt ({hour} Uhr) warten Fahrer hier im Schnitt {String(thisHour.avg_min).replace('.', ',')} min an der Theke: Essen früher fertig melden.

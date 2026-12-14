@@ -155,6 +155,17 @@ export function TodayShifts() {
       setNote(`An alle geschickt: ${r.body.asked} Fahrer gefragt.`);
     } else setNote((r.body as unknown as { error?: { message?: string } } | null)?.error?.message ?? errorText(r));
   };
+  // "Sicherung prüfen": a backup now from here (D-491)
+  const backupNow = async () => {
+    const reg = await navigator.serviceWorker.ready;
+    const sub = await reg.pushManager.getSubscription();
+    if (!sub) return;
+    const r = await callFn<TodayAlarm & { message: string }>('/alarm/today-backup', { body: { endpoint: sub.endpoint } });
+    if (r.status === 200) {
+      setView(r.body);
+      setNote(r.body.message);
+    } else setNote((r.body as unknown as { error?: { message?: string } } | null)?.error?.message ?? errorText(r));
+  };
   // +3, +5 or +10 € on an open shift today (D-388, D-411), or the last step back
   const addBonus = async (id: number, cents: number | 'undo' = 500) => {
     const reg = await navigator.serviceWorker.ready;
@@ -254,6 +265,19 @@ export function TodayShifts() {
         // the same as the console's bar "Heute zu tun" (D-471)
         <p className="small warn" data-testid="alarm-today-todo">
           Zu tun: {view.todo.join(' · ')}
+        </p>
+      )}
+      {view?.todo && view.todo.length > 0 && (
+        // a button where the phone can do it, the console for the rest (D-491)
+        <p className="row-btns small" data-testid="alarm-todo-actions">
+          {view.todo.includes('Sicherung prüfen') && (
+            <button className="btn small" onClick={() => void backupNow()} data-testid="alarm-todo-backup">
+              Jetzt sichern
+            </button>
+          )}{' '}
+          <a className="btn small" href="#/dispatch?live=1" data-testid="alarm-todo-console">
+            In der Konsole erledigen
+          </a>
         </p>
       )}
       {view?.notice_missing && (

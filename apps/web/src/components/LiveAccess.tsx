@@ -19,6 +19,7 @@ import {
   correctionCsv,
   correctionHistoryCsv,
   repeatCorrections,
+  correctionReasons,
   datevCorrections,
   datevLodas,
   datevSums,
@@ -861,7 +862,8 @@ export function DayReports() {
       })
       .map((x) => `${x.name}|${x.pno}|${x.code}|${x.value}`);
     // ticked before for this month on this computer, the same value (D-465)
-    setOddOk(loadDatevChecked(month).filter((k) => odd.includes(k)));
+    // and those of the other consoles (D-489)
+    setOddOk([...new Set([...loadDatevChecked(month), ...(plan?.datev_checked?.[month] ?? [])])].filter((k) => odd.includes(k)));
     setOddWarned(false);
     if (issues.length || preview) setCheck({ issues, run, ...(preview ? { preview, sums, before } : {}), ...(cash.length ? { cash } : {}), ...(odd.length ? { odd } : {}) });
     else run();
@@ -1071,6 +1073,15 @@ export function DayReports() {
               </span>
             ) : null;
           })()}
+          {(() => {
+            // why months were corrected, most first (D-495)
+            const why = correctionReasons(closed.all ?? {});
+            return why.length ? (
+              <span className="muted" data-testid="payroll-reasons">
+                Gründe: {why.map((x) => `${x.reason} ${x.n}×`).join(', ')}{' '}
+              </span>
+            ) : null;
+          })()}
           {/* all corrections of all closed months for the tax adviser (D-455) */}
           <button
             className="btn small"
@@ -1158,6 +1169,8 @@ export function DayReports() {
                                   const next = e.target.checked ? [...oddOk, key] : oddOk.filter((k) => k !== key);
                                   setOddOk(next);
                                   saveDatevChecked(month, next);
+                                  // for every console (D-489)
+                                  void b.datevChecked(month, next);
                                 }}
                                 title="Geprüft"
                                 aria-label={`${x.name} ${x.code} geprüft`}

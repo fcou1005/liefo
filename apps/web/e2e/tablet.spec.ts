@@ -684,3 +684,38 @@ test('the tablet counts down to the driver and hints in the hour drivers wait lo
   await page.screenshot({ path: 'test-results/tablet-35.png' });
 });
 
+test('the tablet shows the long hours of last week once a week until ticked off (D-493)', async ({ page }) => {
+  await page.route('**/functions/v1/liefo/**', async (route) => {
+    const req = route.request();
+    const path = new URL(req.url()).pathname.replace(/.*\/liefo/, '');
+    if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': '*' } });
+    const json = (body: unknown) => route.fulfill({ status: 200, contentType: 'application/json', headers: { 'access-control-allow-origin': '*' }, body: JSON.stringify(body) });
+    if (path === '/api/v1/restaurant') return json({ id: 'rst_burgerwerk', name: 'Burgerwerk Rotebühl', paused_until: null, extra_prep_min: 0 });
+    if (path === '/api/v1/orders') return json({ orders: [] });
+    if (path === '/api/v1/week')
+      return json({
+        from: '2026-12-01',
+        to: '2026-12-07',
+        days: 7,
+        orders: 312,
+        delivered: 298,
+        avg_counter_wait_min: 4.1,
+        late_ready: 11,
+        slow_reports_30: 2,
+        wait_by_hour: [{ hour: 12, avg_min: 4, n: 40 }, { hour: 13, avg_min: 7.5, n: 52 }, { hour: 19, avg_min: 6.5, n: 30 }],
+      });
+    return json({});
+  });
+  // Tuesday 08.12., 10:00 Berlin: no long hour now
+  await page.clock.install({ time: new Date('2026-12-08T09:00:00Z') });
+  await page.goto('./#/tablet?key=lk_burgerwerk_fix_test');
+  const note = page.getByTestId('tablet-week-slow');
+  await expect(note).toHaveText('Letzte 7 Tage warteten Fahrer bei euch lange an der Theke: 13 Uhr 7,5 min, 19 Uhr 6,5 min. Zu diesen Zeiten das Essen früher fertig melden. Gesehen');
+  await note.screenshot({ path: 'test-results/tablet-week-slow-38.png' });
+  await note.getByTestId('tablet-week-slow-ok').click();
+  await expect(note).toHaveCount(0);
+  expect(await page.evaluate(() => localStorage.getItem('liefo-tablet-slow-week'))).toBe('2026-12-07');
+  await page.reload();
+  await expect(page.getByTestId('tablet-week-slow')).toHaveCount(0);
+});
+

@@ -235,3 +235,31 @@ test('the alarm phone lists what is to do today (D-471)', async ({ page }) => {
   await today.screenshot({ path: 'test-results/alarm-37.png' });
 });
 
+test('the alarm phone backs up from its todo and opens the console for the rest (D-491)', async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'serviceWorker', {
+      configurable: true,
+      value: { ready: Promise.resolve({ pushManager: { getSubscription: async () => ({ endpoint: 'https://push.example.test/alarm-e2e' }) } }), register: async () => ({}) },
+    });
+  });
+  let backed: Record<string, unknown> | null = null;
+  await page.route('**/functions/v1/liefo/**', async (route) => {
+    const req = route.request();
+    const path = new URL(req.url()).pathname.replace(/.*\/liefo/, '');
+    if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': '*' } });
+    const view = { day: '2026-12-08', shifts: [], open: [], due_late: [], todo: backed ? ['Bargeld 11/2026 nicht bestätigt: Lea'] : ['Sicherung prüfen', 'Bargeld 11/2026 nicht bestätigt: Lea'] };
+    if (path === '/alarm/today-backup') backed = JSON.parse(req.postData() ?? '{}') as Record<string, unknown>;
+    const body = path === '/alarm/today-backup' ? { ...view, todo: ['Bargeld 11/2026 nicht bestätigt: Lea'], message: 'Gesichert: liefo-2026-12-08-1600.json, lesbar.' } : view;
+    return route.fulfill({ status: 200, contentType: 'application/json', headers: { 'access-control-allow-origin': '*' }, body: JSON.stringify(body) });
+  });
+  await page.goto('./#/alarm');
+  const today = page.getByTestId('alarm-today');
+  await expect(today.getByTestId('alarm-today-todo')).toHaveText('Zu tun: Sicherung prüfen · Bargeld 11/2026 nicht bestätigt: Lea');
+  await expect(today.getByTestId('alarm-todo-console')).toHaveAttribute('href', '#/dispatch?live=1');
+  await today.screenshot({ path: 'test-results/alarm-38.png' });
+  await today.getByTestId('alarm-todo-backup').click();
+  await expect(today.getByTestId('alarm-today-note')).toHaveText('Gesichert: liefo-2026-12-08-1600.json, lesbar.');
+  expect(backed).toEqual({ endpoint: 'https://push.example.test/alarm-e2e' });
+  await expect(today.getByTestId('alarm-todo-backup')).toHaveCount(0);
+});
+

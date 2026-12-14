@@ -61,6 +61,11 @@ const TEXTS: Record<string, [string, string, string]> = {
   Du: ['You', 'Sen', 'أنت'],
   'Meine Unterweisungen': ['My instructions', 'Talimatlarım', 'تعليماتي'],
   'noch nicht bestätigt': ['not confirmed yet', 'henüz onaylanmadı', 'لم يتم التأكيد بعد'],
+  'Eingetragen – in dieser Woche gehen für dich aber nur noch {h} (höchstens 60 h).': [
+    'Saved – but only {h} are left for you this week (60 h at most).',
+    'Kaydedildi – ama bu hafta senin için yalnızca {h} kaldı (en fazla 60 saat).',
+    'تم الحفظ – لكن تبقى لك هذا الأسبوع {h} فقط (60 ساعة كحد أقصى).',
+  ],
   kassiert: ['collected', 'tahsil edildi', 'تم تحصيله'],
   abgegeben: ['handed over', 'teslim edildi', 'تم تسليمه'],
   offen: ['open', 'açık', 'متبقٍ'],

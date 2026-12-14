@@ -1027,3 +1027,43 @@ Die Spalten und die Tabelle kommen mit `20261210000001_bonus_free_swap.sql` (bis
 **D-474 Mehrfach korrigierte Fahrer.** Beim abgeschlossenen Monat nennt „Mehrfach korrigiert: Lea (11/2026, 12/2026)“ Fahrer, deren Stunden in mehr als einem Monat nachträglich geändert wurden (D-424).
 
 **D-475 Bargeld des Vormonats am Monatsersten.** Die Erinnerung am Monatsanfang (D-152) fragt Fahrer mit Bargeld im Vormonat, die es noch nicht bestätigt haben, zusätzlich nach dem Bargeld (D-444): im selben Push wie der Stundenzettel oder als eigener „Liefo: Bargeld Dezember“.
+
+**D-476 Weihnachten und 1. Mai mit 150 %.** Die Lohn-CSV und DATEV haben eine Spalte „Std. 150 % Weihnachten/1. Mai“: 24.12. ab 14 Uhr, 25. und 26.12. und 1.5. „Std. Feiertag“ zählt nur noch die übrigen Feiertage in Baden-Württemberg und den 31.12. ab 14 Uhr (bisher Heiligabend und Silvester ganz), Sonntagsstunden nur, wo kein Feiertagssatz gilt (§ 3b Abs. 1 EStG). Die Sätze legt weiter die Lohnabrechnung fest.
+
+**D-477 Mindestlohn im Monats-Check.** Der Monats-Check (D-357) nennt Fahrer, deren Verdienst ohne Trinkgeld und Zuschläge je Arbeitsstunde (gefahren minus Pausen, ab 1 h) unter dem Mindestlohn des Monats liegt: 12,82 € 2025, 13,90 € 2026, 14,60 € ab 01.01.2027 (`minWageCents`).
+
+**D-478 Minijob-Grenze 2027.** Unter „Verdienstgrenzen“ (D-133) steht im Dezember, dass ab 01.01. 633 € gelten (vorher 603 €; die Grenze folgt dem Mindestlohn, § 8 Abs. 1a SGB IV). Ab Januar hebt „Auf 633,00 € anheben“ alle Fahrer mit der alten Grenze an. Im Dezember bleibt die alte Grenze, weil sie für den Dezember gilt (`minijobCap`).
+
+**D-479 Tausch prüft 60 h.** Wer eine angebotene Schicht übernehmen will (D-130) und damit in der Woche über das käme, was das Gesetz lässt (D-437), bekommt 409 `law` mit dem Wochenrest, wie beim Übernehmen offener Schichten.
+
+**D-480 Wunsch über 60 h.** Trägt ein Fahrer einen Wunsch ein, der länger ist als sein Wochenrest, bleibt der Wunsch stehen; die App sagt „Eingetragen – in dieser Woche gehen für dich aber nur noch 5 h (höchstens 60 h).“ (`wish_room_min`).
+
+**D-481 Ruhezeit beim Ausschreiben.** Der Push zu einer offenen Schicht geht nicht an Fahrer, deren bestätigte Schicht am Tag davor oder danach weniger als die Ruhezeit des Gesetzes lässt (11 h, bei Einstellung 10 h, D-318). Gleiche Prüfung wie beim Übernehmen (D-298).
+
+**D-482 Unterweisung unter „Meine Unterweisungen“ bestätigen.** Offene Unterweisungen haben dort „Gelesen und verstanden“, wie oben in der App (D-439).
+
+**D-483 Unterweisung an eine Gruppe gilt für Neue in der Gruppe.** Eine wichtige Nachricht an eine gespeicherte Gruppe (D-402) merkt sich die Gruppe. Wer später in die Gruppe kommt, sieht sie im ersten Jahr und bestätigt sie; die Fahrerkarte zählt sie mit.
+
+**D-484 Nachweis der Unterweisungen drucken.** „Nachweis drucken“ in der Fahrerkarte druckt seine Unterweisungen mit Sendedatum, Bestätigung in der App oder „offen“ und Zeilen zum Unterschreiben (`InstructionPrint`).
+
+**D-485 Bargeld zweimal erinnern.** Ist das Bargeld des Vormonats am 4. bis 7. noch nicht bestätigt (D-444), schickt die 18-Uhr-Prüfung einmal „Liefo: Bargeld Dezember noch offen“ (`ops.cashNudge`). Ab dem 8. steht es unter „Zu tun“ am Alarm-Handy (D-471).
+
+**D-486 Bargeld-Differenzen im Monats-Check.** „Bargeld offen“ nennt die Tage („Lea 5,00 € (24.12.)“). Neu: „Bargeld seit der Bestätigung geändert“, wenn sich kassiert oder abgegeben nach der Bestätigung des Fahrers geändert hat.
+
+**D-487 Jetzt aufräumen.** Steht bei den Löschfristen „älter als die Frist“ (D-472), räumt „Jetzt aufräumen“ die Listen im Betriebszustand nach ihren Fristen (Einzelnachrichten 30 Tage, Nachrichten an alle 30 Tage oder 3 Jahre, Datenschutz-Protokoll 3 Jahre, Bargeld-Bestätigungen 13 Monate) und löscht Sicherungen über die letzten 4 hinaus (`/console/retention-clean`).
+
+**D-488 Wochenbericht mit Unterweisungen und Bargeld.** Der Wochenbericht nennt offene Unterweisungen mit der Zahl der Fahrer und Fahrer, die das Bargeld des Vormonats nicht bestätigt haben.
+
+**D-489 DATEV „geprüft“ für alle Konsolen.** Die Häkchen der DATEV-Vorschau (D-450, D-465) gehen zusätzlich an den Server (`/console/datev-checked`, `ops.datevChecked`, 13 Monate) und kommen mit dem Schichtplan zu jeder Konsole.
+
+**D-490 Urlaub nach Gesetz.** Die Fahrerkarte zeigt den gesetzlichen Mindesturlaub für seine Tage pro Woche der letzten 8 Wochen: 24 Werktage bei 6 Tagen, also 24 ÷ 6 × Tage (§ 3 BUrlG), auf halbe Tage gerundet (`work_days`, `vacationDays`). Urlaub aus dem Vertrag kennt Liefo nicht.
+
+**D-491 „Zu tun“ am Alarm-Handy mit Knöpfen.** Bei „Sicherung prüfen“ legt „Jetzt sichern“ eine Sicherung an und liest sie (`/alarm/today-backup`, nur mit dem Endpoint eines gekoppelten Alarm-Handys). „In der Konsole erledigen“ öffnet die Konsole.
+
+**D-492 Kinder für das Kinderkrankengeld.** Hat ein Fahrer Kind-krank-Tage, kann die Disposition in seiner Karte die Zahl der Kinder und „alleinerziehend“ eintragen. Die Grenze (D-473) gilt dann genau: 15 Tage je Kind, höchstens 35, alleinerziehend 30 und 70 (2024 bis 2026; sonst 10/25 und 20/50). Gespeichert wird nur das (`ops.childInfo`), in der DSGVO-Auskunft enthalten und beim Löschen entfernt.
+
+**D-493 Lange Thekenzeiten am Tablet.** Das Tablet zeigt einmal je Woche die Stunden der letzten 7 Tage über 6 Minuten Wartezeit (D-429), bis die Küche „Gesehen“ tippt (`liefo-tablet-slow-week`).
+
+**D-494 Krank im Stundenzettel.** Die Stundenzettel-CSV hat die Spalten „krank (Tage)“ und „Kind krank (Tage)“ mit den Tagen abgesagter Schichten („28.12.“).
+
+**D-495 Gründe der Korrekturen.** Beim abgeschlossenen Monat steht „Gründe: Tag nachgetragen 2×, Bericht nachgetragen 1×“ über alle abgeschlossenen Monate (`correctionReasons`).

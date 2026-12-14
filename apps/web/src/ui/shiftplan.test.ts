@@ -1,6 +1,6 @@
 import { Store, type Shift } from '@liefo/engine';
 import { describe, expect, it } from 'vitest';
-import { askResultText, breakHint, checkinText, checkinVia, coverDraft, coverDrafts, driverCardLines, partSuggestion, routesText, skipText, startRows, asksText, bonusExperience, callsText, coverCell, cellStatus, plannedFactor, previewText, rainText, weekAskText, confirmedExtra, hourCounts, needDiff, projectedPay, proposePlan, quietAnswers, reliabilityText, instructionCount, samePersonnelNo, childSickLimit, ruleProblems, specialGapText, unreliable, weekMinutes, weekStartOf, type PlanWish } from './shiftplan';
+import { askResultText, breakHint, checkinText, checkinVia, coverDraft, coverDrafts, driverCardLines, partSuggestion, routesText, skipText, startRows, asksText, bonusExperience, callsText, coverCell, cellStatus, plannedFactor, previewText, rainText, weekAskText, confirmedExtra, hourCounts, needDiff, projectedPay, proposePlan, quietAnswers, reliabilityText, instructionCount, samePersonnelNo, childSickLimit, minijobCap, vacationDays, ruleProblems, specialGapText, unreliable, weekMinutes, weekStartOf, type PlanWish } from './shiftplan';
 
 const wish = (driver_id: string, from_min: number, to_min: number, more: Partial<PlanWish> = {}): PlanWish => ({
   day: '2026-12-10',
@@ -446,6 +446,33 @@ describe('instructions by vehicle, the days of Kinderkrankengeld (D-461, D-473)'
   it('knows 15 days per child for 2024 to 2026 and 10 otherwise', () => {
     expect(childSickLimit(2026)).toBe(15);
     expect(childSickLimit(2027)).toBe(10);
+  });
+});
+
+describe('the mini job limit, leave by law, the Kinderkrankengeld for his children, instructions to a group (D-478, D-483, D-490, D-492)', () => {
+  it('follows the minimum wage with the mini job limit (D-478)', () => {
+    expect([2024, 2025, 2026, 2027, 2030].map(minijobCap)).toEqual([53800, 55600, 60300, 63300, 63300]);
+  });
+  it('gives the leave by law for days per week (D-490)', () => {
+    expect(vacationDays(6)).toBe(24);
+    expect(vacationDays(5)).toBe(20);
+    expect(vacationDays(2.3)).toBe(9);
+    expect(vacationDays(0.4)).toBe(1.5);
+    expect(vacationDays(9)).toBe(24);
+  });
+  it('counts the days of Kinderkrankengeld for several children and single parents (D-492)', () => {
+    expect(childSickLimit(2026, 2)).toBe(30);
+    expect(childSickLimit(2026, 3)).toBe(35);
+    expect(childSickLimit(2026, 1, true)).toBe(30);
+    expect(childSickLimit(2026, 3, true)).toBe(70);
+    expect(childSickLimit(2027, 3)).toBe(25);
+    expect(childSickLimit(2027, 1, true)).toBe(20);
+  });
+  it('counts an instruction to a group for a driver put into it later (D-483)', () => {
+    const now = Date.UTC(2026, 11, 8);
+    const list = [{ at: now - 86_400_000, all: false, targets: ['a'], read: { a: now }, group: 'Nacht' }];
+    expect(instructionCount(list, 'b', now, null, { Nacht: ['a', 'b'] })).toEqual({ ok: 0, of: 1 });
+    expect(instructionCount(list, 'b', now, null, { Nacht: ['a'] })).toEqual({ ok: 0, of: 0 });
   });
 });
 

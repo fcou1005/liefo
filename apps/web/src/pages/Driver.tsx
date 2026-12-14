@@ -1566,6 +1566,12 @@ function ShiftWishes() {
           {tr('Eintragen')}
         </button>
       </p>
+      {plan?.wish_room_min != null && (
+        // more than the law leaves that week (D-480): the wish stays, the dispatcher decides
+        <p className="warn small" data-testid="wish-week-room">
+          {trf('Eingetragen – in dieser Woche gehen für dich aber nur noch {h} (höchstens 60 h).', { h: hoursText(plan.wish_room_min) })}
+        </p>
+      )}
       {list && list.length === 0 && <p className="muted small">{tr('Noch nichts eingetragen.')}</p>}
       {list && list.length > 0 && (
         <ul className="small" data-testid="wish-list">
@@ -1964,6 +1970,25 @@ function MyMessagesBox() {
               <li key={x.id} data-testid="my-instruction">
                 <span className="muted">{new Date(x.at).toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit', year: 'numeric', timeZone: 'Europe/Berlin' })}</span> {x.text}{' '}
                 <span className={x.confirmed_at ? 'muted' : 'warn'}>· {x.confirmed_at ? `${tr('bestätigt')} ${when(x.confirmed_at)}` : tr('noch nicht bestätigt')}</span>
+                {!x.confirmed_at && (
+                  // confirmed right here (D-482)
+                  <>
+                    {' '}
+                    <button
+                      className="btn small"
+                      onClick={() =>
+                        void remote.instructionConfirm(x.id).then((r) => {
+                          if ('error' in r) return setErr(r.error);
+                          window.dispatchEvent(new CustomEvent('liefo-plan-set', { detail: r }));
+                          void remote.messages().then((m) => ('error' in m ? setErr(m.error) : setData(m)));
+                        })
+                      }
+                      data-testid={`my-instruction-confirm-${x.id}`}
+                    >
+                      {tr('Gelesen und verstanden')}
+                    </button>
+                  </>
+                )}
               </li>
             ))}
           </ul>

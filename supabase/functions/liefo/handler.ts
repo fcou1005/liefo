@@ -175,6 +175,12 @@ export interface OpsState {
     /** The counts of the last 7 days (D-467), oldest first. */
     history?: { day: string; counts: Record<string, number> }[];
   } | null;
+  /** DATEV lines ticked as checked per month (D-489), for every console: name|pno|code|value, 13 months. */
+  datevChecked?: Record<string, string[]>;
+  /** Children for the days of Kinderkrankengeld (D-492), only if the dispatcher enters them: how many, single parent. */
+  childInfo?: Record<string, { kids: number; single?: boolean }>;
+  /** The second reminder of the cash of a month (D-485): which month and when. */
+  cashNudge?: { month: string; at: number };
 }
 
 /** A notice as kept for the drivers to read again (D-407). */
@@ -189,6 +195,8 @@ export interface NoticeLogEntry {
   readAt?: Record<string, number>;
   /** Sent to one kind of vehicle (D-461): also for drivers of that kind who came later. */
   vehicle?: 'bike' | 'ebike' | 'car';
+  /** Sent to a saved group (D-483): also for drivers put into the group later. */
+  group?: string;
   /** Reminded by push after 3 days per driver, the alarm phones after 7 days (D-463). */
   nudged?: Record<string, number>;
   alarmedAt?: number;
@@ -1182,12 +1190,14 @@ export const INSTRUCTION_ALARM_DAYS = 7;
 export const INSTRUCTION_REPEAT_DAYS = 335;
 
 /** Whether an important notice is one for this driver (D-439, D-440): sent to him, confirmed by him, or to all within a year. */
-export function instructionFor(e: NoticeLogEntry, driverId: string, now: number, vehicle?: string | null): boolean {
+export function instructionFor(e: NoticeLogEntry, driverId: string, now: number, vehicle?: string | null, groups?: Record<string, string[]>): boolean {
   if (!e.mustConfirm) return false;
   if (e.readAt?.[driverId] || e.targets?.includes(driverId) || e.ids?.includes(driverId)) return true;
   const fresh = e.at > now - INSTRUCTION_NEW_DAYS * 86_400_000;
   // to one kind of vehicle (D-461): also for a driver of that kind who came later
   if (e.vehicle) return fresh && vehicle === e.vehicle;
+  // to a group (D-483): also for a driver put into it later
+  if (e.group) return fresh && !!groups?.[e.group]?.includes(driverId);
   return e.ids === null && fresh;
 }
 
@@ -1197,8 +1207,9 @@ export function instructionsOf(
   driverId: string,
   now: number,
   vehicle?: string | null,
+  groups?: Record<string, string[]>,
 ): { ok: number; of: number; pending: { id: number; at: number; text: string }[] } {
-  const mine = (log ?? []).filter((e) => instructionFor(e, driverId, now, vehicle));
+  const mine = (log ?? []).filter((e) => instructionFor(e, driverId, now, vehicle, groups));
   const ok = mine.filter((e) => e.readAt?.[driverId]).length;
   const pending = mine
     .filter((e) => !e.readAt?.[driverId] && e.at > now - INSTRUCTION_NEW_DAYS * 86_400_000)
@@ -1254,10 +1265,12 @@ export function weeksByDriver(reports: { day: string; data: unknown }[], wishes:
 }
 
 /** What the alarm phone's "Heute" lists to do (D-471): the same as the console's bar, as short lines. */
-export function alarmTodo(ops: OpsState | null | undefined, today: string, monthOpen: string | null, eauNames: string[], now: number): string[] {
+export function alarmTodo(ops: OpsState | null | undefined, today: string, monthOpen: string | null, eauNames: string[], now: number, cash?: { month: string; names: string[] }): string[] {
   const out: string[] = [];
   if (eauNames.length) out.push(`eAU fehlt: ${eauNames.join(', ')}`);
   if (monthOpen) out.push(`Monat ${monthOpen.slice(5, 7)}/${monthOpen.slice(0, 4)} abschließen`);
+  // cash of the month before still not confirmed from the 8th on (D-485)
+  if (cash?.names.length) out.push(`Bargeld ${cash.month.slice(5, 7)}/${cash.month.slice(0, 4)} nicht bestätigt: ${cash.names.join(', ')}`);
   const c = ops?.backupCheck;
   if (ops?.backupError || (c && (!c.ok || c.drops?.length)) || (ops?.rowCheck?.day === today && ops.rowCheck.drops?.length)) out.push('Sicherung prüfen');
   for (const x of instructionRepeats(ops?.noticeLog, now)) out.push(`Unterweisung wiederholen: „${x.text.length > 40 ? `${x.text.slice(0, 39)}…` : x.text}“`);
@@ -1267,6 +1280,55 @@ export function alarmTodo(ops: OpsState | null | undefined, today: string, month
 /** Hours like "4,5 h" (D-437). */
 export function hoursDe(min: number): string {
   return `${(Math.round(min / 6) / 10).toString().replace('.', ',')} h`;
+}
+
+/** Drivers with cash in a month they did not confirm in the app (D-485), from the day reports, by first name. */
+export function cashUnacked(reports: { day: string; data: unknown }[], month: string, acks: OpsState['cashAcks']): { driverId: string; name: string; cash: number; handed: number }[] {
+  const per = new Map<string, { driverId: string; name: string; cash: number; handed: number }>();
+  for (const r of reports.filter((x) => x.day.startsWith(month)))
+    for (const x of (obj(r.data).driverRows as { driverId?: string; name?: string; cashCents?: number | null; handedCents?: number | null }[] | undefined) ?? []) {
+      if (!x.driverId) continue;
+      const e = per.get(x.driverId) ?? { driverId: x.driverId, name: x.name ?? x.driverId, cash: 0, handed: 0 };
+      e.cash += x.cashCents ?? 0;
+      e.handed += x.handedCents ?? 0;
+      per.set(x.driverId, e);
+    }
+  return [...per.values()].filter((e) => (e.cash > 0 || e.handed > 0) && !acks?.[e.driverId]?.[month]).sort((a, b) => a.name.localeCompare(b.name, 'de'));
+}
+
+/**
+ * The kept lists of the ops state cut to their time now (D-487), as the cleanup on writing does: messages to single
+ * drivers 30 days, notices 30 days or 3 years when important, the privacy log 3 years, cash confirmations 13 months.
+ */
+export function pruneOps(ops: OpsState, now: number): { ops: OpsState; removed: Record<string, number> } {
+  const D = 86_400_000;
+  const removed: Record<string, number> = {};
+  const count = (what: string, before: number, after: number) => {
+    if (before > after) removed[what] = before - after;
+  };
+  const dl = Object.entries(ops.directLog ?? {}).map(([id, l]) => [id, l.filter((m) => m.at >= now - 30 * D)] as const);
+  count('Einzelnachrichten', Object.values(ops.directLog ?? {}).flat().length, dl.reduce((a, [, l]) => a + l.length, 0));
+  const notices = (ops.noticeLog ?? []).filter((x) => x.at >= now - (x.mustConfirm ? CONFIRM_LOG_DAYS : NOTICE_LOG_DAYS) * D);
+  count('Nachrichten an alle', (ops.noticeLog ?? []).length, notices.length);
+  const privacy = (ops.privacyLog ?? []).filter((x) => x.at >= now - 3 * 365 * D);
+  count('Datenschutz-Protokoll', (ops.privacyLog ?? []).length, privacy.length);
+  const acks = keepCashAcks(ops.cashAcks, new Date(now).toLocaleDateString('sv-SE', { timeZone: 'Europe/Berlin' }).slice(0, 7));
+  const n = (a: OpsState['cashAcks']) => Object.values(a ?? {}).reduce((x, m) => x + Object.keys(m).length, 0);
+  count('Bargeld-Bestätigungen der Fahrer', n(ops.cashAcks), n(acks));
+  return {
+    ops: { ...ops, directLog: Object.fromEntries(dl.filter(([, l]) => l.length)), noticeLog: notices, privacyLog: privacy, cashAcks: acks },
+    removed,
+  };
+}
+
+/** Days with a shift driven per week over the last 8 weeks before today (D-490), per driver, one decimal. */
+export function workDaysPerWeek(reports: { day: string; data: unknown }[], today: string, weeks = 8): Record<string, number> {
+  const from = addDays(today, -7 * weeks);
+  const days = new Map<string, Set<string>>();
+  for (const r of reports.filter((x) => x.day >= from && x.day < today))
+    for (const x of (obj(r.data).shiftPlan as { driverId?: string; cancelled?: boolean; noShow?: boolean; sick?: boolean }[] | undefined) ?? [])
+      if (x.driverId && !x.cancelled && !x.noShow && !x.sick) days.set(x.driverId, (days.get(x.driverId) ?? new Set()).add(r.day));
+  return Object.fromEntries([...days].map(([id, set]) => [id, Math.round((set.size / weeks) * 10) / 10]));
 }
 
 /** Restoring only some fields (D-452): the changed rows become the current row with these fields from the backup; new rows stay out. */
@@ -3056,7 +3118,7 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
       await db.putOpsState({
         ...ops,
         notice,
-        noticeLog: logNotice(ops.noticeLog, { id: notice.id, at: notice.at, text, ids, ...(targets ? { mustConfirm: true, targets, readAt: {}, ...(vehicle ? { vehicle } : {}) } : {}) }),
+        noticeLog: logNotice(ops.noticeLog, { id: notice.id, at: notice.at, text, ids, ...(targets ? { mustConfirm: true, targets, readAt: {}, ...(vehicle ? { vehicle } : {}), ...(group !== null ? { group } : {}) } : {}) }),
       });
       const subs = (await db.allSubscriptions()).filter((x) => !ids || ids.includes(x.driverId));
       const r = await pushDrivers(
@@ -3197,6 +3259,53 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
       // read at once (D-398)
       if (r && 'name' in r) await backupCheck(true).catch(() => null);
       return json(200, { ...r, backups: (await db.backupList().catch(() => [])).filter((x) => isBackupName(x.name)) });
+    }
+    if (path === '/console/retention-clean') {
+      // the kept lists cut to their time now (D-487), and the backups beyond the kept ones
+      const ops = (await db.opsState()) ?? { alerted: false, at: 0 };
+      const p = pruneOps(ops, deps.now());
+      await db.putOpsState(p.ops);
+      const old = (await db.backupList().catch(() => []))
+        .filter((x) => isBackupName(x.name))
+        .sort((a, b) => b.name.localeCompare(a.name))
+        .slice(BACKUP_KEEP)
+        .map((x) => x.name);
+      if (old.length) {
+        await db.backupRemove(old);
+        p.removed['Sicherungen im Speicher'] = old.length;
+      }
+      const facts = retentionFacts(p.ops, await db.backupList().catch(() => []), deps.now());
+      return json(200, { removed: p.removed, retention: RETENTION.map((x) => ({ ...x, ...(facts[x.what] ?? {}) })) });
+    }
+    if (path === '/console/datev-checked') {
+      // DATEV lines ticked as checked, for every console (D-489): 13 months, 200 per month
+      const month = String(body.month ?? '');
+      const keys = body.keys;
+      if (!/^\d{4}-\d{2}$/.test(month) || !Array.isArray(keys) || keys.length > 200 || keys.some((k) => typeof k !== 'string' || k.length > 200))
+        return problem(400, 'validation_failed', 'month JJJJ-MM und keys (höchstens 200 Texte)');
+      const ops = (await db.opsState()) ?? { alerted: false, at: 0 };
+      const all = Object.fromEntries(
+        Object.entries({ ...(ops.datevChecked ?? {}), [month]: [...new Set(keys as string[])] })
+          .filter(([, l]) => l.length)
+          .sort(([a], [b]) => a.localeCompare(b))
+          .slice(-13),
+      );
+      await db.putOpsState({ ...ops, datevChecked: all });
+      return json(200, { datev_checked: all });
+    }
+    if (path === '/console/child-info') {
+      // children for the days of Kinderkrankengeld (D-492): only what the limit needs; null removes it
+      const driverId = String(body.driver_id ?? '');
+      const [d] = driverId ? await db.rows('drivers', 'id', [driverId]) : [];
+      if (!d) return problem(404, 'not_found', 'Fahrer unbekannt');
+      const kids = body.kids === null ? null : Number(body.kids);
+      if (kids !== null && (!Number.isInteger(kids) || kids < 1 || kids > 9)) return problem(400, 'validation_failed', 'kids: 1 bis 9 oder null');
+      const ops = (await db.opsState()) ?? { alerted: false, at: 0 };
+      const all = { ...(ops.childInfo ?? {}) };
+      if (kids === null) delete all[driverId];
+      else all[driverId] = { kids, ...(body.single === true ? { single: true } : {}) };
+      await db.putOpsState({ ...ops, childInfo: all });
+      return json(200, { child_info: all });
     }
     if (path === '/console/backup-auto') {
       // the weekly backup on or off (D-358)
@@ -4117,11 +4226,16 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
           all: x.ids === null,
           targets: x.targets ?? [],
           read: x.readAt ?? {},
-          // to one kind of vehicle (D-461)
+          // to one kind of vehicle (D-461), to a group (D-483)
           ...(x.vehicle ? { vehicle: x.vehicle } : {}),
+          ...(x.group ? { group: x.group } : {}),
         })),
       child_sick_year: childSickDays(opsNow?.sickLog, today),
       cash_acks: opsNow?.cashAcks ?? {},
+      // DATEV lines checked for every console (D-489), children for the Kinderkrankengeld (D-492), days per week (D-490)
+      datev_checked: opsNow?.datevChecked ?? {},
+      child_info: opsNow?.childInfo ?? {},
+      work_days: workDaysPerWeek(reports, today),
     };
   }
 
@@ -4144,9 +4258,11 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
       sick_calls: ops?.sickLog?.[driverId] ?? [],
       // the important notices for him and when he confirmed them (D-440)
       instructions: (ops?.noticeLog ?? [])
-        .filter((x) => instructionFor(x, driverId, deps.now(), vtExport))
+        .filter((x) => instructionFor(x, driverId, deps.now(), vtExport, ops?.driverGroups))
         .map((x) => ({ at: new Date(x.at).toISOString(), text: x.text, confirmed_at: x.readAt?.[driverId] ? new Date(x.readAt[driverId]!).toISOString() : null })),
       cash_confirmed: ops?.cashAcks?.[driverId] ?? {},
+      // children for the Kinderkrankengeld, if entered (D-492)
+      children: ops?.childInfo?.[driverId] ?? null,
       not_exported: 'Geräte-Schlüssel für Push, Anmelde-Token und Kalender-Link (nur technische Schlüssel), Zustellfotos (an der Bestellung, nach 30 Tagen gelöscht)',
     };
   }
@@ -4172,8 +4288,10 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
       // and his sick calls and the notice of his deleting (D-359, D-367)
       const { [driverId]: _y, ...sickLog } = ops.sickLog ?? {};
       const { [driverId]: _f, ...formerNotice } = ops.formerNotice ?? {};
+      // and his children if entered (D-492)
+      const { [driverId]: _c, ...childInfo } = ops.childInfo ?? {};
       await db
-        .putOpsState({ ...ops, pushGone, directMessages, personnelNo, sick, directLog, sickLog, formerNotice, ...(ops.notice ? { notice: { ...ops.notice, readBy: ops.notice.readBy.filter((x) => x !== driverId), ...(ops.notice.ids ? { ids: ops.notice.ids.filter((x) => x !== driverId) } : {}) } } : {}) })
+        .putOpsState({ ...ops, pushGone, directMessages, personnelNo, sick, directLog, sickLog, formerNotice, childInfo, ...(ops.notice ? { notice: { ...ops.notice, readBy: ops.notice.readBy.filter((x) => x !== driverId), ...(ops.notice.ids ? { ids: ops.notice.ids.filter((x) => x !== driverId) } : {}) } } : {}) })
         .catch(() => undefined);
     }
     await logAuto('Daten eines Fahrers gelöscht (DSGVO)');
@@ -4409,7 +4527,7 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
     const alarmedAt: Record<number, number> = {};
     let pushed = 0;
     for (const e of live) {
-      const open = drivers.filter((id) => instructionFor(e, id, now, vt.get(id)) && !e.readAt?.[id]);
+      const open = drivers.filter((id) => instructionFor(e, id, now, vt.get(id), ops?.driverGroups) && !e.readAt?.[id]);
       const due = open.filter((id) => !e.nudged?.[id]);
       if (due.length) {
         const r = await pushDrivers(
@@ -4449,6 +4567,36 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
       });
     }
     return { pushed, alarmed: Object.keys(alarmedAt).length };
+  }
+
+  /** The cash of the month before not confirmed (D-485): once more by push on the 4th to 7th, once a month. */
+  async function cashNudge(): Promise<number> {
+    const today = berlinDate(deps.now());
+    const dom = Number(today.slice(8, 10));
+    const month = addDays(`${today.slice(0, 7)}-01`, -1).slice(0, 7);
+    const ops = await db.opsState().catch(() => null);
+    if (dom < 4 || dom > 7 || ops?.cashNudge?.month === month) return 0;
+    const open = cashUnacked(await db.reports(40), month, ops?.cashAcks);
+    const name = new Intl.DateTimeFormat('de-DE', { month: 'long', timeZone: 'UTC' }).format(Date.parse(`${month}-15T12:00:00Z`));
+    let sent = 0;
+    for (const e of open) {
+      const subs = await db.subscriptionsFor([e.driverId]);
+      if (!subs.length) continue;
+      const r = await pushDrivers(
+        subs,
+        {
+          title: `Liefo: Bargeld ${name} noch offen`,
+          body: `${eur(e.cash)} kassiert, ${eur(e.handed)} abgegeben – bitte in der App unter „Mein Monat“ bestätigen.`,
+          tag: `liefo-month-cash-${month}`,
+          url: `${deps.env.appUrl}#/driver?live=1&month=${month}`,
+        },
+        24 * 3600,
+      );
+      sent += r.sent;
+    }
+    const cur = (await db.opsState()) ?? { alerted: false, at: 0 };
+    await db.putOpsState({ ...cur, cashNudge: { month, at: deps.now() } });
+    return sent;
   }
 
   /** Counts the core tables once a Berlin day (D-453) and tells the alarm phones once when one lost a lot since the day before. */
@@ -5286,7 +5434,7 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
     const m = ops?.directMessages?.[driverId];
     // important notices of a year he has not confirmed (D-439), as a new driver too; not the one shown above
     const vt = (ops?.noticeLog ?? []).some((e) => e.vehicle) ? (await vehicleTypes([driverId]).catch(() => new Map<string, string>())).get(driverId) : undefined;
-    const pending = instructionsOf(ops?.noticeLog, driverId, deps.now(), vt).pending.filter((x) => x.id !== n?.id);
+    const pending = instructionsOf(ops?.noticeLog, driverId, deps.now(), vt, ops?.driverGroups).pending.filter((x) => x.id !== n?.id);
     return {
       ...(gone ? { push_gone: gone } : {}),
       ...(n ? { notice: { id: n.id, at: n.at, text: n.text, read: n.readBy.includes(driverId), ...(n.mustConfirm ? { must_confirm: true } : {}) } } : {}),
@@ -5431,7 +5579,7 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
   ) {
     // left out by the caller (Liefo offering by itself): the bonus of special days (D-192) or from experience (D-241)
     const bonusCents = bonus ?? (await autoBonus(day, fromMin));
-    const targets = await openShiftTargets(day, exclude, !!opts.reliableOnly, toMin - fromMin);
+    const targets = await openShiftTargets(day, exclude, !!opts.reliableOnly, { from: fromMin, to: toMin });
     const only = opts.reliableOnly ? { reliableOnly: true } : {};
     const ids = [...new Set(targets.map((t) => t.driverId))];
     // asked one by one, the fewest hours this month first (D-187, D-195): the first has 20 minutes, then the next
@@ -5853,7 +6001,7 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
    */
   async function advanceAsk(o: OpenShift): Promise<{ next: string | null; asked: number }> {
     const skip = new Set(o.waveSkip ?? []);
-    const targets = await openShiftTargets(o.day, [], !!o.reliableOnly, o.toMin - o.fromMin);
+    const targets = await openShiftTargets(o.day, [], !!o.reliableOnly, { from: o.fromMin, to: o.toMin });
     const over = (await heldBack(o.askQueue ?? [])).all;
     const queue = (o.askQueue ?? []).filter((id) => targets.some((t) => t.driverId === id) && !over.has(id));
     const next = queue[0];
@@ -6054,7 +6202,8 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
   }
 
   /** Drivers' phones for an open shift: no shift that day and not away (D-146). */
-  async function openShiftTargets(day: string, exclude: string[] = [], reliableOnly = false, len?: number) {
+  async function openShiftTargets(day: string, exclude: string[] = [], reliableOnly = false, span?: { from: number; to: number }) {
+    const len = span ? span.to - span.from : undefined;
     const busy = new Set((await db.wishes(day)).filter((w) => w.day === day && activeShift(w)).map((w) => w.driverId));
     const gone = await db.absences().catch(() => [] as DriverAbsence[]);
     // only reliable drivers (D-252)
@@ -6062,7 +6211,13 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
     // not those the law leaves too little that week (D-457), § 3 ArbZG
     const weeks = len ? await allWeeks().catch(() => null) : null;
     const full = (id: string) => !!weeks && roomInWeek(weeks.get(id) ?? new Map(), day) < len!;
-    return (await db.allSubscriptions()).filter((x) => !busy.has(x.driverId) && !exclude.includes(x.driverId) && !away(gone, x.driverId, day) && !shaky.has(x.driverId) && !full(x.driverId));
+    // not those whose shift the day before or after leaves under the rest of the law (D-481), § 5 ArbZG
+    const near = span ? (await db.wishes(addDays(day, -1)).catch(() => [] as ShiftWish[])).filter((w) => w.day !== day) : [];
+    const rest = span && near.length ? await lawRest().catch(() => LAW_MIN_REST_MIN) : LAW_MIN_REST_MIN;
+    const tired = (id: string) => !!span && near.some((w) => w.driverId === id) && lawBlockers(near.filter((w) => w.driverId === id), day, span.from, span.to, rest).some((b) => b.includes('Ruhe'));
+    return (await db.allSubscriptions()).filter(
+      (x) => !busy.has(x.driverId) && !exclude.includes(x.driverId) && !away(gone, x.driverId, day) && !shaky.has(x.driverId) && !full(x.driverId) && !tired(x.driverId),
+    );
   }
 
   /** Minutes per week of all drivers (D-457), per worker 5 minutes. */
@@ -6236,7 +6391,7 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
     for (const o of waved) {
       await db.updateOpenShift(o.id, { waveDueAt: null });
       const skip = new Set(o.waveSkip ?? []);
-      const r = await pushDrivers((await openShiftTargets(o.day, [], !!o.reliableOnly, o.toMin - o.fromMin)).filter((t) => !skip.has(t.driverId)), openPush(o), 6 * 3600, { ask: true });
+      const r = await pushDrivers((await openShiftTargets(o.day, [], !!o.reliableOnly, { from: o.fromMin, to: o.toMin })).filter((t) => !skip.has(t.driverId)), openPush(o), 6 * 3600, { ask: true });
       await noteQuiet(o, r.quietIds);
     }
     // out of their quiet time (D-211): the drivers it could not reach, while it is still open
@@ -6247,7 +6402,7 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
     for (const o of calmed) {
       const skip = o.quietSkip ?? [];
       const still = await quietNow(skip);
-      const targets = (await openShiftTargets(o.day, [], !!o.reliableOnly, o.toMin - o.fromMin)).filter((t) => skip.includes(t.driverId) && !still.has(t.driverId));
+      const targets = (await openShiftTargets(o.day, [], !!o.reliableOnly, { from: o.fromMin, to: o.toMin })).filter((t) => skip.includes(t.driverId) && !still.has(t.driverId));
       for (const t of targets) {
         const m = missed.get(t.driverId) ?? { subs: [], shifts: [] };
         if (!m.subs.some((x) => x.endpoint === t.endpoint)) m.subs.push(t);
@@ -6316,7 +6471,7 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
       const second = await db.addOpenShift({ ...keep, fromMin: mid, toMin: o.toMin });
       pairs.push({ id: o.id, halves: [first, second] });
       const r = await pushDrivers(
-        await openShiftTargets(o.day, [], !!o.reliableOnly, o.toMin - o.fromMin),
+        await openShiftTargets(o.day, [], !!o.reliableOnly, { from: o.fromMin, to: o.toMin }),
         {
           title: 'Liefo: Schicht geteilt',
           body: `${dayLabel(o.day)} ${hhmm(o.fromMin)}–${hhmm(o.toMin)} wollte niemand ganz. Jetzt zwei Hälften: ${hhmm(o.fromMin)}–${hhmm(mid)} und ${hhmm(mid)}–${hhmm(o.toMin)}${o.bonusCents ? `, je ${euroText(o.bonusCents)} Zuschlag` : ''}.`,
@@ -6355,7 +6510,7 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
   /** A new bonus for an open shift (D-161, D-177); the drivers it is for hear of it under the same tag. */
   async function raiseBonus(o: OpenShift, bonus: number) {
     await db.updateOpenShift(o.id, { bonusCents: bonus, bonusRaisedAt: deps.now() });
-    const targets = await openShiftTargets(o.day, [], !!o.reliableOnly, o.toMin - o.fromMin);
+    const targets = await openShiftTargets(o.day, [], !!o.reliableOnly, { from: o.fromMin, to: o.toMin });
     const r = await pushDrivers(
       targets,
       {
@@ -7340,6 +7495,8 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
     await rowCheck().catch(() => null);
     // instructions not confirmed: the drivers after 3 days, the alarm phones after 7 (D-463)
     await instructionNudges().catch((e) => console.error('[liefo] nudges', e));
+    // the cash of the month before not confirmed: once more on the 4th to 7th (D-485)
+    await cashNudge().catch((e) => console.error('[liefo] cash nudge', e));
     const tomorrow = berlinDate(deps.now() + 86_400_000);
     const need = await needWithRain(await db.reports(60), tomorrow, await db.planSettings().catch(() => NO_SETTINGS));
     if (!need) return json(200, { special, special_gaps: specialGaps, special_open: specialOpen, repeated, au, unread, backup, former, eau_late: eauLateN, asked: 0, sent: 0, failed: 0, skipped: 'no_history' });
@@ -7896,6 +8053,15 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
       .flat()
       .filter((x) => eauNeeded(x) && !x.eauAt && x.until >= addDays(berlinDate(now), -62)).length;
     if (eauOpen) text.body += ` eAU noch nicht abgerufen: ${eauOpen}.`;
+    // instructions not confirmed and the cash of the month before (D-488)
+    const instOpen = (opsW?.noticeLog ?? [])
+      .filter((e) => e.mustConfirm && e.at > now - INSTRUCTION_NEW_DAYS * 86_400_000)
+      .map((e) => ({ e, n: (e.targets ?? []).filter((id) => !e.readAt?.[id]).length }))
+      .filter((x) => x.n);
+    if (instOpen.length) text.body += ` Unterweisungen offen: ${instOpen.map((x) => `„${x.e.text.length > 30 ? `${x.e.text.slice(0, 29)}…` : x.e.text}“ ${x.n}`).join(', ')}.`;
+    const prevMonth = addDays(`${berlinDate(now).slice(0, 7)}-01`, -1).slice(0, 7);
+    const cashOpen = cashUnacked(await db.reports(40).catch(() => []), prevMonth, opsW?.cashAcks);
+    if (cashOpen.length) text.body += ` Bargeld ${prevMonth.slice(5, 7)}/${prevMonth.slice(0, 4)} nicht bestätigt: ${cashOpen.map((x) => x.name).join(', ')}.`;
     const r = await alarm({ ...text, tag: 'liefo-weekly' }, [], { calm: true });
     return json(200, { ...r, summary, text: text.body });
   }
@@ -7904,7 +8070,7 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
    * Today's shifts for an alarm phone (D-308): who comes, who is late or missing, who is on the road. The phone
    * proves itself by its push endpoint, which only it and the push service know; first names and times only.
    */
-  async function alarmToday(req: Request, open: boolean | 'all' | 'bonus' | 'bonus_undo' = false): Promise<Response> {
+  async function alarmToday(req: Request, open: boolean | 'all' | 'bonus' | 'bonus_undo' | 'backup' = false): Promise<Response> {
     const body = obj(await req.json().catch(() => null));
     const endpoint = String(body.endpoint ?? '');
     if (!/^https:\/\//.test(endpoint) || endpoint.length > 1000) return problem(400, 'validation_failed', 'endpoint fehlt');
@@ -7930,6 +8096,13 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
       steps[String(id)] = [...(steps[String(id)] ?? []), { cents: r.added, at: deps.now() }];
       await db.putOpsState({ ...ops, alarmBonus: Object.fromEntries(Object.entries(steps).filter(([, l]) => l.some((x) => x.at > deps.now() - 86_400_000))) });
       return json(200, { ...(await todayView()), message: `Zuschlag jetzt ${euroText(r.bonus)}, ${r.asked} Fahrer gefragt.` });
+    }
+    // "Sicherung prüfen" in the todo (D-491): a backup now, read at once
+    if (open === 'backup') {
+      const r = await autoBackup(true);
+      if (!r || 'error' in r) return problem(502, 'backup_failed', `Sicherung ging nicht: ${r && 'error' in r ? r.error : 'unbekannt'}`);
+      const check = await backupCheck(true).catch(() => null);
+      return json(200, { ...(await todayView()), message: `Gesichert: ${r.name}${check && 'ok' in check ? (check.ok ? ', lesbar' : ', nicht lesbar') : ''}.` });
     }
     // an open shift to all now (D-371), as "An alle" in the console
     if (open === 'all') {
@@ -8024,7 +8197,10 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
     // what is to do today besides (D-471)
     const eauIds = [...new Set(eauLate(opsT?.sickLog, today).map((x) => x.driver_id))];
     const eauNames = eauIds.length ? (await db.rows('drivers', 'id', eauIds).catch(() => [] as Row[])).map((d) => String(d.firstName ?? '') || String(d.id)) : [];
-    const todo = alarmTodo(opsT, today, await monthOpen(opsT).catch(() => null), eauNames, now);
+    // the cash of the month before not confirmed, from the 8th (D-485)
+    const prevMonth = addDays(`${today.slice(0, 7)}-01`, -1).slice(0, 7);
+    const cashNames = Number(today.slice(8, 10)) >= 8 ? cashUnacked(await db.reports(40).catch(() => []), prevMonth, opsT?.cashAcks).map((x) => x.name) : [];
+    const todo = alarmTodo(opsT, today, await monthOpen(opsT).catch(() => null), eauNames, now, { month: prevMonth, names: cashNames });
     return {
       day: today,
       shifts,
@@ -8041,7 +8217,7 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
     if (!o || o.takenBy || o.closedAt != null) return null;
     const skip = new Set(o.waveSkip ?? []);
     await db.updateOpenShift(o.id, { waveDueAt: null, askDriver: null, askUntil: null, askQueue: [] });
-    const rest = (await openShiftTargets(o.day, [], !!o.reliableOnly, o.toMin - o.fromMin)).filter((t) => !skip.has(t.driverId));
+    const rest = (await openShiftTargets(o.day, [], !!o.reliableOnly, { from: o.fromMin, to: o.toMin })).filter((t) => !skip.has(t.driverId));
     const push = await pushDrivers(rest, openPush(o), 6 * 3600, { ask: true });
     await noteQuiet(o, push.quietIds);
     return { push, asked: new Set(rest.map((t) => t.driverId)).size };
@@ -8558,7 +8734,7 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
         const id = Number(body.id);
         const e = ops?.noticeLog?.find((x) => x.id === id);
         const vt = e?.vehicle ? (await vehicleTypes([session.driverId]).catch(() => new Map<string, string>())).get(session.driverId) : undefined;
-        if (!ops || !e || !instructionFor(e, session.driverId, deps.now(), vt)) return problem(404, 'not_found', 'Diese Nachricht gibt es nicht mehr');
+        if (!ops || !e || !instructionFor(e, session.driverId, deps.now(), vt, ops.driverGroups)) return problem(404, 'not_found', 'Diese Nachricht gibt es nicht mehr');
         if (!e.readAt?.[session.driverId]) {
           const at = deps.now();
           await db.putOpsState({
@@ -8711,6 +8887,10 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
         }
         if (offer.swapTo && offer.swapTo !== session.driverId) return problem(409, 'taken', 'Ein Kollege war schneller; die Disposition entscheidet gerade.');
         if (activeShift((await db.wishes(day, session.driverId)).find((x) => x.day === day))) return problem(409, 'busy', 'Du hast an dem Tag schon eine Schicht.');
+        // the 60 hours of the week (D-479), as when taking an open shift (D-437)
+        const room = await weekRoom(session.driverId, day);
+        if (room !== null && offer.confirmedTo - offer.confirmedFrom > room)
+          return problem(409, 'law', `Diese Woche gehen für dich noch ${hoursDe(room)} (höchstens 60 h pro Woche, im Schnitt 48 h): diese Schicht geht nicht.`);
         await db.updateWish(from, day, { swapTo: session.driverId });
         const names = new Map((await db.rows('drivers', 'id', [from, session.driverId])).map((d) => [String(d.id), String(d.firstName ?? '')]));
         const what = `${names.get(session.driverId) ?? 'Ein Fahrer'} übernimmt die Schicht von ${names.get(from) ?? 'einem Kollegen'}: ${dayLabel(day)} ${hhmm(offer.confirmedFrom)}–${hhmm(offer.confirmedTo)}`;
@@ -8762,6 +8942,9 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
           const ok = (m: number) => Number.isInteger(m) && m % 30 === 0 && m >= 600 && m <= 1440;
           if (!ok(from) || !ok(to) || to - from < 60) return problem(400, 'validation_failed', 'Von/bis in halben Stunden zwischen 10:00 und 24:00, mindestens 1 h');
           await db.putWish({ driverId: session.driverId, day, fromMin: from, toMin: to });
+          // more than the law leaves in that week (D-480): said at once, the wish stays
+          const room = await weekRoom(session.driverId, day).catch(() => null);
+          if (room !== null && to - from > room) return json(200, { ...(await driverWishes(session.driverId)), wish_room_min: room });
         }
         return json(200, await driverWishes(session.driverId));
       }
@@ -8946,7 +9129,7 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
             const log = ops?.noticeLog ?? [];
             const vt = log.some((e) => e.vehicle) ? (await vehicleTypes([session.driverId]).catch(() => new Map<string, string>())).get(session.driverId) : undefined;
             return log
-              .filter((e) => instructionFor(e, session.driverId, deps.now(), vt))
+              .filter((e) => instructionFor(e, session.driverId, deps.now(), vt, ops?.driverGroups))
               .reverse()
               .map((e) => ({ id: e.id, at: e.at, text: e.text, confirmed_at: e.readAt?.[session.driverId] ?? null }));
           })(),
@@ -9303,6 +9486,7 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
       if (path === '/alarm/today' && req.method === 'POST') return await alarmToday(req);
       if (path === '/alarm/today-open' && req.method === 'POST') return await alarmToday(req, true);
       if (path === '/alarm/today-open-all' && req.method === 'POST') return await alarmToday(req, 'all');
+      if (path === '/alarm/today-backup' && req.method === 'POST') return await alarmToday(req, 'backup');
       if (path === '/alarm/today-open-bonus' && req.method === 'POST') return await alarmToday(req, 'bonus');
       if (path === '/alarm/today-open-bonus-undo' && req.method === 'POST') return await alarmToday(req, 'bonus_undo');
       if (path === '/cron/watch' && req.method === 'POST') return await cronWatch(req);

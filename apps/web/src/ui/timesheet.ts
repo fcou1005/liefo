@@ -1,5 +1,5 @@
 import { planCheck, type DayReport } from './dayReport';
-import { holidayName } from './holidays';
+import { holidaysBW } from './holidays';
 
 /** One day of a driver's timesheet (D-138). */
 export interface TimesheetDay {
@@ -131,7 +131,7 @@ const eur = (cents: number) => (cents / 100).toFixed(2).replace('.', ',');
 /** CSV with semicolons and decimal commas, as the other exports (D-118). */
 export function timesheetCsv(rows: TimesheetRow[], cashAck?: (driverId: string) => string): string {
   const head =
-    'Fahrer;Tage gefahren;Std. geplant;Std. gefahren;später gestartet;nicht erschienen;zugestellt;Verdienst EUR (inkl. Trinkgeld);davon Trinkgeld EUR;bar kassiert EUR;bar abgegeben EUR;vom Fahrer;Pausen Std.;Zuschläge EUR' +
+    'Fahrer;Tage gefahren;Std. geplant;Std. gefahren;später gestartet;nicht erschienen;zugestellt;Verdienst EUR (inkl. Trinkgeld);davon Trinkgeld EUR;bar kassiert EUR;bar abgegeben EUR;vom Fahrer;Pausen Std.;Zuschläge EUR;krank (Tage);Kind krank (Tage)' +
     // whether the driver confirmed his cash in the app (D-464)
     (cashAck ? ';Bargeld bestätigt' : '');
   const lines = rows.map((r) =>
@@ -150,10 +150,33 @@ export function timesheetCsv(rows: TimesheetRow[], cashAck?: (driverId: string) 
       `"${ackText(r).replace(/"/g, '""')}"`,
       num(r.breakHours),
       eur(r.bonusCents),
+      // the days of planned shifts called off sick and for a sick child (D-494)
+      `"${sickDates(r, false)}"`,
+      `"${sickDates(r, true)}"`,
       ...(cashAck ? [cashAck(r.driverId ?? '')] : []),
     ].join(';'),
   );
   return [head, ...lines].join('\r\n') + '\r\n';
+}
+
+/** The days of a month a driver called off sick, or for a sick child (D-494): "08.12., 09.12.". */
+function sickDates(r: TimesheetRow, child: boolean): string {
+  return r.perDay
+    .filter((d) => d.sick && !!d.childSick === child)
+    .map((d) => `${d.day.slice(8, 10)}.${d.day.slice(5, 7)}.`)
+    .join(', ');
+}
+
+/** The reasons of the corrections of closed months (D-495), most first: "Tag nachgetragen 2×". */
+export function correctionReasons(closed: Record<string, { history?: { reason: string }[] }>): { reason: string; n: number }[] {
+  const by = new Map<string, number>();
+  for (const m of Object.values(closed)) for (const h of m.history ?? []) if (h.reason.trim()) by.set(h.reason.trim(), (by.get(h.reason.trim()) ?? 0) + 1);
+  return [...by].map(([reason, n]) => ({ reason, n })).sort((a, b) => b.n - a.n || a.reason.localeCompare(b.reason, 'de'));
+}
+
+/** The statutory minimum wage per hour in cents for a month (D-477), § 1 MiLoG: 12,82 € 2025, 13,90 € 2026, 14,60 € from 2027. */
+export function minWageCents(month: string): number {
+  return month >= '2027-01' ? 1460 : month >= '2026-01' ? 1390 : month >= '2025-01' ? 1282 : 1241;
 }
 
 /** Drivers corrected in more than one closed month (D-474), by the names of the totals: name → months. */
@@ -197,6 +220,8 @@ export const PAYROLL_COLUMNS = [
   { key: 'night', head: 'Std. ab 20 Uhr' },
   { key: 'sunday', head: 'Std. Sonntag' },
   { key: 'holiday', head: 'Std. Feiertag' },
+  // 150 % of § 3b (1) 4 EStG (D-476): 24.12. from 14:00, 25. and 26.12., 1.5.; apart from the 125 % of the other holidays
+  { key: 'high', head: 'Std. 150 % Weihnachten/1. Mai' },
   // planned hours of shifts called off sick (D-313)
   { key: 'sick', head: 'Krank (Std. laut Plan)' },
   // a sick day of a call over 3 days whose eAU is not fetched yet (D-359)
@@ -206,7 +231,7 @@ export const PAYROLL_COLUMNS = [
 ] as const;
 
 /** The columns that can carry a wage type number of the payroll program (D-329): amounts and hours, not who and when. */
-export const WAGE_TYPE_COLUMNS: readonly PayrollColumn[] = ['hours', 'break', 'work', 'pay', 'tips', 'bonus', 'night', 'sunday', 'holiday', 'sick', 'child'];
+export const WAGE_TYPE_COLUMNS: readonly PayrollColumn[] = ['hours', 'break', 'work', 'pay', 'tips', 'bonus', 'night', 'sunday', 'holiday', 'high', 'sick', 'child'];
 /** A wage type number as the payroll program knows it: letters and digits, at most 10. */
 export function cleanWageType(v: string): string {
   return v.replace(/[^0-9A-Za-z]/g, '').slice(0, 10);
@@ -215,15 +240,22 @@ export function cleanWageType(v: string): string {
 /**
  * Hours of a day for the bonuses for night, Sunday and holiday work (D-306): from the first start for the driven hours,
  * breaks included, until 24:00 at most. Without a known start none. A basis for the payroll, which decides the rates.
+ * As § 3b (1) EStG (D-476): 150 % on 24.12. from 14:00, 25. and 26.12. and 1.5. (`high`); 125 % on the other public
+ * holidays of Baden-Württemberg and 31.12. from 14:00 (`holiday`); Sunday hours only where no holiday rate applies.
  */
-export function sfnHours(d: Pick<TimesheetDay, 'day' | 'hours' | 'startMin' | 'plan'>): { night: number; sunday: number; holiday: number } {
+export function sfnHours(d: Pick<TimesheetDay, 'day' | 'hours' | 'startMin' | 'plan'>): { night: number; sunday: number; holiday: number; high: number } {
   const begin = d.startMin ?? d.plan?.startMin ?? null;
-  if (begin == null || d.hours <= 0) return { night: 0, sunday: 0, holiday: 0 };
+  if (begin == null || d.hours <= 0) return { night: 0, sunday: 0, holiday: 0, high: 0 };
   const end = Math.min(1440, begin + Math.round(d.hours * 60));
   const total = Math.max(0, end - begin) / 60;
   const night = Math.max(0, end - Math.max(begin, 1200)) / 60;
-  const sunday = new Date(`${d.day}T12:00:00Z`).getUTCDay() === 0 ? total : 0;
-  return { night: round1(night), sunday: round1(sunday), holiday: holidayName(d.day) ? round1(total) : 0 };
+  const from14 = Math.max(0, end - Math.max(begin, 840)) / 60;
+  const md = d.day.slice(5);
+  const high = md === '12-25' || md === '12-26' || md === '05-01' ? total : md === '12-24' ? from14 : 0;
+  const pub = !high && holidaysBW(Number(d.day.slice(0, 4))).some((h) => h.day === d.day && !h.busy);
+  const holiday = md === '12-31' ? from14 : pub ? total : 0;
+  const sunday = new Date(`${d.day}T12:00:00Z`).getUTCDay() === 0 ? Math.max(0, total - holiday - high) : 0;
+  return { night: round1(night), sunday: round1(sunday), holiday: round1(holiday), high: round1(high) };
 }
 
 /** Planned hours of a shift called off sick (D-313). */
@@ -284,6 +316,7 @@ export function payrollCsv(
       night: n(sfnHours(d).night),
       sunday: n(sfnHours(d).sunday),
       holiday: n(sfnHours(d).holiday),
+      high: n(sfnHours(d).high),
       sick: n(sickHours(d)),
       child: n(childHours(d)),
       eau: d.sick && !d.childSick && opts?.eauMissing?.[r.driverId ?? '']?.includes(d.day) ? 'fehlt' : '',
@@ -341,6 +374,7 @@ function payrollMonthCsv(
         night: n(round1(sum((d) => sfnHours(d).night))),
         sunday: n(round1(sum((d) => sfnHours(d).sunday))),
         holiday: n(round1(sum((d) => sfnHours(d).holiday))),
+        high: n(round1(sum((d) => sfnHours(d).high))),
         sick: n(round1(sum((d) => sickHours(d)))),
         child: n(round1(sum((d) => childHours(d)))),
         eau: String(days.filter((d) => d.sick && !d.childSick && eauMissing?.[r.driverId ?? '']?.includes(d.day)).length),
@@ -432,7 +466,13 @@ export function monthCheck(
   const cash = rows
     .map((r) => ({ r, cents: r.perDay.reduce((a, d) => a + (d.cashCents !== null && d.handedCents !== null ? d.cashCents - d.handedCents : 0), 0) }))
     .filter((x) => x.cents > 0);
-  if (cash.length) out.push(`Bargeld offen: ${cash.map((x) => `${x.r.name} ${eur(x.cents)} €`).join(', ')}`);
+  // with the days it came from (D-486)
+  const openDays = (r: TimesheetRow) =>
+    r.perDay
+      .filter((d) => d.cashCents !== null && d.handedCents !== null && d.cashCents > d.handedCents)
+      .map((d) => `${d.day.slice(8, 10)}.${d.day.slice(5, 7)}.`)
+      .join(', ');
+  if (cash.length) out.push(`Bargeld offen: ${cash.map((x) => `${x.r.name} ${eur(x.cents)} € (${openDays(x.r)})`).join(', ')}`);
   // timesheets the drivers did not confirm (D-376)
   const unconfirmed = rows.filter((r) => r.driverId && r.perDay.some((d) => d.hours > 0) && !r.ack);
   if (unconfirmed.length) out.push(`Stundenzettel nicht bestätigt: ${unconfirmed.map((r) => r.name).join(', ')}`);
@@ -440,7 +480,30 @@ export function monthCheck(
   if (opts.cashAcks) {
     const unacked = rows.filter((r) => r.driverId && r.perDay.some((d) => (d.cashCents ?? 0) > 0 || (d.handedCents ?? 0) > 0) && !opts.cashAcks?.[r.driverId]?.[opts.month]);
     if (unacked.length) out.push(`Bargeld nicht in der App bestätigt: ${unacked.map((r) => r.name).join(', ')}`);
+    // confirmed, and the reports changed since (D-486)
+    const moved = rows.filter((r) => {
+      const a = r.driverId ? (opts.cashAcks?.[r.driverId]?.[opts.month] as { collected_cents?: number; handed_cents?: number } | undefined) : undefined;
+      return !!a && (a.collected_cents !== r.cashCents || a.handed_cents !== r.handedCents);
+    });
+    if (moved.length)
+      out.push(
+        `Bargeld seit der Bestätigung geändert: ${moved
+          .map((r) => {
+            const a = opts.cashAcks![r.driverId!]![opts.month] as { collected_cents?: number; handed_cents?: number };
+            return `${r.name} (bestätigt ${eur(a.collected_cents ?? 0)}/${eur(a.handed_cents ?? 0)} €, jetzt ${eur(r.cashCents)}/${eur(r.handedCents)} €)`;
+          })
+          .join(', ')}`,
+      );
   }
+  // pay without tips and bonus per hour of work under the minimum wage of the month (D-477)
+  const minWage = minWageCents(opts.month);
+  const low = rows
+    .map((r) => {
+      const work = r.perDay.reduce((a, d) => a + d.hours - (d.breakMin ?? 0) / 60, 0);
+      return { r, rate: work >= 1 ? (r.payCents - r.tipsCents) / work : null };
+    })
+    .filter((x) => x.r.driverId && x.rate !== null && x.rate < minWage);
+  if (low.length) out.push(`Unter Mindestlohn (${eur(minWage)} €/h, ohne Trinkgeld und Zuschläge): ${low.map((x) => `${x.r.name} ${eur(Math.floor(x.rate!))} €/h`).join(', ')}`);
   // changed since the month went to the payroll (D-379)
   if (opts.closed) {
     const fix = monthCorrections(opts.closed.totals, rows);
@@ -493,6 +556,7 @@ const DATEV_BS: Partial<Record<PayrollColumn, { bs: number; value: (d: Timesheet
   night: { bs: 1, value: (d) => d.reduce((a, x) => a + sfnHours(x).night, 0) },
   sunday: { bs: 1, value: (d) => d.reduce((a, x) => a + sfnHours(x).sunday, 0) },
   holiday: { bs: 1, value: (d) => d.reduce((a, x) => a + sfnHours(x).holiday, 0) },
+  high: { bs: 1, value: (d) => d.reduce((a, x) => a + sfnHours(x).high, 0) },
   sick: { bs: 1, value: (d) => d.reduce((a, x) => a + sickHours(x), 0) },
   child: { bs: 1, value: (d) => d.reduce((a, x) => a + childHours(x), 0) },
 };

@@ -343,6 +343,8 @@ function SetupChecklist() {
   const b = useBridge();
   const drivers = useMirror((m) => m.store.all('drivers').map((d) => d.id), []);
   const [state, setState] = useState<SetupState | null>(null);
+  // what "Jetzt aufräumen" removed (D-487)
+  const [cleaned, setCleaned] = useState('');
   const [formerMsg, setFormerMsg] = useState('');
   // the password for backup files (D-404), also for „Sicherung herunterladen“ (D-423)
   const [pw, setPw] = useState('');
@@ -490,6 +492,30 @@ function SetupChecklist() {
                 ))}
               </tbody>
             </table>
+            {state.retention.some((x) => x.stale) && (
+              // the lists cut to their time now (D-487)
+              <p className="row-btns">
+                <button
+                  className="btn small"
+                  onClick={() =>
+                    void b.retentionClean().then((r) => {
+                      if ('error' in r) return setCleaned(r.error);
+                      setState({ ...state, retention: r.retention });
+                      const parts = Object.entries(r.removed).map(([what, n]) => `${what} ${n}`);
+                      setCleaned(parts.length ? `Aufgeräumt: ${parts.join(', ')}.` : 'Nichts zu löschen.');
+                    })
+                  }
+                  data-testid="retention-clean"
+                >
+                  Jetzt aufräumen
+                </button>
+              </p>
+            )}
+            {cleaned && (
+              <p className="muted" data-testid="retention-cleaned">
+                {cleaned}
+              </p>
+            )}
           </details>
         )}
         {state.month_open && (

@@ -782,6 +782,8 @@ export interface DriverPlan {
     /** What the law leaves that week after it (D-454), when it gets close; below 0 too much. */
     room_after_min?: number;
   }[];
+  /** After a wish over what the law leaves that week (D-480): the minutes left. */
+  wish_room_min?: number;
   /** This week's hours, driven and confirmed, with the least and most he wants (D-189). */
   week?: { start: string; minutes: number; min_week_min: number | null; max_week_min: number | null };
   /** Weekly wishes, only from /driver/patterns and /driver/pattern (D-139), with the weekly cap (D-144). */

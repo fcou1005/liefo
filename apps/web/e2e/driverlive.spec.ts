@@ -1589,8 +1589,49 @@ test('driver app live: my instructions with the date confirmed, the thread of a 
   ]);
   await expect(mm.getByTestId('my-instruction')).toHaveText([
     '02.11.2026 Unterweisung: Helm und Licht. · bestätigt Mo., 02.11., 11:00',
-    '01.12.2026 Akkus vor der Schicht voll laden. · noch nicht bestätigt',
+    '01.12.2026 Akkus vor der Schicht voll laden. · noch nicht bestätigt Gelesen und verstanden',
   ]);
   await mm.screenshot({ path: 'test-results/driver-my-messages-37.png' });
+});
+
+test('driver app live: an instruction confirmed in my instructions, a wish over the week the law leaves (D-480, D-482)', async ({ page }) => {
+  const calls: { path: string; body: unknown }[] = [];
+  let confirmed: number | null = null;
+  await page.route('**/functions/v1/liefo/**', async (route) => {
+    const req = route.request();
+    const path = new URL(req.url()).pathname.replace(/.*\/liefo/, '');
+    if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': '*' } });
+    const json = (b: unknown) => route.fulfill({ status: 200, contentType: 'application/json', headers: { 'access-control-allow-origin': '*' }, body: JSON.stringify(b) });
+    calls.push({ path, body: req.postData() ? JSON.parse(req.postData() as string) : null });
+    const plan = { wishes: [], offers: [], open_shifts: [] };
+    if (path === '/driver/login') return json({ token: 'drv-token-e2e', driver_id: 'drv_lea', topic: 'drv-e2e' });
+    if (path === '/driver/state') return json({ now: 50_000, epoch_ms: Date.UTC(2026, 11, 8, 11), console_online: true, tables: { drivers: [driver], vehicles: [{ id: 'veh_lea', type: 'bike', speedFactor: 1, capacity: 2 }] } });
+    if (path === '/driver/cash') return json({ day: '2026-12-08', collected_cents: 0, shift_cents: 0, handed_cents: 0 });
+    if (path === '/driver/instruction-confirm') {
+      confirmed = Date.UTC(2026, 11, 8, 15, 46);
+      return json(plan);
+    }
+    if (path === '/driver/messages')
+      return json({ notices: [], messages: [], instructions: [{ id: 6, at: Date.UTC(2026, 11, 1, 9), text: 'Akkus vor der Schicht voll laden.', confirmed_at: confirmed }] });
+    if (path === '/driver/wish') return json({ ...plan, wishes: [{ day: '2026-12-12', from_min: 600, to_min: 1200, confirmed_from: null, confirmed_to: null, cancelled: false }], wish_room_min: 300 });
+    if (path === '/driver/absences' || path === '/driver/prefs') return json({ absences: [], max_week_min: null, min_week_min: null, quiet_from_min: null, quiet_days: [], quiet_end_min: null, rest_until: null, rain_ok: false, more_until: null, ...plan });
+    return json({ ...plan, running: false });
+  });
+  await page.clock.install({ time: new Date('2026-12-08T15:45:00Z') });
+  await page.goto('./#/driver?live=1');
+  for (const k of '1001') await page.getByRole('button', { name: k, exact: true }).click();
+  const box = page.getByTestId('driver-wishes');
+  await box.locator('> summary').click();
+  // a wish over what is left that week (D-480)
+  await box.getByTestId('wish-save').click();
+  await expect(box.getByTestId('wish-week-room')).toHaveText('Eingetragen – in dieser Woche gehen für dich aber nur noch 5 h (höchstens 60 h).');
+  await box.getByTestId('wish-week-room').screenshot({ path: 'test-results/driver-wish-room-38.png' });
+  // confirmed in "Meine Unterweisungen" (D-482)
+  const mm = box.getByTestId('driver-my-messages');
+  await mm.locator('> summary').click();
+  await mm.getByTestId('my-instruction-confirm-6').click();
+  await expect(mm.getByTestId('my-instruction')).toHaveText(['01.12.2026 Akkus vor der Schicht voll laden. · bestätigt Di., 08.12., 16:46']);
+  expect(calls.find((c) => c.path === '/driver/instruction-confirm')?.body).toEqual({ id: 6 });
+  await mm.screenshot({ path: 'test-results/driver-my-instructions-38.png' });
 });
 

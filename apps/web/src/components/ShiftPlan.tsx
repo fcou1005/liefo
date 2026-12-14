@@ -45,6 +45,8 @@ import {
   instructionCount,
   samePersonnelNo,
   childSickLimit,
+  minijobCap,
+  vacationDays,
   ruleProblems,
   specialGapText,
   standing,
@@ -58,6 +60,7 @@ import { loadNoticeTemplateOpts, saveNoticeTemplateOpts } from '../ui/consoleSet
 import { Copy } from './Copy';
 import { CallDrivers } from './LiveAccess';
 import { WeekPlanPrint } from './WeekPlanPrint';
+import { InstructionPrint } from './InstructionPrint';
 
 const hhmm = (min: number) => `${String(Math.floor(min / 60)).padStart(2, '0')}:${String(min % 60).padStart(2, '0')}`;
 const dm = (day: string) => `${day.slice(8, 10)}.${day.slice(5, 7)}.`;
@@ -733,9 +736,31 @@ function Limits({ plan, onChange }: { plan: Plan; onChange: (limits: Record<stri
   };
   const sorted = [...drivers].sort((a, c) => a.name.localeCompare(c.name, 'de'));
   const month = (plan.today ?? '').slice(0, 7);
+  // the mini job limit follows the minimum wage (D-478): in December a note, from January a button for the old figure
+  const year = Number(month.slice(0, 4));
+  const nextCap = minijobCap(year + 1);
+  const december = month.slice(5) === '12' && nextCap > minijobCap(year);
+  const oldCap = minijobCap(year - 1);
+  const stale = month && oldCap < minijobCap(year) ? sorted.filter((d) => plan.limits?.[d.id] === oldCap) : [];
+  const raise = async () => {
+    for (const d of stale) await save(d.id, minijobCap(year));
+  };
   return (
     <details className="limits" data-testid="limits">
       <summary>Verdienstgrenzen je Fahrer ({Object.keys(plan.limits ?? {}).length} eingetragen)</summary>
+      {december && sorted.some((d) => plan.limits?.[d.id] === minijobCap(year)) && (
+        <p className="small" data-testid="limits-minijob-next">
+          Ab 01.01.{year + 1} gilt die Minijob-Grenze {euro(nextCap)} (sie folgt dem Mindestlohn). Für den Dezember bleibt {euro(minijobCap(year))}; im Januar erscheint hier ein Knopf zum Anheben.
+        </p>
+      )}
+      {stale.length > 0 && (
+        <p className="small warn" data-testid="limits-minijob">
+          {stale.map((d) => d.name).join(', ')}: noch {euro(oldCap)} eingetragen, {year} gilt {euro(minijobCap(year))}.{' '}
+          <button className="btn small" onClick={() => void raise()} data-testid="limits-minijob-raise">
+            Auf {euro(minijobCap(year))} anheben
+          </button>
+        </p>
+      )}
       <p className="muted small">
         Monatsgrenze in Euro, z. B. für einen Minijob; die gültige Grenze trägst du selbst ein. Beim Bestätigen warnt der Plan, wenn der Fahrer mit der Schicht voraussichtlich darüber käme: Verdienst laut Tagesberichten plus bestätigte
         Schichten ab heute, mal seinem Stundenverdienst (ohne eigene Daten: dem der Flotte).
@@ -3101,8 +3126,23 @@ function DriverExtras({ plan, driverId, name, names }: { plan: Plan; driverId: s
     },
     [driverId],
   );
-  const inst = instructionCount(plan.instructions, driverId, Date.now(), vehicleType);
+  const inst = instructionCount(plan.instructions, driverId, Date.now(), vehicleType, plan.driver_groups);
   const childDays = plan.child_sick_year?.[driverId] ?? 0;
+  // the children if entered (D-492): the limit for him exactly
+  const [kids, setKids] = useState(plan.child_info?.[driverId] ?? null);
+  const childLimit = childSickLimit(Number((plan.today ?? '').slice(0, 4)), kids?.kids ?? 1, kids?.single ?? false);
+  const saveKids = (n: number | null, single: boolean) =>
+    void b.childInfo(driverId, n, single).then((r) => {
+      if ('error' in r) setMsg(r.error);
+      else setKids(r.child_info[driverId] ?? null);
+    });
+  // days per week of 8 weeks and the leave by law for it (D-490)
+  const perWeek = plan.work_days?.[driverId] ?? 0;
+  // proof of instruction to print (D-484)
+  const [printAt, setPrintAt] = useState<number | null>(null);
+  useEffect(() => {
+    if (printAt) window.print();
+  }, [printAt]);
   const [re, setRe] = useState('');
   // the same personnel number at another driver (D-441)
   const dup = samePersonnelNo(plan.personnel_no, driverId, pno).map((id) => names?.get(id) ?? id);
@@ -3118,20 +3158,60 @@ function DriverExtras({ plan, driverId, name, names }: { plan: Plan; driverId: s
       {childDays > 0 && (
         <p className="muted" data-testid="driver-child-sick">
           Kind krank {(plan.today ?? '').slice(0, 4)}: {childDays} {childDays === 1 ? 'Tag' : 'Tage'} (§ 45 SGB V, nicht seine eigene Krankheit)
-          {childDays >= childSickLimit(Number((plan.today ?? '').slice(0, 4))) && (
-            // more than the Kinderkrankengeld of one child (D-473): the health insurance decides
+          {childDays >= childLimit && (
+            // more than the Kinderkrankengeld (D-473), for his children if entered (D-492): the health insurance decides
             <span className="warn" data-testid="driver-child-sick-limit">
               {' '}
-              – über {childSickLimit(Number((plan.today ?? '').slice(0, 4)))} Tage je Kind und Elternteil; mehr nur bei mehreren Kindern oder Alleinerziehenden, die Kasse zählt Arbeitstage
+              {kids
+                ? `– über ${childLimit} Tage (${kids.kids} ${kids.kids === 1 ? 'Kind' : 'Kinder'}${kids.single ? ', alleinerziehend' : ''}); die Kasse zählt Arbeitstage`
+                : `– über ${childLimit} Tage je Kind und Elternteil; mehr nur bei mehreren Kindern oder Alleinerziehenden, die Kasse zählt Arbeitstage`}
             </span>
           )}
         </p>
       )}
-      {inst.of > 0 && (
-        <p className={inst.ok < inst.of ? 'warn' : 'muted'} data-testid="driver-instructions">
-          Unterweisungen: {inst.ok} von {inst.of} bestätigt{inst.ok < inst.of ? ' – offene stehen in seiner App' : ''}
+      {childDays > 0 && (
+        // only if the dispatcher enters it, for the limit above (D-492)
+        <p className="muted" data-testid="driver-kids">
+          Kinder (nur für die Grenze):{' '}
+          <select value={kids?.kids ?? ''} onChange={(e) => saveKids(e.target.value ? Number(e.target.value) : null, kids?.single ?? false)} aria-label="Kinder" data-testid="driver-kids-n">
+            <option value="">nicht eingetragen</option>
+            {[1, 2, 3, 4, 5].map((n) => (
+              <option key={n} value={n}>
+                {n}
+              </option>
+            ))}
+          </select>{' '}
+          <label>
+            <input type="checkbox" checked={kids?.single ?? false} disabled={!kids} onChange={(e) => saveKids(kids?.kids ?? null, e.target.checked)} data-testid="driver-kids-single" /> alleinerziehend
+          </label>
         </p>
       )}
+      {perWeek > 0 && (
+        // leave by law for his days per week (D-490), § 3 BUrlG
+        <p className="muted" data-testid="driver-leave">
+          Urlaub nach Gesetz: mindestens {String(vacationDays(perWeek)).replace('.', ',')} Arbeitstage im Jahr bei Ø {String(perWeek).replace('.', ',')} Tagen pro Woche (8 Wochen; 24 Werktage bei 6 Tagen, § 3 BUrlG)
+        </p>
+      )}
+      {inst.of > 0 && (
+        <p className={inst.ok < inst.of ? 'warn' : 'muted'} data-testid="driver-instructions">
+          Unterweisungen: {inst.ok} von {inst.of} bestätigt{inst.ok < inst.of ? ' – offene stehen in seiner App' : ''}{' '}
+          <button className="btn small" onClick={() => setPrintAt(Date.now())} data-testid="driver-instructions-print">
+            Nachweis drucken
+          </button>
+        </p>
+      )}
+      {printAt &&
+        createPortal(
+          <InstructionPrint
+            key={printAt}
+            name={name}
+            generatedAt={printAt}
+            list={(plan.instructions ?? [])
+              .filter((x) => x.read[driverId] || x.targets.includes(driverId) || (x.vehicle ? x.vehicle === vehicleType : x.group ? !!plan.driver_groups?.[x.group]?.includes(driverId) : x.all))
+              .map((x) => ({ ...x, confirmedAt: x.read[driverId] ?? null }))}
+          />,
+          document.body,
+        )}
       {plan.avg_24w?.[driverId] != null && (
         // the 24-week average over 45 h (D-399), § 3 ArbZG allows 48 h
         <p className={plan.avg_24w[driverId]! > 48 * 60 ? 'warn' : 'muted'} data-testid="driver-avg24-console">
