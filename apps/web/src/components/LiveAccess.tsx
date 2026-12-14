@@ -1,7 +1,7 @@
 import { RESTAURANTS, type Id } from '@liefo/engine';
 import { Fragment, useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { useBridge, type AlarmLogRow, type AlarmPhonesView, type HealthView, type MonthClosed } from '../live/bridge';
+import { useBridge, type AlarmLogRow, type AlarmPhonesView, type CashAck, type HealthView, type MonthClosed } from '../live/bridge';
 import { appUrl, FUNCTION_URL } from '../live/config';
 import { integrationSnippets } from '../ui/integration';
 import { useMirror } from '../state/mirror';
@@ -17,6 +17,7 @@ import { CashMonthPrint } from './CashMonthPrint';
 import {
   cleanWageType,
   correctionCsv,
+  correctionHistoryCsv,
   datevCorrections,
   datevLodas,
   datevSums,
@@ -778,10 +779,23 @@ export function DayReports() {
     sums?: ReturnType<typeof datevSums>;
     before?: Map<string, number>;
     cash?: ReturnType<typeof monthCashOpen>;
+    /** Lines over 50 % off the month before (D-428), to tick as checked (D-450). */
+    odd?: string[];
   } | null>(null);
+  const [oddOk, setOddOk] = useState<string[]>([]);
+  const [oddWarned, setOddWarned] = useState(false);
+  // cash confirmed by the drivers for the receipts (D-444)
+  const [cashAcks, setCashAcks] = useState<Record<string, Record<string, CashAck>> | undefined>(undefined);
   const [payrollMsg, setPayrollMsg] = useState('');
   // the month handed to the payroll (D-379): its sums then, and what can be closed now
-  const [closed, setClosed] = useState<{ month: string; info: MonthClosed | null; rows: ReturnType<typeof timesheet>; personnel?: Record<string, string> } | null>(null);
+  const [closed, setClosed] = useState<{
+    month: string;
+    info: MonthClosed | null;
+    rows: ReturnType<typeof timesheet>;
+    personnel?: Record<string, string>;
+    /** All closed months for the corrections file (D-455). */
+    all?: Record<string, MonthClosed>;
+  } | null>(null);
   const payroll = async (kind: 'csv' | 'datev') => {
     if (!list) return;
     // the break rule from the shift plan's settings (D-246), the personnel numbers (D-336) and the eAU (D-359)
@@ -806,7 +820,7 @@ export function DayReports() {
       );
     };
     const info = plan?.month_closed?.[month] ?? null;
-    setClosed({ month, info, rows, personnel });
+    setClosed({ month, info, rows, personnel, all: plan?.month_closed ?? {} });
     const issues = monthCheck(rows, { personnel, eauMissing, rests: monthRests(list, month), month, ...(info ? { closed: info } : {}) });
     // DATEV always with a preview of its lines (D-393)
     const preview = kind === 'datev' ? datevLodas(rows, month, { codes: payrollOpts.codes, personnel, berater: payrollOpts.berater, mandant: payrollOpts.mandant }) : undefined;
@@ -817,7 +831,15 @@ export function DayReports() {
     // each line against the same driver and wage type the month before (D-428)
     const before = new Map(prevRows.map((x) => [`${x.pno}|${x.code}`, Number(x.value.replace(',', '.'))]));
     const cash = monthCashOpen(rows);
-    if (issues.length || preview) setCheck({ issues, run, ...(preview ? { preview, sums, before } : {}), ...(cash.length ? { cash } : {}) });
+    const odd = (preview?.rows ?? [])
+      .filter((x) => {
+        const was = before.get(`${x.pno}|${x.code}`);
+        return was !== undefined && was > 0 && Math.abs(Number(x.value.replace(',', '.')) - was) / was > 0.5;
+      })
+      .map((x) => `${x.name}|${x.pno}|${x.code}`);
+    setOddOk([]);
+    setOddWarned(false);
+    if (issues.length || preview) setCheck({ issues, run, ...(preview ? { preview, sums, before } : {}), ...(cash.length ? { cash } : {}), ...(odd.length ? { odd } : {}) });
     else run();
   };
   // the reason when a changed month is closed again (D-424)
@@ -829,7 +851,7 @@ export function DayReports() {
     const r = await b.monthClose(closed.month, monthTotals(closed.rows), fix.length ? fix.map((x) => x.text).join(', ') : undefined, reason.trim());
     setReason('');
     if ('error' in r) return setPayrollMsg(r.error);
-    setClosed({ ...closed, info: r.month_closed[closed.month] ?? null });
+    setClosed({ ...closed, info: r.month_closed[closed.month] ?? null, all: r.month_closed });
     setPayrollMsg(`${closed.month.slice(5, 7)}/${closed.month.slice(0, 4)} abgeschlossen: spätere Änderungen erscheinen hier und im Monats-Check als Korrektur.`);
   };
   // personnel numbers from a CSV (D-380)
@@ -843,12 +865,16 @@ export function DayReports() {
     const r = await b.personnelNos(entries);
     if ('error' in r) return setPayrollMsg(r.error);
     const names = new Map(drivers.map((d) => [d.id, d.name]));
+    // the same number at two drivers (D-441)
+    const byNo = new Map<string, string[]>();
+    for (const [id, no] of Object.entries(r.personnel_no ?? {})) byNo.set(no.trim(), [...(byNo.get(no.trim()) ?? []), id]);
+    const twice = [...byNo].filter(([, ids]) => ids.length > 1).map(([no, ids]) => `${ids.map((id) => names.get(id) ?? id).join(' und ')} (${no})`);
     // numbers DATEV does not take (D-434)
     const notDatev = entries.filter((e) => !/^\d{1,5}$/.test(e.no) && !r.errors.some((x) => x.driver_id === e.driver_id)).map((e) => names.get(e.driver_id) ?? e.driver_id);
     setPayrollMsg(
       `Personalnummern: ${r.set} übernommen${notDatev.length ? ` (nicht DATEV-tauglich, nur 1 bis 5 Ziffern: ${notDatev.join(', ')})` : ''}${unknown.length ? `; unbekannt: ${unknown.join(', ')}` : ''}${
         r.errors.length ? `; nicht übernommen: ${r.errors.map((e) => `${names.get(e.driver_id) ?? e.driver_id} (${e.message})`).join(', ')}` : ''
-      }.`,
+      }${twice.length ? `; gleiche Nummer bei ${twice.join(', ')}` : ''}.`,
     );
   };
   const months = list ? reportMonths(list) : [];
@@ -891,7 +917,18 @@ export function DayReports() {
           <button className="btn small" onClick={() => downloadCsv(`liefo-stundenzettel-${month}.csv`, timesheetCsv(timesheet(list, month, acks)))} data-testid="timesheet-csv">
             CSV
           </button>{' '}
-          <button className="btn small" onClick={() => setPrint({ month, at: Date.now(), what: 'cash' })} title="Je Fahrer eine Seite mit den Tagen, Summe und Unterschriftszeilen" data-testid="cash-print-btn">
+          <button
+            className="btn small"
+            onClick={() =>
+              // with what each driver confirmed in his app (D-444)
+              void b.wishes().then((p) => {
+                setCashAcks('error' in p ? undefined : p.cash_acks);
+                setPrint({ month, at: Date.now(), what: 'cash' });
+              })
+            }
+            title="Je Fahrer eine Seite mit den Tagen, Summe und Unterschriftszeilen"
+            data-testid="cash-print-btn"
+          >
             Bargeld-Quittungen
           </button>{' '}
           <button className="btn small" onClick={() => setPrint({ month, at: Date.now(), what: 'timesheet' })} data-testid="timesheet-print-btn">
@@ -984,7 +1021,20 @@ export function DayReports() {
               · Korrekturen:{' '}
               {closed.info.history.map((x) => `${new Date(x.at).toLocaleDateString('de-DE', { timeZone: 'Europe/Berlin' })} ${x.changes} (${x.reason})`).join('; ')}
             </span>
-          ) : null}
+          ) : null}{' '}
+          {/* all corrections of all closed months for the tax adviser (D-455) */}
+          <button
+            className="btn small"
+            onClick={() => {
+              const c = correctionHistoryCsv(closed.all ?? (closed.info ? { [closed.month]: closed.info } : {}));
+              if (!c.lines) return setPayrollMsg('Noch keine Korrektur mit Grund.');
+              downloadCsv(`liefo-korrekturen-${berlinDay(Date.now())}.csv`, c.text);
+              setPayrollMsg(`Korrekturen exportiert: ${c.lines}.`);
+            }}
+            data-testid="payroll-history-csv"
+          >
+            Korrekturen als CSV
+          </button>
         </p>
       )}
       {check && (
@@ -1032,15 +1082,16 @@ export function DayReports() {
                       <th>BS</th>
                       <th>Wert</th>
                       <th>Vormonat</th>
+                      <th>{check.odd?.length ? 'geprüft' : ''}</th>
                     </tr>
                   </thead>
                   <tbody>
                     {check.preview.rows.slice(0, 60).map((x) => {
                       const was = check.before?.get(`${x.pno}|${x.code}`);
-                      const now = Number(x.value.replace(',', '.'));
-                      const odd = was !== undefined && was > 0 && Math.abs(now - was) / was > 0.5;
+                      const key = `${x.name}|${x.pno}|${x.code}`;
+                      const odd = !!check.odd?.includes(key);
                       return (
-                        <tr key={`${x.pno}-${x.code}`} className={odd ? 'warn' : ''} data-testid={odd ? 'datev-row-odd' : undefined}>
+                        <tr key={`${x.pno}-${x.code}`} className={odd && !oddOk.includes(key) ? 'warn' : ''} data-testid={odd ? 'datev-row-odd' : undefined}>
                           <td>{x.name}</td>
                           <td>{x.pno}</td>
                           <td>{x.code}</td>
@@ -1048,6 +1099,19 @@ export function DayReports() {
                           <td>{x.bs === 1 ? 'Std.' : 'EUR'}</td>
                           <td className="num">{x.value}</td>
                           <td className="num">{was === undefined ? '–' : was.toFixed(2).replace('.', ',')}</td>
+                          <td>
+                            {odd && (
+                              // checked by hand (D-450)
+                              <input
+                                type="checkbox"
+                                checked={oddOk.includes(key)}
+                                onChange={(e) => setOddOk(e.target.checked ? [...oddOk, key] : oddOk.filter((k) => k !== key))}
+                                title="Geprüft"
+                                aria-label={`${x.name} ${x.code} geprüft`}
+                                data-testid="datev-odd-ok"
+                              />
+                            )}
+                          </td>
                         </tr>
                       );
                     })}
@@ -1084,7 +1148,19 @@ export function DayReports() {
               )}
             </div>
           )}
-          <button className="btn small" onClick={check.run} data-testid="payroll-check-go">
+          <button
+            className="btn small"
+            onClick={() => {
+              // lines far off the month before not ticked: asked once more (D-450)
+              const open = (check.odd ?? []).filter((k) => !oddOk.includes(k)).length;
+              if (open && !oddWarned) {
+                setOddWarned(true);
+                return setPayrollMsg(`${open} auffällige ${open === 1 ? 'Zeile' : 'Zeilen'} (über 50 % zum Vormonat) nicht als geprüft markiert. Noch einmal klicken lädt trotzdem herunter.`);
+              }
+              check.run();
+            }}
+            data-testid="payroll-check-go"
+          >
             {check.issues.length ? 'Trotzdem herunterladen' : 'Herunterladen'}
           </button>{' '}
           <button className="btn small" onClick={() => setCheck(null)}>
@@ -1115,7 +1191,7 @@ export function DayReports() {
             <TimesheetPrint key={print.at} reports={list} month={print.month} generatedAt={print.at} acks={acks} />
           ) : print.what === 'cash' ? (
             // cash of the month per driver to sign (D-432)
-            <CashMonthPrint key={print.at} reports={list} month={print.month} generatedAt={print.at} />
+            <CashMonthPrint key={print.at} reports={list} month={print.month} generatedAt={print.at} acks={cashAcks} />
           ) : (
             <MonthStatement key={print.at} reports={list} month={print.month} generatedAt={print.at} />
           ),

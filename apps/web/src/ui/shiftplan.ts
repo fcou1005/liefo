@@ -177,6 +177,8 @@ export interface Reliability {
   returned?: number;
   /** Called off sick (D-296): shown, but no shift and no calling off. */
   sick?: number;
+  /** For a sick child (D-436): apart from his own sickness. */
+  child?: number;
 }
 
 /** Share of shifts missed or called off; 0 with fewer than three shifts, too few to tell. */
@@ -189,7 +191,7 @@ export function unreliable(r: Reliability | undefined): number {
  * and returns (D-163, D-179).
  */
 export function reliabilityText(r: Reliability | undefined): string | null {
-  if (!r || (r.shifts === 0 && !r.returned && !r.sick)) return null;
+  if (!r || (r.shifts === 0 && !r.returned && !r.sick && !r.child)) return null;
   const parts = [`${r.shifts} ${r.shifts === 1 ? 'Schicht' : 'Schichten'} in 30 Tagen`];
   if (r.late) parts.push(`${r.late}× später`);
   if (r.missed) parts.push(`${r.missed}× nicht da`);
@@ -198,7 +200,31 @@ export function reliabilityText(r: Reliability | undefined): string | null {
   if (r.returned) parts.push(`${r.returned}× zurückgegeben`);
   // sick (D-296): on its own, not against reliability
   if (r.sick) parts.push(`${r.sick}× krank`);
+  // a sick child (D-436): § 45 SGB V, not his own sickness
+  if (r.child) parts.push(`${r.child}× Kind krank`);
   return parts.join(' · ');
+}
+
+/** An important notice to all counts for a driver who came later within a year (D-439, D-440). */
+export const INSTRUCTION_NEW_DAYS = 365;
+
+/** His important notices (D-440): those sent to him, confirmed by him, or to all within a year; how many he confirmed. */
+export function instructionCount(
+  list: { at: number; all: boolean; targets: string[]; read: Record<string, number> }[] | undefined,
+  driverId: string,
+  now: number,
+): { ok: number; of: number } {
+  const mine = (list ?? []).filter((x) => x.read[driverId] || x.targets.includes(driverId) || (x.all && x.at > now - INSTRUCTION_NEW_DAYS * 86_400_000));
+  return { ok: mine.filter((x) => x.read[driverId]).length, of: mine.length };
+}
+
+/** Other drivers with the same personnel number (D-441). */
+export function samePersonnelNo(numbers: Record<string, string> | undefined, driverId: string, value: string): string[] {
+  const v = value.trim();
+  if (!v) return [];
+  return Object.entries(numbers ?? {})
+    .filter(([id, n]) => id !== driverId && n.trim() === v)
+    .map(([id]) => id);
 }
 
 export interface Proposal {
@@ -531,7 +557,7 @@ export function driverCardLines(x: {
   checkin?: { reminded: number; checked: number; late?: number };
   asked?: number;
   answers?: { took: number; declined: number; timeout: number };
-  rel?: { shifts: number; late: number; missed: number; cancelled: number };
+  rel?: { shifts: number; late: number; missed: number; cancelled: number; child?: number };
   /** Shifts called off sick this month (D-296) and more hours wanted until (D-303). */
   sickDays?: string[];
   moreUntil?: string;
@@ -543,6 +569,8 @@ export function driverCardLines(x: {
   if (x.answers && x.answers.took + x.answers.declined + x.answers.timeout)
     lines.push(`einzeln gefragt: ${x.answers.took} übernommen, ${x.answers.declined} abgelehnt, ${x.answers.timeout} ohne Antwort`);
   if (x.rel?.shifts) lines.push(`Schichten 30 Tage: ${x.rel.shifts}, davon ${x.rel.late} zu spät, ${x.rel.missed} verpasst, ${x.rel.cancelled} abgesagt`);
+  // a sick child, not against him (D-436)
+  if (x.rel?.child) lines.push(`Kind krank (30 Tage): ${x.rel.child}× – zählt nicht als Fehlen`);
   const dm = (d: string) => `${d.slice(8, 10)}.${d.slice(5, 7)}.`;
   if (x.sickDays?.length) lines.push(`Krank diesen Monat: ${x.sickDays.length} ${x.sickDays.length === 1 ? 'Schicht' : 'Schichten'} (${x.sickDays.map(dm).join(', ')})`);
   if (x.moreUntil) lines.push(`Will mehr Stunden bis ${dm(x.moreUntil)}`);

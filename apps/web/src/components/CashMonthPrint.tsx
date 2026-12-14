@@ -1,3 +1,4 @@
+import type { CashAck } from '../live/bridge';
 import type { DayReport } from '../ui/dayReport';
 import { euro } from '../ui/format';
 import { timesheet } from '../ui/timesheet';
@@ -9,7 +10,18 @@ const dm = (day: string) => `${day.slice(8, 10)}.${day.slice(5, 7)}.`;
  * Cash of a month per driver for print (D-432): one page each, the days with cash taken and handed over, what is
  * still open, and lines to sign. Uses the month statement's print styles.
  */
-export function CashMonthPrint({ reports, month, generatedAt }: { reports: { day: string; data: DayReport }[]; month: string; generatedAt: number }) {
+export function CashMonthPrint({
+  reports,
+  month,
+  generatedAt,
+  acks,
+}: {
+  reports: { day: string; data: DayReport }[];
+  month: string;
+  generatedAt: number;
+  /** Confirmed by the driver in his app (D-444). */
+  acks?: Record<string, Record<string, CashAck>>;
+}) {
   const rows = timesheet(reports, month).filter((r) => r.perDay.some((d) => d.cashCents !== null && d.cashCents > 0));
   return (
     <div className="statement" data-testid="cash-month-print">
@@ -50,6 +62,18 @@ export function CashMonthPrint({ reports, month, generatedAt }: { reports: { day
                 </tr>
               </tbody>
             </table>
+            {(() => {
+              // confirmed in the app (D-444), or changed since
+              const a = r.driverId ? acks?.[r.driverId]?.[month] : undefined;
+              if (!a) return null;
+              const same = a.collected_cents === taken && a.handed_cents === handed;
+              return (
+                <p data-testid="cash-print-ack">
+                  In der Fahrer-App bestätigt am {new Date(a.at).toLocaleString('de-DE', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Berlin' })}
+                  {same ? '.' : ` (damals kassiert ${euro(a.collected_cents)}, abgegeben ${euro(a.handed_cents)}; seitdem geändert).`}
+                </p>
+              );
+            })()}
             <p className="st-sign">
               Fahrer: ______________________________ &nbsp;&nbsp; Disposition: ______________________________
               <br />

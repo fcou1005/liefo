@@ -1011,7 +1011,14 @@ function UnreadCount() {
     window.addEventListener('liefo-plan', on);
     return () => window.removeEventListener('liefo-plan', on);
   }, []);
-  const n = (plan?.notice && !plan.notice.read ? 1 : 0) + (plan?.message && !plan.message.read ? 1 : 0);
+  // and the important notices of a year still to confirm (D-439)
+  const n = (plan?.notice && !plan.notice.read ? 1 : 0) + (plan?.message && !plan.message.read ? 1 : 0) + (plan?.instructions?.length ?? 0);
+  // the number on the app icon too, where the phone shows one (D-443)
+  useEffect(() => {
+    const nav = navigator as Navigator & { setAppBadge?: (n?: number) => Promise<void>; clearAppBadge?: () => Promise<void> };
+    if (!plan) return;
+    void (n ? nav.setAppBadge?.(n) : nav.clearAppBadge?.())?.catch(() => undefined);
+  }, [n, !!plan]);
   if (!n) return null;
   return (
     <button
@@ -1043,12 +1050,37 @@ function PinnedNotes() {
   const notice = plan.notice && !plan.notice.read ? plan.notice : null;
   const message = plan.message && !plan.message.read ? plan.message : null;
   const earlier = plan.earlier_offer;
-  if (!notice && !message && !earlier && !(plan.push_gone != null && remote.push !== 'on') && !note) return null;
+  const instructions = plan.instructions ?? [];
+  if (!notice && !message && !earlier && !instructions.length && !(plan.push_gone != null && remote.push !== 'on') && !note) return null;
   return (
     <div className="drv-pinned" data-testid="pinned">
+      {instructions.length > 0 && (
+        // important notices of the last year to confirm, also for a new driver (D-439)
+        <div className="drv-notice drv-notice-must" data-testid="driver-instructions">
+          <b>{tr('Wichtig: bitte bestätigen')}</b>
+          {instructions.map((x) => (
+            <div key={x.id} data-testid="driver-instruction">
+              <p>
+                <span className="muted small">{new Date(x.at).toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit', year: 'numeric', timeZone: 'Europe/Berlin' })}: </span>
+                {x.text}
+              </p>
+              <button className="btn small" onClick={() => void remote.instructionConfirm(x.id).then(apply)} data-testid={`instruction-confirm-${x.id}`}>
+                {tr('Gelesen und verstanden')}
+              </button>
+            </div>
+          ))}
+          {lang !== 'de' && <p className="muted small">{tr('Originaltext auf Deutsch.')}</p>}
+        </div>
+      )}
       {message && (
         <div className="drv-notice drv-message" data-testid="driver-message">
           <b>{tr('Nachricht an dich')}</b> <span className="muted small">{clockOf(message.at)}</span>
+          {message.re && (
+            // the answer to his own words (D-445)
+            <p className="muted small" data-testid="message-re">
+              {trf('Auf deine Antwort „{text}“:', { text: message.re })}
+            </p>
+          )}
           <p>{message.text}</p>
           {message.due_at != null && (
             // the dispatcher waits for an answer (D-383)
@@ -1178,6 +1210,9 @@ function CashLine({ driver }: { driver: Driver }) {
     </p>
   );
 }
+
+/** Hours like "4,5 h" (D-454). */
+const hoursText = (min: number) => `${(min / 60).toLocaleString('de-DE', { maximumFractionDigits: 1 })} h`;
 
 const WISH_TIMES = Array.from({ length: 29 }, (_, i) => 600 + i * 30);
 const hhmm = (min: number) => `${String(Math.floor(min / 60)).padStart(2, '0')}:${String(min % 60).padStart(2, '0')}`;
@@ -1690,6 +1725,16 @@ function ShiftWishes() {
                       {' '}
                       · über deinen {plan.week.max_week_min / 60} h pro Woche
                     </span>
+                  ) : null}
+                  {o.room_after_min != null ? (
+                    // what the law leaves that week after it (D-454)
+                    <span className={o.room_after_min < 0 ? 'warn' : 'muted'} data-testid="open-room">
+                      {' '}
+                      ·{' '}
+                      {o.room_after_min < 0
+                        ? trf('zu viel für diese Woche (noch {h})', { h: hoursText(o.room_after_min + o.to_min - o.from_min) })
+                        : trf('danach noch {h} in dieser Woche', { h: hoursText(o.room_after_min) })}
+                    </span>
                   ) : null}{' '}
                   {o.mine ? (
                     <span className="muted">· zugesagt, wartet auf Freigabe der Disposition</span>
@@ -2112,10 +2157,48 @@ function MyMonth() {
           </ul>
           <p className="muted small">Nach dem App-Tarif aus den Tagesberichten der Disposition, keine Lohnabrechnung. Tage ohne Bericht fehlen.</p>
           {data && <MonthAck data={data} onAck={(ack) => setData({ ...data, ack })} />}
+          {data?.cash && (data.cash.collected_cents > 0 || data.cash.handed_cents > 0) && <MonthCashAck data={data} onAck={(cash_ack) => setData({ ...data, cash_ack })} />}
         </>
       )}
       {err && <p className="err small">{err}</p>}
     </details>
+  );
+}
+
+/** His cash of the month confirmed (D-444): taken, handed over, open; the dispatcher sees it on the monthly receipt. */
+function MonthCashAck({ data, onAck }: { data: DriverMonth; onAck: (ack: NonNullable<DriverMonth['cash_ack']>) => void }) {
+  const [err, setErr] = useState('');
+  const c = data.cash!;
+  const ack = data.cash_ack;
+  const when = (ms: number) => new Intl.DateTimeFormat('de-DE', { timeZone: 'Europe/Berlin', day: '2-digit', month: '2-digit' }).format(ms);
+  const changed = ack && (ack.collected_cents !== c.collected_cents || ack.handed_cents !== c.handed_cents);
+  return (
+    <p className="small row-btns" data-testid="month-cash">
+      {tr('Bargeld im Monat')}: {euro(c.collected_cents)} {tr('kassiert')}, {euro(c.handed_cents)} {tr('abgegeben')}, {tr('offen')} <b>{euro(c.collected_cents - c.handed_cents)}</b>.{' '}
+      {ack && !changed ? (
+        <span data-testid="month-cash-acked">{trf('✓ Von dir bestätigt am {at}', { at: when(ack.at) })}</span>
+      ) : (
+        <>
+          {changed && <span className="warn">{tr('Seit deiner Bestätigung geändert.')} </span>}
+          <button
+            className="btn small"
+            onClick={() =>
+              void remote.cashAck(data.month).then((r) => {
+                if ('error' in r) setErr(r.error);
+                else {
+                  setErr('');
+                  onAck(r.cash_ack);
+                }
+              })
+            }
+            data-testid="month-cash-ack"
+          >
+            {tr('Bargeld stimmt')}
+          </button>
+        </>
+      )}
+      {err && <span className="err"> {err}</span>}
+    </p>
   );
 }
 

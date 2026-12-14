@@ -2602,3 +2602,15 @@ table.mini td.num {
 .alarm-today td .btn {
   white-space: nowrap;
 }
+
+/* one entry of "Heute zu tun" with its hide button (D-446) */
+.todo-item {
+  display: inline-flex;
+  gap: 2px;
+  align-items: center;
+}
+.todo-hide {
+  padding-left: 6px;
+  padding-right: 6px;
+  opacity: 0.7;
+}

@@ -569,6 +569,16 @@ class Remote {
     return this.planCall('/driver/sick', { days, child: true });
   }
 
+  /** An important notice of the last year he had not confirmed (D-439). */
+  async instructionConfirm(id: number): Promise<DriverPlan | { error: string }> {
+    return this.planCall('/driver/instruction-confirm', { id });
+  }
+
+  /** He confirms his cash of a month (D-444). */
+  async cashAck(month: string): Promise<{ month: string; cash: MonthCash; cash_ack: CashAckView } | { error: string }> {
+    return this.planCall('/driver/cash-ack', { month });
+  }
+
   /** "Früher anfangen" (D-326). */
   async shiftEarlier(minutes: number): Promise<DriverPlan | { error: string }> {
     return this.planCall('/driver/shift-earlier', { minutes });
@@ -741,6 +751,16 @@ export interface DriverMonth {
   ack?: { status: 'ok' | 'disputed'; reason: string | null; pay_cents: number; driven_min: number; at: number } | null;
   /** Confirmed shifts started on time, own and the team's from three drivers on (D-169). */
   punctuality?: { own: { shifts: number; on_time: number }; team: { shifts: number; on_time: number; drivers: number } | null };
+  /** His cash of the month and whether he confirmed it (D-444). */
+  cash?: MonthCash;
+  cash_ack?: CashAckView | null;
+}
+export interface MonthCash {
+  collected_cents: number;
+  handed_cents: number;
+}
+export interface CashAckView extends MonthCash {
+  at: number;
 }
 
 export interface DriverPlan {
@@ -759,6 +779,8 @@ export interface DriverPlan {
     asked_until?: number | null;
     /** Within the most hours he wants in that week (D-189). */
     fits?: boolean;
+    /** What the law leaves that week after it (D-454), when it gets close; below 0 too much. */
+    room_after_min?: number;
   }[];
   /** This week's hours, driven and confirmed, with the least and most he wants (D-189). */
   week?: { start: string; minutes: number; min_week_min: number | null; max_week_min: number | null };
@@ -798,7 +820,9 @@ export interface DriverPlan {
   /** The notice to all drivers (D-302). */
   notice?: { id: number; at: number; text: string; read: boolean; must_confirm?: boolean };
   /** A message to him alone (D-321), with his quick answer (D-339). */
-  message?: { id: number; at: number; text: string; read: boolean; reply?: 'ok' | 'no' | 'call' | 'text' | null; due_at?: number };
+  message?: { id: number; at: number; text: string; read: boolean; reply?: 'ok' | 'no' | 'call' | 'text' | null; due_at?: number; re?: string };
+  /** Important notices of a year he has not confirmed (D-439). */
+  instructions?: { id: number; at: number; text: string }[];
   /** "Früher anfangen" (D-326): today's start and the minutes it may move. */
   earlier_offer?: { day: string; from_min: number; choices: number[] };
   /** Away today (D-319): "Wieder gesund" instead of "Krank melden". */

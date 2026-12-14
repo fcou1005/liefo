@@ -536,6 +536,16 @@ export function correctionCsv(fix: MonthCorrection[], month: string, personnel: 
   return `\uFEFF${lines.join('\r\n')}\r\n`;
 }
 
+/** All corrections of closed months with their reason (D-455), for the tax adviser: one line each, oldest month first. */
+export function correctionHistoryCsv(closed: Record<string, { at: number; history?: { at: number; reason: string; changes: string }[] }>): { text: string; lines: number } {
+  const q = (t: string) => `"${t.replace(/"/g, '""')}"`;
+  const day = (ms: number) => new Date(ms).toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit', year: 'numeric', timeZone: 'Europe/Berlin' });
+  const rows = Object.entries(closed)
+    .sort(([a], [b]) => a.localeCompare(b))
+    .flatMap(([month, c]) => (c.history ?? []).map((h) => [`${month.slice(5, 7)}/${month.slice(0, 4)}`, day(h.at), q(h.changes), q(h.reason)].join(';')));
+  return { text: `\uFEFF${['Monat;neu abgeschlossen am;Änderung;Grund', ...rows].join('\r\n')}\r\n`, lines: rows.length };
+}
+
 /**
  * The corrections for DATEV LODAS (D-396): the same file as for the month (D-356) with only the differences, signed;
  * hours on the wage type of „Stunden“ or else „Arbeitszeit“, pay and sick hours on theirs.

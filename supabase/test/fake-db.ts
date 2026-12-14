@@ -826,6 +826,9 @@ export class FakeDb implements Db {
     if (table === 'open_shifts') return this.openRows as unknown as Record<string, unknown>[];
     return [];
   }
+  async countRows(table: string) {
+    return (await this.dump(table)).length;
+  }
   async forgetDriver(driverId: string, tables: string[]) {
     this.forgetId = driverId;
     const st = this.driverStores();

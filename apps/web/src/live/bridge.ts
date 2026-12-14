@@ -648,9 +648,21 @@ class LiveBridge {
   }
 
   /** A table back from a backup in the bucket or from rows of a file (D-366); without confirm only what it would write. */
-  async restore(table: string, from: { backup: string } | { rows: Record<string, unknown>[] }, confirm?: string, driverId?: string | null): Promise<RestoreView | { error: string }> {
-    // only one driver's rows (D-389)
-    const r = await this.post<RestoreView>('/console/restore', { table, ...from, ...(confirm !== undefined ? { confirm } : {}), ...(driverId ? { driver_id: driverId } : {}) });
+  async restore(
+    table: string,
+    from: { backup: string } | { rows: Record<string, unknown>[] },
+    confirm?: string,
+    driverId?: string | null,
+    fields?: string[] | null,
+  ): Promise<RestoreView | { error: string }> {
+    // only one driver's rows (D-389), only some fields (D-452)
+    const r = await this.post<RestoreView>('/console/restore', {
+      table,
+      ...from,
+      ...(confirm !== undefined ? { confirm } : {}),
+      ...(driverId ? { driver_id: driverId } : {}),
+      ...(fields?.length ? { fields } : {}),
+    });
     return r.status === 200 ? r.body : { error: errorText(r) };
   }
 
@@ -661,11 +673,16 @@ class LiveBridge {
   }
 
   /** A message to one driver (D-321), or with null none. */
-  async driverMessage(driverId: string, text: string | null, dueMin?: number | null): Promise<{ message: DirectMessage | null; push?: { sent: number; failed: number } } | { error: string }> {
-    // with a deadline for the answer (D-383)
+  async driverMessage(
+    driverId: string,
+    text: string | null,
+    dueMin?: number | null,
+    reId?: number | null,
+  ): Promise<{ message: DirectMessage | null; push?: { sent: number; failed: number } } | { error: string }> {
+    // with a deadline for the answer (D-383), as the answer to his words (D-445)
     const r = await this.post<{ message: DirectMessage | null; push?: { sent: number; failed: number } }>(
       '/console/driver-message',
-      text === null ? { driver_id: driverId, clear: true } : { driver_id: driverId, text, ...(dueMin ? { due_min: dueMin } : {}) },
+      text === null ? { driver_id: driverId, clear: true } : { driver_id: driverId, text, ...(dueMin ? { due_min: dueMin } : {}), ...(reId ? { re_id: reId } : {}) },
     );
     return r.status === 200 ? r.body : { error: errorText(r) };
   }
@@ -1596,7 +1613,7 @@ export interface ShiftPlan {
   /** Sick calls of two months that need an eAU, and when it was fetched (D-359). */
   eau?: Record<string, EauSpell[]>;
   /** The wait at the counter per restaurant over 7 and 30 days (D-368). */
-  counter_waits?: { restaurant_id: string; name: string; avg_7: number | null; avg_30: number | null; days_30: number }[];
+  counter_waits?: { restaurant_id: string; name: string; avg_7: number | null; avg_30: number | null; days_30: number; slow_hours?: { hour: number; avg_min: number }[] }[];
   /** Sick days in 12 months (D-382), answers in 30 days (D-392), months handed to the payroll (D-379). */
   sick_12m?: Record<string, number>;
   reply_stats?: Record<string, { ok: number; no: number; call: number; text?: number; none: number }>;
@@ -1604,6 +1621,27 @@ export interface ShiftPlan {
   /** 24-week averages over 45 h in minutes (D-399), groups of drivers (D-402). */
   avg_24w?: Record<string, number>;
   driver_groups?: Record<string, string[]>;
+  /** Important notices of 3 years (D-440): to all, to whom, who confirmed when. */
+  instructions?: Instruction[];
+  /** Days with a sick child this year (D-448), cash of a month confirmed by the driver (D-444). */
+  child_sick_year?: Record<string, number>;
+  cash_acks?: Record<string, Record<string, CashAck>>;
+}
+
+/** An important notice as proof of instruction (D-440). */
+export interface Instruction {
+  id: number;
+  at: number;
+  text: string;
+  all: boolean;
+  targets: string[];
+  read: Record<string, number>;
+}
+/** The driver confirmed his cash of a month (D-444). */
+export interface CashAck {
+  at: number;
+  collected_cents: number;
+  handed_cents: number;
 }
 
 /** A driver's sums of a month as the payroll got them (D-379). */
@@ -1649,6 +1687,8 @@ export interface RestoreView {
   undo?: string;
   /** What changes in the first changed rows (D-427). */
   diff?: RestoreDiff[];
+  /** Only these fields (D-452). */
+  fields?: string[];
 }
 
 /** The weekly backups (D-358) with the last error (D-377), the way back of the last restore (D-397) and the read test (D-398). */
@@ -1666,8 +1706,9 @@ export interface BackupCheck {
   tables: number;
   rows: number;
   error?: string;
-  /** Tables with far fewer rows than in the backup before (D-416). */
+  /** Tables with far fewer rows than in the backup before (D-416), and that backup (D-442). */
   drops?: { table: string; before: number; now: number }[];
+  prev?: string;
 }
 
 export interface DirectMessage {
@@ -1684,6 +1725,8 @@ export interface DirectMessage {
   /** Answer wanted by then (D-383). */
   dueAt?: number;
   dueAlarmedAt?: number;
+  /** His words the dispatcher answered (D-445). */
+  re?: string;
 }
 
 /** To whom a notice goes (D-322). */
@@ -1796,7 +1839,10 @@ export interface SetupState {
   due_open?: { driver_id: string; name: string; due_at: number; late: boolean }[];
   /** eAUs late (D-417) and how long what is kept (D-426). */
   eau_late?: { driver_id: string; name: string; from: string; until: string }[];
-  retention?: { what: string; keep: string }[];
+  retention?: { what: string; keep: string; count?: number; oldest?: string | null }[];
+  /** Instructions due again (D-438), rows gone in the core tables since the day before (D-453). */
+  notice_repeat?: { id: number; at: number; text: string }[];
+  row_check?: { day: string; drops?: { table: string; before: number; now: number }[] } | null;
 }
 
 export interface CashDay {

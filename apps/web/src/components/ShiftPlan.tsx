@@ -42,6 +42,8 @@ import {
   proposePlan,
   quietAnswers,
   reliabilityText,
+  instructionCount,
+  samePersonnelNo,
   ruleProblems,
   specialGapText,
   standing,
@@ -51,6 +53,7 @@ import {
   type RuleProblem,
   type WeekBasis,
 } from '../ui/shiftplan';
+import { loadNoticeTemplateOpts, saveNoticeTemplateOpts } from '../ui/consoleSettings';
 import { Copy } from './Copy';
 import { CallDrivers } from './LiveAccess';
 import { WeekPlanPrint } from './WeekPlanPrint';
@@ -266,7 +269,15 @@ function WishRow({ w, plan, onDone }: { w: ShiftWishRow; plan: Plan; onDone: (r:
   // the last 30 days (D-163): only what did not go as planned shows, all of it on hover
   const rel = plan.reliability?.[w.driver_id];
   const relText = reliabilityText(rel);
-  const relIssues = rel && (rel.late || rel.missed || rel.cancelled || rel.returned || rel.sick) ? relText?.split(' · ').slice(1).filter((x) => x !== 'alle wie geplant').join(' · ') : null;
+  // a sick child (D-436) is no issue of his
+  const relIssues =
+    rel && (rel.late || rel.missed || rel.cancelled || rel.returned || rel.sick)
+      ? relText
+          ?.split(' · ')
+          .slice(1)
+          .filter((x) => x !== 'alle wie geplant' && !x.endsWith('Kind krank'))
+          .join(' · ')
+      : null;
   const [from, setFrom] = useState(w.from_min);
   const [to, setTo] = useState(w.to_min);
   const [err, setErr] = useState('');
@@ -653,6 +664,17 @@ export function ShiftPlan() {
             .slice(0, 8)
             .map((x) => `${x.name} ${x.avg_7 == null ? '–' : String(x.avg_7).replace('.', ',')} / ${x.avg_30 == null ? '–' : String(x.avg_30).replace('.', ',')} min`)
             .join(' · ')}
+          {/* the hours over 6 minutes in 7 days (D-449) */}
+          {plan.counter_waits.some((x) => x.slow_hours?.length) && (
+            <span className="warn" data-testid="counter-slow-hours">
+              {' '}
+              · lang um{' '}
+              {plan.counter_waits
+                .filter((x) => x.slow_hours?.length)
+                .map((x) => `${x.name}: ${x.slow_hours!.map((h) => `${h.hour} Uhr (${String(h.avg_min).replace('.', ',')} min)`).join(', ')}`)
+                .join('; ')}
+            </span>
+          )}
         </p>
       ) : null}
       {plan && <NoticeBox plan={plan} onDone={(notice) => setPlan({ ...plan, notice })} />}
@@ -1070,6 +1092,8 @@ function NoticeBox({ plan, onDone }: { plan: Plan; onDone: (n: NoticeView | null
   // a saved group as „group:Name“ (D-402)
   const [to, setTo] = useState<string>('all');
   const [templates, setTemplates] = useState(loadTemplates);
+  // with important and to whom (D-451)
+  const [opts, setOpts] = useState(loadNoticeTemplateOpts);
   const [picked, setPicked] = useState<string[]>([]);
   // an important notice to confirm (D-391); groups of drivers on the server for every console (D-402), before on this computer (D-385)
   const [confirm, setConfirm] = useState(false);
@@ -1174,7 +1198,20 @@ function NoticeBox({ plan, onDone }: { plan: Plan; onDone: (n: NoticeView | null
           <option value="pick">Ausgewählte Fahrer …</option>
         </select>{' '}
         {templates.length > 0 && (
-          <select value="" onChange={(e) => (e.target.value ? setText(e.target.value) : undefined)} aria-label="Vorlage" data-testid="notice-template">
+          <select
+            value=""
+            onChange={(e) => {
+              if (!e.target.value) return;
+              setText(e.target.value);
+              const o = opts[e.target.value];
+              if (o) {
+                setConfirm(o.confirm);
+                if (NOTICE_GROUPS.some(([k]) => k === o.to) || (o.to.startsWith('group:') && groups[o.to.slice(6)])) setTo(o.to);
+              }
+            }}
+            aria-label="Vorlage"
+            data-testid="notice-template"
+          >
             <option value="">Vorlage …</option>
             {templates.map((x) => (
               <option key={x} value={x}>
@@ -1258,11 +1295,15 @@ function NoticeBox({ plan, onDone }: { plan: Plan; onDone: (n: NoticeView | null
         </button>{' '}
         <button
           className="btn small"
-          disabled={text.trim().length < 3 || templates.includes(text.trim())}
+          disabled={text.trim().length < 3 || to === 'pick' || (templates.includes(text.trim()) && opts[text.trim()]?.confirm === confirm && opts[text.trim()]?.to === to)}
           onClick={() => {
             const next = [text.trim(), ...templates.filter((x) => x !== text.trim())];
             setTemplates(next);
             saveTemplates(next);
+            // important and to whom go with it (D-451)
+            const o = { ...Object.fromEntries(Object.entries(opts).filter(([k]) => next.slice(0, 12).includes(k))), [text.trim()]: { confirm, to } };
+            setOpts(o);
+            saveNoticeTemplateOpts(o);
           }}
           data-testid="notice-save-template"
         >
@@ -2948,7 +2989,7 @@ function MonthHours({ plan, q = '' }: { plan: Plan; q?: string }) {
                       <li key={l}>{l}</li>
                     ))}
                   </ul>
-                  <DriverExtras plan={plan} driverId={r.id} name={r.name} />
+                  <DriverExtras plan={plan} driverId={r.id} name={r.name} names={names} />
                 </td>
               </tr>
             )}
@@ -2971,7 +3012,7 @@ const FEEDBACK_REASON: Record<string, string> = { wait: 'Warten', slow_restauran
  * More on one driver in his card: a message to him alone (D-321), 48 hours and Sundays (D-327), bad shifts in a row
  * (D-331), and what Liefo keeps about him, to export or delete when he leaves (D-328).
  */
-function DriverExtras({ plan, driverId, name }: { plan: Plan; driverId: string; name: string }) {
+function DriverExtras({ plan, driverId, name, names }: { plan: Plan; driverId: string; name: string; names?: Map<string, string> }) {
   const b = useBridge();
   const [text, setText] = useState('');
   const [sent, setSent] = useState<DirectMessage | null>(plan.direct_messages?.[driverId] ?? null);
@@ -2999,6 +3040,12 @@ function DriverExtras({ plan, driverId, name }: { plan: Plan; driverId: string; 
   const sick12 = plan.sick_12m?.[driverId] ?? 0;
   const replies = plan.reply_stats?.[driverId];
   const [due, setDue] = useState(0);
+  // important notices confirmed (D-440), days with a sick child this year (D-448), an answer to his words (D-445)
+  const inst = instructionCount(plan.instructions, driverId, Date.now());
+  const childDays = plan.child_sick_year?.[driverId] ?? 0;
+  const [re, setRe] = useState('');
+  // the same personnel number at another driver (D-441)
+  const dup = samePersonnelNo(plan.personnel_no, driverId, pno).map((id) => names?.get(id) ?? id);
   const late = (x: { until: string; eau_at: number | null }) => x.eau_at == null && addDaysIso(x.until, 3) <= (plan.today ?? '');
   return (
     <div className="driver-extras small" data-testid="driver-extras">
@@ -3006,6 +3053,16 @@ function DriverExtras({ plan, driverId, name }: { plan: Plan; driverId: string; 
         <p className={sick12 >= 42 ? 'warn' : 'muted'} data-testid="driver-sick12">
           Krank in 12 Monaten: {sick12} {sick12 === 1 ? 'Tag' : 'Tage'}
           {sick12 >= 42 ? ' – über 6 Wochen: Entgeltfortzahlung prüfen (§ 3 EFZG, je Krankheit)' : ''}
+        </p>
+      )}
+      {childDays > 0 && (
+        <p className="muted" data-testid="driver-child-sick">
+          Kind krank {(plan.today ?? '').slice(0, 4)}: {childDays} {childDays === 1 ? 'Tag' : 'Tage'} (§ 45 SGB V, nicht seine eigene Krankheit)
+        </p>
+      )}
+      {inst.of > 0 && (
+        <p className={inst.ok < inst.of ? 'warn' : 'muted'} data-testid="driver-instructions">
+          Unterweisungen: {inst.ok} von {inst.of} bestätigt{inst.ok < inst.of ? ' – offene stehen in seiner App' : ''}
         </p>
       )}
       {plan.avg_24w?.[driverId] != null && (
@@ -3166,6 +3223,29 @@ function DriverExtras({ plan, driverId, name }: { plan: Plan; driverId: string; 
             {sent.dueAt && !sent.reply ? ` · Antwort bis ${timeBerlin(sent.dueAt)}${sent.dueAt < Date.now() ? ' (überfällig)' : ''}` : ''}
           </span>
         )}{' '}
+        {sent?.reply === 'text' && (
+          // an answer to his own words (D-445): quoted above it in his app
+          <span data-testid="driver-message-re-box">
+            <input value={re} maxLength={500} onChange={(e) => setRe(e.target.value)} placeholder="Antwort darauf" aria-label="Antwort auf seine Worte" style={{ width: '10rem' }} data-testid="driver-message-re" />{' '}
+            <button
+              className="btn small"
+              disabled={re.trim().length < 2}
+              onClick={() =>
+                void b.driverMessage(driverId, re.trim(), null, sent.id).then((r) => {
+                  if ('error' in r) setMsg(r.error);
+                  else {
+                    setSent(r.message);
+                    setRe('');
+                    setMsg(r.push ? `Antwort gesendet, ${r.push.sent} Push zugestellt.` : '');
+                  }
+                })
+              }
+              data-testid="driver-message-re-send"
+            >
+              Antworten
+            </button>{' '}
+          </span>
+        )}
         <button
           className="btn small"
           onClick={() =>
@@ -3199,6 +3279,11 @@ function DriverExtras({ plan, driverId, name }: { plan: Plan; driverId: string; 
           // DATEV takes 1 to 5 digits (D-434)
           <span className="warn" data-testid="driver-pno-datev">
             Für DATEV nur 1 bis 5 Ziffern – so steht er nicht im DATEV-Export.{' '}
+          </span>
+        )}
+        {dup.length > 0 && (
+          <span className="warn" data-testid="driver-pno-dup">
+            Gleiche Personalnummer wie {dup.join(', ')}.{' '}
           </span>
         )}
         <button

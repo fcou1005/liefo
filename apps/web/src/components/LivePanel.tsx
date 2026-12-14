@@ -346,6 +346,8 @@ function SetupChecklist() {
   const [formerMsg, setFormerMsg] = useState('');
   // the password for backup files (D-404), also for „Sicherung herunterladen“ (D-423)
   const [pw, setPw] = useState('');
+  const [hidden, setHidden] = useState(loadTodoHidden);
+  const [repeatMsg, setRepeatMsg] = useState('');
   useEffect(() => {
     let off = false;
     void b.setup().then((r) => {
@@ -358,7 +360,22 @@ function SetupChecklist() {
   if (!state) return null;
   const items = setupItems(state, drivers, berlinDay(Date.now()));
   const done = items.filter((i) => i.ok).length;
-  const todo = todoItems(state, berlinDay(Date.now()));
+  const today = berlinDay(Date.now());
+  // hidden until tomorrow on this computer (D-446)
+  const todo = todoItems(state, today).filter((x) => hidden[x.key] !== today);
+  const hide = (key: string) => {
+    const h = { ...Object.fromEntries(Object.entries(hidden).filter(([, d]) => d === today)), [key]: today };
+    setHidden(h);
+    saveTodoHidden(h);
+  };
+  const resend = (x: { id: number; text: string }) =>
+    void b.notice(x.text, 'all', true, null).then((r) => {
+      if ('error' in r) setRepeatMsg(r.error);
+      else {
+        setRepeatMsg(`Erneut gesendet an ${r.drivers ?? 0} Fahrer, sie bestätigen in der App.`);
+        setState({ ...state, notice_repeat: (state.notice_repeat ?? []).filter((y) => y.text !== x.text) });
+      }
+    });
   return (
     <>
       {todo.length > 0 && (
@@ -366,9 +383,14 @@ function SetupChecklist() {
         <div className="todo-bar small" data-testid="todo-today">
           <b>Heute zu tun:</b>{' '}
           {todo.map((x) => (
-            <button key={x.key} className="btn small" onClick={x.go} data-testid={`todo-${x.key}`}>
-              {x.text}
-            </button>
+            <span key={x.key} className="todo-item">
+              <button className="btn small" onClick={x.go} data-testid={`todo-${x.key}`}>
+                {x.text}
+              </button>
+              <button className="btn small todo-hide" title="Bis morgen ausblenden" aria-label={`${x.text}: bis morgen ausblenden`} onClick={() => hide(x.key)} data-testid={`todo-hide-${x.key}`}>
+                ×
+              </button>
+            </span>
           ))}
         </div>
       )}
@@ -458,6 +480,8 @@ function SetupChecklist() {
                   <tr key={x.what}>
                     <td>{x.what}</td>
                     <td>{x.keep}</td>
+                    {/* how many now and the oldest, where Liefo can count them (D-447) */}
+                    <td className="muted">{x.count == null ? '' : x.count === 0 ? 'leer' : `${x.count}, ältester ${x.oldest ? `${dmy(x.oldest)}${x.oldest.slice(0, 4)}` : '–'}`}</td>
                   </tr>
                 ))}
               </tbody>
@@ -477,6 +501,23 @@ function SetupChecklist() {
             {state.notice_confirm.missing.length ? `, fehlt: ${state.notice_confirm.missing.join(', ')}` : ''}.
           </p>
         )}
+        {state.notice_repeat && state.notice_repeat.length > 0 && (
+          // instructions a year old (D-438): § 12 ArbSchG wants them at least once a year
+          <div className="small warn" data-testid="setup-notice-repeat">
+            Unterweisung wiederholen (mindestens jährlich, § 12 ArbSchG):
+            <ul>
+              {state.notice_repeat.map((x) => (
+                <li key={x.id}>
+                  „{x.text.length > 80 ? `${x.text.slice(0, 79)}…` : x.text}“ vom {new Date(x.at).toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit', year: 'numeric', timeZone: 'Europe/Berlin' })}{' '}
+                  <button className="btn small" onClick={() => resend(x)} data-testid={`setup-notice-repeat-${x.id}`}>
+                    Erneut senden (wichtig, an alle)
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+        {repeatMsg && <p className="small">{repeatMsg}</p>}
         {state.due_open && state.due_open.length > 0 && (
           // answers awaited by a time (D-415)
           <p className="small" data-testid="setup-due-open">
@@ -553,12 +594,24 @@ function BackupBox({ state, onState, pw, setPw }: { state: SetupState; onState: 
   };
   const dt = (ms: number) => new Date(ms).toLocaleString('de-DE', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Berlin' });
   const from = (): { backup: string } | { rows: Record<string, unknown>[] } | null => (source === 'file' ? (file ? { rows: file[table] ?? [] } : null) : source ? { backup: source } : null);
-  const preview = () => {
+  // only the ticked fields of the changed rows (D-452)
+  const [fields, setFields] = useState<string[]>([]);
+  const preview = (only?: string[]) => {
     const f = from();
     if (!f) return setMsg('Erst eine Sicherung wählen.');
     setView(null);
-    void b.restore(table, f, undefined, onlyDriver || null).then((r) => ('error' in r ? setMsg(r.error) : (setView(r), setMsg(''))));
+    void b.restore(table, f, undefined, onlyDriver || null, only?.length ? only : null).then((r) => ('error' in r ? setMsg(r.error) : (setView(r), setMsg(''))));
   };
+  // a table that lost rows, from the backup before (D-442)
+  const fromPrev = (t: string, prev: string) => {
+    setSource(prev);
+    setTable(t);
+    setOnlyDriver('');
+    setFields([]);
+    setView(null);
+    void b.restore(t, { backup: prev }).then((r) => ('error' in r ? setMsg(r.error) : (setView(r), setMsg(''))));
+  };
+  const diffFields = [...new Set((view?.diff ?? []).flatMap((d) => d.fields.map((f) => f.name)))];
   const kb = (n: number) => `${Math.max(1, Math.round(n / 1024)).toLocaleString('de-DE')} KB`;
   const drivers = useMirror((m) => m.store.all('drivers').map((d) => [d.id, d.firstName] as const), []);
   return (
@@ -634,10 +687,24 @@ function BackupBox({ state, onState, pw, setPw }: { state: SetupState; onState: 
             <span className="warn" data-testid="backup-drops">
               {' '}
               Weniger Zeilen als in der Sicherung davor: {check.drops.map((d) => `${d.table} ${d.before} → ${d.now}`).join(', ')}. Prüfen und bei Bedarf aus der älteren Sicherung zurückholen.
+              {check.prev &&
+                check.drops
+                  .filter((d) => RESTORE_TABLES.some(([k]) => k === d.table))
+                  .map((d) => (
+                    <button key={d.table} className="btn small" onClick={() => fromPrev(d.table, check.prev!)} data-testid={`backup-drop-restore-${d.table}`}>
+                      {d.table} aus {check.prev!.replace(/^liefo-/, '').replace(/\.json$/, '')} ansehen
+                    </button>
+                  ))}
             </span>
           ) : null}
         </p>
       )}
+      {state.row_check?.drops?.length ? (
+        // the core tables counted once a day (D-453)
+        <p className="warn" data-testid="row-check-drops">
+          Seit gestern weniger Zeilen: {state.row_check.drops.map((d) => `${d.table} ${d.before} → ${d.now}`).join(', ')}. Mit der letzten Sicherung vergleichen und bei Bedarf zurückholen.
+        </p>
+      ) : null}
       <p className="row-btns">
         {/* downloads and files with a password (D-404) */}
         <input
@@ -712,7 +779,7 @@ function BackupBox({ state, onState, pw, setPw }: { state: SetupState; onState: 
             </select>
           </>
         )}{' '}
-        <button className="btn small" onClick={preview} data-testid="restore-preview">
+        <button className="btn small" onClick={() => (setFields([]), preview())} data-testid="restore-preview">
           Vorschau
         </button>
       </p>
@@ -747,6 +814,21 @@ function BackupBox({ state, onState, pw, setPw }: { state: SetupState; onState: 
               </tbody>
             </table>
           )}
+          {diffFields.length > 1 && view.written === undefined && (
+            // only some fields (D-452): the rest of each row stays as it is, new rows stay out
+            <p className="row-btns" data-testid="restore-fields">
+              Nur diese Felder:{' '}
+              {diffFields.map((f) => (
+                <label key={f} className="toggle">
+                  <input type="checkbox" checked={fields.includes(f)} onChange={(e) => setFields(e.target.checked ? [...fields, f] : fields.filter((x) => x !== f))} data-testid={`restore-field-${f}`} /> {f}
+                </label>
+              ))}{' '}
+              <button className="btn small" disabled={!fields.length} onClick={() => preview(fields)} data-testid="restore-fields-preview">
+                Vorschau nur damit
+              </button>
+            </p>
+          )}
+          {view.fields?.length ? <p className="muted">Nur die Felder {view.fields.join(', ')}; neue Zeilen werden nicht angelegt.</p> : null}
           {view.written !== undefined ? (
             <p className="ok">{view.written} Zeilen zurückgeholt.</p>
           ) : view.fresh + view.changed > 0 ? (
@@ -758,7 +840,7 @@ function BackupBox({ state, onState, pw, setPw }: { state: SetupState; onState: 
                 disabled={confirm !== view.table}
                 onClick={() => {
                   const f = from();
-                  if (f) void b.restore(table, f, confirm, onlyDriver || null).then((r) => ('error' in r ? setMsg(r.error) : (setView(r), setConfirm(''), setUndo(r.undo ?? null))));
+                  if (f) void b.restore(table, f, confirm, onlyDriver || null, view.fields ?? null).then((r) => ('error' in r ? setMsg(r.error) : (setView(r), setConfirm(''), setUndo(r.undo ?? null))));
                 }}
                 data-testid="restore-go"
               >
@@ -896,11 +978,29 @@ function todoItems(state: SetupState, today: string): { key: string; text: strin
   for (const x of (state.due_open ?? []).filter((d) => d.late)) out.push({ key: `due-${x.driver_id}`, text: `Antwort überfällig: ${x.name}`, go: card(x.name) });
   if (state.notice_confirm?.missing.length) out.push({ key: 'notice', text: `Wichtige Nachricht: ${state.notice_confirm.missing.length} nicht bestätigt`, go: go('[data-testid="setup-notice-confirm"]', ['[data-testid="setup"]']) });
   if (state.month_open) out.push({ key: 'month', text: `Monat ${state.month_open.slice(5, 7)}/${state.month_open.slice(0, 4)} abschließen`, go: go('[data-testid="reports-load"]') });
-  if (state.backup_error || (state.backup_check && (!state.backup_check.ok || state.backup_check.drops?.length)))
+  if (state.notice_repeat?.length) out.push({ key: 'repeat', text: 'Unterweisung wiederholen', go: go('[data-testid="setup-notice-repeat"]', ['[data-testid="setup"]']) });
+  if (state.backup_error || state.row_check?.drops?.length || (state.backup_check && (!state.backup_check.ok || state.backup_check.drops?.length)))
     out.push({ key: 'backup', text: 'Sicherung prüfen', go: go('[data-testid="setup-backups"]', ['[data-testid="setup"]', '[data-testid="setup-backups"]']) });
   const soon = (state.former ?? []).filter((f) => f.delete_on && f.delete_on <= berlinDayPlus(today, 14));
   if (soon.length) out.push({ key: 'former', text: `${soon.length} Ehemalige werden bald gelöscht`, go: go('[data-testid="setup-former"]', ['[data-testid="setup"]', '[data-testid="setup-former"]']) });
   return out;
+}
+/** "Heute zu tun" entries hidden until tomorrow (D-446): key → the day they were hidden. */
+const TODO_HIDDEN_KEY = 'liefo-todo-hidden';
+function loadTodoHidden(): Record<string, string> {
+  try {
+    const v = JSON.parse(localStorage.getItem(TODO_HIDDEN_KEY) ?? '{}') as unknown;
+    return typeof v === 'object' && v !== null && !Array.isArray(v) ? (v as Record<string, string>) : {};
+  } catch {
+    return {};
+  }
+}
+function saveTodoHidden(h: Record<string, string>) {
+  try {
+    localStorage.setItem(TODO_HIDDEN_KEY, JSON.stringify(h));
+  } catch {
+    /* private mode */
+  }
 }
 const berlinDayPlus = (day: string, n: number) => new Date(Date.parse(`${day}T12:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10);
 

@@ -3163,7 +3163,7 @@ test('live tab: to do today, rows gone since the backup before, retention, resto
   await expect(page.getByTestId('live-status')).toHaveText('live');
   // to do today, each with the way there (D-417)
   const todo = page.getByTestId('todo-today');
-  await expect(todo).toHaveText('Heute zu tun: eAU fehlt: IdaAntwort überfällig: CanMonat 11/2026 abschließenSicherung prüfen');
+  await expect(todo).toHaveText('Heute zu tun: eAU fehlt: Ida×Antwort überfällig: Can×Monat 11/2026 abschließen×Sicherung prüfen×');
   await todo.screenshot({ path: 'test-results/todo-35.png' });
   await todo.getByTestId('todo-backup').click();
   const bk = page.getByTestId('setup-backups');
@@ -3295,5 +3295,189 @@ test('live tab: notice by vehicle, proof of instruction, proposal without driver
   // personnel numbers that DATEV does not take (D-434)
   await page.getByTestId('payroll-pno-import').setInputFiles({ name: 'p.csv', mimeType: 'text/csv', buffer: Buffer.from('Lea;L-17\n') });
   await expect(page.getByTestId('payroll-msg')).toContainText('nicht DATEV-tauglich, nur 1 bis 5 Ziffern: Lea');
+});
+
+test('live tab: instructions again, to do hidden till tomorrow, rows gone since yesterday, the backup before, only some fields, kept lists counted (D-438, D-442, D-446, D-447, D-452, D-453)', async ({ page }) => {
+  const prev = 'liefo-2026-11-30-1800.json';
+  const setup = {
+    missing: [],
+    migration: '',
+    push_configured: true,
+    alarm_phones: 1,
+    driver_devices: {},
+    integration_keys: 1,
+    selftest: null,
+    last_report: '2026-12-07',
+    former: [],
+    former_auto: false,
+    backup_auto: true,
+    backup_at: Date.UTC(2026, 11, 7, 17),
+    backup_error: null,
+    privacy_log: [],
+    backup_check: { at: Date.UTC(2026, 11, 7, 17, 1), name: 'liefo-2026-12-07-1800.json', ok: true, tables: 14, rows: 3412, drops: [{ table: 'driver_prefs', before: 30, now: 10 }], prev },
+    month_open: null,
+    notice_confirm: null,
+    due_open: [],
+    eau_late: [],
+    notice_repeat: [{ id: 5, at: Date.UTC(2025, 11, 20, 9), text: 'Unterweisung: Helm und Licht.' }],
+    row_check: { day: '2026-12-08', drops: [{ table: 'wish_patterns', before: 30, now: 12 }] },
+    retention: [
+      { what: 'Zustellfotos', keep: '7 Tage' },
+      { what: 'Nachrichten an alle', keep: '30 Tage; wichtige mit Bestätigungen 3 Jahre', count: 3, oldest: '2025-12-20' },
+    ],
+  };
+  const calls = await mockFunction(page, (path, body) => {
+    if (path === '/console/setup') return setup;
+    if (path === '/console/backups') return { backups: [{ name: 'liefo-2026-12-07-1800.json', at: Date.UTC(2026, 11, 7, 17), size: 184_000 }, { name: prev, at: Date.UTC(2026, 10, 30, 17), size: 190_000 }], backup_auto: true, backup_error: null, undo: null, backup_check: setup.backup_check };
+    if (path === '/console/notice') return { notice: { id: 6, at: Date.UTC(2026, 11, 8, 15), text: body.text, read: 0, read_names: [], unread_names: [], to: 'all', targets: 3, reminded_at: null }, push: { sent: 3, failed: 0 }, drivers: 3 };
+    if (path === '/console/restore') {
+      const fields = body.fields as string[] | undefined;
+      const base = { table: 'driver_prefs', rows_backup: 30, rows_now: 10, sample: ['drv_02'] };
+      if (fields) return { ...base, fresh: 0, changed: 1, same: 9, fields, ...(body.confirm ? { written: 1, undo: 'undo-driver_prefs-2026-12-08-1600.json' } : {}) };
+      return { ...base, fresh: 20, changed: 1, same: 9, diff: [{ key: 'drv_02', fields: [{ name: 'max_week_min', now: '600', backup: '1200' }, { name: 'rain_ok', now: 'false', backup: 'true' }] }] };
+    }
+    return undefined;
+  });
+  await page.clock.install({ time: new Date('2026-12-08T15:00:00Z') });
+  await startLive(page);
+  await expect(page.getByTestId('live-status')).toHaveText('live');
+  const todo = page.getByTestId('todo-today');
+  await expect(todo.getByTestId('todo-repeat')).toHaveText('Unterweisung wiederholen');
+  // hidden until tomorrow on this computer (D-446)
+  await todo.getByTestId('todo-hide-repeat').click();
+  await expect(todo.getByTestId('todo-repeat')).toHaveCount(0);
+  expect(await page.evaluate(() => localStorage.getItem('liefo-todo-hidden'))).toBe('{"repeat":"2026-12-08"}');
+  // the instruction of last year again (D-438)
+  await page.getByTestId('setup').locator('> summary').click();
+  const rep = page.getByTestId('setup-notice-repeat');
+  await expect(rep).toContainText('„Unterweisung: Helm und Licht.“ vom 20.12.2025');
+  await rep.getByTestId('setup-notice-repeat-5').click();
+  await expect(page.getByTestId('setup-notice-repeat')).toHaveCount(0);
+  expect(calls.find((c) => c.path === '/console/notice')?.body).toMatchObject({ text: 'Unterweisung: Helm und Licht.', confirm: true });
+  // how many entries the kept lists have now (D-447)
+  const rt = page.getByTestId('setup-retention');
+  await rt.locator('> summary').click();
+  await expect(rt.locator('tr').nth(1)).toHaveText('Nachrichten an alle30 Tage; wichtige mit Bestätigungen 3 Jahre3, ältester 20.12.2025');
+  await rt.screenshot({ path: 'test-results/retention-36.png' });
+  // the backup before the one that lost rows (D-442), rows gone since yesterday (D-453)
+  await todo.getByTestId('todo-backup').click();
+  const bk = page.getByTestId('setup-backups');
+  await expect(bk.getByTestId('row-check-drops')).toContainText('wish_patterns 30 → 12');
+  await bk.getByTestId('backup-drop-restore-driver_prefs').click();
+  expect(calls.filter((c) => c.path === '/console/restore').at(-1)?.body).toMatchObject({ table: 'driver_prefs', backup: prev });
+  // only rain_ok (D-452)
+  await bk.getByTestId('restore-field-rain_ok').check();
+  await bk.getByTestId('restore-fields-preview').click();
+  expect(calls.filter((c) => c.path === '/console/restore').at(-1)?.body).toMatchObject({ table: 'driver_prefs', backup: prev, fields: ['rain_ok'] });
+  await expect(bk.getByTestId('restore-view')).toContainText('Nur die Felder rain_ok; neue Zeilen werden nicht angelegt.');
+  await bk.getByTestId('restore-confirm').fill('driver_prefs');
+  await bk.getByTestId('restore-go').click();
+  expect(calls.filter((c) => c.path === '/console/restore').at(-1)?.body).toMatchObject({ fields: ['rain_ok'], confirm: 'driver_prefs' });
+  await expect(bk.getByTestId('restore-view')).toContainText('1 Zeilen zurückgeholt.');
+  await bk.screenshot({ path: 'test-results/backups-36.png' });
+});
+
+test('live tab: sick child apart, instructions per driver, same personnel number, answering his words, slow hours, notice templates with options, DATEV checked, corrections file, cash confirmed in the app (D-436, D-440, D-441, D-444, D-445, D-448, D-449, D-450, D-451, D-455)', async ({ page }) => {
+  const plan = () => ({
+    today: '2026-12-08',
+    wishes: [
+      { day: '2026-12-09', driver_id: 'drv_01', first_name: 'Lea', from_min: 660, to_min: 900, confirmed_from: null, confirmed_to: null, cancelled: false },
+      { day: '2026-12-09', driver_id: 'drv_02', first_name: 'Can', from_min: 660, to_min: 900, confirmed_from: null, confirmed_to: null, cancelled: false },
+    ],
+    week: Array.from({ length: 7 }, (_, i) => ({ day: `2026-12-${String(8 + i).padStart(2, '0')}`, need: null })),
+    month_minutes: { drv_01: { driven_min: 2400, planned_min: 0 }, drv_02: { driven_min: 300, planned_min: 0 } },
+    reliability: { drv_02: { shifts: 1, late: 0, missed: 0, cancelled: 0, returned: 0, sick: 0, child: 1 } },
+    direct_messages: { drv_02: { id: 9, at: Date.UTC(2026, 11, 8, 12), text: 'Kannst du morgen früh?', read: true, reply: 'text', replyText: 'Erst ab 10 Uhr' } },
+    personnel_no: { drv_01: '17', drv_02: '17' },
+    child_sick_year: { drv_02: 2 },
+    instructions: [{ id: 1, at: Date.UTC(2026, 10, 2, 9), text: 'Unterweisung: Helm und Licht.', all: true, targets: ['drv_01', 'drv_02'], read: { drv_01: Date.UTC(2026, 10, 2, 10) } }],
+    counter_waits: [{ restaurant_id: 'rst_burgerwerk', name: 'Burgerwerk', avg_7: 5, avg_30: 4.2, days_30: 12, slow_hours: [{ hour: 13, avg_min: 7.5 }] }],
+    month_closed: {
+      '2026-11': { at: Date.UTC(2026, 11, 2, 9), totals: {}, history: [{ at: Date.UTC(2026, 11, 3, 10), reason: 'Bericht 28.11. nachgetragen', changes: 'Can +1 h' }] },
+      '2026-12': { at: Date.UTC(2026, 11, 8, 9), totals: { drv_01: { name: 'Lea', hours: 6.5, pay_cents: 9100, sick_hours: 0 }, drv_02: { name: 'Can', hours: 2, pay_cents: 2800, sick_hours: 0 } } },
+    },
+    cash_acks: { drv_01: { '2026-12': { at: Date.UTC(2026, 11, 8, 15), collected_cents: 3000, handed_cents: 2500 } } },
+    settings: { max_shift_min: null, min_rest_min: null, law_rest_min: 600 },
+  });
+  const lea = { driverId: 'drv_01', name: 'Lea', hours: 6.5, delivered: 13, perHour: 2, km: 30, emptyKmShare: 0.3, avgDeliveryMin: 30, onTimeShare: 1, complaints: 0, tipsCents: 600, payCents: 9100, breakMin: 30, firstStartMin: 660, cashCents: 3000, handedCents: 2500 };
+  const can = { ...lea, driverId: 'drv_02', name: 'Can', hours: 2, payCents: 2800, tipsCents: 0, cashCents: null, handedCents: null };
+  const leaNov = { ...lea, hours: 2, payCents: 2800, tipsCents: 0, cashCents: null, handedCents: null };
+  const calls = await mockFunction(page, (path, body) => {
+    if (path === '/console/wishes') return plan();
+    if (path === '/console/reports')
+      return {
+        reports: [
+          { day: '2026-12-07', data: { day: '2026-12-07', orders: 20, delivered: 20, driverRows: [lea, can], shiftPlan: [{ driverId: 'drv_01', name: 'Lea', from: 660, to: 1050, cancelled: false, noShow: false }] } },
+          { day: '2026-11-28', data: { day: '2026-11-28', orders: 5, delivered: 5, driverRows: [leaNov], shiftPlan: [] } },
+        ],
+        acks: [],
+      };
+    if (path === '/console/driver-message') return { message: { id: 10, at: Date.UTC(2026, 11, 8, 15), text: body.text, read: false, re: 'Erst ab 10 Uhr' }, push: { sent: 1, failed: 0 } };
+    if (path === '/console/personnel-nos') return { personnel_no: { drv_01: '17', drv_02: '17' }, set: 2, errors: [] };
+    return undefined;
+  });
+  await page.clock.install({ time: new Date('2026-12-08T15:00:00Z') });
+  await startLive(page);
+  await expect(page.getByTestId('live-status')).toHaveText('live');
+  await page.getByTestId('wishes-load').click();
+  // the slow hours at the counter (D-449)
+  await expect(page.getByTestId('counter-slow-hours')).toHaveText('· lang um Burgerwerk: 13 Uhr (7,5 min)');
+  // Can's card (D-436, D-440, D-441, D-448)
+  await page.getByTestId('driver-search').fill('Can');
+  const mh = page.getByTestId('month-hours');
+  await expect(mh).toContainText('Kind krank (30 Tage): 1× – zählt nicht als Fehlen');
+  const ex = mh.getByTestId('driver-extras');
+  await expect(ex.getByTestId('driver-child-sick')).toHaveText('Kind krank 2026: 2 Tage (§ 45 SGB V, nicht seine eigene Krankheit)');
+  await expect(ex.getByTestId('driver-instructions')).toHaveText('Unterweisungen: 0 von 1 bestätigt – offene stehen in seiner App');
+  await expect(ex.getByTestId('driver-pno-dup')).toContainText('Gleiche Personalnummer wie Lea.');
+  // an answer to his words (D-445)
+  await ex.getByTestId('driver-message-re').fill('Ok, dann ab 10.');
+  await ex.getByTestId('driver-message-re-send').click();
+  await expect.poll(() => calls.find((c) => c.path === '/console/driver-message')?.body).toMatchObject({ driver_id: 'drv_02', text: 'Ok, dann ab 10.', re_id: 9 });
+  await mh.screenshot({ path: 'test-results/driver-card-36.png' });
+  // a notice template with important and to whom (D-451)
+  const nb = page.getByTestId('notice-box');
+  await nb.locator('> summary').click();
+  await nb.getByTestId('notice-to').selectOption('ebike');
+  await nb.getByTestId('notice-confirm').check();
+  await nb.getByTestId('notice-text').fill('Akkus vor der Schicht voll laden.');
+  await nb.getByTestId('notice-save-template').click();
+  await nb.getByTestId('notice-to').selectOption('all');
+  await nb.getByTestId('notice-confirm').uncheck();
+  await nb.getByTestId('notice-text').fill('');
+  await nb.getByTestId('notice-template').selectOption({ label: 'Akkus vor der Schicht voll laden.' });
+  await expect(nb.getByTestId('notice-to')).toHaveValue('ebike');
+  await expect(nb.getByTestId('notice-confirm')).toBeChecked();
+
+  await page.getByTestId('reports-load').click();
+  // DATEV: a line far off the month before is ticked as checked or asked again (D-450)
+  const pc = page.getByTestId('payroll-columns');
+  await pc.locator('> summary').click();
+  await page.getByTestId('payroll-codes').locator('> summary').click();
+  await pc.getByTestId('payroll-code-pay').fill('200');
+  await page.getByTestId('payroll-datev').click();
+  const check = page.getByTestId('payroll-check');
+  await check.getByTestId('payroll-check-go').click();
+  await expect(page.getByTestId('payroll-msg')).toHaveText('1 auffällige Zeile (über 50 % zum Vormonat) nicht als geprüft markiert. Noch einmal klicken lädt trotzdem herunter.');
+  await check.getByTestId('datev-odd-ok').check();
+  await expect(check.getByTestId('datev-row-odd')).not.toHaveClass(/warn/);
+  await check.screenshot({ path: 'test-results/datev-36.png' });
+  const dl = page.waitForEvent('download');
+  await check.getByTestId('payroll-check-go').click();
+  expect((await dl).suggestedFilename()).toBe('liefo-datev-2026-12.txt');
+  // all corrections with their reason (D-455)
+  const hdl = page.waitForEvent('download');
+  await page.getByTestId('payroll-closed').getByTestId('payroll-history-csv').click();
+  const hist = await (await (await hdl).createReadStream()).toArray().then((b) => Buffer.concat(b).toString('utf8'));
+  expect(hist.replace(/^﻿/, '').split('\r\n').slice(0, 2)).toEqual(['Monat;neu abgeschlossen am;Änderung;Grund', '11/2026;03.12.2026;"Can +1 h";"Bericht 28.11. nachgetragen"']);
+  // the cash receipt says what the driver confirmed in his app (D-444)
+  await page.evaluate(() => {
+    window.print = () => undefined;
+  });
+  await page.getByTestId('cash-print-btn').click();
+  await expect(page.getByTestId('cash-month-print').getByTestId('cash-print-ack')).toHaveText('In der Fahrer-App bestätigt am 08.12.2026, 16:00.');
+  // the same personnel number from a file (D-441)
+  await page.getByTestId('payroll-pno-import').setInputFiles({ name: 'p.csv', mimeType: 'text/csv', buffer: Buffer.from('Lea;17\nCan;17\n') });
+  await expect(page.getByTestId('payroll-msg')).toContainText('gleiche Nummer bei Lea und Can (17)');
 });
 

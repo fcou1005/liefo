@@ -1,6 +1,6 @@
 import { Store, type Shift } from '@liefo/engine';
 import { describe, expect, it } from 'vitest';
-import { askResultText, breakHint, checkinText, checkinVia, coverDraft, coverDrafts, driverCardLines, partSuggestion, routesText, skipText, startRows, asksText, bonusExperience, callsText, coverCell, cellStatus, plannedFactor, previewText, rainText, weekAskText, confirmedExtra, hourCounts, needDiff, projectedPay, proposePlan, quietAnswers, reliabilityText, ruleProblems, specialGapText, unreliable, weekMinutes, weekStartOf, type PlanWish } from './shiftplan';
+import { askResultText, breakHint, checkinText, checkinVia, coverDraft, coverDrafts, driverCardLines, partSuggestion, routesText, skipText, startRows, asksText, bonusExperience, callsText, coverCell, cellStatus, plannedFactor, previewText, rainText, weekAskText, confirmedExtra, hourCounts, needDiff, projectedPay, proposePlan, quietAnswers, reliabilityText, instructionCount, samePersonnelNo, ruleProblems, specialGapText, unreliable, weekMinutes, weekStartOf, type PlanWish } from './shiftplan';
 
 const wish = (driver_id: string, from_min: number, to_min: number, more: Partial<PlanWish> = {}): PlanWish => ({
   day: '2026-12-10',
@@ -407,3 +407,31 @@ describe('sick and more hours on the driver card (D-296, D-303)', () => {
     expect(reliabilityText({ shifts: 2, late: 0, missed: 0, cancelled: 0, sick: 1 })).toBe('2 Schichten in 30 Tagen · alle wie geplant · 1× krank');
   });
 });
+
+describe('child sick apart, instructions per driver, the same personnel number (D-436, D-440, D-441)', () => {
+  it('names a sick child on its own (D-436)', () => {
+    expect(reliabilityText({ shifts: 2, late: 0, missed: 0, cancelled: 0, sick: 1, child: 2 })).toBe('2 Schichten in 30 Tagen · alle wie geplant · 1× krank · 2× Kind krank');
+    expect(reliabilityText({ shifts: 0, late: 0, missed: 0, cancelled: 0, child: 1 })).toBe('0 Schichten in 30 Tagen · 1× Kind krank');
+  });
+
+  it('counts the important notices for a driver and those he confirmed (D-440)', () => {
+    const now = Date.UTC(2026, 11, 8);
+    const day = 86_400_000;
+    const list: { at: number; all: boolean; targets: string[]; read: Record<string, number> }[] = [
+      { at: now - 10 * day, all: true, targets: ['a'], read: { a: now } },
+      { at: now - 400 * day, all: true, targets: ['a'], read: {} },
+      // to all, a year ago: also for b, who came later
+      { at: now - 100 * day, all: true, targets: ['a'], read: {} },
+      { at: now - 5 * day, all: false, targets: ['c'], read: {} },
+    ];
+    expect(instructionCount(list, 'a', now)).toEqual({ ok: 1, of: 3 });
+    expect(instructionCount(list, 'b', now)).toEqual({ ok: 0, of: 2 });
+    expect(instructionCount(undefined, 'a', now)).toEqual({ ok: 0, of: 0 });
+  });
+
+  it('finds the same personnel number at another driver (D-441)', () => {
+    expect(samePersonnelNo({ a: '17', b: ' 17', c: '18' }, 'a', '17')).toEqual(['b']);
+    expect(samePersonnelNo({ a: '17' }, 'a', '')).toEqual([]);
+  });
+});
+

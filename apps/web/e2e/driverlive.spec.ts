@@ -795,7 +795,7 @@ test('driver app live: no more requests today, quiet until 9, part of a shift, t
   await first.getByTestId('open-part-to').selectOption('900');
   await first.screenshot({ path: 'test-results/driver-part.png' });
   await first.getByTestId('open-part-take').click();
-  expect(takes[0]).toMatchObject({ id: 7, from_min: 660, to_min: 900 });
+  await expect.poll(() => takes[0]).toMatchObject({ id: 7, from_min: 660, to_min: 900 });
 
   // too late: on the waiting list (D-220)
   await page.getByTestId('open-shift').last().getByTestId('open-take').click();
@@ -1478,5 +1478,76 @@ test('driver app live: child sick, an answer in his own words, the hours left th
   await page.getByTestId('sick-2').click();
   await expect.poll(() => calls.find((c) => c.path === '/driver/sick')?.body).toEqual({ days: 2, child: true });
   await expect(page.getByTestId('sick')).toContainText('Kind krank gemeldet. Gute Besserung!');
+});
+
+test('driver app live: instructions of the year, the answer to his words, the badge, the week before taking a shift, cash of the month confirmed (D-439, D-443, D-444, D-445, D-454)', async ({ page }) => {
+  const calls: { path: string; body: Record<string, unknown> }[] = [];
+  let confirmed = false;
+  let cashAck: Record<string, number> | null = null;
+  const plan = () => ({
+    wishes: [],
+    offers: [],
+    open_shifts: [{ id: 7, day: '2026-12-13', from_min: 600, to_min: 1020, needs_approval: false, mine: false, bonus_cents: 0, fits: true, room_after_min: -120 }],
+    notice: { id: 4, at: Date.UTC(2026, 11, 8, 13), text: 'Neue Abholtheke im Burgerwerk.', read: false },
+    message: { id: 10, at: Date.UTC(2026, 11, 8, 15), text: 'Ok, dann ab 10.', read: false, reply: null, re: 'Erst ab 10 Uhr' },
+    ...(confirmed ? {} : { instructions: [{ id: 5, at: Date.UTC(2026, 10, 2, 9), text: 'Unterweisung: Helm und Licht.' }] }),
+  });
+  const day = { driverId: 'drv_lea', name: 'Lea', hours: 6, delivered: 12, perHour: 2, km: 30, emptyKmShare: 0.3, avgDeliveryMin: 30, onTimeShare: 1, complaints: 0, tipsCents: 0, payCents: 8400, breakMin: 30, firstStartMin: 660, cashCents: 3000, handedCents: 2500 };
+  await page.addInitScript(() => {
+    const w = window as unknown as { __badge: (number | null)[] };
+    w.__badge = [];
+    Object.assign(navigator, {
+      setAppBadge: async (n?: number) => void w.__badge.push(n ?? null),
+      clearAppBadge: async () => void w.__badge.push(0),
+    });
+  });
+  await page.route('**/functions/v1/liefo/**', async (route) => {
+    const req = route.request();
+    const path = new URL(req.url()).pathname.replace(/.*\/liefo/, '');
+    if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': '*' } });
+    const json = (b: unknown) => route.fulfill({ status: 200, contentType: 'application/json', headers: { 'access-control-allow-origin': '*' }, body: JSON.stringify(b) });
+    if (path === '/driver/login') return json({ token: 'drv-token-e2e', driver_id: 'drv_lea', topic: 'drv-e2e' });
+    if (path === '/driver/state') return json({ now: 50_000, epoch_ms: Date.UTC(2026, 11, 8, 11), console_online: true, tables: { drivers: [driver], vehicles: [{ id: 'veh_lea', type: 'bike', speedFactor: 1, capacity: 2 }] } });
+    if (path === '/driver/cash') return json({ day: '2026-12-08', collected_cents: 0, shift_cents: 0, handed_cents: 0 });
+    const body = JSON.parse(req.postData() ?? '{}') as Record<string, unknown>;
+    calls.push({ path, body });
+    if (path === '/driver/instruction-confirm') confirmed = true;
+    if (path === '/driver/month')
+      return json({ month: '2026-12', months: ['2026-11', '2026-12'], days: [{ day: '2026-12-07', row: day, plan: null }], ack: null, cash: { collected_cents: 3000, handed_cents: 2500 }, cash_ack: cashAck });
+    if (path === '/driver/cash-ack') {
+      cashAck = { at: Date.UTC(2026, 11, 8, 15, 50), collected_cents: 3000, handed_cents: 2500 };
+      return json({ month: '2026-12', cash: { collected_cents: 3000, handed_cents: 2500 }, cash_ack: cashAck });
+    }
+    if (path === '/driver/absences' || path === '/driver/prefs') return json({ absences: [], max_week_min: null, min_week_min: null, quiet_from_min: null, quiet_days: [], quiet_end_min: null, rest_until: null, rain_ok: false, more_until: null, ...plan() });
+    return json({ ...plan(), running: false });
+  });
+  await page.clock.install({ time: new Date('2026-12-08T15:45:00Z') });
+  await page.goto('./#/driver?live=1');
+  for (const k of '1001') await page.getByRole('button', { name: k, exact: true }).click();
+  // the instruction of the year counts too, and stands on the icon (D-439, D-443)
+  await expect(page.getByTestId('driver-unread')).toHaveText('✉ 3');
+  await expect.poll(() => page.evaluate(() => (window as unknown as { __badge: (number | null)[] }).__badge.at(-1))).toBe(3);
+  const pinned = page.getByTestId('pinned');
+  await expect(pinned.getByTestId('driver-instruction')).toContainText('02.11.2026: Unterweisung: Helm und Licht.');
+  // the answer to his words (D-445)
+  await expect(pinned.getByTestId('message-re')).toHaveText('Auf deine Antwort „Erst ab 10 Uhr“:');
+  await pinned.screenshot({ path: 'test-results/driver-pinned-36.png' });
+  await pinned.getByTestId('instruction-confirm-5').click();
+  await expect.poll(() => calls.find((c) => c.path === '/driver/instruction-confirm')?.body).toEqual({ id: 5 });
+  await expect(page.getByTestId('driver-unread')).toHaveText('✉ 2');
+  await expect.poll(() => page.evaluate(() => (window as unknown as { __badge: (number | null)[] }).__badge.at(-1))).toBe(2);
+  // what the law leaves that week (D-454)
+  const box = page.getByTestId('driver-wishes');
+  await box.locator('> summary').click();
+  await expect(box.getByTestId('open-room')).toHaveText('· zu viel für diese Woche (noch 5 h)');
+  await box.getByTestId('open-shift').screenshot({ path: 'test-results/driver-open-room.png' });
+  // cash of the month confirmed (D-444)
+  const month = page.getByTestId('driver-month');
+  await month.locator('> summary').click();
+  await expect(month.getByTestId('month-cash')).toContainText('Bargeld im Monat: 30,00 € kassiert, 25,00 € abgegeben, offen 5,00 €.');
+  await month.getByTestId('month-cash-ack').click();
+  await expect(month.getByTestId('month-cash-acked')).toHaveText('✓ Von dir bestätigt am 08.12.');
+  expect(calls.find((c) => c.path === '/driver/cash-ack')?.body).toEqual({ month: '2026-12' });
+  await month.getByTestId('month-cash').screenshot({ path: 'test-results/driver-month-cash.png' });
 });
 

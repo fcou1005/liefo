@@ -2,7 +2,15 @@
  * The settings a console keeps in this browser (D-372): payroll columns with wage types and DATEV numbers, templates
  * for notices and messages, the night rest. Exported as one JSON file and read in on another computer.
  */
-export const SETTINGS_KEYS = ['liefo-payroll-columns', 'liefo-notice-templates', 'liefo-message-templates', 'liefo-night-rest', 'liefo-driver-groups', 'liefo-message-template-due'] as const;
+export const SETTINGS_KEYS = [
+  'liefo-payroll-columns',
+  'liefo-notice-templates',
+  'liefo-message-templates',
+  'liefo-night-rest',
+  'liefo-driver-groups',
+  'liefo-message-template-due',
+  'liefo-notice-template-opts',
+] as const;
 export type SettingsKey = (typeof SETTINGS_KEYS)[number];
 
 export interface SettingsFile {
@@ -34,6 +42,14 @@ function valid(k: SettingsKey, v: unknown): v is string {
     if (k === 'liefo-payroll-columns') return typeof x === 'object' && x !== null && !Array.isArray(x);
     // the deadline per message template (D-433): text → minutes
     if (k === 'liefo-message-template-due') return typeof x === 'object' && x !== null && !Array.isArray(x) && Object.values(x).every((v) => typeof v === 'number');
+    // what a notice template keeps besides its text (D-451): important and to whom
+    if (k === 'liefo-notice-template-opts')
+      return (
+        typeof x === 'object' &&
+        x !== null &&
+        !Array.isArray(x) &&
+        Object.values(x).every((v) => typeof v === 'object' && v !== null && typeof (v as { confirm?: unknown }).confirm === 'boolean' && typeof (v as { to?: unknown }).to === 'string')
+      );
     // groups of drivers (D-385): name → ids
     if (k === 'liefo-driver-groups') return typeof x === 'object' && x !== null && !Array.isArray(x) && Object.values(x).every((v) => Array.isArray(v) && v.every((id) => typeof id === 'string'));
     return Array.isArray(x) && x.every((t) => typeof t === 'string' && t.length <= 500);
@@ -75,4 +91,27 @@ export const SETTINGS_NAMES: Record<SettingsKey, string> = {
   'liefo-night-rest': 'Nachtruhe',
   'liefo-driver-groups': 'Fahrergruppen',
   'liefo-message-template-due': 'Antwortfristen der Vorlagen',
+  'liefo-notice-template-opts': 'Vorlagen an alle: wichtig und Empfänger',
 };
+
+/** What a notice template keeps besides its text (D-451). */
+export interface NoticeTemplateOpts {
+  confirm: boolean;
+  to: string;
+}
+const OPTS_KEY = 'liefo-notice-template-opts';
+export function loadNoticeTemplateOpts(store: Storage = localStorage): Record<string, NoticeTemplateOpts> {
+  try {
+    const v = store.getItem(OPTS_KEY);
+    return v && valid(OPTS_KEY, v) ? (JSON.parse(v) as Record<string, NoticeTemplateOpts>) : {};
+  } catch {
+    return {};
+  }
+}
+export function saveNoticeTemplateOpts(opts: Record<string, NoticeTemplateOpts>, store: Storage = localStorage): void {
+  try {
+    store.setItem(OPTS_KEY, JSON.stringify(opts));
+  } catch {
+    /* private mode */
+  }
+}

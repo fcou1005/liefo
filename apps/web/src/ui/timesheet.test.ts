@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { DayDriver, DayReport } from './dayReport';
-import { ackText, breakCheck, cleanWageType, correctionCsv, datevCorrections, datevLodas, datevSums, eauMissingDays, monthCashOpen, monthCheck, monthCorrections, monthRests, monthTotals, parsePersonnelCsv, payrollCsv, personnelCsv, sfnHours, sickHours, timesheet, timesheetCsv } from './timesheet';
+import { ackText, breakCheck, cleanWageType, correctionCsv, correctionHistoryCsv, datevCorrections, datevLodas, datevSums, eauMissingDays, monthCashOpen, monthCheck, monthCorrections, monthRests, monthTotals, parsePersonnelCsv, payrollCsv, personnelCsv, sfnHours, sickHours, timesheet, timesheetCsv } from './timesheet';
 
 const row = (name: string, hours: number, more: Partial<DayDriver> = {}): DayDriver => ({
   driverId: `drv_${name.toLowerCase()}`,
@@ -261,6 +261,24 @@ describe('timesheet per driver and month (D-138)', () => {
     expect(d.skipped).toEqual(['Can', 'Ida']);
     expect(d.text).toContain('* ohne Personalnummer (Ziffern), nicht enthalten: Can, Ida');
     expect(d.lines).toBe(2);
+  });
+});
+
+describe('corrections of all closed months (D-455)', () => {
+  it('writes one line per correction with its reason, oldest month first', () => {
+    const c = correctionHistoryCsv({
+      '2026-12': { at: 1, history: [{ at: Date.UTC(2027, 0, 9, 10), reason: 'Tag "nachgetragen"', changes: 'Lea +0,5 h' }] },
+      '2026-11': { at: 1, history: [{ at: Date.UTC(2026, 11, 3, 10), reason: 'Bericht 28.11.', changes: 'Can +1 h' }] },
+      '2026-10': { at: 1 },
+    });
+    expect(c.lines).toBe(2);
+    expect(c.text.replace(/^﻿/, '').split('\r\n')).toEqual([
+      'Monat;neu abgeschlossen am;Änderung;Grund',
+      '11/2026;03.12.2026;"Can +1 h";"Bericht 28.11."',
+      '12/2026;09.01.2027;"Lea +0,5 h";"Tag ""nachgetragen"""',
+      '',
+    ]);
+    expect(correctionHistoryCsv({}).lines).toBe(0);
   });
 });
 

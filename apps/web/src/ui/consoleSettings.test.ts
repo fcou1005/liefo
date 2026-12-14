@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { exportSettings, importSettings } from './consoleSettings';
+import { exportSettings, importSettings, loadNoticeTemplateOpts, saveNoticeTemplateOpts } from './consoleSettings';
 
 const mem = (init: Record<string, string> = {}) => {
   const m = new Map(Object.entries(init));
@@ -34,3 +34,16 @@ describe('console settings to another computer (D-372)', () => {
     expect(importSettings(b, JSON.stringify({ liefo_settings: 1, values: { 'liefo-driver-groups': '{"Abendteam":"drv_lea"}' } }))).toEqual({ error: 'Wert für liefo-driver-groups passt nicht' });
   });
 });
+
+describe('notice templates keep important and to whom (D-451)', () => {
+  it('saves, loads and takes them over with the settings file', () => {
+    const a = mem();
+    saveNoticeTemplateOpts({ 'Helm auf!': { confirm: true, to: 'bike' } }, a);
+    expect(loadNoticeTemplateOpts(a)).toEqual({ 'Helm auf!': { confirm: true, to: 'bike' } });
+    const b = mem();
+    expect(importSettings(b, JSON.stringify(exportSettings(a)))).toEqual({ taken: ['liefo-notice-template-opts'] });
+    expect(importSettings(b, JSON.stringify({ liefo_settings: 1, values: { 'liefo-notice-template-opts': '{"x":{"confirm":"ja"}}' } }))).toEqual({ error: 'Wert für liefo-notice-template-opts passt nicht' });
+    expect(loadNoticeTemplateOpts(mem({ 'liefo-notice-template-opts': '[1]' }))).toEqual({});
+  });
+});
+

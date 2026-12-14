@@ -984,6 +984,12 @@ export function supabaseDb(url: string, serviceKey: string): Db {
       }
       return out;
     },
+    async countRows(table) {
+      // the rows of a core table (D-453), counted by the database
+      const r = await sb.from(table).select('*', { count: 'exact', head: true });
+      check(r);
+      return r.count ?? 0;
+    },
     async dump(table) {
       // in pages of 1000 (PostgREST's limit), at most 50 000 rows
       const out: Record<string, unknown>[] = [];

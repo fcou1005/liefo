@@ -947,3 +947,43 @@ Die Spalten und die Tabelle kommen mit `20261210000001_bonus_free_swap.sql` (bis
 
 **D-435 Ungelesen oben.** Die Fahrer-App zeigt im Kopf „✉ 2“ für ungelesene Nachricht an alle und Einzelnachricht; nach Lesen oder Antworten zählt sie herunter.
 
+**D-436 Kind krank zählt nicht gegen ihn.** Die Zuverlässigkeit über 30 Tage zählt Krankmeldungen für ein Kind (D-419) getrennt von der eigenen Krankheit (`child`). Wie Krankheit sind sie weder Schicht noch Absage noch „nicht da“. Die Fahrerkarte zeigt „Kind krank (30 Tage): 1× – zählt nicht als Fehlen“, die Hinweise am Schichtplan lassen es aus.
+
+**D-437 Offene Schicht nur im Wochenrahmen.** „Übernehmen“ einer offenen Schicht (auch ein Teil, D-221) prüft, was das Gesetz in der Woche dieser Schicht noch lässt: höchstens 60 h in der Woche und 48 h im Schnitt über 24 Wochen (§ 3 ArbZG), mit gefahrenen und bestätigten Schichten. Passt sie nicht, antwortet der Server 409 „Diese Woche gehen für dich noch 5 h …“.
+
+**D-438 Unterweisung jährlich wiederholen.** Eine wichtige Nachricht mit Bestätigung (D-391), die 335 Tage alt ist und seitdem nicht mit demselben Text wieder ging, steht in der Checkliste unter „Unterweisung wiederholen (mindestens jährlich, § 12 ArbSchG)“ mit „Erneut senden (wichtig, an alle)“ und in „Heute zu tun“ (`notice_repeat`, höchstens 3).
+
+**D-439 Unterweisung für neue Fahrer.** Wichtige Nachrichten an alle aus den letzten 12 Monaten, die ein Fahrer nicht bestätigt hat, stehen oben in seiner App mit „Gelesen und verstanden“, auch wenn er erst später dazukam (`instructions` in `/driver/wishes`, `/driver/instruction-confirm`). Sie zählen im Ungelesen-Zähler (D-435) mit.
+
+**D-440 Unterweisungen je Fahrer.** Die Fahrerkarte zeigt „Unterweisungen: 3 von 4 bestätigt“. Gezählt werden die wichtigen Nachrichten an ihn, die er bestätigt hat, und die an alle aus den letzten 12 Monaten (`instructions` im Plan). Die DSGVO-Auskunft (D-328) enthält sie mit dem Zeitpunkt der Bestätigung.
+
+**D-441 Doppelte Personalnummer.** Die Fahrerkarte warnt „Gleiche Personalnummer wie Lea“, der Import (D-380) nennt „gleiche Nummer bei Lea und Can (17)“. Gespeichert wird trotzdem.
+
+**D-442 Aus der Sicherung davor ansehen.** Meldet der Lesetest weniger Zeilen als in der Sicherung davor (D-416), hat jede betroffene Tabelle einen Knopf „… aus liefo-2026-11-30-1800 ansehen“: er wählt diese Sicherung und Tabelle und zeigt die Vorschau (D-366). Zurückgeholt wird erst nach der Bestätigung.
+
+**D-443 Zahl auf dem App-Symbol.** Die Fahrer-App setzt die Zahl der ungelesenen Nachrichten und offenen Unterweisungen auch auf das App-Symbol (Badging API). Das geht auf dem iPhone ab iOS 16.4, wenn Liefo zum Home-Bildschirm hinzugefügt ist und Mitteilungen erlaubt sind; Android zeigt stattdessen selbst einen Punkt bei ungelesenen Benachrichtigungen.
+
+**D-444 Bargeld im Monat bestätigen.** „Mein Monat“ zeigt das Bargeld des Monats (kassiert, abgegeben, offen) mit „Bargeld stimmt“ (`/driver/cash-ack`). Der Server rechnet die Summen selbst aus den Tagesberichten und speichert sie mit der Uhrzeit, 13 Monate lang (`ops.cashAcks`). Die Bargeld-Quittung (D-432) zeigt „In der Fahrer-App bestätigt am …“ oder was sich seitdem geändert hat; sie ersetzt keine Unterschrift.
+
+**D-445 Auf seine Worte antworten.** Hat ein Fahrer in eigenen Worten geantwortet (D-420), hat die Fahrerkarte „Antworten“. Die neue Nachricht trägt sein Zitat, die App zeigt „Auf deine Antwort „…“:“ darüber (`re_id`, `re`).
+
+**D-446 Heute zu tun ausblenden.** Jeder Eintrag in „Heute zu tun“ (D-417) hat „×“ und bleibt auf diesem Rechner bis morgen weg (`liefo-todo-hidden`).
+
+**D-447 Aufbewahrung mit Zahlen.** Die Liste der Löschfristen (D-426) zeigt, wo Liefo zählen kann, wie viele Einträge es gibt und den ältesten: Einzelnachrichten, Nachrichten an alle, Datenschutz-Protokoll, Krankmeldungen, Sicherungen, Bargeld-Bestätigungen. So sieht man, ob das Aufräumen läuft.
+
+**D-448 Kind-krank-Tage im Jahr.** Die Fahrerkarte zeigt „Kind krank 2026: 3 Tage“ aus dem Krankmeldungs-Protokoll, Kalendertage bis heute. Wie viele Tage die Krankenkasse zahlt, prüft Liefo nicht.
+
+**D-449 Lange Stunden an der Theke in der Konsole.** „Ø an der Theke“ (D-368) nennt je Restaurant die Stunden der letzten 7 Tage über 6 Minuten Wartezeit (`slow_hours`, höchstens 3), aus denselben Daten wie das Tablet (D-410, D-429).
+
+**D-450 DATEV-Zeilen als geprüft abhaken.** Auffällige Zeilen der DATEV-Vorschau (D-428) haben ein Häkchen „geprüft“. Ist eine nicht abgehakt, fragt der Download einmal nach; der zweite Klick lädt trotzdem.
+
+**D-451 Vorlagen merken wichtig und Empfänger.** Eine Vorlage für Nachrichten an alle speichert, ob sie wichtig ist und an wen sie geht; beim Wählen wird beides gesetzt (`liefo-notice-template-opts`, auch im Einstellungs-Export D-372).
+
+**D-452 Nur einzelne Felder zurückholen.** In der Vorschau des Zurückholens (D-427) lassen sich Felder ankreuzen. „Vorschau nur damit“ und „Zurückholen“ übernehmen dann nur diese Felder in die geänderten Zeilen; der Rest der Zeile bleibt, neue Zeilen werden nicht angelegt (`fields`).
+
+**D-453 Zeilen täglich zählen.** Einmal am Tag (beim Laden der Checkliste und in der 18-Uhr-Prüfung) zählt der Server die Zeilen von `driver_prefs`, `wish_patterns`, `timesheet_acks`, `cash_handovers` und `driver_lang`, ohne Speicher-Bucket. Hat eine Tabelle mit mindestens 20 Zeilen seit gestern über 20 % verloren, steht das unter „Sicherungen“ und die Alarm-Handys hören einmal ruhig „Liefo: Zeilen verschwunden?“ (`ops.rowCheck`). `shift_wishes` fehlt absichtlich, weil das Aufräumen sie jeden Tag kürzt.
+
+**D-454 Wochenrest bei offenen Schichten.** In der Fahrer-App steht an einer offenen Schicht „danach noch 2 h in dieser Woche“ oder „zu viel für diese Woche (noch 5 h)“, sobald der Rest unter 20 Stunden fällt (`room_after_min`).
+
+**D-455 Korrekturen als CSV.** „Korrekturen als CSV“ beim abgeschlossenen Monat schreibt alle Korrekturen mit Grund (D-424) aller abgeschlossenen Monate: Monat, neu abgeschlossen am, Änderung, Grund, für das Steuerbüro.
+
