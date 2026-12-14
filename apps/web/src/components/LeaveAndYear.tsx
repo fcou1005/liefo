@@ -506,7 +506,7 @@ export function LeaveCalendar({ plan, onChange }: { plan: Plan; onChange: (p: Pa
       <p className="small row-btns" data-testid="leave-round">
         {plan.leave_round ? (
           <>
-            Urlaubsrunde {plan.leave_round.year} offen, Wünsche bis {dm(plan.leave_round.until)}.{' '}
+            Urlaubsrunde {plan.leave_round.year} offen, Wünsche bis {dm(plan.leave_round.until)}{' '}
             <button className="btn small" onClick={() => void startRound(true)} data-testid="leave-round-close">
               Runde beenden
             </button>

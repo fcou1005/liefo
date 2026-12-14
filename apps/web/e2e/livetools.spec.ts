@@ -4602,7 +4602,7 @@ test('live tab: the leave round answered at once, shifts in a granted leave give
   await expect(cal.getByTestId('leave-rules-specials')).toContainText('Sondertage ohne Sperre: 31.12.');
   await cal.getByTestId('leave-feed-make').click();
   await expect(cal.getByTestId('leave-feed-url')).toContainText('/functions/v1/liefo/leave/tokE2E43.ics');
-  await expect(cal.getByTestId('leave-round')).toContainText('Urlaubsrunde 2027 offen, Wünsche bis 15.01.');
+  await expect(cal.getByTestId('leave-round')).toContainText('Urlaubsrunde 2027 offen, Wünsche bis 15.01. Runde beenden');
   await cal.screenshot({ path: 'test-results/leave-calendar-43.png' });
   await cal.getByTestId('leave-rules-specials-add').click();
   await expect.poll(() => calls.find((c) => c.path === '/console/leave-rules')?.body).toMatchObject({ max: 1, blocked: [{ from: '2026-12-31', to: '2026-12-31', note: 'Sondertag' }] });
