@@ -1148,3 +1148,43 @@ Die Spalten und die Tabelle kommen mit `20261210000001_bonus_free_swap.sql` (bis
 
 **D-535 Kind-krank-Tage in der Lohn-CSV.** Spalte „Kind krank Tage“ neben den Stunden (D-419), für das Kinderkrankengeld der Kasse.
 
+**D-536 Arbeitszeit nachtragen.** In der Liste „Arbeitszeit nicht aufgezeichnet“ (D-521) trägt die Disposition Beginn, Ende und Pause ein. Die Function schreibt eine Zeile in den Tagesbericht (`manual: { at, by }`, Verdienst 0, die Lohn-CSV stockt auf den Mindestlohn auf) und vermerkt es im Datenschutz-Protokoll (`/console/record-fix`, `record_fix`). Nur für geplante Schichten der letzten 31 Tage ohne Stunden.
+
+**D-537 Urlaubsantrag neben anderen.** Ein offener Antrag nennt, wer im Zeitraum schon Urlaub hat und wie viele bestätigte Schichten des Fahrers darin liegen.
+
+**D-538 Urlaubsanträge am Alarm-Handy.** „Heute“ am Alarm-Handy listet offene Anträge mit „Genehmigen“ / „Ablehnen“ (`/alarm/today-leave`, `leave_open`, gemeinsamer Weg `answerLeave` mit der Konsole). Knöpfe im Push brauchen `alarm_actions` (Migration), deshalb auf der Seite.
+
+**D-539 Teilurlaub im Eintrittsjahr.** Eintritt und Austritt je Fahrer in der Fahrerkarte (`/console/employment`, `ops.employment`). Im Jahr des Eintritts gibt es den vollen gesetzlichen Urlaub nur bei Eintritt bis 1. Juli (Wartezeit § 4 BUrlG erfüllt), sonst 1/12 je vollem Monat (§ 5 Abs. 1 a); halbe Tage und mehr werden aufgerundet (§ 5 Abs. 2) (`leaveEntitlement`, `fullMonths`).
+
+**D-540 Urlaubsabgeltung beim Austritt.** Austritt bis 30. Juni: 1/12 je vollem Monat (§ 5 Abs. 1 c), danach voller Urlaub. Der Rest am Austrittstag steht in der Fahrerkarte, im Monats-Check und in der Spalte „Urlaubsabgeltung EUR“ (Tage × Verdienst ohne Trinkgeld je Arbeitstag der 13 Wochen davor; § 7 Abs. 4 BUrlG; `leaveYear().payout`, `payoutFor`, `payPerDay`).
+
+**D-541 Feiertag frei (§ 2 EFZG).** Spalte „Feiertag frei Std. (EFZG)“: an einem Feiertag im Monat ohne Arbeit die durchschnittlichen Stunden desselben Wochentags, wenn der Fahrer an mindestens 3 der 4 Wochen davor gearbeitet hat (`holidayOffHours`). Ein Vorschlag für die Lohnabrechnung, keine Abrechnung.
+
+**D-542 Hinweis auf Resturlaub von selbst.** Schalter im Urlaubskalender: am 1. Oktober und 1. Dezember (in der 18-Uhr-Prüfung, einmal je Monat) bekommen alle mit Resturlaub den Hinweis von D-516 (`/console/leave-notice-auto`, `ops.leaveNoticeAuto`, `leaveNoticeAutoDone`, `sendLeaveNotices`).
+
+**D-543 Hinweis als Nachweis.** „Hinweise auf Resturlaub als Nachweis drucken“ (Karte „Jahreswechsel“): je Fahrer der Text, gesendet und gelesen, mit Unterschriftszeile (`LeaveNoticePrint`, `leave_notice[…].text`).
+
+**D-544 Krank im Urlaub in der App.** Liegt heute im eingetragenen Urlaub, weist die Krankmeldung darauf hin, dass mit eAU die Tage zurückkommen; die Alarm-Handys lesen „Krankmeldung im Urlaub“ (`leave_soon` in `/driver/wishes`, `in_leave`).
+
+**D-545 Urlaubskalender.** Monatsraster im Schichtplan: U = eingetragen, ? = beantragt, mit Monat vor und zurück (`LeaveCalendar`).
+
+**D-546 Bargeld-Einwand am Alarm-Handy.** „Zu tun“ nennt unbeantwortete Einwände („Bargeld bestritten: … – in der Konsole beantworten“; `alarmTodo(…, disputed)`).
+
+**D-547 Garantielohn je Fahrer.** Ein Garantielohn kann für einen Fahrer gelten; es zählt der höhere von seinem und dem für alle (`wageFloor[].driverId`, `wageFloor(month, floors, driverId)`).
+
+**D-548 Minijob-Hochrechnung.** In „Grenzen“ steht, bei welchem Monat ein Minijob mit dem Verdienst der letzten 60 Tage die Jahresgrenze überschreiten würde (`minijobForecast`).
+
+**D-549 Ruhezeit im Bestätigungs-Push.** Endet eine bestätigte Schicht so spät, dass die Ruhezeit in den nächsten Morgen nach 6 Uhr reicht, nennt der Push „Ruhezeit: … frühestens ab …“ (`restAfter`).
+
+**D-550 Zuschläge zeigen.** Schalter unter „Zuschlagstage“: „Wir zahlen diese Zuschläge“. Dann zeigt die App die Tage der nächsten 14 Tage mit Satz, der Aushang die der Woche (`/console/show-rates`, `ops.showRates`, `rates`, `rateNote`). Aus, weil § 3b nur die steuerfreien Höchstsätze nennt.
+
+**D-551 Kind krank in „Mein Monat“.** Der Fahrer sieht seine Kinderkrankentage des Jahres gegen die Tage der Kasse (`child_sick`, `childSickLimitFor` wie `childSickLimit`).
+
+**D-552 Arbeitszeitnachweis je Fahrer drucken.** In der Fahrerkarte einen Monat wählen und drucken, mit Summe und Unterschriftszeilen (`/console/worktime` mit `driver_id`, `WorktimePrint`).
+
+**D-553 Lohnart doppelt.** Unter „Lohnarten“ und vor DATEV warnt Liefo, wenn eine Nummer zwei Spalten hat (`duplicateCodes`).
+
+**D-554 Jahressicherung.** Am 31.12. ab 18 Uhr (bis 06.01. nachgeholt) legt die 18-Uhr-Prüfung eine Sicherung `liefo-jahr-<Jahr>-….json` an, die das wöchentliche Aufräumen nicht löscht; die letzten 10 bleiben; „Jahressicherung jetzt“ unter „Sicherungen“ (`yearBackup`, `isYearBackupName`, `/console/backup-year`, `year_backups`).
+
+**D-555 Aufstockung im Wochenbericht.** Der Wochenbericht schätzt die Aufstockung der 7 Tage je Fahrer (`topupWeek`).
+

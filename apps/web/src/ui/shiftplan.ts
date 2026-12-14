@@ -412,6 +412,31 @@ export function yearPay(
 }
 
 /**
+ * The mini job year to its end (D-548): pay so far plus the pay per day of the plan's last 60 days for the days left;
+ * the month in which 12 times the limit would be passed, or null.
+ */
+export function minijobForecast(
+  earnings: PayBasis['earnings'],
+  closed: Record<string, { totals?: Record<string, { pay_cents: number }> }> | undefined,
+  driverId: string,
+  today: string,
+  tips: boolean,
+): { total: number; overMonth: string | null } {
+  const year = Number(today.slice(0, 4));
+  const cap = 12 * minijobCap(year);
+  const e = earnings?.[driverId];
+  const recent = Object.entries(e?.months ?? {}).reduce((a, [m, v]) => a + v - (tips ? 0 : (e?.tips?.[m] ?? 0)), 0);
+  const perDay = recent / 60;
+  let total = yearPay(earnings, closed, driverId, year, today.slice(0, 7), { tips });
+  let overMonth: string | null = total > cap ? today.slice(0, 7) : null;
+  for (let t = Date.parse(`${today}T12:00:00Z`) + 86_400_000; new Date(t).getUTCFullYear() === year; t += 86_400_000) {
+    total += perDay;
+    if (!overMonth && total > cap) overMonth = new Date(t).toISOString().slice(0, 7);
+  }
+  return { total: Math.round(total), overMonth };
+}
+
+/**
  * The year a mini job driver would reach with a shift (D-524): pay of the year so far, plus his confirmed shifts and
  * the candidate in the candidate's month at his rate; null without a mini job limit or when it stays under 12 times it.
  */

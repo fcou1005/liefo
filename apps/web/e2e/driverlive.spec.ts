@@ -1758,3 +1758,49 @@ test('driver app live: leave requested and withdrawn, sick days back and carry-o
   expect(csv[0]).toBe('﻿Datum;Beginn;Ende;Pause Min.;Arbeitszeit Std.');
   expect(csv[1]).toBe('07.12.2026;11:00;17:00;30;5,5');
 });
+
+test('driver app live: sick in the leave, rates of the next days, days with a sick child (D-544, D-550, D-551)', async ({ page }) => {
+  const calls: { path: string; body: unknown }[] = [];
+  const plan = {
+    wishes: [],
+    offers: [],
+    open_shifts: [],
+    leave_soon: [{ from: '2026-12-21', to: '2026-12-23' }],
+    rates: [
+      { day: '2026-12-24', rate: '150 % ab 14 Uhr' },
+      { day: '2026-12-25', rate: '150 %' },
+    ],
+  };
+  await page.route('**/functions/v1/liefo/**', async (route) => {
+    const req = route.request();
+    const path = new URL(req.url()).pathname.replace(/.*\/liefo/, '');
+    if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': '*' } });
+    const json = (b: unknown) => route.fulfill({ status: 200, contentType: 'application/json', headers: { 'access-control-allow-origin': '*' }, body: JSON.stringify(b) });
+    const body = req.postData() ? JSON.parse(req.postData() as string) : null;
+    calls.push({ path, body });
+    if (path === '/driver/login') return json({ token: 'drv-token-e2e', driver_id: 'drv_lea', topic: 'drv-e2e' });
+    if (path === '/driver/state') return json({ now: 50_000, epoch_ms: Date.UTC(2026, 11, 22, 11), console_online: true, tables: { drivers: [driver], vehicles: [{ id: 'veh_lea', type: 'bike', speedFactor: 1, capacity: 2 }] } });
+    if (path === '/driver/cash') return json({ day: '2026-12-22', collected_cents: 0, shift_cents: 0, handed_cents: 0 });
+    if (path === '/driver/month') return json({ month: '2026-12', months: ['2026-12'], days: [], ack: null, cash: { collected_cents: 0, handed_cents: 0 }, cash_ack: null, leave: null, topup_cents: 0, child_sick: { year: 2026, used: 3, limit: 15 } });
+    if (path === '/driver/sick') return json({ ...plan, away_today: true, running: false, in_leave: true });
+    if (path === '/driver/absences' || path === '/driver/prefs') return json({ absences: [], max_week_min: null, min_week_min: null, quiet_from_min: null, quiet_days: [], quiet_end_min: null, rest_until: null, rain_ok: false, more_until: null, ...plan });
+    return json({ ...plan, running: false });
+  });
+  await page.clock.install({ time: new Date('2026-12-22T09:00:00Z') });
+  await page.goto('./#/driver?live=1');
+  for (const k of '1001') await page.getByRole('button', { name: k, exact: true }).click();
+  const box = page.getByTestId('driver-wishes');
+  await box.locator('> summary').click();
+  // rates the dispatcher pays (D-550)
+  await expect(box.getByTestId('driver-rates')).toHaveText('Zuschläge: Do., 24.12. 150 % ab 14 Uhr · Fr., 25.12. 150 %');
+  // sick in the leave (D-544)
+  await page.getByTestId('sick-open').click();
+  await expect(page.getByTestId('sick-in-leave')).toContainText('Mit eAU vom Arzt bekommst du diese Tage als Urlaub zurück.');
+  await page.getByTestId('sick').screenshot({ path: 'test-results/driver-sick-41.png' });
+  await page.getByTestId('sick-1').click();
+  await expect(page.getByTestId('sick')).toContainText('Krank gemeldet. Gute Besserung! Du hast gerade Urlaub');
+  // days with a sick child (D-551)
+  const month = page.getByTestId('driver-month');
+  await month.locator('> summary').click();
+  await expect(month.getByTestId('month-child-sick')).toHaveText('Kind krank 2026: 3 von 15 Tagen Kinderkrankengeld.');
+});

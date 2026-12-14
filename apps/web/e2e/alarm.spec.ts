@@ -291,3 +291,33 @@ test('the alarm phone ticks a late eAU (D-513)', async ({ page }) => {
   await expect(today.getByTestId('alarm-todo-eau-drv_ida')).toHaveCount(0);
 });
 
+
+test('the alarm phone answers a leave request and names disputed cash (D-538, D-546)', async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'serviceWorker', {
+      configurable: true,
+      value: { ready: Promise.resolve({ pushManager: { getSubscription: async () => ({ endpoint: 'https://push.example.test/alarm-e2e' }) } }), register: async () => ({}) },
+    });
+  });
+  let answered: Record<string, unknown> | null = null;
+  await page.route('**/functions/v1/liefo/**', async (route) => {
+    const req = route.request();
+    const path = new URL(req.url()).pathname.replace(/.*\/liefo/, '');
+    if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': '*' } });
+    if (path === '/alarm/today-leave') answered = JSON.parse(req.postData() ?? '{}') as Record<string, unknown>;
+    const todo = ['Bargeld bestritten: Lea – in der Konsole beantworten'];
+    const view = answered
+      ? { day: '2026-12-15', shifts: [], open: [], due_late: [], todo, message: 'Urlaub eingetragen, der Fahrer hat eine Nachricht.' }
+      : { day: '2026-12-15', shifts: [], open: [], due_late: [], todo, leave_open: [{ driver_id: 'drv_can', name: 'Can', id: 77, from: '2027-01-04', to: '2027-01-08', note: 'Familie' }] };
+    return route.fulfill({ status: 200, contentType: 'application/json', headers: { 'access-control-allow-origin': '*' }, body: JSON.stringify(view) });
+  });
+  await page.goto('./#/alarm');
+  const today = page.getByTestId('alarm-today');
+  await expect(today.getByTestId('alarm-today-todo')).toHaveText('Zu tun: Bargeld bestritten: Lea – in der Konsole beantworten');
+  await expect(today.getByTestId('alarm-leave')).toContainText('Can 04.01.–08.01. („Familie“)');
+  await today.screenshot({ path: 'test-results/alarm-leave-41.png' });
+  await today.getByTestId('alarm-leave-ok-77').click();
+  await expect(today.getByTestId('alarm-today-note')).toHaveText('Urlaub eingetragen, der Fahrer hat eine Nachricht.');
+  expect(answered).toEqual({ endpoint: 'https://push.example.test/alarm-e2e', driver_id: 'drv_can', id: 77, ok: true });
+  await expect(today.getByTestId('alarm-leave')).toHaveCount(0);
+});

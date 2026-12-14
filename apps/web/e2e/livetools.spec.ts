@@ -2045,9 +2045,9 @@ test('live tab: late and check-in markers, cover click, rain bonus, reliable thr
   const pc = page.getByTestId('payroll-columns');
   await pc.locator('> summary').click();
   // the columns for night, Sunday, holiday and sick (D-306, D-313) are off here too
-  for (const k of ['id', 'pno', 'from', 'to', 'tips', 'bonus', 'night', 'sunday', 'holiday', 'high', 'sick', 'topup', 'eau', 'child', 'child_days', 'leave', 'leave_pay']) await pc.getByTestId(`payroll-col-${k}`).uncheck();
+  for (const k of ['id', 'pno', 'from', 'to', 'tips', 'bonus', 'night', 'sunday', 'holiday', 'high', 'sick', 'topup', 'eau', 'child', 'child_days', 'leave', 'leave_pay', 'holiday_off', 'payout']) await pc.getByTestId(`payroll-col-${k}`).uncheck();
   await pc.getByTestId('payroll-sep').selectOption(',');
-  await expect(pc.locator('> summary')).toHaveText('Spalten (7/24, Komma)');
+  await expect(pc.locator('> summary')).toHaveText('Spalten (7/26, Komma)');
   await page.getByTestId('timesheet').screenshot({ path: 'test-results/payroll-columns.png' });
   const dl = page.waitForEvent('download');
   await page.getByTestId('payroll-csv').click();
@@ -2247,7 +2247,7 @@ test('live tab: shift start bar, late start offered, holidays, all red cells, dr
   await page.getByTestId('payroll-check-go').click();
   const csv = await (await (await dl).createReadStream()).toArray().then((b) => Buffer.concat(b).toString('utf8'));
   expect(csv.split('\r\n')[0]).toBe(
-    'Monat;Fahrer;Fahrer-ID;Personalnummer;Tage;Std. gefahren;Pause Min. gesamt;Arbeitszeit Std.;Verdienst EUR (inkl. Trinkgeld);davon Trinkgeld EUR;Zuschlag EUR;Pausenregel zu kurz (Tage);Std. ab 20 Uhr;Std. Sonntag;Std. Feiertag;Std. 150 % Weihnachten/1. Mai;Krank (Std. laut Plan);eAU fehlt (Tage);Kind krank (Std. laut Plan);Aufstockung Mindestlohn EUR;Kind krank Tage;Urlaubstage;Urlaubsentgelt EUR',
+    'Monat;Fahrer;Fahrer-ID;Personalnummer;Tage;Std. gefahren;Pause Min. gesamt;Arbeitszeit Std.;Verdienst EUR (inkl. Trinkgeld);davon Trinkgeld EUR;Zuschlag EUR;Pausenregel zu kurz (Tage);Std. ab 20 Uhr;Std. Sonntag;Std. Feiertag;Std. 150 % Weihnachten/1. Mai;Krank (Std. laut Plan);eAU fehlt (Tage);Kind krank (Std. laut Plan);Aufstockung Mindestlohn EUR;Kind krank Tage;Urlaubstage;Urlaubsentgelt EUR;Feiertag frei Std. (EFZG);Urlaubsabgeltung EUR',
   );
   // 06.12. was a Sunday (D-306)
   expect(csv).toContain('12.2026;"Lea";drv_01;;2;13;40;12,3;182,00;12,00;0,00;2;0;6,5;0;0');
@@ -4173,4 +4173,169 @@ test('live tab: a guaranteed wage for the tariff and the top-up, leave and child
   expect(csv[0]).toBe('Fahrer;Personalnummer;Tage;Std. gefahren;200;250;Kind krank Tage;Urlaubstage;Urlaubsentgelt EUR');
   expect(csv.find((l) => l.startsWith('"Can"'))?.endsWith(';1;0;0,00')).toBe(true);
   expect(csv.find((l) => l.startsWith('"Lea"'))?.endsWith(';0;3;84,00')).toBe(true);
+});
+
+test('live tab: work time entered afterwards, leave beside others, the leave calendar, the note by itself and as proof, rates to drivers, the mini job pace, entry and exit, one record to print (D-536, D-537, D-539, D-540, D-542, D-543, D-545, D-548, D-550, D-552)', async ({ page }) => {
+  await page.addInitScript(() => {
+    window.print = () => undefined;
+  });
+  let gaps: unknown[] = [{ day: '2026-12-17', driver_id: 'drv_02', name: 'Can', due: '2026-12-24' }];
+  const plan = () => ({
+    today: '2026-12-21',
+    wishes: [
+      { day: '2026-12-23', driver_id: 'drv_01', first_name: 'Lea', from_min: 600, to_min: 1200, confirmed_from: null, confirmed_to: null, cancelled: false },
+      { day: '2026-12-22', driver_id: 'drv_02', first_name: 'Can', from_min: 660, to_min: 900, confirmed_from: null, confirmed_to: null, cancelled: false },
+    ],
+    week: Array.from({ length: 7 }, (_, i) => ({ day: `2026-12-${String(21 + i).padStart(2, '0')}`, need: null })),
+    month_minutes: { drv_01: { driven_min: 2400, planned_min: 0 }, drv_02: { driven_min: 300, planned_min: 0 } },
+    limits: { drv_01: 60300 },
+    earnings: { drv_01: { months: { '2026-11': 150000, '2026-12': 150000 }, rate_cents_per_h: 1400 } },
+    month_closed: { '2026-10': { at: Date.UTC(2026, 10, 2), totals: { drv_01: { name: 'Lea', hours: 300, pay_cents: 400000, sick_hours: 0 } } } },
+    work_days: { drv_02: 2.5 },
+    leave: { drv_01: [{ from: '2027-01-05', to: '2027-01-06' }] },
+    leave_year: { drv_02: { year: 2026, per_week: 2.5, entitled: 4.2, taken: 0, sick_back: 0, carry: 0, carry_left: 0, carry_lapsed: 0, left: 4.2, ranges: [], exit: '2026-12-31', payout: 4.2 } },
+    leave_requests: { drv_02: [{ id: 601, from: '2027-01-04', to: '2027-01-08', at: Date.UTC(2026, 11, 20, 9), status: 'open' }] },
+    leave_notice: { drv_02: { at: Date.UTC(2026, 11, 1, 11), year: 2026, left: 4.2, read_at: Date.UTC(2026, 11, 2, 8), text: 'Hallo Can, du hast für 2026 noch 4,2 Urlaubstage (gesetzlicher Urlaub).' } },
+    leave_notice_auto: false,
+    show_rates: false,
+    employment: { drv_02: { entry: '2026-07-20', exit: '2026-12-31' } },
+    record_gaps: gaps,
+    settings: { max_shift_min: null, min_rest_min: null, law_rest_min: 660 },
+  });
+  const calls = await mockFunction(page, (path, body) => {
+    if (path === '/console/wishes') return plan();
+    if (path === '/console/record-fix') {
+      gaps = [];
+      return { ok: true, record_gaps: [] };
+    }
+    if (path === '/console/leave-notice-auto') return { leave_notice_auto: body.on };
+    if (path === '/console/show-rates') return { show_rates: body.on };
+    if (path === '/console/employment') return { employment: { drv_02: { entry: body.entry_day, exit: body.exit_day } } };
+    if (path === '/console/worktime') return { from: body.from_day, to: body.to_day, rows: [{ day: '2026-11-24', driver_id: 'drv_02', name: 'Can', start_min: 660, end_min: 900, break_min: 15, work_min: 225 }] };
+    return undefined;
+  });
+  await page.clock.install({ time: new Date('2026-12-21T15:00:00Z') });
+  await startLive(page);
+  await expect(page.getByTestId('live-status')).toHaveText('live');
+  await page.getByTestId('wishes-load').click();
+  // work time entered afterwards (D-536)
+  const fix = page.getByTestId('record-fix-drv_02-2026-12-17');
+  await fix.getByTestId('record-fix-from').fill('11:00');
+  await fix.getByTestId('record-fix-to').fill('15:00');
+  await fix.getByTestId('record-fix-break').fill('15');
+  await page.getByTestId('record-gaps').screenshot({ path: 'test-results/record-fix-41.png' });
+  await fix.getByTestId('record-fix-save').click();
+  await expect.poll(() => calls.find((c) => c.path === '/console/record-fix')?.body).toMatchObject({ driver_id: 'drv_02', day: '2026-12-17', start_min: 660, end_min: 900, break_min: 15 });
+  await expect(page.getByTestId('record-gaps')).toHaveCount(0);
+  // others away while asked for (D-537)
+  await expect(page.getByTestId('leave-request-conflict-601')).toContainText('gleichzeitig Urlaub: Lea 05.01.–06.01.');
+  // the leave calendar (D-545) with the note by itself (D-542)
+  const cal = page.getByTestId('leave-calendar');
+  await cal.locator('> summary').click();
+  await expect(cal).toContainText('In diesem Monat kein Urlaub');
+  await cal.getByRole('button', { name: 'Monat vor' }).click();
+  await expect(cal.getByTestId('leave-calendar-month')).toHaveText('Januar 2027');
+  await expect(cal.getByTestId('leave-calendar-row')).toHaveCount(2);
+  await expect(cal.getByTestId('leave-calendar-row').filter({ hasText: 'Can' }).locator('td.warn')).toHaveCount(5);
+  await expect(cal.getByTestId('leave-calendar-row').filter({ hasText: 'Lea' }).locator('td.ok')).toHaveCount(2);
+  await cal.getByTestId('leave-notice-auto').click();
+  await expect.poll(() => calls.find((c) => c.path === '/console/leave-notice-auto')?.body).toMatchObject({ on: true });
+  await expect(cal.getByTestId('leave-notice-auto')).toBeChecked();
+  await cal.screenshot({ path: 'test-results/leave-calendar-41.png' });
+  // the notes as proof (D-543)
+  await page.getByTestId('year-end').getByTestId('year-end-leave-print').click();
+  await expect(page.getByTestId('leave-notice-print')).toContainText('Hallo Can, du hast für 2026 noch 4,2 Urlaubstage');
+  await expect(page.getByTestId('leave-notice-print')).toContainText('gelesen: 02.12.2026, 09:00');
+  // rates to the drivers (D-550)
+  const bc = page.getByTestId('bonus-calendar');
+  await bc.locator('> summary').click();
+  await bc.getByTestId('show-rates').click();
+  await expect.poll(() => calls.find((c) => c.path === '/console/show-rates')?.body).toMatchObject({ on: true });
+  await bc.locator('> summary').click();
+  // the mini job pace (D-548): 3.000 € in 60 days, from 7.000 € the limit in December
+  const lim = page.getByTestId('limits');
+  await lim.locator('> summary').click();
+  await expect(lim.getByTestId('limits-year-forecast')).toContainText('Grenze Dezember überschritten');
+  await lim.locator('> summary').click();
+  // Can's card: exit and payout, entry, one record to print (D-539, D-540, D-552)
+  await page.getByTestId('driver-search').fill('Can');
+  const card = page.getByTestId('month-hours');
+  await expect(card.getByTestId('driver-leave-payout')).toContainText('Austritt Do., 31.12.: 4,2 Tage Urlaub abgelten');
+  await expect(card.getByTestId('driver-entry')).toHaveValue('2026-07-20');
+  await card.getByTestId('driver-entry').fill('2026-07-01');
+  await card.getByTestId('driver-employment-save').click();
+  await expect.poll(() => calls.find((c) => c.path === '/console/employment')?.body).toMatchObject({ driver_id: 'drv_02', entry_day: '2026-07-01', exit_day: '2026-12-31' });
+  await card.getByTestId('driver-worktime-print-go').click();
+  await expect.poll(() => calls.find((c) => c.path === '/console/worktime')?.body).toMatchObject({ driver_id: 'drv_02', from_day: '2026-11-01', to_day: '2026-11-30' });
+  await expect(page.getByTestId('worktime-print')).toContainText('24.11.2026');
+  await expect(page.getByTestId('worktime-print')).toContainText('Summe: 3,8 h');
+  await card.screenshot({ path: 'test-results/driver-card-41.png' });
+});
+
+test('live tab: a wage for one driver, holiday hours and leave paid out in the month CSV, a wage type twice (D-540, D-541, D-547, D-553)', async ({ page }) => {
+  await page.addInitScript(() => {
+    localStorage.setItem('liefo-payroll-columns', JSON.stringify({ columns: ['name', 'pno', 'pay', 'tips', 'holiday_off', 'payout'], sep: ';', perMonth: true, codes: { pay: '200', tips: '200' } }));
+  });
+  const plan = () => ({
+    today: '2027-01-08',
+    wishes: [],
+    week: Array.from({ length: 7 }, (_, i) => ({ day: new Date(Date.UTC(2027, 0, 8 + i)).toISOString().slice(0, 10), need: null })),
+    personnel_no: { drv_01: '17', drv_02: '18' },
+    cash_acks: {},
+    month_closed: {},
+    leave_year: { drv_02: { year: 2027, per_week: 2, entitled: 0.7, taken: 0, sick_back: 0, carry: 0, carry_left: 0, carry_lapsed: 0, left: 2, ranges: [], exit: '2027-01-07', payout: 2 } },
+    wage_floor: [],
+    settings: { max_shift_min: null, min_rest_min: null, law_rest_min: 660 },
+  });
+  const r = (driverId: string, name: string, hours: number, payCents: number) => ({ driverId, name, hours, delivered: 8, perHour: 2, km: 20, emptyKmShare: 0.3, avgDeliveryMin: 30, onTimeShare: 1, complaints: 0, tipsCents: 0, payCents, breakMin: 0, firstStartMin: 660, cashCents: null, handedCents: null });
+  const day = (d: string, rows: unknown[]) => ({ day: d, data: { day: d, orders: 8, delivered: 8, driverRows: rows, shiftPlan: [] } });
+  const calls = await mockFunction(page, (path, body) => {
+    if (path === '/console/wishes') return plan();
+    if (path === '/console/wage-floor') return { wage_floor: [{ from: body.from_month, cents: body.cents, driverId: body.driver_id }] };
+    if (path === '/console/reports')
+      return {
+        reports: [
+          day('2027-01-07', [r('drv_01', 'Lea', 4, 6000), r('drv_02', 'Can', 3, 4500)]),
+          day('2026-12-30', [r('drv_01', 'Lea', 4, 6000)]),
+          day('2026-12-16', [r('drv_01', 'Lea', 4, 6000), r('drv_02', 'Can', 3, 4500)]),
+          day('2026-12-09', [r('drv_01', 'Lea', 4, 6000)]),
+        ],
+        acks: [],
+      };
+    return undefined;
+  });
+  await page.clock.install({ time: new Date('2027-01-08T15:00:00Z') });
+  await startLive(page);
+  await expect(page.getByTestId('live-status')).toHaveText('live');
+  await page.getByTestId('reports-load').click();
+  // a guaranteed wage for one driver (D-547)
+  const wf = page.getByTestId('wage-floor');
+  await wf.getByTestId('wage-floor-from').fill('2027-01');
+  await wf.getByTestId('wage-floor-eur').fill('16,00');
+  await wf.getByTestId('wage-floor-driver').selectOption({ label: 'nur Lena' });
+  await wf.getByTestId('wage-floor-save').click();
+  await expect.poll(() => calls.find((c) => c.path === '/console/wage-floor')?.body).toMatchObject({ from_month: '2027-01', cents: 1600, driver_id: 'drv_01' });
+  await expect(wf.getByTestId('wage-floor-entry')).toContainText('Lena ab 01/2027 16,00 €');
+  await wf.screenshot({ path: 'test-results/wage-floor-41.png' });
+  // a wage type twice (D-553)
+  const pc = page.getByTestId('payroll-columns');
+  await pc.locator('> summary').click();
+  await pc.getByTestId('payroll-codes').locator('> summary').click();
+  await expect(pc.getByTestId('payroll-codes-dup')).toContainText('Doppelt vergeben: 200 (Verdienst EUR (inkl. Trinkgeld), davon Trinkgeld EUR).');
+  await pc.locator('> summary').click();
+  await page.getByTestId('payroll-datev').click();
+  const check = page.getByTestId('payroll-check');
+  await expect(check.getByTestId('datev-dup-codes')).toContainText('Lohnart doppelt vergeben');
+  // leave paid out at the exit (D-540)
+  await expect(check).toContainText('Austritt: Urlaub abgelten – Can 07.01.: 2 Tage ≈ 90,00 €');
+  await check.screenshot({ path: 'test-results/payroll-check-41.png' });
+  await check.getByRole('button', { name: 'Abbrechen' }).click();
+  // holiday hours (D-541): Lea worked the 3 Wednesdays before 06.01.
+  await page.getByTestId('payroll-csv').click();
+  const dl = page.waitForEvent('download');
+  await page.getByTestId('payroll-check-go').click();
+  const csv = (await (await (await dl).createReadStream()).toArray().then((b) => Buffer.concat(b).toString('utf8'))).split('\r\n');
+  expect(csv[0]).toBe('Fahrer;Personalnummer;Tage;200;200;Feiertag frei Std. (EFZG);Urlaubsabgeltung EUR');
+  expect(csv.find((l) => l.startsWith('"Lea"'))?.endsWith(';4;0,00')).toBe(true);
+  expect(csv.find((l) => l.startsWith('"Can"'))?.endsWith(';0;90,00')).toBe(true);
 });

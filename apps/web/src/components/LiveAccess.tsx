@@ -44,6 +44,9 @@ import {
   type TimesheetAckView,
   leaveForMonth,
   wageFloor,
+  holidayOffHours,
+  payoutFor,
+  duplicateCodes,
 } from '../ui/timesheet';
 import { callsText, routesText } from '../ui/shiftplan';
 import { QrCode, QrToggle } from './Qr';
@@ -371,8 +374,12 @@ function WageFloorBox({ floors, onChange }: { floors: WageFloor[]; onChange: (f:
   const [from, setFrom] = useState(() => `${Number(berlinDay(Date.now()).slice(0, 4)) + 1}-01`);
   const [eur, setEur] = useState('');
   const [msg, setMsg] = useState('');
-  const save = async (month: string, cents: number | null) => {
-    const r = await b.wageFloor(month, cents);
+  // for one driver (D-547)
+  const [who, setWho] = useState('');
+  const drivers = useMirror((m) => m.store.all('drivers').map((d) => [d.id, d.firstName] as [string, string]), []);
+  const nameOf = (id: string) => drivers.find(([d]) => d === id)?.[1] ?? id;
+  const save = async (month: string, cents: number | null, driverId?: string) => {
+    const r = await b.wageFloor(month, cents, driverId);
     if ('error' in r) return setMsg(r.error);
     setMsg('');
     setEur('');
@@ -383,9 +390,9 @@ function WageFloorBox({ floors, onChange }: { floors: WageFloor[]; onChange: (f:
       Garantielohn je Arbeitsstunde:{' '}
       {floors.length
         ? floors.map((f) => (
-            <span key={f.from} data-testid="wage-floor-entry">
-              ab {f.from.slice(5)}/{f.from.slice(0, 4)} {(f.cents / 100).toFixed(2).replace('.', ',')} €{' '}
-              <button className="btn small" onClick={() => void save(f.from, null)} aria-label={`Garantielohn ab ${f.from} entfernen`}>
+            <span key={`${f.from}|${f.driverId ?? ''}`} data-testid="wage-floor-entry">
+              {f.driverId ? `${nameOf(f.driverId)} ` : ''}ab {f.from.slice(5)}/{f.from.slice(0, 4)} {(f.cents / 100).toFixed(2).replace('.', ',')} €{' '}
+              <button className="btn small" onClick={() => void save(f.from, null, f.driverId)} aria-label={`Garantielohn ab ${f.from} entfernen`}>
                 ×
               </button>{' '}
             </span>
@@ -393,7 +400,17 @@ function WageFloorBox({ floors, onChange }: { floors: WageFloor[]; onChange: (f:
         : 'keiner (aufgestockt wird auf den Mindestlohn) '}
       · ab <input type="month" value={from} onChange={(e) => setFrom(e.target.value)} aria-label="Garantielohn ab Monat" data-testid="wage-floor-from" />{' '}
       <input value={eur} onChange={(e) => setEur(e.target.value)} inputMode="decimal" placeholder="15,00" aria-label="Garantielohn €/h" style={{ width: '4.5rem' }} data-testid="wage-floor-eur" /> €/h{' '}
-      <button className="btn small" disabled={!from || !eur.trim()} onClick={() => void save(from, Math.round(Number(eur.replace(',', '.')) * 100))} data-testid="wage-floor-save">
+      <select value={who} onChange={(e) => setWho(e.target.value)} aria-label="Für wen" data-testid="wage-floor-driver">
+        <option value="">für alle</option>
+        {[...drivers]
+          .sort((x, y) => x[1].localeCompare(y[1], 'de'))
+          .map(([id, n]) => (
+            <option key={id} value={id}>
+              nur {n}
+            </option>
+          ))}
+      </select>{' '}
+      <button className="btn small" disabled={!from || !eur.trim()} onClick={() => void save(from, Math.round(Number(eur.replace(',', '.')) * 100), who || undefined)} data-testid="wage-floor-save">
         Speichern
       </button>
       {msg && <span className="err"> {msg}</span>}
@@ -460,6 +477,13 @@ function PayrollColumns({ value, onChange }: { value: PayrollOpts; onChange: (v:
           ))}
         </span>
         <span className="muted small"> Mit Nummer steht sie statt des Titels über der Spalte, so wie das Lohnprogramm sie beim Import erwartet.</span>
+        {duplicateCodes(value.codes).length > 0 && (
+          // one number for two columns adds them up in the payroll (D-553)
+          <span className="warn small" data-testid="payroll-codes-dup">
+            {' '}
+            Doppelt vergeben: {duplicateCodes(value.codes).map((d) => `${d.code} (${d.columns.join(', ')})`).join('; ')}.
+          </span>
+        )}
       </details>
       {/* DATEV LODAS (D-356): one line per driver and wage type */}
       <span className="row-btns small" data-testid="payroll-datev-numbers">
@@ -888,7 +912,18 @@ export function DayReports() {
       setCheck(null);
       if (kind === 'csv') {
         // leave days and pay of the month (D-527)
-        downloadCsv(`liefo-lohn-${month}.csv`, payrollCsv(rows, plan?.settings, { ...opts, personnel, eauMissing, leave: leaveForMonth(list, plan?.leave, month, plan?.work_days) }));
+        // hours lost to holidays (D-541), leave paid out at an exit (D-540)
+        downloadCsv(
+          `liefo-lohn-${month}.csv`,
+          payrollCsv(rows, plan?.settings, {
+            ...opts,
+            personnel,
+            eauMissing,
+            leave: leaveForMonth(list, plan?.leave, month, plan?.work_days),
+            holidayOff: holidayOffHours(list, month),
+            payout: payoutFor(list, plan?.leave_year, month),
+          }),
+        );
         setPayrollMsg('');
         return;
       }
@@ -903,7 +938,7 @@ export function DayReports() {
     const info = plan?.month_closed?.[month] ?? null;
     setClosed({ month, info, rows, personnel, all: plan?.month_closed ?? {} });
     // with the shifts without recorded work time (D-521)
-    const issues = monthCheck(rows, { personnel, eauMissing, rests: monthRests(list, month), month, ...(info ? { closed: info } : {}), ...(plan?.cash_acks ? { cashAcks: plan.cash_acks } : {}), ...(plan?.record_gaps ? { recordGaps: plan.record_gaps } : {}) });
+    const issues = monthCheck(rows, { personnel, eauMissing, rests: monthRests(list, month), month, ...(info ? { closed: info } : {}), ...(plan?.cash_acks ? { cashAcks: plan.cash_acks } : {}), ...(plan?.record_gaps ? { recordGaps: plan.record_gaps } : {}), payout: payoutFor(list, plan?.leave_year, month) });
     // DATEV always with a preview of its lines (D-393)
     const preview = kind === 'datev' ? datevLodas(rows, month, { codes: opts.codes, personnel, berater: opts.berater, mandant: opts.mandant }) : undefined;
     // the month before for the comparison (D-406), from the reports at hand
@@ -1283,6 +1318,12 @@ export function DayReports() {
                 </table>
               )}
               {check.preview.skipped.length > 0 && <p className="muted">Nicht enthalten (keine Personalnummer aus Ziffern): {check.preview.skipped.join(', ')}</p>}
+              {duplicateCodes(payrollOpts.codes).length > 0 && (
+                // one number for two columns (D-553)
+                <p className="warn" data-testid="datev-dup-codes">
+                  Lohnart doppelt vergeben, das Lohnprogramm addiert die Werte: {duplicateCodes(payrollOpts.codes).map((d) => `${d.code} (${d.columns.join(', ')})`).join('; ')}.
+                </p>
+              )}
               {check.uncoded && (
                 // values without a wage type are not in the file (D-500)
                 <p className="warn" data-testid="datev-uncoded">

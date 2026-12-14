@@ -771,6 +771,8 @@ export interface DriverMonth {
   leave?: DriverLeave | null;
   /** What the payroll tops up to the minimum wage or a guaranteed wage (D-530). */
   topup_cents?: number;
+  /** His days with a sick child this year against the health insurance's (D-551). */
+  child_sick?: { year: number; used: number; limit: number } | null;
 }
 /** His leave of this year (D-512, D-516 to D-520). */
 export interface DriverLeave {
@@ -849,6 +851,11 @@ export interface DriverPlan {
   break_rule?: { after_min: number; min: number } | null;
   /** The earliest start after today's shift by the rest of the law (D-534). */
   law_rest_until?: { day: string; min: number };
+  /** His leave of the next 60 days (D-544), the § 3b rates of the next 14 days when shown (D-550). */
+  leave_soon?: { from: string; to: string }[];
+  rates?: { day: string; rate: string }[];
+  /** The sick call fell into his leave (D-544). */
+  in_leave?: boolean;
   /** The last ten requests of 30 days (D-270). */
   recent_asks?: { at: number; day: string; from_min: number | null; to_min: number | null; result: string }[];
   /** His record of 30 days (D-288). */

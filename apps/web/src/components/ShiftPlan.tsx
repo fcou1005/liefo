@@ -19,7 +19,7 @@ import { berlinDay } from '../ui/day';
 import { downloadCsv } from '../ui/settlement';
 import { berlinMinutes } from '../live/sync';
 import { euro, parseEuro } from '../ui/format';
-import { BonusCalendar, CashDisputes, LeaveRequests, RecordGaps, YearEnd } from './LeaveAndYear';
+import { BonusCalendar, CashDisputes, LeaveCalendar, LeaveRequests, RecordGaps, WorktimePrint, YearEnd } from './LeaveAndYear';
 import { appUrl } from '../live/config';
 import {
   bonusExperience,
@@ -48,6 +48,7 @@ import {
   childSickLimit,
   minijobCap,
   yearOverCap,
+  minijobForecast,
   vacationDays,
   bonusRateNote,
   overWeekLaw,
@@ -581,7 +582,7 @@ export function ShiftPlan() {
       )}
       {plan && <LeaveRequests plan={plan} onChange={(p) => setPlan({ ...plan, ...p })} />}
       {plan && <CashDisputes plan={plan} onChange={(p) => setPlan({ ...plan, ...p })} />}
-      {plan && <RecordGaps plan={plan} />}
+      {plan && <RecordGaps plan={plan} onChange={(p) => setPlan({ ...plan, ...p })} />}
       {plan && (plan.free_today?.length ?? 0) > 0 && (
         <p className="small" data-testid="free-today">
           Heute noch frei: {plan.free_today?.map((f) => `${f.first_name} bis ${hhmm(f.until_min)}`).join(', ')}
@@ -747,7 +748,8 @@ export function ShiftPlan() {
       {plan && <Patterns plan={plan} />}
       {plan && <Rules plan={plan} onChange={(settings) => setPlan({ ...plan, settings })} />}
       {plan && <YearEnd plan={plan} onChange={(p) => setPlan({ ...plan, ...p })} />}
-      {plan && <BonusCalendar today={plan.today ?? ''} />}
+      {plan && <LeaveCalendar plan={plan} onChange={(p) => setPlan({ ...plan, ...p })} />}
+      {plan && <BonusCalendar today={plan.today ?? ''} plan={plan} onChange={(p) => setPlan({ ...plan, ...p })} />}
       {plan && <Limits plan={plan} onChange={(limits) => setPlan({ ...plan, limits })} />}
       <DriverPhones />
       {msg && <p className="err small">{msg}</p>}
@@ -762,6 +764,7 @@ export function ShiftPlan() {
             generatedAt={print}
             rain={Object.fromEntries(plan.week.filter((w) => w.rain?.length).map((w) => [w.day, w.rain as number[]]))}
             link={planLinkUrl()}
+            rates={plan.show_rates ? plan.week.map((w) => ({ day: w.day, rate: bonusRateNote(w.day) })).filter((x): x is { day: string; rate: string } => !!x.rate) : undefined}
           />,
           document.body,
         )}
@@ -843,6 +846,16 @@ function Limits({ plan, onChange }: { plan: Plan; onChange: (limits: Record<stri
                 {i ? ', ' : ''}
                 {x.d.name} {euro(x.pay)}
                 {x.pay > 12 * minijobCap(year) ? ' – über der Jahresgrenze' : ''}
+                {(() => {
+                  // to the end of the year at the pace of the last 60 days (D-548)
+                  const f = x.pay <= 12 * minijobCap(year) && plan.today ? minijobForecast(plan.earnings, plan.month_closed, x.d.id, plan.today, tips) : null;
+                  return f?.overMonth ? (
+                    <span className="warn" data-testid="limits-year-forecast">
+                      {' '}
+                      (bei diesem Tempo ≈ {euro(f.total)} bis Dezember, Grenze {new Intl.DateTimeFormat('de-DE', { month: 'long', timeZone: 'UTC' }).format(Date.parse(`${f.overMonth}-15T12:00:00Z`))} überschritten)
+                    </span>
+                  ) : null;
+                })()}
               </span>
             ))}
           </p>
@@ -3250,6 +3263,18 @@ function DriverExtras({ plan, driverId, name, names }: { plan: Plan; driverId: s
   const showCarry = ['12', '01', '02', '03'].includes((plan.today ?? '').slice(5, 7));
   const [carry, setCarry] = useState(plan.leave_carry?.[driverId]?.year === carryYear ? String(plan.leave_carry[driverId]!.days).replace('.', ',') : '');
   const [leaveNotice, setLeaveNotice] = useState(plan.leave_notice?.[driverId] ?? null);
+  // entry and exit (D-539, D-540), one driver's work times to print (D-552)
+  const [entry, setEntry] = useState(plan.employment?.[driverId]?.entry ?? '');
+  const [exit, setExit] = useState(plan.employment?.[driverId]?.exit ?? '');
+  const prevMonth = (() => {
+    const d = new Date(Date.parse(`${(plan.today ?? '2026-01-01').slice(0, 7)}-01T12:00:00Z`) - 86_400_000);
+    return d.toISOString().slice(0, 7);
+  })();
+  const [wtMonth, setWtMonth] = useState(prevMonth);
+  const [wtPrint, setWtPrint] = useState<{ at: number; from: string; to: string; rows: { day: string; start_min: number | null; end_min: number | null; break_min: number; work_min: number }[] } | null>(null);
+  useEffect(() => {
+    if (wtPrint) window.print();
+  }, [wtPrint]);
   // the instructions for a new driver (D-507): the important templates of this computer
   const firstTexts = loadTemplates().filter((t) => loadNoticeTemplateOpts()[t]?.confirm);
   const [firstPick, setFirstPick] = useState<string[] | null>(null);
@@ -3491,7 +3516,25 @@ function DriverExtras({ plan, driverId, name, names }: { plan: Plan; driverId: s
           {showCarry && (
             // carried into the next year until 31.03. (D-520), § 7 (3) BUrlG
             <span data-testid="driver-leave-carry">
+              {ly?.exit && (ly.payout ?? 0) > 0 && (
+            <span data-testid="driver-leave-payout">
               <br />
+              Austritt {dm(ly.exit)}: {String(ly.payout).replace('.', ',')} {ly.payout === 1 ? 'Tag' : 'Tage'} Urlaub abgelten (Lohn-CSV „Urlaubsabgeltung“).
+            </span>
+          )}
+          <span data-testid="driver-employment">
+            <br />
+            Eintritt <input type="date" value={entry} onChange={(e) => setEntry(e.target.value)} aria-label="Eintritt" data-testid="driver-entry" /> Austritt{' '}
+            <input type="date" value={exit} onChange={(e) => setExit(e.target.value)} aria-label="Austritt" data-testid="driver-exit" />{' '}
+            <button
+              className="btn small"
+              onClick={() => void b.employment(driverId, entry || null, exit || null).then((r) => setMsg('error' in r ? r.error : 'Ein- und Austritt gespeichert; der Urlaub im Jahr wird anteilig gerechnet (§ 5 BUrlG).'))}
+              data-testid="driver-employment-save"
+            >
+              Speichern
+            </button>
+          </span>
+          <br />
               Übertrag {carryYear} → {carryYear + 1}:{' '}
               <input value={carry} onChange={(e) => setCarry(e.target.value)} inputMode="decimal" placeholder="0" aria-label="Übertragene Urlaubstage" style={{ width: '3.5rem' }} data-testid="driver-leave-carry-days" /> Tage{' '}
               <button
@@ -3529,6 +3572,24 @@ function DriverExtras({ plan, driverId, name, names }: { plan: Plan; driverId: s
           </button>
         </div>
       )}
+      <p className="small row-btns" data-testid="driver-worktime-print">
+        Arbeitszeitnachweis <input type="month" value={wtMonth} onChange={(e) => setWtMonth(e.target.value)} aria-label="Monat für den Arbeitszeitnachweis" data-testid="driver-worktime-month" />{' '}
+        <button
+          className="btn small"
+          onClick={() => {
+            const from = `${wtMonth}-01`;
+            const to = new Date(Date.UTC(Number(wtMonth.slice(0, 4)), Number(wtMonth.slice(5, 7)), 0)).toISOString().slice(0, 10);
+            void b.worktime({ driverId, from, to }).then((r) => {
+              if ('error' in r) setMsg(r.error);
+              else setWtPrint({ at: Date.now(), from, to, rows: r.rows });
+            });
+          }}
+          data-testid="driver-worktime-print-go"
+        >
+          Drucken (mit Unterschrift)
+        </button>
+      </p>
+      {wtPrint && createPortal(<WorktimePrint name={name} rows={wtPrint.rows} from={wtPrint.from} to={wtPrint.to} at={wtPrint.at} />, document.body)}
       {firstTexts.length > 0 && (
         // the important templates at once for a new driver (D-507)
         <div className="small" data-testid="driver-first">

@@ -644,13 +644,46 @@ class LiveBridge {
     return r.status === 200 ? r.body : { error: errorText(r) };
   }
   /** A guaranteed hourly wage from a month on (D-522); null removes that month's. */
-  async wageFloor(fromMonth: string, cents: number | null): Promise<{ wage_floor: WageFloor[] } | { error: string }> {
-    const r = await this.post<{ wage_floor: WageFloor[] }>('/console/wage-floor', { from_month: fromMonth, cents });
+  async wageFloor(fromMonth: string, cents: number | null, driverId?: string): Promise<{ wage_floor: WageFloor[] } | { error: string }> {
+    const r = await this.post<{ wage_floor: WageFloor[] }>('/console/wage-floor', { from_month: fromMonth, cents, ...(driverId ? { driver_id: driverId } : {}) });
     return r.status === 200 ? r.body : { error: errorText(r) };
   }
-  /** Work time records of two years for an inspection (D-498). */
-  async worktime(): Promise<{ from: string; to: string; rows: { day: string; driver_id: string; name: string; start_min: number | null; end_min: number | null; break_min: number; work_min: number }[] } | { error: string }> {
-    const r = await this.post<{ from: string; to: string; rows: { day: string; driver_id: string; name: string; start_min: number | null; end_min: number | null; break_min: number; work_min: number }[] }>('/console/worktime', {});
+  /** Work time records of two years for an inspection (D-498); of one driver and a span to print (D-552). */
+  async worktime(opts: { driverId?: string; from?: string; to?: string } = {}): Promise<{ from: string; to: string; rows: { day: string; driver_id: string; name: string; start_min: number | null; end_min: number | null; break_min: number; work_min: number }[] } | { error: string }> {
+    const r = await this.post<{ from: string; to: string; rows: { day: string; driver_id: string; name: string; start_min: number | null; end_min: number | null; break_min: number; work_min: number }[] }>('/console/worktime', {
+      ...(opts.driverId ? { driver_id: opts.driverId } : {}),
+      ...(opts.from ? { from_day: opts.from } : {}),
+      ...(opts.to ? { to_day: opts.to } : {}),
+    });
+    return r.status === 200 ? r.body : { error: errorText(r) };
+  }
+  /** Work time entered afterwards for a planned shift without hours (D-536). */
+  async recordFix(driverId: string, day: string, startMin: number, endMin: number, breakMin: number): Promise<{ record_gaps: NonNullable<ShiftPlan['record_gaps']> } | { error: string }> {
+    const r = await this.post<{ record_gaps: NonNullable<ShiftPlan['record_gaps']> }>('/console/record-fix', { driver_id: driverId, day, start_min: startMin, end_min: endMin, break_min: breakMin, by: browserLabel() });
+    return r.status === 200 ? r.body : { error: errorText(r) };
+  }
+  /** Entry and exit day of a driver (D-539, D-540); null removes one. */
+  async employment(driverId: string, entry: string | null | undefined, exit: string | null | undefined): Promise<{ employment: Record<string, { entry?: string; exit?: string }> } | { error: string }> {
+    const r = await this.post<{ employment: Record<string, { entry?: string; exit?: string }> }>('/console/employment', {
+      driver_id: driverId,
+      ...(entry !== undefined ? { entry_day: entry } : {}),
+      ...(exit !== undefined ? { exit_day: exit } : {}),
+    });
+    return r.status === 200 ? r.body : { error: errorText(r) };
+  }
+  /** The note on leave left by itself on 1 October and 1 December (D-542). */
+  async leaveNoticeAuto(on: boolean): Promise<{ leave_notice_auto: boolean } | { error: string }> {
+    const r = await this.post<{ leave_notice_auto: boolean }>('/console/leave-notice-auto', { on });
+    return r.status === 200 ? r.body : { error: errorText(r) };
+  }
+  /** The § 3b rates of holidays shown to the drivers (D-550). */
+  async showRates(on: boolean): Promise<{ show_rates: boolean } | { error: string }> {
+    const r = await this.post<{ show_rates: boolean }>('/console/show-rates', { on });
+    return r.status === 200 ? r.body : { error: errorText(r) };
+  }
+  /** A year-end backup now (D-554). */
+  async backupYear(): Promise<{ name?: string; year_backups: { name: string; at: number; size: number }[] } | { error: string }> {
+    const r = await this.post<{ name?: string; year_backups: { name: string; at: number; size: number }[] }>('/console/backup-year', {});
     return r.status === 200 ? r.body : { error: errorText(r) };
   }
 
@@ -1700,16 +1733,22 @@ export interface ShiftPlan {
   leave_year?: Record<string, LeaveYear>;
   leave_requests?: Record<string, LeaveRequest[]>;
   leave_carry?: Record<string, { year: number; days: number }>;
-  leave_notice?: Record<string, { at: number; year: number; left: number; read_at: number | null }>;
+  leave_notice?: Record<string, { at: number; year: number; left: number; read_at: number | null; text?: string }>;
   /** Shifts without recorded work time (D-521), the guaranteed hourly wage (D-522). */
   record_gaps?: { day: string; driver_id: string; name: string; due: string }[];
   wage_floor?: WageFloor[];
+  /** Entry and exit (D-539, D-540), the note by itself (D-542), rates to the drivers (D-550). */
+  employment?: Record<string, { entry?: string; exit?: string }>;
+  leave_notice_auto?: boolean;
+  show_rates?: boolean;
 }
 
 /** A guaranteed hourly wage from a month on (D-522). */
 export interface WageFloor {
   from: string;
   cents: number;
+  /** For one driver only (D-547). */
+  driverId?: string;
 }
 /** A driver's leave of a year (D-499, D-519, D-520). */
 export interface LeaveYear {
@@ -1723,6 +1762,9 @@ export interface LeaveYear {
   carry_lapsed: number;
   left: number;
   ranges: { from: string; to: string }[];
+  /** The exit in this year and the days to pay out (D-540). */
+  exit?: string;
+  payout?: number;
 }
 /** Leave asked for in the app (D-517). */
 export interface LeaveRequest {
@@ -1813,6 +1855,8 @@ export interface BackupsView {
   backup_error?: { at: number; message: string } | null;
   undo?: { name: string; table: string; at: number; fresh: number; changed: number } | null;
   backup_check?: BackupCheck | null;
+  /** The year-end backups (D-554). */
+  year_backups?: { name: string; at: number; size: number }[];
 }
 export interface BackupCheck {
   at: number;

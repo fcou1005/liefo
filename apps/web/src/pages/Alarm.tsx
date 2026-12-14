@@ -120,6 +120,8 @@ interface TodayAlarm {
   todo?: string[];
   /** Late eAUs to tick here (D-513). */
   eau_open?: { driver_id: string; name: string; from: string; until: string }[];
+  /** Leave requests to answer here (D-538). */
+  leave_open?: { driver_id: string; name: string; id: number; from: string; to: string; note?: string }[];
 }
 
 const hm = (m: number) => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
@@ -158,7 +160,7 @@ export function TodayShifts() {
     } else setNote((r.body as unknown as { error?: { message?: string } } | null)?.error?.message ?? errorText(r));
   };
   // "Sicherung prüfen": a backup now from here (D-491); an eAU ticked (D-513)
-  const backupNow = async (path = '/alarm/today-backup', extra: Record<string, string> = {}) => {
+  const backupNow = async (path = '/alarm/today-backup', extra: Record<string, unknown> = {}) => {
     const reg = await navigator.serviceWorker.ready;
     const sub = await reg.pushManager.getSubscription();
     if (!sub) return;
@@ -268,6 +270,23 @@ export function TodayShifts() {
         <p className="small warn" data-testid="alarm-today-todo">
           Zu tun: {view.todo.join(' · ')}
         </p>
+      )}
+      {(view?.leave_open ?? []).length > 0 && (
+        // leave requests from the app, granted or refused here (D-538)
+        <div className="small" data-testid="alarm-leave">
+          <b>Urlaubsanträge:</b>
+          {view!.leave_open!.map((x) => (
+            <p key={x.id} className="row-btns">
+              {x.name} {x.from.slice(8, 10)}.{x.from.slice(5, 7)}.–{x.to.slice(8, 10)}.{x.to.slice(5, 7)}.{x.note ? ` („${x.note}“)` : ''}{' '}
+              <button className="btn small" onClick={() => void backupNow('/alarm/today-leave', { driver_id: x.driver_id, id: x.id, ok: true })} data-testid={`alarm-leave-ok-${x.id}`}>
+                Genehmigen
+              </button>{' '}
+              <button className="btn small" onClick={() => void backupNow('/alarm/today-leave', { driver_id: x.driver_id, id: x.id, ok: false })} data-testid={`alarm-leave-no-${x.id}`}>
+                Ablehnen
+              </button>
+            </p>
+          ))}
+        </div>
       )}
       {view?.todo && view.todo.length > 0 && (
         // a button where the phone can do it, the console for the rest (D-491)

@@ -118,6 +118,7 @@ export function WeekPlanPrint({
   generatedAt,
   rain,
   link,
+  rates,
 }: {
   days: string[];
   wishes: BoardWish[];
@@ -126,6 +127,8 @@ export function WeekPlanPrint({
   rain?: Record<string, number[]>;
   /** The week link, as a QR code on the notice (D-292). */
   link?: string;
+  /** The § 3b rates of the week's holidays, when the dispatcher pays them (D-550). */
+  rates?: { day: string; rate: string }[];
 }) {
   const anyOpen = open.some((o) => days.includes(o.day));
   return (
@@ -136,6 +139,9 @@ export function WeekPlanPrint({
           <h1>{days.length ? `${dayHead(days[0] as string)} bis ${dayHead(days[days.length - 1] as string)}` : 'Woche'}</h1>
         </header>
         <WeekBoardTable days={days} wishes={wishes} open={open} rain={rain} />
+        {rates?.length ? (
+          <p data-testid="weekplan-rates">Zuschläge: {rates.map((x) => `${dayHead(x.day)} ${x.rate}`).join(' · ')}</p>
+        ) : null}
         <footer>
           Stand {new Date(generatedAt).toLocaleString('de-DE', { timeZone: 'Europe/Berlin', dateStyle: 'short', timeStyle: 'short' })}. Gilt, was in der Fahrer-App steht; Tausch und Absage nur über
           die App.

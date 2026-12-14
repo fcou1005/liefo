@@ -618,11 +618,14 @@ function BackupBox({ state, onState, pw, setPw }: { state: SetupState; onState: 
   // the way back of the last restore (D-397), the read test (D-398), a password for files (D-404)
   const [undo, setUndo] = useState<string | null>(null);
   const [check, setCheck] = useState<BackupCheck | null>(state.backup_check ?? null);
+  // the year-end backups (D-554)
+  const [years, setYears] = useState<{ name: string; at: number; size: number }[] | null>(null);
   const load = () =>
     void b.backups().then((r) => {
       if ('error' in r) setMsg(r.error);
       else {
         setList(r.backups);
+        setYears(r.year_backups ?? []);
         setUndo(r.undo?.name ?? null);
         if (r.backup_check !== undefined) setCheck(r.backup_check);
         if (!source && r.backups[0]) setSource(r.backups[0].name);
@@ -723,6 +726,45 @@ function BackupBox({ state, onState, pw, setPw }: { state: SetupState; onState: 
                 </span>
               ))
             : 'Noch keine Sicherung im Speicher.'}
+        </p>
+      )}
+      {years && (
+        // kept apart from the weekly ones, not cut by the cleanup (D-554)
+        <p className="muted" data-testid="backup-years">
+          Jahressicherungen (am 31.12. ab 18 Uhr, die letzten 10 bleiben):{' '}
+          {years.length
+            ? years.map((x) => (
+                <span key={x.name}>
+                  {x.name} ({kb(x.size)}){' '}
+                  <button
+                    className="link-btn"
+                    onClick={() =>
+                      void b.backupGet(x.name).then((r) => {
+                        if ('error' in r && typeof r.error === 'string') return setMsg(r.error);
+                        void save(r, x.name);
+                      })
+                    }
+                    data-testid="backup-year-download"
+                  >
+                    herunterladen
+                  </button>{' '}
+                  ·{' '}
+                </span>
+              ))
+            : 'noch keine. '}
+          <button
+            className="btn small"
+            onClick={() =>
+              void b.backupYear().then((r) => {
+                if ('error' in r) return setMsg(r.error);
+                setYears(r.year_backups);
+                setMsg(r.name ? `Jahressicherung: ${r.name}` : '');
+              })
+            }
+            data-testid="backup-year-now"
+          >
+            Jahressicherung jetzt
+          </button>
         </p>
       )}
       {check && (

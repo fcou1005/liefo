@@ -1,6 +1,6 @@
 import { Store, type Shift } from '@liefo/engine';
 import { describe, expect, it } from 'vitest';
-import { askResultText, breakHint, checkinText, checkinVia, coverDraft, coverDrafts, driverCardLines, partSuggestion, routesText, skipText, startRows, asksText, bonusExperience, callsText, coverCell, cellStatus, plannedFactor, previewText, rainText, weekAskText, confirmedExtra, hourCounts, needDiff, projectedPay, proposePlan, quietAnswers, reliabilityText, instructionCount, samePersonnelNo, childSickLimit, minijobCap, vacationDays, overWeekLaw, bonusRateNote, yearPay, leaveTakenDays, yearOverCap, bonusCalendar, ruleProblems, specialGapText, unreliable, weekMinutes, weekStartOf, type PlanWish } from './shiftplan';
+import { askResultText, breakHint, checkinText, checkinVia, coverDraft, coverDrafts, driverCardLines, partSuggestion, routesText, skipText, startRows, asksText, bonusExperience, callsText, coverCell, cellStatus, plannedFactor, previewText, rainText, weekAskText, confirmedExtra, hourCounts, needDiff, projectedPay, proposePlan, quietAnswers, reliabilityText, instructionCount, samePersonnelNo, childSickLimit, minijobCap, vacationDays, overWeekLaw, bonusRateNote, yearPay, leaveTakenDays, yearOverCap, bonusCalendar, minijobForecast, ruleProblems, specialGapText, unreliable, weekMinutes, weekStartOf, type PlanWish } from './shiftplan';
 
 const wish = (driver_id: string, from_min: number, to_min: number, more: Partial<PlanWish> = {}): PlanWish => ({
   day: '2026-12-10',
@@ -539,5 +539,18 @@ describe('leave in the proposal, the mini job year without tips and with a shift
       ['2027-12-26', '150 %'],
       ['2027-12-31', '125 % ab 14 Uhr'],
     ]);
+  });
+});
+
+describe('the mini job year at the pace of 60 days (D-548)', () => {
+  it('names the month the yearly limit would be passed', () => {
+    // 6.000 € so far, 1.200 € in the last 60 days: 20 € a day for 22 days to the end of December = 6.440 €, under 7.236 €
+    const earnings = { lea: { months: { '2026-11': 600_00, '2026-12': 600_00 }, rate_cents_per_h: 1400 } };
+    const closed = { '2026-10': { totals: { lea: { pay_cents: 4800_00 } } } };
+    expect(minijobForecast(earnings, closed, 'lea', '2026-12-09', true)).toEqual({ total: 6000_00 + 22 * 2000, overMonth: null });
+    // 3.000 € in 60 days: 50 € a day; from 7.200 € the limit falls on 10.12.
+    const fast = { lea: { months: { '2026-11': 1200_00, '2026-12': 1800_00 }, rate_cents_per_h: 1400 } };
+    const closed2 = { '2026-10': { totals: { lea: { pay_cents: 4200_00 } } } };
+    expect(minijobForecast(fast, closed2, 'lea', '2026-12-09', true).overMonth).toBe('2026-12');
   });
 });

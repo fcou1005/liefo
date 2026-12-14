@@ -827,7 +827,7 @@ export function DriverPage() {
  * "Krank" (D-296): away today or today and tomorrow; the shifts in it are called off and offered at once. Only the
  * fact, no reason; it does not count as calling off.
  */
-function SickButton({ apply, away, auDue }: { apply: (r: DriverPlan | { error: string }) => void; away: boolean; auDue?: string }) {
+function SickButton({ apply, away, auDue, inLeave }: { apply: (r: DriverPlan | { error: string }) => void; away: boolean; auDue?: string; inLeave?: boolean }) {
   const [open, setOpen] = useState(false);
   const [note, setNote] = useState('');
   // "Kind krank" (D-419): the same way, apart in the payroll
@@ -843,7 +843,7 @@ function SickButton({ apply, away, auDue }: { apply: (r: DriverPlan | { error: s
             ? tr('Krank gemeldet. Bitte die laufende Schicht beenden.')
             : child
               ? tr('Kind krank gemeldet. Gute Besserung!')
-              : tr('Krank gemeldet. Gute Besserung!'),
+              : `${tr('Krank gemeldet. Gute Besserung!')}${r.in_leave ? ` ${tr('Du hast gerade Urlaub: Mit eAU vom Arzt bekommst du diese Tage als Urlaub zurück.')}` : ''}`,
       );
     });
   // up to 7 days, "voraussichtlich bis" (D-319)
@@ -896,6 +896,12 @@ function SickButton({ apply, away, auDue }: { apply: (r: DriverPlan | { error: s
           <label>
             <input type="checkbox" checked={child} onChange={(e) => setChild(e.target.checked)} data-testid="sick-child" /> {tr('Kind krank')}
           </label>{' '}
+          {inLeave && !child && (
+            // sick in the leave (D-544), § 9 BUrlG
+            <span className="muted" data-testid="sick-in-leave">
+              {tr('Du hast gerade Urlaub: Mit eAU vom Arzt bekommst du diese Tage als Urlaub zurück.')}{' '}
+            </span>
+          )}
           {tr('Krank:')}{' '}
           <button className="btn small" onClick={() => send(1)} data-testid="sick-1">
             {tr('heute')}
@@ -1510,7 +1516,7 @@ function ShiftWishes() {
   };
   return (
     <>
-    <SickButton apply={apply} away={!!plan?.away_today} auDue={plan?.au_due} />
+    <SickButton apply={apply} away={!!plan?.away_today} auDue={plan?.au_due} inLeave={(plan?.leave_soon ?? []).some((r) => r.from <= berlinToday() && r.to >= berlinToday())} />
     {coming.length > 0 && (
       <div className="drv-special" data-testid="driver-special">
         <b>{tr('Kommende Sondertage')}</b> <span className="muted small">– die Disposition plant sie besonders, eintragen geht bis 60 Tage voraus</span>
@@ -1628,6 +1634,15 @@ function ShiftWishes() {
         <p className={`small ${plan.avg_24w_min > 48 * 60 ? 'warn' : 'muted'}`} data-testid="driver-avg24">
           {trf('Schnitt der letzten 24 Wochen: {h} h pro Woche.', { h: (plan.avg_24w_min / 60).toLocaleString('de-DE', { maximumFractionDigits: 1 }) })}
           {plan.avg_24w_min > 48 * 60 ? ` ${tr('Mehr als 48 h – sprich mit der Disposition.')}` : ''}
+        </p>
+      )}
+      {(plan?.rates ?? []).length > 0 && (
+        // the § 3b rates the dispatcher pays, of the next 14 days (D-550)
+        <p className="small" data-testid="driver-rates">
+          {tr('Zuschläge:')}{' '}
+          {plan!.rates!
+            .map((x) => `${new Intl.DateTimeFormat(lang === 'de' ? 'de-DE' : lang, { weekday: 'short', day: '2-digit', month: '2-digit', timeZone: 'UTC' }).format(Date.parse(`${x.day}T12:00:00Z`))} ${x.rate.replace('ab 14 Uhr', tr('ab 14 Uhr'))}`)
+            .join(' · ')}
         </p>
       )}
       {plan?.law_rest_until && (
@@ -2221,30 +2236,36 @@ function MyMonth() {
           <p className="muted small">Nach dem App-Tarif aus den Tagesberichten der Disposition, keine Lohnabrechnung. Tage ohne Bericht fehlen.</p>
           {data && <MonthAck data={data} onAck={(ack) => setData({ ...data, ack })} />}
           {data?.cash && (data.cash.collected_cents > 0 || data.cash.handed_cents > 0) && <MonthCashAck data={data} onAck={(cash_ack) => setData({ ...data, cash_ack })} />}
-          {data?.leave && (
-            // his leave by law and what the dispatcher entered (D-512)
-            <p className="small" data-testid="month-leave">
-              {trf('Urlaub {year}: mindestens {n} Tage nach Gesetz bei Ø {w} Tagen pro Woche, eingetragen {taken}, übrig {left}.', {
-                year: String(data.leave.year),
-                n: String(data.leave.entitled).replace('.', ','),
-                w: String(data.leave.per_week).replace('.', ','),
-                taken: String(data.leave.taken).replace('.', ','),
-                left: String(data.leave.left ?? Math.max(0, data.leave.entitled - data.leave.taken)).replace('.', ','),
-              })}
-              {(data.leave.sick_back ?? 0) > 0 && (
-                // sick with an eAU in the leave (D-519)
-                <span data-testid="month-leave-sick-back"> {trf('{n} Tage wegen Krankheit mit eAU zurückgebucht.', { n: String(data.leave.sick_back).replace('.', ',') })}</span>
-              )}
-              {(data.leave.carry_left ?? 0) > 0 && (
-                // carried over until 31.03. (D-520)
-                <span data-testid="month-leave-carry"> {trf('Aus {y} übertragen: noch {n} Tage bis 31.03.', { y: String(data.leave.year - 1), n: String(data.leave.carry_left).replace('.', ',') })}</span>
-              )}
-            </p>
-          )}
-          {data && <LeaveRequest data={data} onLeave={(leave) => setData({ ...data, leave })} />}
-          {data && <MyWorktime />}
         </>
       )}
+      {data?.leave && (
+        // his leave by law and what the dispatcher entered (D-512)
+        <p className="small" data-testid="month-leave">
+          {trf('Urlaub {year}: mindestens {n} Tage nach Gesetz bei Ø {w} Tagen pro Woche, eingetragen {taken}, übrig {left}.', {
+            year: String(data.leave.year),
+            n: String(data.leave.entitled).replace('.', ','),
+            w: String(data.leave.per_week).replace('.', ','),
+            taken: String(data.leave.taken).replace('.', ','),
+            left: String(data.leave.left ?? Math.max(0, data.leave.entitled - data.leave.taken)).replace('.', ','),
+          })}
+          {(data.leave.sick_back ?? 0) > 0 && (
+            // sick with an eAU in the leave (D-519)
+            <span data-testid="month-leave-sick-back"> {trf('{n} Tage wegen Krankheit mit eAU zurückgebucht.', { n: String(data.leave.sick_back).replace('.', ',') })}</span>
+          )}
+          {(data.leave.carry_left ?? 0) > 0 && (
+            // carried over until 31.03. (D-520)
+            <span data-testid="month-leave-carry"> {trf('Aus {y} übertragen: noch {n} Tage bis 31.03.', { y: String(data.leave.year - 1), n: String(data.leave.carry_left).replace('.', ',') })}</span>
+          )}
+        </p>
+      )}
+      {data?.child_sick && (
+        // days with a sick child against the health insurance's (D-551)
+        <p className="small" data-testid="month-child-sick">
+          {trf('Kind krank {year}: {used} von {limit} Tagen Kinderkrankengeld.', { year: String(data.child_sick.year), used: String(data.child_sick.used), limit: String(data.child_sick.limit) })}
+        </p>
+      )}
+      {data && <LeaveRequest data={data} onLeave={(leave) => setData({ ...data, leave })} />}
+      {data && <MyWorktime />}
       {err && <p className="err small">{err}</p>}
     </details>
   );

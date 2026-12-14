@@ -77,6 +77,18 @@ const TEXTS: Record<string, [string, string, string]> = {
   kassiert: ['collected', 'tahsil edildi', 'تم تحصيله'],
   abgegeben: ['handed over', 'teslim edildi', 'تم تسليمه'],
   offen: ['open', 'açık', 'متبقٍ'],
+  'Du hast gerade Urlaub: Mit eAU vom Arzt bekommst du diese Tage als Urlaub zurück.': [
+    'You are on leave: with a sick note from the doctor you get these days back as leave.',
+    'Şu an izindesin: doktor raporuyla bu günleri izin olarak geri alırsın.',
+    'أنت في إجازة الآن: مع إشعار مرضي من الطبيب تستعيد هذه الأيام كإجازة.',
+  ],
+  'Zuschläge:': ['Extra pay:', 'Ek ödemeler:', 'علاوات:'],
+  'ab 14 Uhr': ['from 2 pm', "saat 14'ten itibaren", 'من الساعة 14'],
+  'Kind krank {year}: {used} von {limit} Tagen Kinderkrankengeld.': [
+    'Sick child {year}: {used} of {limit} days of child sick pay.',
+    'Çocuk hasta {year}: {limit} günlük çocuk hastalık parasının {used} günü.',
+    'طفل مريض {year}: {used} من {limit} أيام بدل مرض الطفل.',
+  ],
   'Aufstockung auf Mindestlohn': ['Top-up to the minimum wage', 'Asgari ücrete tamamlama', 'تكملة إلى الحد الأدنى للأجور'],
   '{n} Tage wegen Krankheit mit eAU zurückgebucht.': ['{n} days given back for sickness with a sick note.', 'Raporlu hastalık nedeniyle {n} gün iade edildi.', 'أعيدت {n} أيام بسبب المرض مع إشعار طبي.'],
   'Aus {y} übertragen: noch {n} Tage bis 31.03.': ['Carried over from {y}: {n} days left until 31 March.', '{y} yılından devreden: 31.03.\'e kadar {n} gün.', 'مرحّل من {y}: تبقى {n} أيام حتى 31.03.'],
