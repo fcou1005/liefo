@@ -76,7 +76,7 @@ describe('timesheet per driver and month (D-138)', () => {
   it('writes one payroll line per driver and day with the break rule (D-245, D-246)', () => {
     const csv = payrollCsv(timesheet(reports, '2026-12'), { break_after_min: 240, break_min: 30 }).split('\r\n');
     expect(csv[0]).toBe(
-      'Datum;Fahrer;Fahrer-ID;Personalnummer;geplant von;geplant bis;Std. gefahren;Pause Min.;Arbeitszeit Std.;Verdienst EUR (inkl. Trinkgeld);davon Trinkgeld EUR;Zuschlag EUR;Pausenregel;Std. ab 20 Uhr;Std. Sonntag;Std. Feiertag;Krank (Std. laut Plan);eAU fehlt',
+      'Datum;Fahrer;Fahrer-ID;Personalnummer;geplant von;geplant bis;Std. gefahren;Pause Min.;Arbeitszeit Std.;Verdienst EUR (inkl. Trinkgeld);davon Trinkgeld EUR;Zuschlag EUR;Pausenregel;Std. ab 20 Uhr;Std. Sonntag;Std. Feiertag;Krank (Std. laut Plan);eAU fehlt;Kind krank (Std. laut Plan)',
     );
     const line = (start: string) => csv.find((l) => l.startsWith(start));
     expect(line('08.12.2026;"Lea";drv_lea;;11:00;15:00;4;30;3,5;56,00;2,00;0,00;erfüllt;')).toBeDefined();
@@ -101,7 +101,7 @@ describe('timesheet per driver and month (D-138)', () => {
     expect(tab[0]).toBe('Fahrer-ID\tStd. gefahren');
     expect(tab).toContain('drv_lea\t2,5');
     // without options: as before
-    expect(payrollCsv(t).split('\r\n')[0]?.split(';')).toHaveLength(18);
+    expect(payrollCsv(t).split('\r\n')[0]?.split(';')).toHaveLength(19);
   });
 
   it('writes the personnel number per driver (D-336)', () => {
@@ -147,6 +147,13 @@ describe('timesheet per driver and month (D-138)', () => {
     const month = payrollCsv(t, { break_after_min: 120, break_min: 30 }, { perMonth: true, columns: ['date', 'name', 'hours', 'pay', 'rule'] }).split('\r\n');
     expect(month[0]).toBe('Monat;Fahrer;Tage;Std. gefahren;Verdienst EUR (inkl. Trinkgeld);Pausenregel zu kurz (Tage)');
     expect(month.find((l) => l.includes('"Lea"'))).toMatch(/^12\.2026;"Lea";2;/);
+  });
+
+  it('keeps a sick child apart from his own sickness (D-419)', () => {
+    const kid = { day: '2026-12-10', data: { day: '2026-12-10', driverRows: [], shiftPlan: [{ driverId: 'drv_ida', name: 'Ida', from: 1080, to: 1320, cancelled: true, noShow: false, sick: true, childSick: true }] } as unknown as DayReport };
+    const t = timesheet([kid], '2026-12');
+    expect(payrollCsv(t, undefined, { columns: ['date', 'name', 'sick', 'child', 'eau'], eauMissing: { drv_ida: ['2026-12-10'] } }).split('\r\n')[1]).toBe('10.12.2026;"Ida";0;;4');
+    expect(datevLodas(t, '2026-12', { codes: { sick: '300', child: '310' }, personnel: { drv_ida: '9' } }).rows.map((r) => [r.code, r.value])).toEqual([['310', '4,00']]);
   });
 
   it('marks sick days without the eAU (D-359)', () => {
@@ -195,7 +202,9 @@ describe('timesheet per driver and month (D-138)', () => {
     const t = timesheet(reports, '2026-12');
     const lea = monthTotals(t).drv_lea!;
     const fix = monthCorrections({ ...monthTotals(t), drv_lea: { ...lea, hours: lea.hours - 0.5, pay_cents: lea.pay_cents + 700 } }, t);
-    expect(correctionCsv(fix, '2026-12', { drv_lea: '17' }).replace(/^\uFEFF/, '').split('\r\n')).toEqual(['Korrektur 12/2026;Personalnummer;Stunden;Verdienst EUR;Krank Std.', '"Lea";17;0,5;-7,00;0', '']);
+    expect(correctionCsv(fix, '2026-12', { drv_lea: '17' }).replace(/^\uFEFF/, '').split('\r\n')).toEqual(['Korrektur 12/2026;Personalnummer;Stunden;Verdienst EUR;Krank Std.;Grund', '"Lea";17;0,5;-7,00;0;', '']);
+    // with the reason (D-424)
+    expect(correctionCsv(fix, '2026-12', { drv_lea: '17' }, 'Bericht 28.11. nachgetragen').split('\r\n')[1]).toBe('"Lea";17;0,5;-7,00;0;"Bericht 28.11. nachgetragen"');
     const d = datevCorrections(fix, '2026-12', { codes: { work: '100', pay: '200' }, personnel: { drv_lea: '17' }, berater: '1', mandant: '2' });
     expect(d.lines).toBe(2);
     expect(d.text).toContain('* Korrektur nach dem Monatsabschluss: nur Differenzen');

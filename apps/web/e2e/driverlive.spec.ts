@@ -1430,3 +1430,53 @@ test('driver app live: the important notice at "Bin dabei", my messages of 30 da
   await page.getByTestId('sick').screenshot({ path: 'test-results/driver-sick-longer.png' });
 });
 
+test('driver app live: child sick, an answer in his own words, the hours left this week, unread at the top (D-419, D-420, D-422, D-435)', async ({ page }) => {
+  const calls: { path: string; body: Record<string, unknown> }[] = [];
+  let replied = false;
+  const plan = () => ({
+    wishes: [{ day: '2026-12-10', from_min: 600, to_min: 1200, confirmed_from: 600, confirmed_to: 1200, seen_at: 1, checked_in_at: null, checkin_via: null, late_min: null }],
+    offers: [],
+    open_shifts: [],
+    notice: { id: 4, at: Date.UTC(2026, 11, 8, 13), text: 'Neue Abholtheke im Burgerwerk.', read: false },
+    ...(replied ? {} : { message: { id: 9, at: Date.UTC(2026, 11, 8, 15), text: 'Kannst du morgen früh?', read: false, reply: null } }),
+    week_left_min: 270,
+  });
+  await page.route('**/functions/v1/liefo/**', async (route) => {
+    const req = route.request();
+    const path = new URL(req.url()).pathname.replace(/.*\/liefo/, '');
+    if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': '*' } });
+    const json = (b: unknown) => route.fulfill({ status: 200, contentType: 'application/json', headers: { 'access-control-allow-origin': '*' }, body: JSON.stringify(b) });
+    if (path === '/driver/login') return json({ token: 'drv-token-e2e', driver_id: 'drv_lea', topic: 'drv-e2e' });
+    if (path === '/driver/state') return json({ now: 50_000, epoch_ms: Date.UTC(2026, 11, 8, 11), console_online: true, tables: { drivers: [driver], vehicles: [{ id: 'veh_lea', type: 'bike', speedFactor: 1, capacity: 2 }] } });
+    if (path === '/driver/cash') return json({ day: '2026-12-08', collected_cents: 0, shift_cents: 0, handed_cents: 0 });
+    const body = JSON.parse(req.postData() ?? '{}') as Record<string, unknown>;
+    calls.push({ path, body });
+    if (path === '/driver/message-reply') replied = true;
+    if (path === '/driver/absences' || path === '/driver/prefs') return json({ absences: [], max_week_min: null, min_week_min: null, quiet_from_min: null, quiet_days: [], quiet_end_min: null, rest_until: null, rain_ok: false, more_until: null, ...plan() });
+    return json({ ...plan(), running: false });
+  });
+  await page.clock.install({ time: new Date('2026-12-08T15:45:00Z') });
+  await page.goto('./#/driver?live=1');
+  for (const k of '1001') await page.getByRole('button', { name: k, exact: true }).click();
+  // unread at the top (D-435)
+  await expect(page.getByTestId('driver-unread')).toHaveText('✉ 2');
+  await page.locator('.drv-head').screenshot({ path: 'test-results/driver-head-35.png' });
+  // an answer in his own words (D-420)
+  const pinned = page.getByTestId('pinned');
+  await pinned.getByTestId('message-reply-own').fill('Erst ab 10 Uhr, vorher Arzt.');
+  await pinned.getByTestId('message-reply-own-send').click();
+  await expect.poll(() => calls.find((c) => c.path === '/driver/message-reply')?.body).toEqual({ id: 9, text: 'Erst ab 10 Uhr, vorher Arzt.' });
+  await expect(page.getByTestId('driver-unread')).toHaveText('✉ 1');
+  // the hours the law leaves this week (D-422)
+  const box = page.getByTestId('driver-wishes');
+  await box.locator('> summary').click();
+  await expect(box.getByTestId('driver-week-left')).toHaveText('Diese Woche noch bis zu 4,5 h möglich (höchstens 60 h pro Woche, im Schnitt 48 h).');
+  await box.getByTestId('driver-week-left').screenshot({ path: 'test-results/driver-week-left.png' });
+  // child sick (D-419)
+  await page.getByTestId('sick-open').click();
+  await page.getByTestId('sick-child').check();
+  await page.getByTestId('sick-2').click();
+  await expect.poll(() => calls.find((c) => c.path === '/driver/sick')?.body).toEqual({ days: 2, child: true });
+  await expect(page.getByTestId('sick')).toContainText('Kind krank gemeldet. Gute Besserung!');
+});
+

@@ -43,6 +43,8 @@ export interface DayShiftPlan {
   bonusCents?: number;
   /** Called off by "Krank" (D-296); added by the function. */
   sick?: boolean;
+  /** … for a sick child (D-419), with sick. */
+  childSick?: boolean;
 }
 
 /** A start this many minutes after the confirmed one counts as late (D-132). */

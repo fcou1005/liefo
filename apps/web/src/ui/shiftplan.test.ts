@@ -161,6 +161,14 @@ describe('proposal for a day (D-137)', () => {
     expect(reliabilityText(undefined)).toBeNull();
   });
 
+  it('leaves out drivers over 46 h on average of 24 weeks (D-421)', () => {
+    const wishes = [w('ben', 'Ben', 660, 900), w('can', 'Can', 660, 900)];
+    const one = new Map([[12, 1]]);
+    const r = proposePlan({ today: '2026-12-09', wishes, monthMinutes: { ben: 0, can: 1200 }, avg24: { ben: 47 * 60, can: 45 * 60 } }, wishes, day, one);
+    expect(r.proposals.map((p) => p.first_name)).toEqual(['Can']);
+    expect(r.overAvg).toEqual(['Ben']);
+  });
+
   it('prefers the driver with fewer hours this month at equal week hours (D-175)', () => {
     const wishes = [w('ben', 'Ben', 660, 900), w('can', 'Can', 660, 900)];
     const one = new Map([[12, 1]]);

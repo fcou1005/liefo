@@ -13,6 +13,7 @@ import { Copy } from './Copy';
 import { DayTrend } from './DayTrend';
 import { MonthStatement } from './MonthStatement';
 import { TimesheetPrint } from './TimesheetPrint';
+import { CashMonthPrint } from './CashMonthPrint';
 import {
   cleanWageType,
   correctionCsv,
@@ -750,7 +751,7 @@ export function DayReports() {
   const [trend, setTrend] = useState(false);
   const [month, setMonth] = useState('');
   // printed month statement (D-124): rendered into the body, shown only by the print dialog
-  const [print, setPrint] = useState<{ month: string; at: number; what?: 'timesheet' } | null>(null);
+  const [print, setPrint] = useState<{ month: string; at: number; what?: 'timesheet' | 'cash' } | null>(null);
   useEffect(() => {
     if (print) window.print();
   }, [print]);
@@ -770,7 +771,14 @@ export function DayReports() {
   };
   // the month check before the payroll (D-357) and the DATEV file (D-356)
   // with the sums per wage type against the month before (D-406) and the open cash per driver (D-412)
-  const [check, setCheck] = useState<{ issues: string[]; run: () => void; preview?: ReturnType<typeof datevLodas>; sums?: ReturnType<typeof datevSums>; cash?: ReturnType<typeof monthCashOpen> } | null>(null);
+  const [check, setCheck] = useState<{
+    issues: string[];
+    run: () => void;
+    preview?: ReturnType<typeof datevLodas>;
+    sums?: ReturnType<typeof datevSums>;
+    before?: Map<string, number>;
+    cash?: ReturnType<typeof monthCashOpen>;
+  } | null>(null);
   const [payrollMsg, setPayrollMsg] = useState('');
   // the month handed to the payroll (D-379): its sums then, and what can be closed now
   const [closed, setClosed] = useState<{ month: string; info: MonthClosed | null; rows: ReturnType<typeof timesheet>; personnel?: Record<string, string> } | null>(null);
@@ -804,14 +812,22 @@ export function DayReports() {
     const preview = kind === 'datev' ? datevLodas(rows, month, { codes: payrollOpts.codes, personnel, berater: payrollOpts.berater, mandant: payrollOpts.mandant }) : undefined;
     // the month before for the comparison (D-406), from the reports at hand
     const prev = new Date(Date.UTC(Number(month.slice(0, 4)), Number(month.slice(5, 7)) - 2, 1)).toISOString().slice(0, 7);
-    const sums = preview ? datevSums(preview.rows, datevLodas(timesheet(list, prev, acks), prev, { codes: payrollOpts.codes, personnel }).rows) : undefined;
+    const prevRows = preview ? datevLodas(timesheet(list, prev, acks), prev, { codes: payrollOpts.codes, personnel }).rows : [];
+    const sums = preview ? datevSums(preview.rows, prevRows) : undefined;
+    // each line against the same driver and wage type the month before (D-428)
+    const before = new Map(prevRows.map((x) => [`${x.pno}|${x.code}`, Number(x.value.replace(',', '.'))]));
     const cash = monthCashOpen(rows);
-    if (issues.length || preview) setCheck({ issues, run, ...(preview ? { preview, sums } : {}), ...(cash.length ? { cash } : {}) });
+    if (issues.length || preview) setCheck({ issues, run, ...(preview ? { preview, sums, before } : {}), ...(cash.length ? { cash } : {}) });
     else run();
   };
+  // the reason when a changed month is closed again (D-424)
+  const [reason, setReason] = useState('');
   const closeMonth = async () => {
     if (!closed) return;
-    const r = await b.monthClose(closed.month, monthTotals(closed.rows));
+    const fix = closed.info ? monthCorrections(closed.info.totals, closed.rows) : [];
+    if (fix.length && reason.trim().length < 3) return setPayrollMsg('Grund der Korrektur angeben (mindestens 3 Zeichen).');
+    const r = await b.monthClose(closed.month, monthTotals(closed.rows), fix.length ? fix.map((x) => x.text).join(', ') : undefined, reason.trim());
+    setReason('');
     if ('error' in r) return setPayrollMsg(r.error);
     setClosed({ ...closed, info: r.month_closed[closed.month] ?? null });
     setPayrollMsg(`${closed.month.slice(5, 7)}/${closed.month.slice(0, 4)} abgeschlossen: spätere Änderungen erscheinen hier und im Monats-Check als Korrektur.`);
@@ -827,8 +843,10 @@ export function DayReports() {
     const r = await b.personnelNos(entries);
     if ('error' in r) return setPayrollMsg(r.error);
     const names = new Map(drivers.map((d) => [d.id, d.name]));
+    // numbers DATEV does not take (D-434)
+    const notDatev = entries.filter((e) => !/^\d{1,5}$/.test(e.no) && !r.errors.some((x) => x.driver_id === e.driver_id)).map((e) => names.get(e.driver_id) ?? e.driver_id);
     setPayrollMsg(
-      `Personalnummern: ${r.set} übernommen${unknown.length ? `; unbekannt: ${unknown.join(', ')}` : ''}${
+      `Personalnummern: ${r.set} übernommen${notDatev.length ? ` (nicht DATEV-tauglich, nur 1 bis 5 Ziffern: ${notDatev.join(', ')})` : ''}${unknown.length ? `; unbekannt: ${unknown.join(', ')}` : ''}${
         r.errors.length ? `; nicht übernommen: ${r.errors.map((e) => `${names.get(e.driver_id) ?? e.driver_id} (${e.message})`).join(', ')}` : ''
       }.`,
     );
@@ -872,6 +890,9 @@ export function DayReports() {
           Stundenzettel je Fahrer, {month}:{' '}
           <button className="btn small" onClick={() => downloadCsv(`liefo-stundenzettel-${month}.csv`, timesheetCsv(timesheet(list, month, acks)))} data-testid="timesheet-csv">
             CSV
+          </button>{' '}
+          <button className="btn small" onClick={() => setPrint({ month, at: Date.now(), what: 'cash' })} title="Je Fahrer eine Seite mit den Tagen, Summe und Unterschriftszeilen" data-testid="cash-print-btn">
+            Bargeld-Quittungen
           </button>{' '}
           <button className="btn small" onClick={() => setPrint({ month, at: Date.now(), what: 'timesheet' })} data-testid="timesheet-print-btn">
             Drucken / PDF
@@ -931,7 +952,8 @@ export function DayReports() {
                   <>
                     <span className="warn"> · seitdem geändert (Korrektur): {fix.map((x) => x.text).join(', ')}</span>{' '}
                     {/* only the differences for the payroll (D-396) */}
-                    <button className="btn small" onClick={() => downloadCsv(`liefo-korrektur-${closed.month}.csv`, correctionCsv(fix, closed.month, closed.personnel))} data-testid="payroll-fix-csv">
+                    <input value={reason} maxLength={200} onChange={(e) => setReason(e.target.value)} placeholder="Grund der Korrektur" aria-label="Grund der Korrektur" style={{ width: '12rem' }} data-testid="payroll-close-reason" />{' '}
+                    <button className="btn small" onClick={() => downloadCsv(`liefo-korrektur-${closed.month}.csv`, correctionCsv(fix, closed.month, closed.personnel, reason.trim()))} data-testid="payroll-fix-csv">
                       Korrektur-CSV
                     </button>{' '}
                     <button
@@ -955,6 +977,14 @@ export function DayReports() {
           <button className="btn small" onClick={() => void closeMonth()} data-testid="payroll-close">
             {closed.info ? 'Neu abschließen' : 'Monat abschließen'}
           </button>
+          {closed.info?.history?.length ? (
+            // corrections with their reason (D-424)
+            <span className="muted" data-testid="payroll-close-history">
+              {' '}
+              · Korrekturen:{' '}
+              {closed.info.history.map((x) => `${new Date(x.at).toLocaleDateString('de-DE', { timeZone: 'Europe/Berlin' })} ${x.changes} (${x.reason})`).join('; ')}
+            </span>
+          ) : null}
         </p>
       )}
       {check && (
@@ -1001,19 +1031,26 @@ export function DayReports() {
                       <th>Spalte</th>
                       <th>BS</th>
                       <th>Wert</th>
+                      <th>Vormonat</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {check.preview.rows.slice(0, 60).map((x) => (
-                      <tr key={`${x.pno}-${x.code}`}>
-                        <td>{x.name}</td>
-                        <td>{x.pno}</td>
-                        <td>{x.code}</td>
-                        <td>{x.column}</td>
-                        <td>{x.bs === 1 ? 'Std.' : 'EUR'}</td>
-                        <td className="num">{x.value}</td>
-                      </tr>
-                    ))}
+                    {check.preview.rows.slice(0, 60).map((x) => {
+                      const was = check.before?.get(`${x.pno}|${x.code}`);
+                      const now = Number(x.value.replace(',', '.'));
+                      const odd = was !== undefined && was > 0 && Math.abs(now - was) / was > 0.5;
+                      return (
+                        <tr key={`${x.pno}-${x.code}`} className={odd ? 'warn' : ''} data-testid={odd ? 'datev-row-odd' : undefined}>
+                          <td>{x.name}</td>
+                          <td>{x.pno}</td>
+                          <td>{x.code}</td>
+                          <td>{x.column}</td>
+                          <td>{x.bs === 1 ? 'Std.' : 'EUR'}</td>
+                          <td className="num">{x.value}</td>
+                          <td className="num">{was === undefined ? '–' : was.toFixed(2).replace('.', ',')}</td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               )}
@@ -1076,6 +1113,9 @@ export function DayReports() {
         createPortal(
           print.what === 'timesheet' ? (
             <TimesheetPrint key={print.at} reports={list} month={print.month} generatedAt={print.at} acks={acks} />
+          ) : print.what === 'cash' ? (
+            // cash of the month per driver to sign (D-432)
+            <CashMonthPrint key={print.at} reports={list} month={print.month} generatedAt={print.at} />
           ) : (
             <MonthStatement key={print.at} reports={list} month={print.month} generatedAt={print.at} />
           ),

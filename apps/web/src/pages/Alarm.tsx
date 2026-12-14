@@ -113,6 +113,9 @@ interface TodayAlarm {
   day: string;
   shifts: { driver_id?: string; first_name: string; from_min: number; to_min: number; state: string; can_open?: boolean }[];
   open: { id?: number; from_min: number; to_min: number; bonus_cents: number; bonus_undo?: boolean }[];
+  /** Answers overdue and the important notice not confirmed (D-431). */
+  due_late?: { name: string; due_at: number }[];
+  notice_missing?: { text: string; missing: string[] };
 }
 
 const hm = (m: number) => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
@@ -237,6 +240,19 @@ export function TodayShifts() {
             ))}
           </tbody>
         </table>
+      )}
+      {view?.due_late && view.due_late.length > 0 && (
+        // answers overdue (D-431)
+        <p className="small warn" data-testid="alarm-today-due">
+          Antwort überfällig:{' '}
+          {view.due_late.map((x) => `${x.name} (bis ${new Date(x.due_at).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Berlin' })})`).join(', ')}
+        </p>
+      )}
+      {view?.notice_missing && (
+        // the important notice not confirmed (D-431)
+        <p className="small" data-testid="alarm-today-notice">
+          „{view.notice_missing.text}“ nicht bestätigt: {view.notice_missing.missing.join(', ')}
+        </p>
       )}
       {view && view.open.length > 0 && (
         <ul className="small" data-testid="alarm-today-openlist">

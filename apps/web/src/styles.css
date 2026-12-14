@@ -2411,6 +2411,27 @@ details.setup {
   margin: 6px 0;
   white-space: pre-wrap;
 }
+/* what needs doing today (D-417) */
+.todo-bar {
+  margin: 6px 0 10px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: #fff6db;
+  border: 1px solid #f0d38a;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+/* unread at the top of the driver app (D-435) */
+.drv-unread {
+  background: #ffe9e3;
+  border-color: #e8a090;
+  font-weight: 700;
+}
+tr.warn td {
+  color: #a33b1f;
+}
 /* the important notice at „Bin dabei“ (D-401) */
 .drv-must-confirm {
   display: block;

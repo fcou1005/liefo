@@ -677,8 +677,15 @@ class LiveBridge {
   }
 
   /** A month handed to the payroll with the sums per driver (D-379). */
-  async monthClose(month: string, totals: Record<string, MonthTotals>): Promise<{ month_closed: Record<string, MonthClosed> } | { error: string }> {
-    const r = await this.post<{ month_closed: Record<string, MonthClosed> }>('/console/month-close', { month, totals });
+  async monthClose(month: string, totals: Record<string, MonthTotals>, changes?: string, reason?: string): Promise<{ month_closed: Record<string, MonthClosed> } | { error: string }> {
+    // closed again after a change: what changed and why (D-424)
+    const r = await this.post<{ month_closed: Record<string, MonthClosed> }>('/console/month-close', { month, totals, ...(changes ? { changes, reason: reason ?? '' } : {}) });
+    return r.status === 200 ? r.body : { error: errorText(r) };
+  }
+
+  /** Important notices with who confirmed when (D-418), newest first. */
+  async noticeConfirmations(): Promise<{ notices: { at: number; text: string; drivers: { driver_id: string; name: string; confirmed_at: number | null }[] }[] } | { error: string }> {
+    const r = await this.post<{ notices: { at: number; text: string; drivers: { driver_id: string; name: string; confirmed_at: number | null }[] }[] }>('/console/notice-confirmations', {});
     return r.status === 200 ? r.body : { error: errorText(r) };
   }
 
@@ -1592,7 +1599,7 @@ export interface ShiftPlan {
   counter_waits?: { restaurant_id: string; name: string; avg_7: number | null; avg_30: number | null; days_30: number }[];
   /** Sick days in 12 months (D-382), answers in 30 days (D-392), months handed to the payroll (D-379). */
   sick_12m?: Record<string, number>;
-  reply_stats?: Record<string, { ok: number; no: number; call: number; none: number }>;
+  reply_stats?: Record<string, { ok: number; no: number; call: number; text?: number; none: number }>;
   month_closed?: Record<string, MonthClosed>;
   /** 24-week averages over 45 h in minutes (D-399), groups of drivers (D-402). */
   avg_24w?: Record<string, number>;
@@ -1609,6 +1616,8 @@ export interface MonthTotals {
 export interface MonthClosed {
   at: number;
   totals: Record<string, MonthTotals>;
+  /** Closed again with a reason (D-424). */
+  history?: { at: number; reason: string; changes: string }[];
 }
 
 /** One entry of the privacy log (D-390). */
@@ -1638,6 +1647,8 @@ export interface RestoreView {
   written?: number;
   /** The way back (D-397), after writing. */
   undo?: string;
+  /** What changes in the first changed rows (D-427). */
+  diff?: RestoreDiff[];
 }
 
 /** The weekly backups (D-358) with the last error (D-377), the way back of the last restore (D-397) and the read test (D-398). */
@@ -1655,6 +1666,8 @@ export interface BackupCheck {
   tables: number;
   rows: number;
   error?: string;
+  /** Tables with far fewer rows than in the backup before (D-416). */
+  drops?: { table: string; before: number; now: number }[];
 }
 
 export interface DirectMessage {
@@ -1662,8 +1675,9 @@ export interface DirectMessage {
   at: number;
   text: string;
   read: boolean;
-  /** His quick answer (D-339). */
-  reply?: 'ok' | 'no' | 'call' | null;
+  /** His quick answer (D-339) or one in his own words (D-420). */
+  reply?: 'ok' | 'no' | 'call' | 'text' | null;
+  replyText?: string;
   repliedAt?: number;
   remindedAt?: number;
   readAt?: number;
@@ -1673,7 +1687,7 @@ export interface DirectMessage {
 }
 
 /** To whom a notice goes (D-322). */
-export type NoticeTo = 'all' | 'today' | 'tomorrow' | 'week' | 'weekend' | 'de' | 'en' | 'tr' | 'ar';
+export type NoticeTo = 'all' | 'today' | 'tomorrow' | 'week' | 'weekend' | 'de' | 'en' | 'tr' | 'ar' | 'bike' | 'ebike' | 'car';
 
 /** A driver's year (D-327): Sundays against the 15 free ones, weeks over 48 hours. */
 export interface DriverYear {
@@ -1706,6 +1720,12 @@ export interface NoticeView {
   read_at?: Record<string, number>;
   /** Sent to a saved group (D-402). */
   group?: string;
+}
+
+/** One changed row of a restore, field by field (D-427). */
+export interface RestoreDiff {
+  key: string;
+  fields: { name: string; now: string; backup: string }[];
 }
 
 /** A button of an alarm push and what came of it (D-185). */
@@ -1774,6 +1794,9 @@ export interface SetupState {
   /** The last important notice and the answers awaited by a time (D-415). */
   notice_confirm?: { text: string; at: number; confirmed: number; total: number; missing: string[] } | null;
   due_open?: { driver_id: string; name: string; due_at: number; late: boolean }[];
+  /** eAUs late (D-417) and how long what is kept (D-426). */
+  eau_late?: { driver_id: string; name: string; from: string; until: string }[];
+  retention?: { what: string; keep: string }[];
 }
 
 export interface CashDay {

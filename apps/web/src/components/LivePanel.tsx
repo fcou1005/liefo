@@ -344,6 +344,8 @@ function SetupChecklist() {
   const drivers = useMirror((m) => m.store.all('drivers').map((d) => d.id), []);
   const [state, setState] = useState<SetupState | null>(null);
   const [formerMsg, setFormerMsg] = useState('');
+  // the password for backup files (D-404), also for „Sicherung herunterladen“ (D-423)
+  const [pw, setPw] = useState('');
   useEffect(() => {
     let off = false;
     void b.setup().then((r) => {
@@ -356,8 +358,20 @@ function SetupChecklist() {
   if (!state) return null;
   const items = setupItems(state, drivers, berlinDay(Date.now()));
   const done = items.filter((i) => i.ok).length;
+  const todo = todoItems(state, berlinDay(Date.now()));
   return (
     <>
+      {todo.length > 0 && (
+        // what needs doing today, each with the way there (D-417)
+        <div className="todo-bar small" data-testid="todo-today">
+          <b>Heute zu tun:</b>{' '}
+          {todo.map((x) => (
+            <button key={x.key} className="btn small" onClick={x.go} data-testid={`todo-${x.key}`}>
+              {x.text}
+            </button>
+          ))}
+        </div>
+      )}
       {state.missing.length > 0 && (
         <div className="hint-box warn" role="alert" data-testid="schema-banner">
           <b>Datenbank-Update fehlt.</b> Es fehlen die Tabellen {state.missing.join(', ')}. Schichtplan, Kasse, Verdienstgrenzen, regelmäßige Wünsche und Abwesenheiten gehen erst danach. Einmal im SQL-Editor
@@ -410,25 +424,46 @@ function SetupChecklist() {
           {/* Liefo's own tables as a file (D-351) */}
           <button
             className="btn small"
+            disabled={pw.length > 0 && pw.length < MIN_PASSWORD}
             onClick={() =>
-              void b.backup().then((r) => {
+              void b.backup().then(async (r) => {
                 if ('error' in r) return setFormerMsg(String(r.error));
-                const url = URL.createObjectURL(new Blob([JSON.stringify(r)], { type: 'application/json' }));
+                // with the password of „Sicherungen“ encrypted here (D-423)
+                const out = pw ? await encryptBackup(JSON.stringify(r), pw) : r;
+                const url = URL.createObjectURL(new Blob([JSON.stringify(out)], { type: 'application/json' }));
                 const a = document.createElement('a');
                 a.href = url;
-                a.download = `liefo-sicherung-${berlinDay(Date.now())}.json`;
+                a.download = `liefo-sicherung-${berlinDay(Date.now())}${pw ? '.verschluesselt' : ''}.json`;
                 a.click();
                 setTimeout(() => URL.revokeObjectURL(url), 1000);
-                setFormerMsg('Sicherung heruntergeladen: Schichtplan, Einstellungen, Stundenzettel, Bargeld, Rückmeldungen und die Tagesberichte von 62 Tagen.');
+                setFormerMsg(
+                  `Sicherung heruntergeladen${pw ? ', verschlüsselt' : ''}: Schichtplan, Einstellungen, Stundenzettel, Bargeld, Rückmeldungen und die Tagesberichte von 62 Tagen.`,
+                );
               })
             }
             data-testid="setup-backup"
           >
             Sicherung herunterladen
           </button>{' '}
-          <span className="muted">Liefos eigene Tabellen als JSON, ohne Schlüssel und Push-Abos.</span>
+          <span className="muted">Liefos eigene Tabellen als JSON, ohne Schlüssel und Push-Abos{pw ? '; mit dem Passwort unter „Sicherungen“ verschlüsselt' : ''}.</span>
         </p>
-        <BackupBox state={state} onState={setState} />
+        <BackupBox state={state} onState={setState} pw={pw} setPw={setPw} />
+        {state.retention && state.retention.length > 0 && (
+          // how long what is kept (D-426)
+          <details className="small" data-testid="setup-retention">
+            <summary>Löschfristen</summary>
+            <table className="mini">
+              <tbody>
+                {state.retention.map((x) => (
+                  <tr key={x.what}>
+                    <td>{x.what}</td>
+                    <td>{x.keep}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </details>
+        )}
         {state.month_open && (
           // the month before not closed by the 5th (D-405)
           <p className="small warn" data-testid="setup-month-open">
@@ -482,7 +517,7 @@ const RESTORE_TABLES: [string, string][] = [
  * The weekly backup into the private bucket (D-358) and putting a table back from it or from a downloaded file
  * (D-366): first what it would write, then with the table's name typed in. Former drivers deleted by themselves (D-367).
  */
-function BackupBox({ state, onState }: { state: SetupState; onState: (s: SetupState) => void }) {
+function BackupBox({ state, onState, pw, setPw }: { state: SetupState; onState: (s: SetupState) => void; pw: string; setPw: (v: string) => void }) {
   const b = useBridge();
   const [list, setList] = useState<{ name: string; at: number; size: number }[] | null>(null);
   const [msg, setMsg] = useState('');
@@ -496,7 +531,6 @@ function BackupBox({ state, onState }: { state: SetupState; onState: (s: SetupSt
   // the way back of the last restore (D-397), the read test (D-398), a password for files (D-404)
   const [undo, setUndo] = useState<string | null>(null);
   const [check, setCheck] = useState<BackupCheck | null>(state.backup_check ?? null);
-  const [pw, setPw] = useState('');
   const load = () =>
     void b.backups().then((r) => {
       if ('error' in r) setMsg(r.error);
@@ -595,6 +629,13 @@ function BackupBox({ state, onState }: { state: SetupState; onState: (s: SetupSt
           {check.ok
             ? `Lesetest ${dt(check.at)}: ${check.name} lesbar, ${check.tables} Tabellen, ${check.rows.toLocaleString('de-DE')} Zeilen.`
             : `Lesetest ${dt(check.at)}: ${check.name} nicht lesbar (${check.error ?? 'unbekannt'}). „Jetzt sichern“ und die Datei herunterladen.`}
+          {check.drops?.length ? (
+            // rows gone since the backup before (D-416)
+            <span className="warn" data-testid="backup-drops">
+              {' '}
+              Weniger Zeilen als in der Sicherung davor: {check.drops.map((d) => `${d.table} ${d.before} → ${d.now}`).join(', ')}. Prüfen und bei Bedarf aus der älteren Sicherung zurückholen.
+            </span>
+          ) : null}
         </p>
       )}
       <p className="row-btns">
@@ -681,6 +722,31 @@ function BackupBox({ state, onState }: { state: SetupState; onState: (s: SetupSt
             {view.rows_backup} Zeilen in der Sicherung, {view.rows_now} jetzt: {view.fresh} würden neu angelegt, {view.changed} überschrieben, {view.same} sind gleich. Gelöscht wird nichts.
             {view.sample.length ? <span className="muted"> Zum Beispiel: {view.sample.join(', ')}</span> : null}
           </p>
+          {view.diff && view.diff.length > 0 && (
+            // what changes, field by field (D-427)
+            <table className="mini" data-testid="restore-diff">
+              <thead>
+                <tr>
+                  <th>Zeile</th>
+                  <th>Feld</th>
+                  <th>jetzt</th>
+                  <th>aus der Sicherung</th>
+                </tr>
+              </thead>
+              <tbody>
+                {view.diff.flatMap((d) =>
+                  d.fields.map((f, i) => (
+                    <tr key={`${d.key}-${f.name}`}>
+                      <td>{i === 0 ? d.key : ''}</td>
+                      <td>{f.name}</td>
+                      <td>{f.now}</td>
+                      <td>{f.backup}</td>
+                    </tr>
+                  )),
+                )}
+              </tbody>
+            </table>
+          )}
           {view.written !== undefined ? (
             <p className="ok">{view.written} Zeilen zurückgeholt.</p>
           ) : view.fresh + view.changed > 0 ? (
@@ -811,6 +877,32 @@ function BackupBox({ state, onState }: { state: SetupState; onState: (s: SetupSt
     </details>
   );
 }
+
+/** What needs doing today (D-417), from the checklist state; each with the way to it. */
+function todoItems(state: SetupState, today: string): { key: string; text: string; go: () => void }[] {
+  const go = (sel: string, open: string[] = []) => () => {
+    for (const o of open) {
+      const d = document.querySelector<HTMLDetailsElement>(o);
+      if (d) d.open = true;
+    }
+    setTimeout(() => document.querySelector(sel)?.scrollIntoView({ block: 'center' }), 50);
+  };
+  const card = (name: string) => () => {
+    window.dispatchEvent(new CustomEvent('liefo-find-driver', { detail: { name } }));
+    setTimeout(() => document.querySelector('[data-testid="month-hours"]')?.scrollIntoView({ block: 'center' }), 400);
+  };
+  const out: { key: string; text: string; go: () => void }[] = [];
+  for (const x of state.eau_late ?? []) out.push({ key: `eau-${x.driver_id}`, text: `eAU fehlt: ${x.name}`, go: card(x.name) });
+  for (const x of (state.due_open ?? []).filter((d) => d.late)) out.push({ key: `due-${x.driver_id}`, text: `Antwort überfällig: ${x.name}`, go: card(x.name) });
+  if (state.notice_confirm?.missing.length) out.push({ key: 'notice', text: `Wichtige Nachricht: ${state.notice_confirm.missing.length} nicht bestätigt`, go: go('[data-testid="setup-notice-confirm"]', ['[data-testid="setup"]']) });
+  if (state.month_open) out.push({ key: 'month', text: `Monat ${state.month_open.slice(5, 7)}/${state.month_open.slice(0, 4)} abschließen`, go: go('[data-testid="reports-load"]') });
+  if (state.backup_error || (state.backup_check && (!state.backup_check.ok || state.backup_check.drops?.length)))
+    out.push({ key: 'backup', text: 'Sicherung prüfen', go: go('[data-testid="setup-backups"]', ['[data-testid="setup"]', '[data-testid="setup-backups"]']) });
+  const soon = (state.former ?? []).filter((f) => f.delete_on && f.delete_on <= berlinDayPlus(today, 14));
+  if (soon.length) out.push({ key: 'former', text: `${soon.length} Ehemalige werden bald gelöscht`, go: go('[data-testid="setup-former"]', ['[data-testid="setup"]', '[data-testid="setup-former"]']) });
+  return out;
+}
+const berlinDayPlus = (day: string, n: number) => new Date(Date.parse(`${day}T12:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10);
 
 /** Tables with a driver id, for putting back one driver (D-389). */
 const RESTORE_DRIVER_TABLES = new Set(['shift_wishes', 'plan_template', 'wish_patterns', 'driver_prefs', 'driver_lang', 'driver_absences', 'driver_free', 'driver_limits', 'timesheet_acks', 'shift_feedback', 'shift_checkins']);

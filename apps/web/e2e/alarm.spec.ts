@@ -189,3 +189,30 @@ test('the alarm phone adds 10 € and takes the last step back (D-411)', async (
   await expect(today.getByTestId('alarm-today-openlist')).toContainText('(+10 €)');
 });
 
+test('the alarm phone shows overdue answers and who did not confirm (D-431)', async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'serviceWorker', {
+      configurable: true,
+      value: { ready: Promise.resolve({ pushManager: { getSubscription: async () => ({ endpoint: 'https://push.example.test/alarm-e2e' }) } }), register: async () => ({}) },
+    });
+  });
+  await page.route('**/functions/v1/liefo/**', async (route) => {
+    const req = route.request();
+    if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': '*' } });
+    const view = {
+      day: '2026-12-08',
+      shifts: [{ first_name: 'Lea', from_min: 660, to_min: 900, state: 'Kind krank' }],
+      open: [],
+      due_late: [{ name: 'Can', due_at: Date.UTC(2026, 11, 8, 13) }],
+      notice_missing: { text: 'Ab Montag Helmpflicht.', missing: ['Can', 'Ida'] },
+    };
+    return route.fulfill({ status: 200, contentType: 'application/json', headers: { 'access-control-allow-origin': '*' }, body: JSON.stringify(view) });
+  });
+  await page.goto('./#/alarm');
+  const today = page.getByTestId('alarm-today');
+  await expect(today.getByTestId('alarm-today-due')).toHaveText('Antwort überfällig: Can (bis 14:00)');
+  await expect(today.getByTestId('alarm-today-notice')).toHaveText('„Ab Montag Helmpflicht.“ nicht bestätigt: Can, Ida');
+  await expect(today).toContainText('Kind krank');
+  await today.screenshot({ path: 'test-results/alarm-35.png' });
+});
+

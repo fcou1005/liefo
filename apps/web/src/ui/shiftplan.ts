@@ -219,23 +219,28 @@ export interface Proposal {
  * least 1 h. A wish that would pass the driver's earnings limit (D-133), the hours per week he wants (D-144) or
  * the dispatcher's limits for shift length and rest (D-150) is left out and named. Called-off and confirmed wishes are not candidates.
  */
+/** The proposal leaves out drivers over this 24-week average (D-421), in minutes. */
+export const AVG24_PROPOSE_MAX_MIN = 46 * 60;
+
 export function proposePlan(
-  basis: PayBasis & { limits?: Record<string, number>; week?: WeekBasis; rules?: PlanRules; reliability?: Record<string, Reliability>; monthMinutes?: Record<string, number> },
+  basis: PayBasis & { limits?: Record<string, number>; week?: WeekBasis; rules?: PlanRules; reliability?: Record<string, Reliability>; monthMinutes?: Record<string, number>; avg24?: Record<string, number> },
   wishes: (PlanWish & { first_name: string })[],
   day: string,
   need: Map<number, number>,
-): { proposals: Proposal[]; overLimit: string[]; overWeek: string[]; overRules: string[]; gaps: number[] } {
+): { proposals: Proposal[]; overLimit: string[]; overWeek: string[]; overRules: string[]; overAvg: string[]; gaps: number[] } {
   const missing = new Map(PLAN_HOURS.map((h) => [h, Math.max(0, (need.get(h) ?? 0) - hourCounts(wishes, day, h).confirmed)]));
   const open = wishes.filter((w) => w.day === day && !w.cancelled && w.confirmed_from === null);
   const proposals: Proposal[] = [];
   const overLimit: string[] = [];
   const overWeek: string[] = [];
   const overRules: string[] = [];
+  // over 46 h on average of 24 weeks (D-421): close to the 48 h of § 3 ArbZG, not proposed
+  const overAvg = [...new Set(open.filter((w) => (basis.avg24?.[w.driver_id] ?? 0) > AVG24_PROPOSE_MAX_MIN).map((w) => w.first_name))];
   const confirmedSoFar: PlanWish[] = [...basis.wishes];
   for (;;) {
     let best: (Proposal & { len: number; weekMin: number }) | null = null;
     for (const w of open) {
-      if (proposals.some((p) => p.driver_id === w.driver_id) || [overLimit, overWeek, overRules].some((l) => l.includes(w.first_name))) continue;
+      if (proposals.some((p) => p.driver_id === w.driver_id) || [overLimit, overWeek, overRules, overAvg].some((l) => l.includes(w.first_name))) continue;
       const hours = PLAN_HOURS.filter((h) => (missing.get(h) ?? 0) > 0 && covers(w.from_min, w.to_min, h));
       if (hours.length === 0) continue;
       let fromMin = Math.max(w.from_min, (hours[0] as number) * 60);
@@ -282,7 +287,7 @@ export function proposePlan(
     confirmedSoFar.push({ day, driver_id: best.driver_id, from_min: best.fromMin, to_min: best.toMin, confirmed_from: best.fromMin, confirmed_to: best.toMin });
     for (const h of PLAN_HOURS) if (covers(best.fromMin, best.toMin, h) && (missing.get(h) ?? 0) > 0) missing.set(h, (missing.get(h) ?? 0) - 1);
   }
-  return { proposals, overLimit, overWeek, overRules, gaps: PLAN_HOURS.filter((h) => (missing.get(h) ?? 0) > 0) };
+  return { proposals, overLimit, overWeek, overRules, overAvg, gaps: PLAN_HOURS.filter((h) => (missing.get(h) ?? 0) > 0) };
 }
 
 /** Hours of the week where the need by hand and the measured one differ (D-180), and the driver hours more and less. */

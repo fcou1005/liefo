@@ -758,6 +758,7 @@ export function DriverPage() {
         >
           {big ? 'A−' : 'A+'}
         </button>
+        {isLive() && <UnreadCount />}
         <button className="btn small" onClick={() => void logout()}>
           {tr('Abmelden')}
         </button>
@@ -829,11 +830,21 @@ export function DriverPage() {
 function SickButton({ apply, away, auDue }: { apply: (r: DriverPlan | { error: string }) => void; away: boolean; auDue?: string }) {
   const [open, setOpen] = useState(false);
   const [note, setNote] = useState('');
+  // "Kind krank" (D-419): the same way, apart in the payroll
+  const [child, setChild] = useState(false);
   const send = (days: number) =>
-    void remote.sick(days).then((r) => {
+    void (child ? remote.sickChild(days) : remote.sick(days)).then((r) => {
       apply(r);
       setOpen(false);
-      setNote('error' in r ? `${tr('Nicht gemeldet:')} ${r.error}` : r.running ? tr('Krank gemeldet. Bitte die laufende Schicht beenden.') : tr('Krank gemeldet. Gute Besserung!'));
+      setNote(
+        'error' in r
+          ? `${tr('Nicht gemeldet:')} ${r.error}`
+          : r.running
+            ? tr('Krank gemeldet. Bitte die laufende Schicht beenden.')
+            : child
+              ? tr('Kind krank gemeldet. Gute Besserung!')
+              : tr('Krank gemeldet. Gute Besserung!'),
+      );
     });
   // up to 7 days, "voraussichtlich bis" (D-319)
   const until = Array.from({ length: 5 }, (_, i) => i + 3).map((n) => ({ n, day: addDaysTo(berlinToday(), n - 1) }));
@@ -882,6 +893,9 @@ function SickButton({ apply, away, auDue }: { apply: (r: DriverPlan | { error: s
         </button>
       ) : (
         <p className="row-btns small">
+          <label>
+            <input type="checkbox" checked={child} onChange={(e) => setChild(e.target.checked)} data-testid="sick-child" /> {tr('Kind krank')}
+          </label>{' '}
           {tr('Krank:')}{' '}
           <button className="btn small" onClick={() => send(1)} data-testid="sick-1">
             {tr('heute')}
@@ -989,10 +1003,33 @@ function ShiftFeedback() {
  * Notes pinned under the header until read (D-323): the notice to all (D-302) or a group (D-322), a message to him
  * alone (D-321), the lost push (D-300) and "Früher anfangen" (D-326). The plan comes from the shift list below.
  */
+/** Unread notice and message at the top (D-435): a tap scrolls to them. */
+function UnreadCount() {
+  const [plan, setPlan] = useState<DriverPlan | null>(lastPlan);
+  useEffect(() => {
+    const on = (e: Event) => setPlan((e as CustomEvent<DriverPlan | null>).detail);
+    window.addEventListener('liefo-plan', on);
+    return () => window.removeEventListener('liefo-plan', on);
+  }, []);
+  const n = (plan?.notice && !plan.notice.read ? 1 : 0) + (plan?.message && !plan.message.read ? 1 : 0);
+  if (!n) return null;
+  return (
+    <button
+      className="btn small drv-unread"
+      title={tr('Ungelesene Nachrichten')}
+      onClick={() => document.querySelector('[data-testid="pinned"]')?.scrollIntoView({ block: 'start' })}
+      data-testid="driver-unread"
+    >
+      ✉ {n}
+    </button>
+  );
+}
+
 function PinnedNotes() {
   const lang = useLang();
   const [plan, setPlan] = useState<DriverPlan | null>(lastPlan);
   const [note, setNote] = useState('');
+  const [own, setOwn] = useState('');
   useEffect(() => {
     const on = (e: Event) => setPlan((e as CustomEvent<DriverPlan | null>).detail);
     window.addEventListener('liefo-plan', on);
@@ -1036,6 +1073,31 @@ function PinnedNotes() {
                 {tr(label)}
               </button>
             ))}
+          </p>
+          {/* in his own words (D-420) */}
+          <p className="row-btns">
+            <input
+              value={own}
+              maxLength={140}
+              onChange={(e) => setOwn(e.target.value)}
+              placeholder={tr('Eigene Antwort …')}
+              aria-label={tr('Eigene Antwort …')}
+              style={{ width: '14rem' }}
+              data-testid="message-reply-own"
+            />{' '}
+            <button
+              className="btn small"
+              disabled={!own.trim()}
+              onClick={() =>
+                void remote.messageReplyText(message.id, own.trim()).then((r) => {
+                  apply(r);
+                  if (!('error' in r)) setOwn('');
+                })
+              }
+              data-testid="message-reply-own-send"
+            >
+              {tr('Senden')}
+            </button>
           </p>
         </div>
       )}
@@ -1525,6 +1587,12 @@ function ShiftWishes() {
         <p className={`small ${plan.avg_24w_min > 48 * 60 ? 'warn' : 'muted'}`} data-testid="driver-avg24">
           {trf('Schnitt der letzten 24 Wochen: {h} h pro Woche.', { h: (plan.avg_24w_min / 60).toLocaleString('de-DE', { maximumFractionDigits: 1 }) })}
           {plan.avg_24w_min > 48 * 60 ? ` ${tr('Mehr als 48 h – sprich mit der Disposition.')}` : ''}
+        </p>
+      )}
+      {plan?.week_left_min != null && (
+        // what the law leaves him this week (D-422)
+        <p className={`small ${plan.week_left_min < 5 * 60 ? 'warn' : 'muted'}`} data-testid="driver-week-left">
+          {trf('Diese Woche noch bis zu {h} h möglich (höchstens 60 h pro Woche, im Schnitt 48 h).', { h: (plan.week_left_min / 60).toLocaleString('de-DE', { maximumFractionDigits: 1 }) })}
         </p>
       )}
       {plan?.sick_calls && plan.sick_calls.length > 0 && (

@@ -130,13 +130,14 @@ export interface OpsState {
   /** Personnel numbers for the payroll (D-336), by driver. */
   personnelNo?: Record<string, string>;
   /** Called in sick (D-338): from, expected until, and when the eAU reminder went out. */
-  sick?: Record<string, { from: string; until: string; auAt?: number }>;
+  /** child: "Kind krank" (D-419), no eAU reminder for himself. */
+  sick?: Record<string, { from: string; until: string; auAt?: number; child?: boolean }>;
   /** "Früher anfangen" offered by push today (D-341). */
   earlierAsked?: { day: string; ids: string[] };
   /** Long waits at the counter already told (D-345), by stop. */
   counterAlarm?: Record<string, number>;
   /** Sick calls by driver, kept 400 days (D-359): first and last day, and when the dispatcher fetched the eAU. */
-  sickLog?: Record<string, { from: string; until: string; eauAt?: number | null; eauWarnedAt?: number }[]>;
+  sickLog?: Record<string, { from: string; until: string; eauAt?: number | null; eauWarnedAt?: number; child?: boolean }[]>;
   /** The weekly backup into the private bucket (D-358): when the last went in; off only by hand. */
   backupAt?: number;
   backupOff?: boolean;
@@ -146,13 +147,15 @@ export interface OpsState {
   /** The last backup that failed (D-377), and whether the alarm phones heard of it. */
   backupError?: { at: number; message: string; alarmed?: boolean } | null;
   /** Months handed to the payroll (D-379): when, and the sums per driver then. */
-  monthClosed?: Record<string, { at: number; totals: Record<string, MonthTotals> }>;
+  /** history: closed again with a reason when it had changed (D-424). */
+  monthClosed?: Record<string, { at: number; totals: Record<string, MonthTotals>; history?: { at: number; reason: string; changes: string }[] }>;
   /** Information, deleting and restoring of personal data (D-390): when and what, 200 entries, 3 years. */
   privacyLog?: PrivacyEntry[];
   /** The way back from the last restore (D-397): its file in the bucket, kept 7 days. */
   restoreUndo?: { name: string; table: string; at: number; fresh: number; changed: number } | null;
   /** The newest backup read once a week (D-398): tables and rows found, or why it could not be read. */
-  backupCheck?: { at: number; name: string; ok: boolean; tables: number; rows: number; error?: string; alarmed?: boolean } | null;
+  /** drops: tables with far fewer rows than in the backup before (D-416). */
+  backupCheck?: { at: number; name: string; ok: boolean; tables: number; rows: number; error?: string; alarmed?: boolean; drops?: { table: string; before: number; now: number }[] } | null;
   /** Groups of drivers for messages (D-402), name → driver ids, for every console. */
   driverGroups?: Record<string, string[]>;
   /** Notices of 30 days for "Meine Nachrichten" (D-407), oldest first. */
@@ -170,6 +173,9 @@ export interface NoticeLogEntry {
   text: string;
   ids: string[] | null;
   mustConfirm?: boolean;
+  /** For an important one (D-418): who it went to and when each confirmed, kept 3 years as proof of instruction. */
+  targets?: string[];
+  readAt?: Record<string, number>;
 }
 
 /** A driver's sums of a month as the payroll got them (D-379). */
@@ -830,6 +836,12 @@ export const RAIN_WAVE_LEAD_MS = 45 * 60_000;
 export const SAVER_SHARE = 0.9;
 /** The reason of a shift called off by "Krank" (D-296): it does not count against reliability. */
 export const SICK_REASON = 'Krank gemeldet';
+/** "Kind krank" (D-419): § 45 SGB V, away like sick, apart in the payroll and in the sick days. */
+export const SICK_CHILD_REASON = 'Kind krank gemeldet';
+/** § 3 ArbZG: 10 hours on six days, 60 hours in a week at most (D-422). */
+export const WEEK_LAW_MAX_MIN = 60 * 60;
+/** Shown in the driver app below this (D-422). */
+export const WEEK_LEFT_SHOW_MIN = 20 * 60;
 /** Limits of the Arbeitszeitgesetz Liefo keeps by itself (D-298): 10 h a day (§ 3), 11 h rest between two (§ 5). */
 export const LAW_MAX_SHIFT_MIN = 600;
 export const LAW_MIN_REST_MIN = 660;
@@ -841,8 +853,9 @@ export type FeedbackReason = (typeof FEEDBACK_REASONS)[number];
 /** A notice to all drivers (D-302) is shown this long. */
 export const NOTICE_MS = 7 * 86_400_000;
 /** Who a notice goes to (D-322): all, those with a confirmed shift today or tomorrow, or those of one push language. */
-export type NoticeTo = 'all' | 'today' | 'tomorrow' | 'week' | 'weekend' | 'de' | 'en' | 'tr' | 'ar';
-export const NOTICE_TO: NoticeTo[] = ['all', 'today', 'tomorrow', 'week', 'weekend', 'de', 'en', 'tr', 'ar'];
+export type NoticeTo = 'all' | 'today' | 'tomorrow' | 'week' | 'weekend' | 'de' | 'en' | 'tr' | 'ar' | 'bike' | 'ebike' | 'car';
+/** bike, ebike, car: by the vehicle of the driver (D-425). */
+export const NOTICE_TO: NoticeTo[] = ['all', 'today', 'tomorrow', 'week', 'weekend', 'de', 'en', 'tr', 'ar', 'bike', 'ebike', 'car'];
 /** A message to one driver (D-321) with his quick answer (D-339) and the second push (D-340). */
 export interface DirectMessage {
   id: number;
@@ -859,11 +872,15 @@ export interface DirectMessage {
   dueAlarmedAt?: number;
   /** The driver heard 15 minutes before the deadline (D-400). */
   dueRemindedAt?: number;
+  /** An answer in his own words (D-420), with reply 'text'. */
+  replyText?: string;
 }
 /** Quick answers to a message (D-339). */
-export type Reply = 'ok' | 'no' | 'call';
+export type Reply = 'ok' | 'no' | 'call' | 'text';
 export const REPLIES: Reply[] = ['ok', 'no', 'call'];
-export const REPLY_TEXT: Record<Reply, string> = { ok: 'OK', no: 'Geht nicht', call: 'Bitte anrufen' };
+export const REPLY_TEXT: Record<Reply, string> = { ok: 'OK', no: 'Geht nicht', call: 'Bitte anrufen', text: 'eigene Antwort' };
+/** An answer in his own words (D-420): this many characters at most. */
+export const REPLY_TEXT_MAX = 140;
 /** Unread this long (D-340): one more push, at the 18:00 check. */
 export const REMIND_UNREAD_MS = 86_400_000;
 /** Sick for longer than this many calendar days (D-338): a medical certificate (eAU) is due, § 5 EFZG. */
@@ -1064,15 +1081,16 @@ export function restorePlan(backup: Record<string, unknown>[], now: Record<strin
 }
 
 /** A sick call needs an eAU (D-359) when it lasts more than 3 calendar days (§ 5 EFZG). */
-export function eauNeeded(x: { from: string; until: string }): boolean {
-  return dayDiff(x.from, x.until) >= AU_AFTER_DAYS;
+export function eauNeeded(x: { from: string; until: string; child?: boolean }): boolean {
+  // a sick child (D-419) needs the doctor's note for the health insurance, not the eAU of the driver
+  return !x.child && dayDiff(x.from, x.until) >= AU_AFTER_DAYS;
 }
 
 /** Keeps a sick call in the log (D-359): one entry per first day, the last day as now known, 400 days long. */
 export function logSick(
   log: OpsState['sickLog'],
   driverId: string,
-  x: { from: string; until: string },
+  x: { from: string; until: string; child?: boolean },
   today: string,
 ): NonNullable<OpsState['sickLog']> {
   const keep = (log?.[driverId] ?? []).filter((e) => e.from !== x.from && e.until >= addDays(today, -SICK_LOG_DAYS));
@@ -1113,7 +1131,8 @@ export function sickDays12m(log: OpsState['sickLog'], today: string): Record<str
   const out: Record<string, number> = {};
   for (const [id, list] of Object.entries(log ?? {})) {
     let n = 0;
-    for (const x of list) {
+    // a sick child (D-419) is not his own sickness
+    for (const x of list.filter((e) => !e.child)) {
       const a = x.from > from ? x.from : from;
       const b = x.until < today ? x.until : today;
       if (b >= a) n += dayDiff(a, b) + 1;
@@ -1131,12 +1150,19 @@ export function eauLate(log: OpsState['sickLog'], today: string): { driver_id: s
 }
 
 /** How each driver answered messages since then (D-392): OK, cannot, call me, and not at all. */
-export function replyStats(log: Record<string, DirectMessage[]> | undefined, since: number): Record<string, { ok: number; no: number; call: number; none: number }> {
-  const out: Record<string, { ok: number; no: number; call: number; none: number }> = {};
+export function replyStats(log: Record<string, DirectMessage[]> | undefined, since: number): Record<string, { ok: number; no: number; call: number; text: number; none: number }> {
+  const out: Record<string, { ok: number; no: number; call: number; text: number; none: number }> = {};
   for (const [id, list] of Object.entries(log ?? {})) {
     const l = list.filter((m) => m.at >= since);
     if (!l.length) continue;
-    out[id] = { ok: l.filter((m) => m.reply === 'ok').length, no: l.filter((m) => m.reply === 'no').length, call: l.filter((m) => m.reply === 'call').length, none: l.filter((m) => !m.reply).length };
+    out[id] = {
+      ok: l.filter((m) => m.reply === 'ok').length,
+      no: l.filter((m) => m.reply === 'no').length,
+      call: l.filter((m) => m.reply === 'call').length,
+      // in his own words (D-420)
+      text: l.filter((m) => m.reply === 'text').length,
+      none: l.filter((m) => !m.reply).length,
+    };
   }
   return out;
 }
@@ -1150,8 +1176,14 @@ export function logPrivacy(list: PrivacyEntry[] | undefined, e: PrivacyEntry): P
 export const NOTICE_LOG_DAYS = 30;
 const NOTICE_LOG_MAX = 30;
 export function logNotice(list: NoticeLogEntry[] | undefined, e: NoticeLogEntry): NoticeLogEntry[] {
-  return [...(list ?? []).filter((x) => x.at >= e.at - NOTICE_LOG_DAYS * 86_400_000 && x.id !== e.id), e].slice(-NOTICE_LOG_MAX);
+  // important ones stay 3 years as proof of instruction (D-418), 100 at most; the others 30 days
+  const keep = [...(list ?? []).filter((x) => x.id !== e.id && x.at >= e.at - (x.mustConfirm ? CONFIRM_LOG_DAYS : NOTICE_LOG_DAYS) * 86_400_000), e];
+  const confirm = keep.filter((x) => x.mustConfirm).slice(-CONFIRM_LOG_MAX);
+  const plain = keep.filter((x) => !x.mustConfirm).slice(-NOTICE_LOG_MAX);
+  return keep.filter((x) => confirm.includes(x) || plain.includes(x));
 }
+const CONFIRM_LOG_DAYS = 3 * 365;
+const CONFIRM_LOG_MAX = 100;
 
 /** The driver hears this many minutes before the deadline of an answer (D-400). */
 export const DUE_REMIND_MIN = 15;
@@ -1189,14 +1221,49 @@ export function isBackupName(name: string): boolean {
 }
 
 /** What a backup holds (D-398): tables and rows; throws when it is not a backup. */
-export function backupSummary(text: string): { tables: number; rows: number } {
+export function backupSummary(text: string): { tables: number; rows: number; counts: Record<string, number> } {
   const data = JSON.parse(text) as unknown;
   const tables = data && typeof data === 'object' ? (data as { tables?: unknown }).tables : null;
   if (!tables || typeof tables !== 'object' || Array.isArray(tables)) throw new Error('keine Tabellen in der Datei');
   const lists = Object.values(tables as Record<string, unknown>);
   if (!lists.length || lists.some((x) => !Array.isArray(x))) throw new Error('Tabellen nicht lesbar');
-  return { tables: lists.length, rows: lists.reduce((a: number, x) => a + (x as unknown[]).length, 0) };
+  const counts = Object.fromEntries(Object.entries(tables as Record<string, unknown[]>).map(([k, v]) => [k, v.length]));
+  return { tables: lists.length, rows: lists.reduce((a: number, x) => a + (x as unknown[]).length, 0), counts };
 }
+
+/** A value for the preview of a restore (D-427): short text. */
+export function shortVal(v: unknown): string {
+  const t = v === undefined || v === null ? '–' : typeof v === 'string' ? v : JSON.stringify(v);
+  return t.length > 40 ? `${t.slice(0, 39)}…` : t;
+}
+
+/** Tables with far fewer rows than in the backup before (D-416): from 20 rows, a fifth or more gone. */
+export function backupDrops(before: Record<string, number>, now: Record<string, number>): { table: string; before: number; now: number }[] {
+  return Object.entries(before)
+    .filter(([t, n]) => n >= 20 && (now[t] ?? 0) < n * 0.8)
+    .map(([table, n]) => ({ table, before: n, now: now[table] ?? 0 }))
+    .sort((a, b) => a.table.localeCompare(b.table));
+}
+
+/** How long Liefo keeps what (D-426), for the checklist; the numbers are those in the code and in liefo_retention. */
+export const RETENTION: { what: string; keep: string }[] = [
+  { what: 'Zustellfotos', keep: '7 Tage' },
+  { what: 'Schichtwünsche und Schichten', keep: 'bis vorgestern, danach im Tagesbericht' },
+  { what: 'Tagesberichte (Stunden, Verdienst, Schichtplan)', keep: 'bleiben, keine automatische Löschung (Lohnunterlagen)' },
+  { what: 'Stundenzettel-Bestätigungen', keep: '400 Tage' },
+  { what: 'Krankmeldungen mit eAU-Haken', keep: '400 Tage' },
+  { what: '„Bin dabei“', keep: '60 Tage' },
+  { what: 'Rückmeldungen nach der Schicht', keep: '90 Tage' },
+  { what: 'Antworten beim Einzeln-Fragen', keep: '60 Tage' },
+  { what: 'Anfragen per Push', keep: '31 Tage' },
+  { what: 'Übernahmen offener Schichten', keep: '90 Tage' },
+  { what: 'Einzelnachrichten', keep: '30 Tage, 10 je Fahrer' },
+  { what: 'Nachrichten an alle', keep: '30 Tage; wichtige mit Bestätigungen 3 Jahre' },
+  { what: 'Datenschutz-Protokoll', keep: '3 Jahre, 200 Einträge' },
+  { what: 'Sicherungen im Speicher', keep: 'die letzten 4 (wöchentlich); Rückweg eines Zurückholens 7 Tage' },
+  { what: 'Function-Aufrufe je Tag', keep: '62 Tage' },
+  { what: 'Ehemalige Fahrer', keep: 'nach 12 Monaten ohne Schicht gelöscht, wenn eingeschaltet' },
+];
 
 /**
  * The 24-week average of every driver (D-399): driven minutes from the reports before today and confirmed shifts from
@@ -2241,6 +2308,13 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
             month_open: await monthOpen(ops).catch(() => null),
             // the last important notice and the answers still awaited (D-415)
             ...(await setupMessages(ops)),
+            // eAUs late for "Heute zu tun" (D-417) and how long what is kept (D-426)
+            eau_late: await (async () => {
+              const late = eauLate(ops?.sickLog, berlinDate(deps.now()));
+              const names = await namesOf(late.map((x) => x.driver_id));
+              return late.map((x) => ({ driver_id: x.driver_id, name: names.get(x.driver_id) || x.driver_id, from: x.from, until: x.until }));
+            })(),
+            retention: RETENTION,
           };
         })()),
         // alarm phones turned away (D-317): label and since when
@@ -2738,8 +2812,10 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
       if (ids && !ids.length) return problem(409, 'nobody', 'An diese Gruppe geht die Nachricht an niemanden.');
       // an important one the drivers confirm, with the time of each (D-391)
       const notice = { id: deps.now(), at: deps.now(), text, readBy: [] as string[], to, ids, ...(group !== null ? { group } : {}), ...(body.confirm === true ? { mustConfirm: true, readAt: {} } : {}) };
-      // kept 30 days for the drivers to read again (D-407)
-      await db.putOpsState({ ...ops, notice, noticeLog: logNotice(ops.noticeLog, { id: notice.id, at: notice.at, text, ids, ...(body.confirm === true ? { mustConfirm: true } : {}) }) });
+      // kept 30 days for the drivers to read again (D-407); an important one with whom it went to, 3 years (D-418)
+      const targets =
+        body.confirm === true ? (ids ?? [...new Set([...(await db.allSubscriptions()).map((x) => x.driverId), ...(await db.wishes(berlinDate(deps.now()))).map((w) => w.driverId)])]) : undefined;
+      await db.putOpsState({ ...ops, notice, noticeLog: logNotice(ops.noticeLog, { id: notice.id, at: notice.at, text, ids, ...(targets ? { mustConfirm: true, targets, readAt: {} } : {}) }) });
       const subs = (await db.allSubscriptions()).filter((x) => !ids || ids.includes(x.driverId));
       const r = await pushDrivers(
         subs,
@@ -2913,6 +2989,17 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
         changed: plan.changed.length,
         same: plan.same,
         sample: [...plan.fresh, ...plan.changed].slice(0, 5).map((r) => rowKey(r, keys)),
+        // what changes in the first changed rows, field by field (D-427)
+        diff: plan.changed.slice(0, 5).map((r) => {
+          const cur = now.find((x) => rowKey(x, keys) === rowKey(r, keys)) ?? {};
+          return {
+            key: rowKey(r, keys),
+            fields: Object.keys(r)
+              .filter((k) => !keys.includes(k) && JSON.stringify(r[k] ?? null) !== JSON.stringify(cur[k] ?? null))
+              .slice(0, 8)
+              .map((k) => ({ name: k, now: shortVal(cur[k]), backup: shortVal(r[k]) })),
+          };
+        }),
       };
       if (body.confirm === undefined) return json(200, view);
       if (String(body.confirm) !== table) return problem(400, 'confirm', `Zur Bestätigung den Namen der Tabelle „${table}“ eingeben.`);
@@ -2960,8 +3047,14 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
         totals[id] = { name: String(t.name ?? '').slice(0, 60), hours: Math.round(hours * 100) / 100, pay_cents: Math.round(pay), sick_hours: Math.round(sick * 100) / 100 };
       }
       const ops = (await db.opsState()) ?? { alerted: false, at: 0 };
+      // closed again after it changed: with the reason (D-424)
+      const was = ops.monthClosed?.[month];
+      const changes = String(body.changes ?? '').slice(0, 500);
+      const reason = String(body.reason ?? '').replace(/\s+/g, ' ').trim();
+      if (was && changes && reason.length < 3) return problem(400, 'reason', 'Grund der Korrektur angeben (mindestens 3 Zeichen)');
+      const history = [...(was?.history ?? []), ...(was && changes ? [{ at: deps.now(), reason: reason.slice(0, 200), changes }] : [])].slice(-20);
       const closed = Object.fromEntries(
-        Object.entries({ ...(ops.monthClosed ?? {}), [month]: { at: deps.now(), totals } })
+        Object.entries({ ...(ops.monthClosed ?? {}), [month]: { at: deps.now(), totals, ...(history.length ? { history } : {}) } })
           .sort(([a], [b]) => b.localeCompare(a))
           .slice(0, 13),
       );
@@ -3033,6 +3126,21 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
         await db.putOpsState({ ...ops, driverGroups: groups });
       }
       return json(200, { driver_groups: groups });
+    }
+    if (path === '/console/notice-confirmations') {
+      // proof of instruction (D-418): important notices of 3 years, to whom and when each confirmed
+      const ops = await db.opsState().catch(() => null);
+      const list = (ops?.noticeLog ?? []).filter((x) => x.mustConfirm).reverse();
+      const names = await namesOf([...new Set(list.flatMap((x) => [...(x.targets ?? []), ...Object.keys(x.readAt ?? {})]))]);
+      return json(200, {
+        notices: list.map((x) => ({
+          at: x.at,
+          text: x.text,
+          drivers: [...new Set([...(x.targets ?? []), ...Object.keys(x.readAt ?? {})])]
+            .map((id) => ({ driver_id: id, name: names.get(id) || id, confirmed_at: x.readAt?.[id] ?? null }))
+            .sort((a, b) => a.name.localeCompare(b.name, 'de')),
+        })),
+      });
     }
     if (path === '/console/privacy-log') {
       // the whole privacy log (D-403), newest first, for the CSV
@@ -3262,8 +3370,9 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
             ...(w.bonusCents ? { bonusCents: w.bonusCents } : {}),
             // given back (D-172) is no calling off: counted on its own (D-179)
             ...(w.cancelReason === RETURN_REASON ? { returned: true } : {}),
-            // sick (D-296): neither, counted on its own
+            // sick (D-296): neither, counted on its own; a sick child (D-419) like sick, apart in the payroll
             ...(w.cancelReason === SICK_REASON ? { sick: true } : {}),
+            ...(w.cancelReason === SICK_CHILD_REASON ? { sick: true, childSick: true } : {}),
           }));
         }
         // a day without orders (D-166) is kept only for its confirmed shifts
@@ -3922,25 +4031,47 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
   async function backupCheck(force = false): Promise<NonNullable<OpsState['backupCheck']> | null> {
     const ops = await db.opsState().catch(() => null);
     if (!force && ops?.backupCheck && deps.now() - ops.backupCheck.at < BACKUP_CHECK_MS) return null;
-    const [newest] = (await db.backupList().catch(() => [])).filter((x) => isBackupName(x.name)).sort((a, b) => b.name.localeCompare(a.name));
+    const [newest, before] = (await db.backupList().catch(() => [])).filter((x) => isBackupName(x.name)).sort((a, b) => b.name.localeCompare(a.name));
     if (!newest) return null;
     let res: NonNullable<OpsState['backupCheck']>;
     try {
       const text = await db.backupLoad(newest.name);
       if (text === null) throw new Error('nicht lesbar');
-      res = { at: deps.now(), name: newest.name, ok: true, ...backupSummary(text) };
+      const { counts, ...sum } = backupSummary(text);
+      // against the backup before (D-416): rows that went missing in between
+      let drops: { table: string; before: number; now: number }[] = [];
+      const prev = before ? await db.backupLoad(before.name).catch(() => null) : null;
+      if (prev) {
+        try {
+          drops = backupDrops(backupSummary(prev).counts, counts);
+        } catch {
+          drops = [];
+        }
+      }
+      res = { at: deps.now(), name: newest.name, ok: true, ...sum, ...(drops.length ? { drops } : {}) };
     } catch (e) {
       res = { at: deps.now(), name: newest.name, ok: false, tables: 0, rows: 0, error: (e instanceof Error ? e.message : String(e)).slice(0, 200) };
     }
     const cur = (await db.opsState().catch(() => null)) ?? { alerted: false, at: 0 };
-    const told = !!cur.backupCheck && !cur.backupCheck.ok && cur.backupCheck.name === newest.name && !!cur.backupCheck.alarmed;
-    await db.putOpsState({ ...cur, backupCheck: { ...res, ...(res.ok ? {} : { alarmed: true }) } }).catch(() => undefined);
+    const bad = !res.ok || !!res.drops?.length;
+    const told = !!cur.backupCheck && cur.backupCheck.name === newest.name && !!cur.backupCheck.alarmed;
+    await db.putOpsState({ ...cur, backupCheck: { ...res, ...(bad ? { alarmed: true } : {}) } }).catch(() => undefined);
     if (!res.ok && !told)
       await alarm({ title: 'Liefo: Sicherung nicht lesbar', body: `${newest.name}: ${res.error}. Unter „Sicherungen“ „Jetzt sichern“ und die Datei herunterladen.`, tag: 'liefo-backup-check' }, [], { calm: true }).catch(() => undefined);
+    if (res.ok && res.drops?.length && !told)
+      await alarm(
+        {
+          title: 'Liefo: Daten verschwunden?',
+          body: `Seit der Sicherung davor weniger Zeilen: ${res.drops.map((d) => `${d.table} ${d.before} → ${d.now}`).join(', ')}. Unter „Sicherungen“ prüfen und bei Bedarf zurückholen.`,
+          tag: 'liefo-backup-drop',
+        },
+        [],
+        { calm: true },
+      ).catch(() => undefined);
     return res;
   }
   function backupCheckView(c: OpsState['backupCheck']) {
-    return c ? { at: c.at, name: c.name, ok: c.ok, tables: c.tables, rows: c.rows, ...(c.error ? { error: c.error } : {}) } : null;
+    return c ? { at: c.at, name: c.name, ok: c.ok, tables: c.tables, rows: c.rows, ...(c.error ? { error: c.error } : {}), ...(c.drops?.length ? { drops: c.drops } : {}) } : null;
   }
 
   /** The month before, when it had day reports and is not closed by the 5th (D-405); null otherwise. */
@@ -4091,6 +4222,9 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
     const now = addDays(today, 1 - isoWeekday(today));
     let sum = 0;
     for (let i = 0; i < 24; i++) sum += weeks.get(addDays(now, -7 * i)) ?? 0;
+    // what is left this week (D-422): 60 h a week, and 48 h on average over the 24 weeks
+    const thisWeek = weeks.get(now) ?? 0;
+    const weekLeft = Math.max(0, Math.min(WEEK_LAW_MAX_MIN - thisWeek, AVG24_LAW_MIN * 24 - sum));
     return {
       year,
       sundaysYear,
@@ -4101,6 +4235,7 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
         .sort(([a], [b]) => a.localeCompare(b))
         .map(([week_start, minutes]) => ({ week_start, minutes })),
       avg24: Math.round(sum / 24),
+      weekLeft,
     };
   }
 
@@ -4261,7 +4396,7 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
         delete sick[id];
         continue;
       }
-      if (x.auAt || x.until < tomorrow || dayDiff(x.from, tomorrow) < AU_AFTER_DAYS) continue;
+      if (x.auAt || x.child || x.until < tomorrow || dayDiff(x.from, tomorrow) < AU_AFTER_DAYS) continue;
       sick[id] = { ...x, auAt: deps.now() };
       told.push(id);
     }
@@ -4350,8 +4485,13 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
       const from = to === 'week' ? today : [addDays(sunday, -1), today].sort().at(-1)!;
       return [...new Set((await db.wishes(today)).filter((w) => w.day >= from && w.day <= sunday && activeShift(w)).map((w) => w.driverId))];
     }
-    // by language: drivers with a phone or a wish from today on
+    // by language or vehicle (D-425): drivers with a phone or a wish from today on
     const base = [...new Set([...(await db.allSubscriptions()).map((x) => x.driverId), ...(await db.wishes(today)).map((w) => w.driverId)])];
+    if (to === 'bike' || to === 'ebike' || to === 'car') {
+      const ds = await db.rows('drivers', 'id', base);
+      const vs = new Map((await db.rows('vehicles', 'id', [...new Set(ds.map((d) => String(d.vehicleId ?? '')).filter(Boolean))])).map((v) => [String(v.id), String(v.type ?? '')]));
+      return ds.filter((d) => vs.get(String(d.vehicleId ?? '')) === to).map((d) => String(d.id));
+    }
     const langs = await db.driverLangs(base).catch(() => new Map<string, Lang>());
     return base.filter((id) => (langs.get(id) ?? 'de') === to);
   }
@@ -4365,7 +4505,7 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
       if (!list.includes(day)) list.push(day);
     };
     for (const r of reports.filter((x) => x.day.startsWith(month) && x.day < today))
-      for (const x of (obj(r.data).shiftPlan as { driverId?: string; sick?: boolean }[] | undefined) ?? []) if (x.driverId && x.sick) add(x.driverId, r.day);
+      for (const x of (obj(r.data).shiftPlan as { driverId?: string; sick?: boolean; childSick?: boolean }[] | undefined) ?? []) if (x.driverId && x.sick && !x.childSick) add(x.driverId, r.day);
     for (const w of wishes) if (w.day.startsWith(month) && w.cancelReason === SICK_REASON) add(w.driverId, w.day);
     for (const l of Object.values(out)) l.sort();
     return out;
@@ -4659,22 +4799,22 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
    * Sundays a driver may still work this year (D-364): 52 or 53 less the 15 free ones, less those worked and planned;
    * null while there are fewer Sundays left in the year than that. Kept per worker for 10 minutes and his planned Sundays.
    */
-  async function yearFacts(driverId: string, mine: ShiftWish[]): Promise<{ left: number | null; avg24: number }> {
+  async function yearFacts(driverId: string, mine: ShiftWish[]): Promise<{ left: number | null; avg24: number; weekLeft: number }> {
     const today = berlinDate(deps.now());
     const year = today.slice(0, 4);
-    const key = `${driverId}|${today}|${mine.filter((w) => activeShift(w) && w.day.startsWith(year) && isoWeekday(w.day) === 7).length}`;
+    const key = `${driverId}|${today}|${mine.filter((w) => activeShift(w) && w.day.startsWith(year) && isoWeekday(w.day) === 7).length}|${mine.filter((w) => activeShift(w)).length}`;
     const hit = sundayCache.get(key);
-    if (hit && deps.now() - hit.at < 600_000) return { left: hit.left, avg24: hit.avg24 };
+    if (hit && deps.now() - hit.at < 600_000) return { left: hit.left, avg24: hit.avg24, weekLeft: hit.weekLeft };
     const y = await driverYear(driverId, year);
     let rest = 0;
     for (let d = today; d.startsWith(year); d = addDays(d, 1)) if (isoWeekday(d) === 7) rest++;
     const left = Math.max(0, y.sundaysYear - FREE_SUNDAYS - y.worked - y.planned);
     const out = left < rest - y.planned ? left : null;
     if (sundayCache.size > 500) sundayCache.clear();
-    sundayCache.set(key, { at: deps.now(), left: out, avg24: y.avg24 });
-    return { left: out, avg24: y.avg24 };
+    sundayCache.set(key, { at: deps.now(), left: out, avg24: y.avg24, weekLeft: y.weekLeft });
+    return { left: out, avg24: y.avg24, weekLeft: y.weekLeft };
   }
-  const sundayCache = new Map<string, { at: number; left: number | null; avg24: number }>();
+  const sundayCache = new Map<string, { at: number; left: number | null; avg24: number; weekLeft: number }>();
 
   async function driverWishes(driverId: string) {
     const today = berlinDate(deps.now());
@@ -4703,7 +4843,7 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
     const away = (await db.absences(driverId).catch(() => [] as DriverAbsence[])).some((a) => a.fromDay <= today && a.toDay >= today);
     // sick for more than 3 days (D-338): the app says an eAU is needed
     const sick = away ? (await db.opsState().catch(() => null))?.sick?.[driverId] : undefined;
-    const au = sick && sick.until >= today && (dayDiff(sick.from, sick.until) >= AU_AFTER_DAYS || dayDiff(sick.from, today) >= AU_AFTER_DAYS);
+    const au = sick && !sick.child && sick.until >= today && (dayDiff(sick.from, sick.until) >= AU_AFTER_DAYS || dayDiff(sick.from, today) >= AU_AFTER_DAYS);
     // Sundays he may still work this year when the law is what limits (D-364), his average of 24 weeks (D-395)
     const year = await yearFacts(driverId, mine).catch(() => null);
     // his sick calls that need an eAU and whether it is there (D-384)
@@ -4712,6 +4852,8 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
     return {
       ...(year && year.left !== null ? { sundays_left: year.left } : {}),
       ...(year && year.avg24 > 0 ? { avg_24w_min: year.avg24 } : {}),
+      // what the law leaves him this week (D-422), when it is getting close
+      ...(year && year.weekLeft < WEEK_LEFT_SHOW_MIN ? { week_left_min: year.weekLeft } : {}),
       ...(sickCalls.length ? { sick_calls: sickCalls.map((x) => ({ from: x.from, until: x.until, eau_ok: !!x.eauAt })) } : {}),
       ...(earlier ? { earlier_offer: earlier } : {}),
       ...(away ? { away_today: true } : {}),
@@ -7415,6 +7557,8 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
           w.cancelledAt != null
             ? w.cancelReason === SICK_REASON
               ? 'krank'
+              : w.cancelReason === SICK_CHILD_REASON
+                ? 'Kind krank'
               : 'abgesagt'
             : working(d)
               ? onBreak
@@ -7447,8 +7591,17 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
     const open = (await db.openShifts(today).catch(() => [] as OpenShift[])).filter((o) => o.day === today && !o.takenBy && o.toMin > minute);
     for (const x of shifts) if (x.can_open && open.some((o) => o.fromMin < x.to_min && o.toMin > minute)) x.can_open = false;
     // with its number for "Jetzt an alle" (D-371), and whether a bonus from the alarm phone can be taken back (D-411)
-    const steps = (await db.opsState().catch(() => null))?.alarmBonus ?? {};
-    return { day: today, shifts, open: open.map((o) => ({ id: o.id, from_min: o.fromMin, to_min: o.toMin, bonus_cents: o.bonusCents, ...((steps[String(o.id)] ?? []).length ? { bonus_undo: true } : {}) })) };
+    const opsT = await db.opsState().catch(() => null);
+    const steps = opsT?.alarmBonus ?? {};
+    // answers overdue and the important notice not confirmed (D-431)
+    const msgs = await setupMessages(opsT).catch(() => ({ notice_confirm: null, due_open: [] as { name: string; due_at: number; late: boolean }[] }));
+    return {
+      day: today,
+      shifts,
+      open: open.map((o) => ({ id: o.id, from_min: o.fromMin, to_min: o.toMin, bonus_cents: o.bonusCents, ...((steps[String(o.id)] ?? []).length ? { bonus_undo: true } : {}) })),
+      due_late: msgs.due_open.filter((x) => x.late).map((x) => ({ name: x.name, due_at: x.due_at })),
+      ...(msgs.notice_confirm?.missing.length ? { notice_missing: { text: msgs.notice_confirm.text, missing: msgs.notice_confirm.missing } } : {}),
+    };
   }
 
   /** An open shift to every driver without a shift who has not heard of it yet, now (D-188); from the alarm phone too (D-371). */
@@ -8155,14 +8308,16 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
         const was = opsSick.sick?.[session.driverId];
         // still sick (D-408): the same sick call, longer
         const longer = !!was && was.until >= today && was.from <= today;
+        // "Kind krank" (D-419): away the same way, apart in the payroll, no eAU of his own
+        const child = body.child === true || (longer && !!was?.child && body.child !== false);
         const sickFrom = was && was.until >= addDays(today, -1) ? was.from : today;
         const sickUntil = was && was.until > last && was.from === sickFrom ? was.until : last;
         await db
           .putOpsState({
             ...opsSick,
-            sick: { ...(opsSick.sick ?? {}), [session.driverId]: { from: sickFrom, until: sickUntil, ...(was?.auAt && was.from === sickFrom ? { auAt: was.auAt } : {}) } },
+            sick: { ...(opsSick.sick ?? {}), [session.driverId]: { from: sickFrom, until: sickUntil, ...(was?.auAt && was.from === sickFrom ? { auAt: was.auAt } : {}), ...(child ? { child: true } : {}) } },
             // and in the log for the eAU check of the payroll (D-359)
-            sickLog: logSick(opsSick.sickLog, session.driverId, { from: sickFrom, until: sickUntil }, today),
+            sickLog: logSick(opsSick.sickLog, session.driverId, { from: sickFrom, until: sickUntil, ...(child ? { child: true } : {}) }, today),
           })
           .catch(() => undefined);
         const mine = (await db.wishes(today, session.driverId)).filter((w) => w.day >= today && w.day <= last);
@@ -8179,7 +8334,7 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
             running = true;
             continue;
           }
-          await db.updateWish(session.driverId, w.day, { cancelledAt: now, cancelReason: SICK_REASON, swapOfferedAt: null, swapTo: null });
+          await db.updateWish(session.driverId, w.day, { cancelledAt: now, cancelReason: child ? SICK_CHILD_REASON : SICK_REASON, swapOfferedAt: null, swapTo: null });
           const next = await fromWaitlist(session.driverId, w.day, w.confirmedFrom, w.confirmedTo);
           const from = w.day === today ? Math.max(w.confirmedFrom, Math.ceil((minute + 1) / 30) * 30) : w.confirmedFrom;
           const lead = berlinToUtc(w.day, from) - now;
@@ -8189,7 +8344,7 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
             next || w.confirmedTo - from < 60
               ? null
               : await publishOpenShift(w.day, from, w.confirmedTo, false, [session.driverId], bonus, undefined, soon ? { ask: lead >= ASK_LEAD_MS } : {}).catch(() => null);
-          if (o) await logAuto(`${name} krank: ${dayLabel(w.day)} ${hhmm(from)}–${hhmm(w.confirmedTo)} ausgeschrieben`, { kind: 'close_open', ids: [o.id] });
+          if (o) await logAuto(`${name} ${child ? 'Kind krank' : 'krank'}: ${dayLabel(w.day)} ${hhmm(from)}–${hhmm(w.confirmedTo)} ausgeschrieben`, { kind: 'close_open', ids: [o.id] });
           if (o && soon && !short) short = { id: o.id, bonus: bonus ?? 0 };
           parts.push(
             `${dayLabel(w.day)} ${hhmm(w.confirmedFrom)}–${hhmm(w.confirmedTo)}${next ? ` (übernimmt ${next.successor})` : o ? ` (ausgeschrieben${soon && bonus ? `, +${euroText(bonus)}` : ''})` : ''}`,
@@ -8197,11 +8352,15 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
         }
         const when = days === 1 ? 'heute' : days === 2 ? 'heute und morgen' : `voraussichtlich bis ${dayLabel(last)}`;
         // longer than 3 days (D-338): the doctor has to confirm it (eAU)
-        const au = dayDiff(sickFrom, last) >= AU_AFTER_DAYS ? ' Länger als 3 Tage: eAU vom Arzt nötig, Abruf über die Lohnabrechnung.' : '';
+        const au = child
+          ? ' Kind krank: Bescheinigung des Kinderarztes für die Krankenkasse (§ 45 SGB V).'
+          : dayDiff(sickFrom, last) >= AU_AFTER_DAYS
+            ? ' Länger als 3 Tage: eAU vom Arzt nötig, Abruf über die Lohnabrechnung.'
+            : '';
         await alarm(
           {
-            title: longer ? 'Liefo: Krankmeldung verlängert' : 'Liefo: Krankmeldung',
-            body: `${name} ist ${longer ? `weiter krank, ${days === 1 ? 'heute' : `voraussichtlich bis ${dayLabel(last)}`}` : `${when} krank`}.${parts.length ? ` Schichten: ${parts.join(', ')}.` : ' Keine Schicht betroffen.'}${running ? ' Die laufende Schicht beendet er in der App.' : ''}${au}`,
+            title: `${longer ? 'Liefo: Krankmeldung verlängert' : 'Liefo: Krankmeldung'}${child ? ' (Kind krank)' : ''}`,
+            body: `${name} ${child ? 'bleibt wegen eines kranken Kindes zu Hause' : 'ist'} ${longer ? `${child ? '' : 'weiter krank, '}${days === 1 ? 'heute' : `voraussichtlich bis ${dayLabel(last)}`}` : `${when}${child ? '' : ' krank'}`}.${parts.length ? ` Schichten: ${parts.join(', ')}.` : ' Keine Schicht betroffen.'}${running ? ' Die laufende Schicht beendet er in der App.' : ''}${au}`,
             tag: `liefo-sick-${session.driverId}-${today}`,
           },
           short ? [{ title: `Zuschlag +${euroText(BONUS_TAP_CENTS).replace(',00', '')}`, kind: 'bonus', payload: { id: short.id } }] : [],
@@ -8256,14 +8415,17 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
         const ops = await db.opsState();
         const m = ops?.directMessages?.[session.driverId];
         if (!ops || !m || m.id !== Number(body.id)) return problem(404, 'not_found', 'Diese Nachricht gibt es nicht mehr');
-        const reply = path === '/driver/message-reply' ? (body.reply as Reply) : undefined;
-        if (reply !== undefined && !REPLIES.includes(reply)) return problem(400, 'validation_failed', `reply: ${REPLIES.join(', ')}`);
-        const next: DirectMessage = { ...m, read: true, readAt: m.readAt ?? deps.now(), ...(reply ? { reply, repliedAt: deps.now() } : {}) };
+        // or in his own words (D-420)
+        const own = path === '/driver/message-reply' && typeof body.text === 'string' ? body.text.replace(/\s+/g, ' ').trim() : null;
+        if (own !== null && (own.length < 1 || own.length > REPLY_TEXT_MAX)) return problem(400, 'validation_failed', `Antwort mit 1 bis ${REPLY_TEXT_MAX} Zeichen`);
+        const reply = own !== null ? ('text' as Reply) : path === '/driver/message-reply' ? (body.reply as Reply) : undefined;
+        if (reply !== undefined && reply !== 'text' && !REPLIES.includes(reply)) return problem(400, 'validation_failed', `reply: ${REPLIES.join(', ')}`);
+        const next: DirectMessage = { ...m, read: true, readAt: m.readAt ?? deps.now(), ...(reply ? { reply, repliedAt: deps.now(), ...(own !== null ? { replyText: own } : {}) } : {}) };
         await db.putOpsState({ ...ops, directMessages: { ...ops.directMessages, [session.driverId]: next }, directLog: logMessage(ops.directLog, session.driverId, next) });
         if (reply) {
           const [me] = await db.rows('drivers', 'id', [session.driverId]);
           await alarm(
-            { title: `Liefo: Antwort von ${String(me?.firstName ?? 'Fahrer')}`, body: `„${REPLY_TEXT[reply]}“ auf „${m.text.length > 80 ? `${m.text.slice(0, 79)}…` : m.text}“`, tag: `liefo-reply-${session.driverId}` },
+            { title: `Liefo: Antwort von ${String(me?.firstName ?? 'Fahrer')}`, body: `„${own ?? REPLY_TEXT[reply]}“ auf „${m.text.length > 80 ? `${m.text.slice(0, 79)}…` : m.text}“`, tag: `liefo-reply-${session.driverId}` },
             [],
             { calm: true },
           );
@@ -8306,6 +8468,10 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
           await db.putOpsState({
             ...ops,
             notice: { ...ops.notice, readBy: [...ops.notice.readBy, session.driverId], ...(ops.notice.mustConfirm ? { readAt: { ...(ops.notice.readAt ?? {}), [session.driverId]: deps.now() } } : {}) },
+            // and in the proof of instruction (D-418)
+            ...(ops.notice.mustConfirm && ops.noticeLog
+              ? { noticeLog: ops.noticeLog.map((x) => (x.id === ops.notice!.id ? { ...x, readAt: { ...(x.readAt ?? {}), [session.driverId]: deps.now() } } : x)) }
+              : {}),
           });
         return json(200, await driverWishes(session.driverId));
       }

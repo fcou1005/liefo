@@ -907,3 +907,43 @@ Die Spalten und die Tabelle kommen mit `20261210000001_bonus_free_swap.sql` (bis
 
 **D-415 Nachrichten in der Checkliste.** Die Checkliste nennt die letzte wichtige Nachricht mit „5 von 7 bestätigt, fehlt: …“ und die Einzelnachrichten, deren Antwort erwartet wird, mit Frist und „überfällig“ (`notice_confirm`, `due_open`).
 
+**D-416 Zeilen weg seit der letzten Sicherung.** Die Leseprobe nach der wöchentlichen Sicherung (D-398) vergleicht die Zeilen je Tabelle mit der Sicherung davor. Hatte eine Tabelle vorher mindestens 20 Zeilen und jetzt unter 80 % davon, steht sie unter „Sicherungen“ („shift_wishes 120 → 40“), und die Alarm-Handys hören einmal ruhig „Liefo: Daten verschwunden?“. Gezählt wird nur, nichts wird zurückgeholt.
+
+**D-417 Heute zu tun.** Über der Konsole steht eine Leiste mit dem, was heute ansteht: fehlende eAU, überfällige Antworten, unbestätigte wichtige Nachricht, offener Vormonat, Sicherung prüfen, ehemalige Fahrer. Jeder Eintrag ist ein Knopf und öffnet die Stelle (Fahrerkarte, Sicherungen, Monats-Check). Ohne Einträge keine Leiste.
+
+**D-418 Nachweis der Unterweisung.** Wichtige Nachrichten mit Bestätigung (D-391) bleiben mit Empfängern und Bestätigungszeit 3 Jahre im Protokoll (höchstens 100), die übrigen weiter 30 Tage. „Bestätigungen als CSV“ schreibt je Nachricht und Fahrer „Gesendet;Nachricht;Fahrer;bestätigt am“ (oder „nicht bestätigt“), als Nachweis nach § 12 ArbSchG (`/console/notice-confirmations`). Empfänger und Zeitpunkt werden ab dem 14.12.2026 gespeichert; ältere wichtige Nachrichten stehen ohne Fahrer in der Datei.
+
+**D-419 Kind krank.** In der Krankmeldung gibt es „Kind krank“ (§ 45 SGB V). Die Disposition hört „Liefo: Kind krank gemeldet“, die Schichten werden wie bei Krankheit frei, im Tagesbericht steht „Kind krank gemeldet“. Es zählt nicht zu den eigenen Krankheitstagen (D-382), braucht keine eAU-Erinnerung des Fahrers und steht in der Lohn-CSV in einer eigenen Spalte „Kind krank (Std. laut Plan)“, nicht in „Krank“. Die Bescheinigung der Kinderarztpraxis geht wie bisher an die Krankenkasse, Liefo prüft sie nicht.
+
+**D-420 Antwort in eigenen Worten.** Unter einer Einzelnachricht kann der Fahrer neben den drei Schnellantworten (D-339) einen eigenen Satz schicken, höchstens 140 Zeichen. Die Fahrerkarte zeigt „Antwort: „…““, die Antwortbilanz (D-392) zählt „eigene Worte“.
+
+**D-421 Vorschlag ohne Überstunden-Schnitt.** „Plan vorschlagen“ lässt Fahrer aus, die im 24-Wochen-Schnitt (D-343) über 46 Stunden liegen, und nennt sie darunter. Von Hand einteilen bleibt möglich.
+
+**D-422 Wochenrest nach dem Gesetz.** Die Fahrer-App zeigt unter „Meine Wünsche“, wie viele Stunden diese Woche noch gehen: höchstens 60 h in der Woche und 48 h im 24-Wochen-Schnitt (§ 3 ArbZG), gezählt mit gefahrenen und eingeteilten Schichten. Die Zeile erscheint erst unter 20 Stunden Rest.
+
+**D-423 Ganze Sicherung verschlüsselt.** Ist unter „Sicherungen“ ein Passwort eingetragen (D-404), lädt auch „Sicherung herunterladen“ in der Checkliste (D-351) verschlüsselt (`….verschluesselt.json`).
+
+**D-424 Korrektur nur mit Grund.** Ist ein abgeschlossener Monat seitdem geändert (D-379), braucht „Neu abschließen“ einen Grund (mindestens 3 Zeichen). Grund und Änderung stehen im Verlauf des Monats (`history`) und in der Korrektur-CSV in der Spalte „Grund“; der Server lehnt ein Neu-Abschließen mit Änderung ohne Grund ab.
+
+**D-425 Gruppen nach Fahrzeug.** Nachrichten an alle gehen auch an „nur Fahrrad“, „nur E-Bike“ oder „nur Auto“, nach dem Fahrzeug des Fahrers. Die Gruppen füllen sich selbst.
+
+**D-426 Aufbewahrung in der Checkliste.** „Wie lange was bleibt“ listet die Aufbewahrungsfristen aus dem Code (Fotos, Wünsche, Nachrichten, Protokolle, Sicherungen). Tagesberichte werden nicht automatisch gelöscht, weil sie Lohnunterlagen sind. Die Liste ist eine Auskunft, sie stellt nichts ein.
+
+**D-427 Zurückholen Feld für Feld.** Die Vorschau beim Zurückholen (D-366) zeigt für bis zu 5 geänderte Zeilen die abweichenden Felder mit „jetzt“ und „Sicherung“.
+
+**D-428 DATEV je Zeile gegen den Vormonat.** Die DATEV-Vorschau (D-393) hat je Fahrer und Lohnart eine Spalte „Vormonat“ aus den geladenen Berichten; über 50 % Abweichung ist die Zeile markiert, ohne Vormonat steht „–“.
+
+**D-429 Früher fertig melden.** Wartet ein Fahrer am Tablet in der aktuellen Stunde im Schnitt der letzten 7 Tage (D-410) über 6 Minuten, steht oben „Jetzt (13 Uhr) warten Fahrer hier im Schnitt 7,5 min an der Theke: Essen früher fertig melden.“
+
+**D-430 Countdown am Tablet.** Hinter „kommt gegen 13:32“ steht „(in 12 min)“, minütlich neu.
+
+**D-431 Überfällig am Alarm-Handy.** „Heute“ am Alarm-Handy nennt überfällige Antworten auf Einzelnachrichten und wer die letzte wichtige Nachricht nicht bestätigt hat.
+
+**D-432 Bargeld-Quittung für den Monat.** „Bargeld-Quittung (Monat)“ druckt je Fahrer die Tage mit Bargeld, eingenommen und abgegeben, den offenen Rest und Zeilen für zwei Unterschriften.
+
+**D-433 Vorlagen mit Frist.** Eine gespeicherte Vorlage für Einzelnachrichten (D-365) merkt sich die Antwortfrist (D-383) und setzt sie beim Auswählen.
+
+**D-434 Personalnummer für DATEV.** Beim Eintragen und beim Import warnt die Konsole, wenn eine Personalnummer nicht 1 bis 5 Ziffern hat; gespeichert wird sie trotzdem.
+
+**D-435 Ungelesen oben.** Die Fahrer-App zeigt im Kopf „✉ 2“ für ungelesene Nachricht an alle und Einzelnachricht; nach Lesen oder Antworten zählt sie herunter.
+

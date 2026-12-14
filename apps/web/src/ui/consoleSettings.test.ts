@@ -20,6 +20,13 @@ describe('console settings to another computer (D-372)', () => {
     expect(importSettings(b, JSON.stringify({ liefo_settings: 1, values: { 'liefo-dispatch-token': 'x' } }))).toEqual({ taken: [] });
   });
 
+  it('carries the deadlines of the message templates along (D-433)', () => {
+    const a = mem({ 'liefo-message-template-due': '{"Kannst du morgen?":60}' });
+    const b = mem();
+    expect(importSettings(b, JSON.stringify(exportSettings(a, 0)))).toEqual({ taken: ['liefo-message-template-due'] });
+    expect(importSettings(b, JSON.stringify({ liefo_settings: 1, values: { 'liefo-message-template-due': '{"x":"60"}' } }))).toEqual({ error: 'Wert für liefo-message-template-due passt nicht' });
+  });
+
   it('carries the saved driver groups along (D-385)', () => {
     const a = mem({ 'liefo-driver-groups': '{"Abendteam":["drv_lea","drv_can"]}' });
     const b = mem();

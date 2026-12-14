@@ -640,3 +640,47 @@ test('the tablet plays two high tones when a driver is nearly here and shows the
   await page.getByTestId('tablet-week').screenshot({ path: 'test-results/tablet-week-hours.png' });
 });
 
+test('the tablet counts down to the driver and hints in the hour drivers wait long here (D-429, D-430)', async ({ page }) => {
+  // 13:20 Berlin: the hour with long waits
+  const now = Date.UTC(2026, 11, 8, 12, 20);
+  await page.route('**/functions/v1/liefo/**', async (route) => {
+    const req = route.request();
+    const path = new URL(req.url()).pathname.replace(/.*\/liefo/, '');
+    if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': '*' } });
+    const json = (body: unknown) => route.fulfill({ status: 200, contentType: 'application/json', headers: { 'access-control-allow-origin': '*' }, body: JSON.stringify(body) });
+    if (path === '/api/v1/restaurant') return json({ id: 'rst_burgerwerk', name: 'Burgerwerk Rotebühl', paused_until: null, extra_prep_min: 0 });
+    if (path === '/api/v1/orders')
+      return json({
+        orders: [
+          {
+            id: 'ord_t4',
+            external_id: 'LIEFO-35',
+            status: 'preparing',
+            assignment_status: 'driver_assigned',
+            possible_duplicate_of: null,
+            duplicate_confirmed: false,
+            est_prep_min: 15,
+            ordered_at: new Date(now - 10 * 60_000).toISOString(),
+            ready_at: null,
+            accept_by: null,
+            driver: { first_name: 'Lea', eta_at_restaurant: new Date(now + 12 * 60_000).toISOString(), waiting_since: null },
+            dropoff: 'handover',
+            items: [{ name: 'Classic Burger', qty: 1 }],
+            customer_first_name: 'Mira',
+            total_cents: 1090,
+            paid: true,
+          },
+        ],
+      });
+    if (path === '/api/v1/week')
+      return json({ from: '2026-12-01', to: '2026-12-07', days: 7, orders: 312, delivered: 298, avg_counter_wait_min: 4.1, late_ready: 11, slow_reports_30: 2, wait_by_hour: [{ hour: 13, avg_min: 7.5, n: 52 }] });
+    return json({});
+  });
+  await page.clock.install({ time: new Date(now) });
+  await page.goto('./#/tablet?key=lk_burgerwerk_fix_test');
+  await expect(page.getByTestId('tablet-order-LIEFO-35')).toContainText('kommt gegen 13:32 (in 12 min)');
+  await expect(page.getByTestId('tablet-hour-hint')).toHaveText('Jetzt (13 Uhr) warten Fahrer hier im Schnitt 7,5 min an der Theke: Essen früher fertig melden.');
+  await expect(page.getByTestId('tablet-wait-hint')).toHaveCount(0);
+  await page.screenshot({ path: 'test-results/tablet-35.png' });
+});
+

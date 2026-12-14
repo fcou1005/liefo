@@ -326,7 +326,7 @@ export function TabletPage() {
       {msg && <p className="tablet-msg">{msg}</p>}
       <MissingDrivers call={call} />
       <WaitingDrivers orders={orders} now={now} />
-      <WaitHint call={call} />
+      <WaitHint call={call} now={now} />
       <div className="tablet-cols">
         {groups.map(([title, list]) => (
           <section key={title}>
@@ -451,7 +451,7 @@ function OrderCard({
       {o.driver && (
         <p className="small">
           Fahrer {o.driver.first_name}
-          {o.driver.eta_at_restaurant ? `, kommt gegen ${hhmm(o.driver.eta_at_restaurant)}` : ''}
+          {o.driver.eta_at_restaurant ? `, kommt gegen ${hhmm(o.driver.eta_at_restaurant)}${etaIn(o.driver.eta_at_restaurant, now)}` : ''}
           {/* "Fahrer gleich da" 3 minutes before he arrives (D-386) */}
           {!o.driver.waiting_since && o.driver.eta_at_restaurant && soonHere(o.driver.eta_at_restaurant, now) && !['picked_up', ...FINAL].includes(o.status) && (
             <span className="tab-here" data-testid="tablet-here">
@@ -660,6 +660,12 @@ function Yesterday({ call }: { call: (m: 'GET', p: string) => Promise<{ status: 
   );
 }
 
+/** „(in 4 min)“ after the time of arrival (D-430), within the hour ahead. */
+export const etaIn = (eta: string, now: number) => {
+  const m = Math.round((Date.parse(eta) - now) / 60_000);
+  return Number.isFinite(m) && m >= 1 && m <= 60 ? ` (in ${m} min)` : '';
+};
+
 /** The driver is at most this many minutes away (D-386). */
 export const HERE_SOON_MIN = 3;
 export const soonHere = (eta: string, now: number) => {
@@ -669,13 +675,16 @@ export const soonHere = (eta: string, now: number) => {
 
 /** Drivers wait at this counter more than 6 minutes on average over the week (D-387): one line, loaded once. */
 export const WAIT_HINT_MIN = 6;
-function WaitHint({ call }: { call: (m: 'GET', p: string) => Promise<{ status: number; body: unknown }> }) {
+function WaitHint({ call, now }: { call: (m: 'GET', p: string) => Promise<{ status: number; body: unknown }>; now: number }) {
   const [avg, setAvg] = useState<number | null>(null);
+  // the waits per hour (D-429): a hint in the hour that is long here
+  const [hours, setHours] = useState<WeekView['wait_by_hour']>([]);
   useEffect(() => {
     let on = true;
     void call('GET', '/api/v1/week').then((r) => {
       const v = r.status === 200 ? (r.body as WeekView).avg_counter_wait_min : null;
       if (on) setAvg(typeof v === 'number' ? v : null);
+      if (on && r.status === 200) setHours((r.body as WeekView).wait_by_hour ?? []);
     });
     return () => {
       on = false;
@@ -683,11 +692,22 @@ function WaitHint({ call }: { call: (m: 'GET', p: string) => Promise<{ status: n
     // once per opening of the tablet
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-  if (avg == null || avg <= WAIT_HINT_MIN) return null;
+  const hour = Number(new Intl.DateTimeFormat('en-GB', { hour: '2-digit', hourCycle: 'h23', timeZone: 'Europe/Berlin' }).format(now));
+  const thisHour = hours?.find((x) => x.hour === hour && x.avg_min > WAIT_HINT_MIN);
+  if (!thisHour && (avg == null || avg <= WAIT_HINT_MIN)) return null;
   return (
-    <p className="tab-wait-hint small" data-testid="tablet-wait-hint">
-      Fahrer warten hier diese Woche im Schnitt {String(avg).replace('.', ',')} min an der Theke. „Gleich fertig“ und früheres Fertigmelden helfen.
-    </p>
+    <>
+      {thisHour && (
+        <p className="tab-wait-hint small" data-testid="tablet-hour-hint">
+          Jetzt ({hour} Uhr) warten Fahrer hier im Schnitt {String(thisHour.avg_min).replace('.', ',')} min an der Theke: Essen früher fertig melden.
+        </p>
+      )}
+      {avg != null && avg > WAIT_HINT_MIN && (
+        <p className="tab-wait-hint small" data-testid="tablet-wait-hint">
+          Fahrer warten hier diese Woche im Schnitt {String(avg).replace('.', ',')} min an der Theke. „Gleich fertig“ und früheres Fertigmelden helfen.
+        </p>
+      )}
+    </>
   );
 }
 

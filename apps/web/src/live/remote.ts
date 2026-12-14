@@ -559,6 +559,16 @@ class Remote {
     return this.planCall('/driver/message-reply', { id, reply });
   }
 
+  /** An answer in his own words (D-420), at most 140 characters. */
+  async messageReplyText(id: number, text: string): Promise<DriverPlan | { error: string }> {
+    return this.planCall('/driver/message-reply', { id, text });
+  }
+
+  /** "Kind krank" (D-419): like sick, apart in the payroll. */
+  async sickChild(days: number): Promise<(DriverAway & DriverPlan & { running: boolean }) | { error: string }> {
+    return this.planCall('/driver/sick', { days, child: true });
+  }
+
   /** "Früher anfangen" (D-326). */
   async shiftEarlier(minutes: number): Promise<DriverPlan | { error: string }> {
     return this.planCall('/driver/shift-earlier', { minutes });
@@ -788,7 +798,7 @@ export interface DriverPlan {
   /** The notice to all drivers (D-302). */
   notice?: { id: number; at: number; text: string; read: boolean; must_confirm?: boolean };
   /** A message to him alone (D-321), with his quick answer (D-339). */
-  message?: { id: number; at: number; text: string; read: boolean; reply?: 'ok' | 'no' | 'call' | null; due_at?: number };
+  message?: { id: number; at: number; text: string; read: boolean; reply?: 'ok' | 'no' | 'call' | 'text' | null; due_at?: number };
   /** "Früher anfangen" (D-326): today's start and the minutes it may move. */
   earlier_offer?: { day: string; from_min: number; choices: number[] };
   /** Away today (D-319): "Wieder gesund" instead of "Krank melden". */
@@ -799,6 +809,8 @@ export interface DriverPlan {
   sundays_left?: number;
   /** His average of 24 weeks in minutes (D-395). */
   avg_24w_min?: number;
+  /** What the law leaves him this week (D-422), when it gets close. */
+  week_left_min?: number;
   /** His sick calls over 3 days and whether the eAU is there (D-384). */
   sick_calls?: { from: string; until: string; eau_ok: boolean }[];
 }

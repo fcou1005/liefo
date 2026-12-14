@@ -16,6 +16,7 @@ import {
 } from '../live/bridge';
 import { useMirror } from '../state/mirror';
 import { berlinDay } from '../ui/day';
+import { downloadCsv } from '../ui/settlement';
 import { berlinMinutes } from '../live/sync';
 import { euro, parseEuro } from '../ui/format';
 import { appUrl } from '../live/config';
@@ -479,6 +480,16 @@ export function ShiftPlan() {
       setMsg('');
     }
   };
+  // "Heute zu tun" (D-417): a driver's card opened from the bar
+  useEffect(() => {
+    const on = (e: Event) => {
+      const name = (e as CustomEvent<{ name: string }>).detail.name;
+      setDriverQ(name);
+      if (!plan) void load();
+    };
+    window.addEventListener('liefo-find-driver', on);
+    return () => window.removeEventListener('liefo-find-driver', on);
+  });
   const tomorrow = berlinDay(Date.now() + 86_400_000);
   return (
     <>
@@ -800,6 +811,7 @@ function ProposalBox({
         rules: rulesOf(plan),
         reliability: plan.reliability,
         monthMinutes: Object.fromEntries(Object.entries(plan.month_minutes ?? {}).map(([id, m]) => [id, m.driven_min + m.planned_min])),
+        avg24: plan.avg_24w,
       },
       plan.wishes,
       day,
@@ -883,12 +895,13 @@ function ProposalBox({
               </tbody>
             </table>
           )}
-          {(shown.gaps.length > 0 || shown.overLimit.length > 0 || shown.overWeek.length > 0 || shown.overRules.length > 0) && (
+          {(shown.gaps.length > 0 || shown.overLimit.length > 0 || shown.overWeek.length > 0 || shown.overRules.length > 0 || shown.overAvg.length > 0) && (
             <p className="small" data-testid="proposal-gaps">
               {shown.gaps.length > 0 && <span className="err">Danach fehlen noch Fahrer: {hoursText(shown.gaps)}. </span>}
               {shown.overLimit.length > 0 && <span className="warn">Über der Verdienstgrenze, nicht vorgeschlagen: {shown.overLimit.join(', ')}. </span>}
               {shown.overWeek.length > 0 && <span className="warn">Über den gewünschten Wochenstunden, nicht vorgeschlagen: {shown.overWeek.join(', ')}. </span>}
-              {shown.overRules.length > 0 && <span className="warn">Gegen Schichtlänge oder Ruhezeit, nicht vorgeschlagen: {shown.overRules.join(', ')}.</span>}
+              {shown.overRules.length > 0 && <span className="warn">Gegen Schichtlänge oder Ruhezeit, nicht vorgeschlagen: {shown.overRules.join(', ')}. </span>}
+              {shown.overAvg.length > 0 && <span className="warn" data-testid="propose-over-avg">Über 46 h im 24-Wochen-Schnitt, nicht vorgeschlagen: {shown.overAvg.join(', ')}.</span>}
               {shown.gaps.length > 0 && (
                 <>
                   {' '}
@@ -965,6 +978,10 @@ const NOTICE_GROUPS: [NoticeTo, string][] = [
   ['en', 'Sprache Englisch'],
   ['tr', 'Sprache Türkisch'],
   ['ar', 'Sprache Arabisch'],
+  // by vehicle (D-425)
+  ['bike', 'Fahrrad-Fahrer'],
+  ['ebike', 'E-Bike-Fahrer'],
+  ['car', 'Auto-Fahrer'],
 ];
 const NOTICE_TEMPLATES_KEY = 'liefo-notice-templates';
 function loadTemplates(): string[] {
@@ -1011,6 +1028,23 @@ function saveGroups(g: Record<string, string[]>) {
 }
 
 const MESSAGE_TEMPLATES_KEY = 'liefo-message-templates';
+/** The deadline kept with a template (D-433): text → minutes. */
+const MESSAGE_TEMPLATE_DUE_KEY = 'liefo-message-template-due';
+function loadTemplateDue(): Record<string, number> {
+  try {
+    const v = JSON.parse(localStorage.getItem(MESSAGE_TEMPLATE_DUE_KEY) ?? '{}') as unknown;
+    return v && typeof v === 'object' && !Array.isArray(v) ? (Object.fromEntries(Object.entries(v).filter(([, m]) => typeof m === 'number')) as Record<string, number>) : {};
+  } catch {
+    return {};
+  }
+}
+function saveTemplateDue(map: Record<string, number>) {
+  try {
+    localStorage.setItem(MESSAGE_TEMPLATE_DUE_KEY, JSON.stringify(map));
+  } catch {
+    /* private mode */
+  }
+}
 /** Templates for messages to one driver (D-365), with {Name} for his first name; kept on this computer. */
 function loadMessageTemplates(): string[] {
   try {
@@ -1238,6 +1272,27 @@ function NoticeBox({ plan, onDone }: { plan: Plan; onDone: (n: NoticeView | null
       <p className="muted small">
         Kommt per Push und steht 7 Tage oben in der Fahrer-App, bis der Fahrer „Gelesen“ tippt; wer sie nach einem Tag nicht gelesen hat, bekommt sie um 18 Uhr noch einmal. Eine neue Nachricht ersetzt die alte. Nach Sprache: wer diese Sprache in der App gewählt hat. Vorlagen bleiben
         auf diesem Rechner. An einen einzelnen Fahrer: in „Stunden diesen Monat“ auf seinen Namen tippen.
+      </p>
+      <p className="small">
+        {/* proof of instruction (D-418): important notices of 3 years with who confirmed when */}
+        <button
+          className="btn small"
+          onClick={() =>
+            void b.noticeConfirmations().then((r) => {
+              if ('error' in r) return setMsg(r.error);
+              if (!r.notices.length) return setMsg('Noch keine wichtige Nachricht mit Bestätigung.');
+              const q = (t: string) => `"${t.replace(/"/g, '""')}"`;
+              const when = (ms: number) => new Date(ms).toLocaleString('de-DE', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Berlin' });
+              const lines = r.notices.flatMap((n) => n.drivers.map((d) => [when(n.at), q(n.text), q(d.name), d.confirmed_at ? when(d.confirmed_at) : 'nicht bestätigt'].join(';')));
+              downloadCsv(`liefo-bestaetigungen-${berlinDay(Date.now())}.csv`, `\uFEFF${['Gesendet;Nachricht;Fahrer;bestätigt am', ...lines].join('\r\n')}\r\n`);
+              setMsg(`Bestätigungen exportiert: ${r.notices.length} ${r.notices.length === 1 ? 'Nachricht' : 'Nachrichten'}.`);
+            })
+          }
+          data-testid="notice-confirm-csv"
+        >
+          Bestätigungen als CSV
+        </button>{' '}
+        <span className="muted">Nachweis für Unterweisungen: wichtige Nachrichten der letzten 3 Jahre, wer wann bestätigt hat.</span>
       </p>
       {msg && <p className="small">{msg}</p>}
     </details>
@@ -2961,7 +3016,8 @@ function DriverExtras({ plan, driverId, name }: { plan: Plan; driverId: string; 
       )}
       {replies && (
         <p className="muted" data-testid="driver-replies">
-          Antworten 30 Tage: {replies.ok}× OK, {replies.no}× „Geht nicht“, {replies.call}× „Bitte anrufen“, {replies.none}× keine
+          Antworten 30 Tage: {replies.ok}× OK, {replies.no}× „Geht nicht“, {replies.call}× „Bitte anrufen“, {replies.text ? `${replies.text}× eigene Worte, ` : ''}
+          {replies.none}× keine
         </p>
       )}
       {streak && (
@@ -3042,7 +3098,18 @@ function DriverExtras({ plan, driverId, name }: { plan: Plan; driverId: string; 
       )}
       <p className="row-btns">
         {templates.length > 0 && (
-          <select value="" onChange={(e) => (e.target.value ? setText(e.target.value) : undefined)} aria-label="Vorlage" data-testid="driver-message-template">
+          <select
+            value=""
+            onChange={(e) => {
+              if (!e.target.value) return;
+              setText(e.target.value);
+              // with its deadline (D-433)
+              const d = loadTemplateDue()[e.target.value];
+              if (d !== undefined) setDue(d);
+            }}
+            aria-label="Vorlage"
+            data-testid="driver-message-template"
+          >
             <option value="">Vorlage …</option>
             {templates.map((x) => (
               <option key={x} value={x}>
@@ -3079,11 +3146,13 @@ function DriverExtras({ plan, driverId, name }: { plan: Plan; driverId: string; 
         <button
           className="btn small"
           title="{Name} im Text wird beim Senden zum Vornamen"
-          disabled={text.trim().length < 2 || templates.includes(text.trim())}
+          disabled={text.trim().length < 2 || (templates.includes(text.trim()) && (loadTemplateDue()[text.trim()] ?? 0) === due)}
           onClick={() => {
             const list = [text.trim(), ...templates.filter((x) => x !== text.trim())];
             setTemplates(list);
             saveMessageTemplates(list);
+            // the deadline goes with it (D-433)
+            saveTemplateDue({ ...Object.fromEntries(Object.entries(loadTemplateDue()).filter(([k]) => list.includes(k))), [text.trim()]: due });
           }}
           data-testid="driver-message-save-template"
         >
@@ -3093,7 +3162,7 @@ function DriverExtras({ plan, driverId, name }: { plan: Plan; driverId: string; 
           <span className="muted" data-testid="driver-message-state">
             {' '}
             „{sent.text.length > 40 ? `${sent.text.slice(0, 39)}…` : sent.text}“ · {sent.read ? 'gelesen ✓' : 'noch nicht gelesen'}
-            {sent.reply ? ` · Antwort: „${REPLY_LABEL[sent.reply]}“` : ''}
+            {sent.reply ? ` · Antwort: „${sent.reply === 'text' ? (sent.replyText ?? '') : REPLY_LABEL[sent.reply]}“` : ''}
             {sent.dueAt && !sent.reply ? ` · Antwort bis ${timeBerlin(sent.dueAt)}${sent.dueAt < Date.now() ? ' (überfällig)' : ''}` : ''}
           </span>
         )}{' '}
@@ -3116,7 +3185,7 @@ function DriverExtras({ plan, driverId, name }: { plan: Plan; driverId: string; 
           {log.map((m) => (
             <li key={m.id}>
               {timeBerlin(m.at)} „{m.text}“ · {m.read ? 'gelesen' : 'ungelesen'}
-              {m.reply ? ` · „${REPLY_LABEL[m.reply]}“` : ''}
+              {m.reply ? ` · „${m.reply === 'text' ? (m.replyText ?? '') : REPLY_LABEL[m.reply]}“` : ''}
             </li>
           ))}
         </ul>
@@ -3126,6 +3195,12 @@ function DriverExtras({ plan, driverId, name }: { plan: Plan; driverId: string; 
           Personalnummer{' '}
           <input value={pno} maxLength={20} onChange={(e) => setPno(e.target.value)} placeholder="z. B. 1001" style={{ width: '7rem' }} data-testid="driver-pno" />
         </label>{' '}
+        {pno.trim() && !/^\d{1,5}$/.test(pno.trim()) && (
+          // DATEV takes 1 to 5 digits (D-434)
+          <span className="warn" data-testid="driver-pno-datev">
+            Für DATEV nur 1 bis 5 Ziffern – so steht er nicht im DATEV-Export.{' '}
+          </span>
+        )}
         <button
           className="btn small"
           disabled={pno.trim() === (plan.personnel_no?.[driverId] ?? '')}

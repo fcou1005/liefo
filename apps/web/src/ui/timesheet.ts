@@ -19,6 +19,8 @@ export interface TimesheetDay {
   startMin?: number | null;
   /** The shift was called off sick (D-296, D-313). */
   sick?: boolean;
+  /** … for a sick child (D-419): apart from his own sickness. */
+  childSick?: boolean;
 }
 
 /** The driver's own confirmation of his month (D-149), as the console gets it. */
@@ -89,6 +91,7 @@ export function timesheet(reports: { day: string; data: DayReport }[], month: st
         bonusCents: c && (c.status === 'on_time' || c.status === 'late') ? (planned?.bonusCents ?? 0) : 0,
         startMin: typeof row?.firstStartMin === 'number' ? row.firstStartMin : (c?.startMin ?? null),
         ...(planned?.sick ? { sick: true } : {}),
+        ...(planned?.childSick ? { childSick: true } : {}),
       };
       by.set(name, [...(by.get(name) ?? []), entry]);
     }
@@ -181,10 +184,12 @@ export const PAYROLL_COLUMNS = [
   { key: 'sick', head: 'Krank (Std. laut Plan)' },
   // a sick day of a call over 3 days whose eAU is not fetched yet (D-359)
   { key: 'eau', head: 'eAU fehlt' },
+  // planned hours called off for a sick child (D-419)
+  { key: 'child', head: 'Kind krank (Std. laut Plan)' },
 ] as const;
 
 /** The columns that can carry a wage type number of the payroll program (D-329): amounts and hours, not who and when. */
-export const WAGE_TYPE_COLUMNS: readonly PayrollColumn[] = ['hours', 'break', 'work', 'pay', 'tips', 'bonus', 'night', 'sunday', 'holiday', 'sick'];
+export const WAGE_TYPE_COLUMNS: readonly PayrollColumn[] = ['hours', 'break', 'work', 'pay', 'tips', 'bonus', 'night', 'sunday', 'holiday', 'sick', 'child'];
 /** A wage type number as the payroll program knows it: letters and digits, at most 10. */
 export function cleanWageType(v: string): string {
   return v.replace(/[^0-9A-Za-z]/g, '').slice(0, 10);
@@ -205,8 +210,12 @@ export function sfnHours(d: Pick<TimesheetDay, 'day' | 'hours' | 'startMin' | 'p
 }
 
 /** Planned hours of a shift called off sick (D-313). */
-export function sickHours(d: Pick<TimesheetDay, 'sick' | 'plan'>): number {
-  return d.sick && d.plan ? round1((d.plan.to - d.plan.from) / 60) : 0;
+export function sickHours(d: Pick<TimesheetDay, 'sick' | 'plan' | 'childSick'>): number {
+  return d.sick && !d.childSick && d.plan ? round1((d.plan.to - d.plan.from) / 60) : 0;
+}
+/** Planned hours of a shift called off for a sick child (D-419), § 45 SGB V: unpaid by the employer as a rule. */
+export function childHours(d: Pick<TimesheetDay, 'childSick' | 'plan'>): number {
+  return d.childSick && d.plan ? round1((d.plan.to - d.plan.from) / 60) : 0;
 }
 export type PayrollColumn = (typeof PAYROLL_COLUMNS)[number]['key'];
 export type PayrollSep = ';' | ',' | '\t';
@@ -259,7 +268,8 @@ export function payrollCsv(
       sunday: n(sfnHours(d).sunday),
       holiday: n(sfnHours(d).holiday),
       sick: n(sickHours(d)),
-      eau: d.sick && opts?.eauMissing?.[r.driverId ?? '']?.includes(d.day) ? 'fehlt' : '',
+      child: n(childHours(d)),
+      eau: d.sick && !d.childSick && opts?.eauMissing?.[r.driverId ?? '']?.includes(d.day) ? 'fehlt' : '',
     };
     return pick.map((c) => cell[c.key]).join(sep);
   });
@@ -315,7 +325,8 @@ function payrollMonthCsv(
         sunday: n(round1(sum((d) => sfnHours(d).sunday))),
         holiday: n(round1(sum((d) => sfnHours(d).holiday))),
         sick: n(round1(sum((d) => sickHours(d)))),
-        eau: String(days.filter((d) => d.sick && eauMissing?.[r.driverId ?? '']?.includes(d.day)).length),
+        child: n(round1(sum((d) => childHours(d)))),
+        eau: String(days.filter((d) => d.sick && !d.childSick && eauMissing?.[r.driverId ?? '']?.includes(d.day)).length),
       };
       const vals = pick.map((c) => cell[c.key]);
       return [...vals.slice(0, at), String(days.length), ...vals.slice(at)].join(sep);
@@ -451,6 +462,7 @@ const DATEV_BS: Partial<Record<PayrollColumn, { bs: number; value: (d: Timesheet
   sunday: { bs: 1, value: (d) => d.reduce((a, x) => a + sfnHours(x).sunday, 0) },
   holiday: { bs: 1, value: (d) => d.reduce((a, x) => a + sfnHours(x).holiday, 0) },
   sick: { bs: 1, value: (d) => d.reduce((a, x) => a + sickHours(x), 0) },
+  child: { bs: 1, value: (d) => d.reduce((a, x) => a + childHours(x), 0) },
 };
 
 /**
@@ -513,11 +525,13 @@ export function datevLodas(
 export type MonthCorrection = ReturnType<typeof monthCorrections>[number];
 
 /** The corrections as CSV for the payroll (D-396): one line per driver with the differences, signed. */
-export function correctionCsv(fix: MonthCorrection[], month: string, personnel: Record<string, string> = {}): string {
+export function correctionCsv(fix: MonthCorrection[], month: string, personnel: Record<string, string> = {}, reason = ''): string {
   const signed = (v: number, f: (x: number) => string) => (v < 0 ? `-${f(-v)}` : f(v));
+  // with the reason of the correction (D-424)
+  const q = (t: string) => `"${t.replace(/"/g, '""')}"`;
   const lines = [
-    `Korrektur ${month.slice(5, 7)}/${month.slice(0, 4)};Personalnummer;Stunden;Verdienst EUR;Krank Std.`,
-    ...fix.map((x) => [`"${x.name.replace(/"/g, '""')}"`, personnel[x.driverId] ?? '', signed(x.hours, num), signed(x.payCents, eur), signed(x.sickHours, num)].join(';')),
+    `Korrektur ${month.slice(5, 7)}/${month.slice(0, 4)};Personalnummer;Stunden;Verdienst EUR;Krank Std.;Grund`,
+    ...fix.map((x) => [q(x.name), personnel[x.driverId] ?? '', signed(x.hours, num), signed(x.payCents, eur), signed(x.sickHours, num), reason ? q(reason) : ''].join(';')),
   ];
   return `\uFEFF${lines.join('\r\n')}\r\n`;
 }
