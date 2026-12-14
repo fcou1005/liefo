@@ -623,6 +623,31 @@ class LiveBridge {
     const r = await this.post<{ retention_auto: boolean }>('/console/retention-auto', { on });
     return r.status === 200 ? r.body : { error: errorText(r) };
   }
+  /** The note on leave left to drivers (D-516): all with days left, or these. */
+  async leaveNotice(driverIds?: string[]): Promise<{ sent: { driver_id: string; left: number }[]; leave_notice: Record<string, { at: number; year: number; left: number }>; push: { sent: number; failed: number } } | { error: string }> {
+    const r = await this.post<{ sent: { driver_id: string; left: number }[]; leave_notice: Record<string, { at: number; year: number; left: number }>; push: { sent: number; failed: number } }>('/console/leave-notice', driverIds ? { driver_ids: driverIds } : {});
+    return r.status === 200 ? r.body : { error: errorText(r) };
+  }
+  /** Grant or refuse a leave request from the app (D-517). */
+  async leaveAnswer(driverId: string, id: number, ok: boolean, text?: string): Promise<{ leave: Record<string, { from: string; to: string }[]>; leave_requests: Record<string, LeaveRequest[]> } | { error: string }> {
+    const r = await this.post<{ leave: Record<string, { from: string; to: string }[]>; leave_requests: Record<string, LeaveRequest[]> }>('/console/leave-answer', { driver_id: driverId, id, ok, ...(text ? { text } : {}) });
+    return r.status === 200 ? r.body : { error: errorText(r) };
+  }
+  /** Leave carried into the next year (D-520); null removes it. */
+  async leaveCarry(driverId: string, days: number | null): Promise<{ leave_carry: Record<string, { year: number; days: number }>; year: number } | { error: string }> {
+    const r = await this.post<{ leave_carry: Record<string, { year: number; days: number }>; year: number }>('/console/leave-carry', { driver_id: driverId, days });
+    return r.status === 200 ? r.body : { error: errorText(r) };
+  }
+  /** The answer to a driver's "Stimmt nicht" about his cash (D-523). */
+  async cashDispute(driverId: string, month: string, answer: 'fixed' | 'stays', text?: string): Promise<{ cash_acks: Record<string, Record<string, CashAck>> } | { error: string }> {
+    const r = await this.post<{ cash_acks: Record<string, Record<string, CashAck>> }>('/console/cash-dispute', { driver_id: driverId, month, answer, ...(text ? { text } : {}) });
+    return r.status === 200 ? r.body : { error: errorText(r) };
+  }
+  /** A guaranteed hourly wage from a month on (D-522); null removes that month's. */
+  async wageFloor(fromMonth: string, cents: number | null): Promise<{ wage_floor: WageFloor[] } | { error: string }> {
+    const r = await this.post<{ wage_floor: WageFloor[] }>('/console/wage-floor', { from_month: fromMonth, cents });
+    return r.status === 200 ? r.body : { error: errorText(r) };
+  }
   /** Work time records of two years for an inspection (D-498). */
   async worktime(): Promise<{ from: string; to: string; rows: { day: string; driver_id: string; name: string; start_min: number | null; end_min: number | null; break_min: number; work_min: number }[] } | { error: string }> {
     const r = await this.post<{ from: string; to: string; rows: { day: string; driver_id: string; name: string; start_min: number | null; end_min: number | null; break_min: number; work_min: number }[] }>('/console/worktime', {});
@@ -1576,7 +1601,7 @@ export interface ShiftPlan {
   /** Monthly earnings limits by driver id, in cents (D-133). */
   limits?: Record<string, number>;
   /** Pay per month from the day reports and pay per hour, by driver id (D-133). */
-  earnings?: Record<string, { months: Record<string, number>; rate_cents_per_h: number | null }>;
+  earnings?: Record<string, { months: Record<string, number>; rate_cents_per_h: number | null; tips?: Record<string, number> }>;
   fleet_rate_cents_per_h?: number | null;
   /** Weekly wishes ("every Wednesday 11–15", D-139). */
   patterns?: { driver_id: string; first_name: string; weekday: number; from_min: number; to_min: number }[];
@@ -1671,6 +1696,44 @@ export interface ShiftPlan {
   leave?: Record<string, { from: string; to: string }[]>;
   week_law?: Record<string, Record<string, number>>;
   child_cert?: Record<string, EauSpell[]>;
+  /** Leave of this year per driver (D-519, D-520), requests from the app (D-517), carried over, the note sent (D-516). */
+  leave_year?: Record<string, LeaveYear>;
+  leave_requests?: Record<string, LeaveRequest[]>;
+  leave_carry?: Record<string, { year: number; days: number }>;
+  leave_notice?: Record<string, { at: number; year: number; left: number; read_at: number | null }>;
+  /** Shifts without recorded work time (D-521), the guaranteed hourly wage (D-522). */
+  record_gaps?: { day: string; driver_id: string; name: string; due: string }[];
+  wage_floor?: WageFloor[];
+}
+
+/** A guaranteed hourly wage from a month on (D-522). */
+export interface WageFloor {
+  from: string;
+  cents: number;
+}
+/** A driver's leave of a year (D-499, D-519, D-520). */
+export interface LeaveYear {
+  year: number;
+  per_week: number;
+  entitled: number;
+  taken: number;
+  sick_back: number;
+  carry: number;
+  carry_left: number;
+  carry_lapsed: number;
+  left: number;
+  ranges: { from: string; to: string }[];
+}
+/** Leave asked for in the app (D-517). */
+export interface LeaveRequest {
+  id: number;
+  from: string;
+  to: string;
+  at: number;
+  note?: string;
+  status: 'open' | 'ok' | 'no';
+  answeredAt?: number;
+  answer?: string;
 }
 
 /** An important notice as proof of instruction (D-440). */
@@ -1692,6 +1755,8 @@ export interface CashAck {
   handed_cents: number;
   /** "Stimmt nicht" with what is wrong (D-503). */
   disputed?: string;
+  /** The dispatcher's answer (D-523): corrected, or it stays. */
+  resolved?: { at: number; answer: 'fixed' | 'stays'; text?: string };
 }
 
 /** A driver's sums of a month as the payroll got them (D-379). */

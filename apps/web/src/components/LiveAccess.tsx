@@ -1,7 +1,7 @@
 import { RESTAURANTS, type Id } from '@liefo/engine';
 import { Fragment, useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { useBridge, type AlarmLogRow, type AlarmPhonesView, type CashAck, type HealthView, type MonthClosed } from '../live/bridge';
+import { useBridge, type AlarmLogRow, type AlarmPhonesView, type CashAck, type HealthView, type MonthClosed, type WageFloor } from '../live/bridge';
 import { appUrl, FUNCTION_URL } from '../live/config';
 import { integrationSnippets } from '../ui/integration';
 import { useMirror } from '../state/mirror';
@@ -42,6 +42,8 @@ import {
   type PayrollColumn,
   type PayrollSep,
   type TimesheetAckView,
+  leaveForMonth,
+  wageFloor,
 } from '../ui/timesheet';
 import { callsText, routesText } from '../ui/shiftplan';
 import { QrCode, QrToggle } from './Qr';
@@ -358,6 +360,45 @@ function loadPayrollOpts(): PayrollOpts {
   } catch {
     return { columns: all, sep: ';' };
   }
+}
+
+/**
+ * A guaranteed hourly wage from a month on (D-522), above the minimum wage: the app pays per order and kilometre (the
+ * engine's tariff stays as it is); the payroll's column "Aufstockung" tops up to this wage instead.
+ */
+function WageFloorBox({ floors, onChange }: { floors: WageFloor[]; onChange: (f: WageFloor[]) => void }) {
+  const b = useBridge();
+  const [from, setFrom] = useState(() => `${Number(berlinDay(Date.now()).slice(0, 4)) + 1}-01`);
+  const [eur, setEur] = useState('');
+  const [msg, setMsg] = useState('');
+  const save = async (month: string, cents: number | null) => {
+    const r = await b.wageFloor(month, cents);
+    if ('error' in r) return setMsg(r.error);
+    setMsg('');
+    setEur('');
+    onChange(r.wage_floor);
+  };
+  return (
+    <p className="small row-btns" data-testid="wage-floor">
+      Garantielohn je Arbeitsstunde:{' '}
+      {floors.length
+        ? floors.map((f) => (
+            <span key={f.from} data-testid="wage-floor-entry">
+              ab {f.from.slice(5)}/{f.from.slice(0, 4)} {(f.cents / 100).toFixed(2).replace('.', ',')} €{' '}
+              <button className="btn small" onClick={() => void save(f.from, null)} aria-label={`Garantielohn ab ${f.from} entfernen`}>
+                ×
+              </button>{' '}
+            </span>
+          ))
+        : 'keiner (aufgestockt wird auf den Mindestlohn) '}
+      · ab <input type="month" value={from} onChange={(e) => setFrom(e.target.value)} aria-label="Garantielohn ab Monat" data-testid="wage-floor-from" />{' '}
+      <input value={eur} onChange={(e) => setEur(e.target.value)} inputMode="decimal" placeholder="15,00" aria-label="Garantielohn €/h" style={{ width: '4.5rem' }} data-testid="wage-floor-eur" /> €/h{' '}
+      <button className="btn small" disabled={!from || !eur.trim()} onClick={() => void save(from, Math.round(Number(eur.replace(',', '.')) * 100))} data-testid="wage-floor-save">
+        Speichern
+      </button>
+      {msg && <span className="err"> {msg}</span>}
+    </p>
+  );
 }
 
 /** Which columns and which separator the payroll CSV has (D-274). */
@@ -786,6 +827,8 @@ export function DayReports() {
   const toggle = (day: string, view: 'hours' | 'drivers') => setOpen(open?.day === day && open.view === view ? null : { day, view });
   // the drivers' confirmations of their months (D-149)
   const [acks, setAcks] = useState<TimesheetAckView[]>([]);
+  // a guaranteed hourly wage from a month on (D-522)
+  const [floors, setFloors] = useState<WageFloor[]>([]);
   const load = async () => {
     const res = await b.reportsAndAcks(62);
     if ('error' in res) setMsg(`Nicht geladen: ${res.error}`);
@@ -795,6 +838,9 @@ export function DayReports() {
       setAcks(res.acks);
       setMonth(reportMonths(r)[0] ?? '');
       setMsg('');
+      void b.wishes().then((p) => {
+        if (!('error' in p) && Array.isArray(p.wage_floor)) setFloors(p.wage_floor);
+      });
     }
   };
   // the month check before the payroll (D-357) and the DATEV file (D-356)
@@ -814,6 +860,8 @@ export function DayReports() {
     by?: { by: string; at: number };
   } | null>(null);
   const [oddOk, setOddOk] = useState<string[]>([]);
+  // wage type numbers typed in the DATEV preview (D-528)
+  const [codesTyped, setCodesTyped] = useState<Partial<Record<PayrollColumn, string>>>({});
   const [oddWarned, setOddWarned] = useState(false);
   // cash confirmed by the drivers for the receipts (D-444)
   const [cashAcks, setCashAcks] = useState<Record<string, Record<string, CashAck>> | undefined>(undefined);
@@ -827,37 +875,40 @@ export function DayReports() {
     /** All closed months for the corrections file (D-455). */
     all?: Record<string, MonthClosed>;
   } | null>(null);
-  const payroll = async (kind: 'csv' | 'datev') => {
+  const payroll = async (kind: 'csv' | 'datev', opts: PayrollOpts = payrollOpts) => {
     if (!list) return;
     // the break rule from the shift plan's settings (D-246), the personnel numbers (D-336) and the eAU (D-359)
     const p = await b.wishes();
     const plan = 'error' in p ? null : p;
-    const rows = timesheet(list, month, acks);
+    // up to a guaranteed wage (D-522)
+    const rows = timesheet(list, month, acks, { floors: plan?.wage_floor });
     const personnel = plan?.personnel_no ?? {};
     const eauMissing = eauMissingDays(plan?.eau);
     const run = () => {
       setCheck(null);
       if (kind === 'csv') {
-        downloadCsv(`liefo-lohn-${month}.csv`, payrollCsv(rows, plan?.settings, { ...payrollOpts, personnel, eauMissing }));
+        // leave days and pay of the month (D-527)
+        downloadCsv(`liefo-lohn-${month}.csv`, payrollCsv(rows, plan?.settings, { ...opts, personnel, eauMissing, leave: leaveForMonth(list, plan?.leave, month, plan?.work_days) }));
         setPayrollMsg('');
         return;
       }
-      const d = datevLodas(rows, month, { codes: payrollOpts.codes, personnel, berater: payrollOpts.berater, mandant: payrollOpts.mandant });
+      const d = datevLodas(rows, month, { codes: opts.codes, personnel, berater: opts.berater, mandant: opts.mandant });
       downloadCsv(`liefo-datev-${month}.txt`, d.text);
       setPayrollMsg(
         `DATEV: ${d.lines} ${d.lines === 1 ? 'Zeile' : 'Zeilen'}${d.skipped.length ? `; ohne Personalnummer aus Ziffern nicht enthalten: ${d.skipped.join(', ')}` : ''}${
-          !payrollOpts.berater || !payrollOpts.mandant ? '; Berater- und Mandanten-Nr. unter „Spalten“ eintragen' : ''
+          !opts.berater || !opts.mandant ? '; Berater- und Mandanten-Nr. unter „Spalten“ eintragen' : ''
         }${d.lines === 0 ? '; Lohnarten (Ziffern) unter „Spalten“ → „Lohnarten“ eintragen' : ''}.`,
       );
     };
     const info = plan?.month_closed?.[month] ?? null;
     setClosed({ month, info, rows, personnel, all: plan?.month_closed ?? {} });
-    const issues = monthCheck(rows, { personnel, eauMissing, rests: monthRests(list, month), month, ...(info ? { closed: info } : {}), ...(plan?.cash_acks ? { cashAcks: plan.cash_acks } : {}) });
+    // with the shifts without recorded work time (D-521)
+    const issues = monthCheck(rows, { personnel, eauMissing, rests: monthRests(list, month), month, ...(info ? { closed: info } : {}), ...(plan?.cash_acks ? { cashAcks: plan.cash_acks } : {}), ...(plan?.record_gaps ? { recordGaps: plan.record_gaps } : {}) });
     // DATEV always with a preview of its lines (D-393)
-    const preview = kind === 'datev' ? datevLodas(rows, month, { codes: payrollOpts.codes, personnel, berater: payrollOpts.berater, mandant: payrollOpts.mandant }) : undefined;
+    const preview = kind === 'datev' ? datevLodas(rows, month, { codes: opts.codes, personnel, berater: opts.berater, mandant: opts.mandant }) : undefined;
     // the month before for the comparison (D-406), from the reports at hand
     const prev = new Date(Date.UTC(Number(month.slice(0, 4)), Number(month.slice(5, 7)) - 2, 1)).toISOString().slice(0, 7);
-    const prevRows = preview ? datevLodas(timesheet(list, prev, acks), prev, { codes: payrollOpts.codes, personnel }).rows : [];
+    const prevRows = preview ? datevLodas(timesheet(list, prev, acks), prev, { codes: opts.codes, personnel }).rows : [];
     const sums = preview ? datevSums(preview.rows, prevRows) : undefined;
     // each line against the same driver and wage type the month before (D-428)
     const before = new Map(prevRows.map((x) => [`${x.pno}|${x.code}`, Number(x.value.replace(',', '.'))]));
@@ -872,7 +923,7 @@ export function DayReports() {
     // and those of the other consoles (D-489)
     setOddOk([...new Set([...loadDatevChecked(month), ...(plan?.datev_checked?.[month] ?? [])])].filter((k) => odd.includes(k)));
     setOddWarned(false);
-    const uncoded = preview ? datevUncoded(rows, month, payrollOpts.codes) : [];
+    const uncoded = preview ? datevUncoded(rows, month, opts.codes) : [];
     if (issues.length || preview) setCheck({ issues, run, ...(preview ? { preview, sums, before } : {}), ...(cash.length ? { cash } : {}), ...(odd.length ? { odd } : {}), ...(uncoded.length ? { uncoded } : {}), ...(plan?.datev_checked_by?.[month] ? { by: plan.datev_checked_by[month] } : {}) });
     else run();
   };
@@ -1049,14 +1100,19 @@ export function DayReports() {
           // the app's tariff against next year's minimum wage, in November and December (D-497)
           const next = `${Number(month.slice(0, 4)) + 1}-01`;
           if (month.slice(5) < '11' || minWageCents(next) <= minWageCents(month)) return null;
-          const low = tariffCheck(timesheet(list, month, acks), minWageCents(next));
+          // or against the guaranteed wage entered for it (D-522)
+          const target = wageFloor(next, floors);
+          const low = tariffCheck(timesheet(list, month, acks), target);
           return low.length ? (
             <p className="small warn" data-testid="tariff-check">
-              Ab 01.01.{next.slice(0, 4)} gelten {(minWageCents(next) / 100).toFixed(2).replace('.', ',')} €/h Mindestlohn. Mit dem App-Tarif lagen {month.slice(5)}/{month.slice(0, 4)} darunter (ohne Trinkgeld, je Arbeitsstunde):{' '}
-              {low.map((x) => `${x.name} ${(x.rate / 100).toFixed(2).replace('.', ',')} €`).join(', ')}. Tarif oder Stundenlohn zum Jahreswechsel anpassen.
+              Ab 01.01.{next.slice(0, 4)} gelten {(minWageCents(next) / 100).toFixed(2).replace('.', ',')} €/h Mindestlohn
+              {target > minWageCents(next) ? `, dein Garantielohn ${(target / 100).toFixed(2).replace('.', ',')} €/h` : ''}. Mit dem App-Tarif lagen {month.slice(5)}/{month.slice(0, 4)} darunter (ohne Trinkgeld, je Arbeitsstunde):{' '}
+              {low.map((x) => `${x.name} ${(x.rate / 100).toFixed(2).replace('.', ',')} €`).join(', ')}.{' '}
+              {target > minWageCents(next) ? 'Die Lohn-CSV stockt ab Januar auf den Garantielohn auf.' : 'Garantielohn unten eintragen oder den Stundenlohn zum Jahreswechsel anpassen.'}
             </p>
           ) : null;
         })()}
+      {list && months.length > 0 && <WageFloorBox floors={floors} onChange={setFloors} />}
       {closed?.month === month && (
         // closed for the payroll (D-379): when, and what changed since
         <p className="small" data-testid="payroll-closed">
@@ -1230,7 +1286,42 @@ export function DayReports() {
               {check.uncoded && (
                 // values without a wage type are not in the file (D-500)
                 <p className="warn" data-testid="datev-uncoded">
-                  Ohne Lohnart, nicht in der Datei: {check.uncoded.map((x) => `${x.column} ${x.value.toFixed(2).replace('.', ',')} ${x.unit}`).join(', ')}. Unter „Spalten“ → „Lohnarten“ eine Nummer eintragen.
+                  Ohne Lohnart, nicht in der Datei:{' '}
+                  {check.uncoded.map((x, i) => (
+                    // the number right here (D-528)
+                    <span key={x.key}>
+                      {i ? ', ' : ''}
+                      {x.column} {x.value.toFixed(2).replace('.', ',')} {x.unit}{' '}
+                      <input
+                        value={codesTyped[x.key] ?? ''}
+                        onChange={(e) => setCodesTyped({ ...codesTyped, [x.key]: e.target.value.replace(/\D/g, '').slice(0, 4) })}
+                        inputMode="numeric"
+                        placeholder="Nr."
+                        aria-label={`Lohnart ${x.column}`}
+                        style={{ width: '3.5rem' }}
+                        data-testid={`datev-uncoded-code-${x.key}`}
+                      />
+                    </span>
+                  ))}
+                  .{' '}
+                  <button
+                    className="btn small"
+                    disabled={!Object.values(codesTyped).some((v) => v)}
+                    onClick={() => {
+                      const next = { ...payrollOpts, codes: { ...(payrollOpts.codes ?? {}), ...Object.fromEntries(Object.entries(codesTyped).filter(([, v]) => v)) } };
+                      try {
+                        localStorage.setItem(PAYROLL_KEY, JSON.stringify(next));
+                      } catch {
+                        /* ignore */
+                      }
+                      setPayrollOpts(next);
+                      setCodesTyped({});
+                      void payroll('datev', next);
+                    }}
+                    data-testid="datev-uncoded-save"
+                  >
+                    Lohnarten speichern
+                  </button>
                 </p>
               )}
               {check.odd?.length && check.by ? (

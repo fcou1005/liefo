@@ -86,7 +86,7 @@ export function confirmedExtra(store: Store, wishes: PlanWish[], liveDay: string
 export interface PayBasis {
   today: string;
   wishes: PlanWish[];
-  earnings?: Record<string, { months: Record<string, number>; rate_cents_per_h: number | null }>;
+  earnings?: Record<string, { months: Record<string, number>; rate_cents_per_h: number | null; tips?: Record<string, number> }>;
   fleet_rate_cents_per_h?: number | null;
 }
 
@@ -290,13 +290,17 @@ export function proposePlan(
     avg24?: Record<string, number>;
     /** Minutes per week by reports and confirmed shifts (D-501): the 60 hours of § 3 ArbZG. */
     weekLaw?: Record<string, Record<string, number>>;
+    /** Leave entered (D-518): a driver on leave that day is not proposed. */
+    leave?: Record<string, { from: string; to: string }[]>;
   },
   wishes: (PlanWish & { first_name: string })[],
   day: string,
   need: Map<number, number>,
-): { proposals: Proposal[]; overLimit: string[]; overWeek: string[]; overRules: string[]; overAvg: string[]; overLaw: string[]; gaps: number[] } {
+): { proposals: Proposal[]; overLimit: string[]; overWeek: string[]; overRules: string[]; overAvg: string[]; overLaw: string[]; onLeave: string[]; gaps: number[] } {
   const missing = new Map(PLAN_HOURS.map((h) => [h, Math.max(0, (need.get(h) ?? 0) - hourCounts(wishes, day, h).confirmed)]));
-  const open = wishes.filter((w) => w.day === day && !w.cancelled && w.confirmed_from === null);
+  const leaveOn = (id: string) => (basis.leave?.[id] ?? []).some((r) => r.from <= day && r.to >= day);
+  const onLeave = [...new Set(wishes.filter((w) => w.day === day && !w.cancelled && w.confirmed_from === null && leaveOn(w.driver_id)).map((w) => w.first_name))];
+  const open = wishes.filter((w) => w.day === day && !w.cancelled && w.confirmed_from === null && !leaveOn(w.driver_id));
   const proposals: Proposal[] = [];
   const overLimit: string[] = [];
   const overWeek: string[] = [];
@@ -360,7 +364,7 @@ export function proposePlan(
     confirmedSoFar.push({ day, driver_id: best.driver_id, from_min: best.fromMin, to_min: best.toMin, confirmed_from: best.fromMin, confirmed_to: best.toMin });
     for (const h of PLAN_HOURS) if (covers(best.fromMin, best.toMin, h) && (missing.get(h) ?? 0) > 0) missing.set(h, (missing.get(h) ?? 0) - 1);
   }
-  return { proposals, overLimit, overWeek, overRules, overAvg, overLaw, gaps: PLAN_HOURS.filter((h) => (missing.get(h) ?? 0) > 0) };
+  return { proposals, overLimit, overWeek, overRules, overAvg, overLaw, onLeave, gaps: PLAN_HOURS.filter((h) => (missing.get(h) ?? 0) > 0) };
 }
 
 /** At most 60 hours of work in a week (D-501, D-508), § 3 ArbZG, in minutes. */
@@ -386,16 +390,62 @@ export function bonusRateNote(day: string): string | null {
 
 /**
  * Pay of a driver in a year (D-504): per month the day reports of the plan's 60 days, else the closed month's
- * total; tips included, as Liefo keeps them in these sums.
+ * total. With `tips: false` (D-525) without the customers' tips, which are tax-free and not pay for the mini job
+ * limit, as far as the plan's reports know them; closed months older than that count whole.
  */
-export function yearPay(earnings: PayBasis['earnings'], closed: Record<string, { totals?: Record<string, { pay_cents: number }> }> | undefined, driverId: string, year: number, upTo: string): number {
+export function yearPay(
+  earnings: PayBasis['earnings'],
+  closed: Record<string, { totals?: Record<string, { pay_cents: number }> }> | undefined,
+  driverId: string,
+  year: number,
+  upTo: string,
+  opts: { tips?: boolean } = {},
+): number {
   let sum = 0;
   for (let m = 1; m <= 12; m++) {
     const month = `${year}-${String(m).padStart(2, '0')}`;
     if (month > upTo) break;
-    sum += earnings?.[driverId]?.months[month] ?? closed?.[month]?.totals?.[driverId]?.pay_cents ?? 0;
+    const e = earnings?.[driverId];
+    sum += e?.months[month] != null ? e.months[month]! - (opts.tips === false ? (e.tips?.[month] ?? 0) : 0) : (closed?.[month]?.totals?.[driverId]?.pay_cents ?? 0);
   }
   return sum;
+}
+
+/**
+ * The year a mini job driver would reach with a shift (D-524): pay of the year so far, plus his confirmed shifts and
+ * the candidate in the candidate's month at his rate; null without a mini job limit or when it stays under 12 times it.
+ */
+export function yearOverCap(
+  basis: PayBasis & { limits?: Record<string, number>; closed?: Record<string, { totals?: Record<string, { pay_cents: number }> }> },
+  driverId: string,
+  candidate: { day: string; fromMin: number; toMin: number },
+  tips: boolean,
+): { total: number; cap: number } | null {
+  const year = Number(candidate.day.slice(0, 4));
+  const limit = basis.limits?.[driverId];
+  if (!limit || limit > minijobCap(year)) return null;
+  const p = projectedPay(basis, driverId, candidate);
+  if (!p) return null;
+  const month = candidate.day.slice(0, 7);
+  const before = yearPay(basis.earnings, basis.closed, driverId, year, month, { tips });
+  const total = before + p.plannedCents + p.candidateCents;
+  return total > 12 * minijobCap(year) ? { total, cap: 12 * minijobCap(year) } : null;
+}
+
+/**
+ * The days of a year with a § 3b EStG rate above Sunday work (D-531): public holidays of Baden-Württemberg at 125 %,
+ * 24.12. from 14:00, 25. and 26.12. and 1.5. at 150 %, 31.12. from 14:00 at 125 %.
+ */
+export function bonusCalendar(year: number): { day: string; name: string; rate: string }[] {
+  const list = holidaysBW(year)
+    .filter((h) => !h.busy)
+    .map((h) => ({ day: h.day, name: h.name, rate: bonusRateNote(h.day) ?? '125 %' }));
+  for (const [md, name] of [
+    ['12-24', 'Heiligabend'],
+    ['12-31', 'Silvester'],
+  ] as const)
+    if (!list.some((x) => x.day === `${year}-${md}`)) list.push({ day: `${year}-${md}`, name, rate: bonusRateNote(`${year}-${md}`)! });
+  return list.sort((a, b) => a.day.localeCompare(b.day));
 }
 
 /** Days of leave taken in a year (D-499), as on the server: Monday to Saturday without holidays, scaled to the days per week. */

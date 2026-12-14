@@ -115,3 +115,20 @@ export function saveNoticeTemplateOpts(opts: Record<string, NoticeTemplateOpts>,
     /* private mode */
   }
 }
+
+/** Whether the mini job year counts the customers' tips (D-525): off by default, as tax-free tips are no pay for the limit. */
+const MINIJOB_TIPS_KEY = 'liefo-minijob-tips';
+export function loadMinijobTips(store: Storage = localStorage): boolean {
+  try {
+    return store.getItem(MINIJOB_TIPS_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+export function saveMinijobTips(on: boolean, store: Storage = localStorage): void {
+  try {
+    store.setItem(MINIJOB_TIPS_KEY, on ? '1' : '0');
+  } catch {
+    /* private mode */
+  }
+}

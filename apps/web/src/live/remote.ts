@@ -620,6 +620,18 @@ class Remote {
     return this.planCall('/driver/timesheet-ack', { month, status, ...(reason ? { reason } : {}) });
   }
 
+  /** Leave asked for in the app (D-517), or an open request taken back. */
+  async leaveRequest(fromDay: string, toDay: string, note?: string): Promise<{ leave: DriverLeave | null } | { error: string }> {
+    return this.planCall('/driver/leave-request', { from_day: fromDay, to_day: toDay, ...(note ? { note } : {}) });
+  }
+  async leaveRequestCancel(id: number): Promise<{ leave: DriverLeave | null } | { error: string }> {
+    return this.planCall('/driver/leave-request', { cancel_id: id });
+  }
+  /** His own work times of two years (D-529). */
+  async worktime(): Promise<{ rows: { day: string; start_min: number | null; end_min: number | null; break_min: number; work_min: number }[] } | { error: string }> {
+    return this.planCall('/driver/worktime', {});
+  }
+
   /** Own days of this or the previous month from the day reports (D-143). */
   async month(month?: string): Promise<DriverMonth | { error: string }> {
     return this.planCall<DriverMonth>('/driver/month', month ? { month } : {});
@@ -755,8 +767,25 @@ export interface DriverMonth {
   /** His cash of the month and whether he confirmed it (D-444). */
   cash?: MonthCash;
   cash_ack?: CashAckView | null;
-  /** His leave by law and what the dispatcher entered this year (D-512). */
-  leave?: { year: number; per_week: number; entitled: number; taken: number; ranges: { from: string; to: string }[] } | null;
+  /** His leave by law and what the dispatcher entered this year (D-512), with requests, carry and sick days (D-516 to D-520). */
+  leave?: DriverLeave | null;
+  /** What the payroll tops up to the minimum wage or a guaranteed wage (D-530). */
+  topup_cents?: number;
+}
+/** His leave of this year (D-512, D-516 to D-520). */
+export interface DriverLeave {
+  year: number;
+  per_week: number;
+  entitled: number;
+  taken: number;
+  ranges: { from: string; to: string }[];
+  sick_back?: number;
+  carry?: number;
+  carry_left?: number;
+  carry_lapsed?: number;
+  left?: number;
+  requests?: { id: number; from: string; to: string; at: number; status: 'open' | 'ok' | 'no'; note?: string; answer?: string }[];
+  notice_at?: number;
 }
 export interface MonthCash {
   collected_cents: number;
@@ -766,6 +795,8 @@ export interface CashAckView extends MonthCash {
   at: number;
   /** "Stimmt nicht" with what is wrong (D-503). */
   disputed?: string;
+  /** The dispatcher's answer (D-523). */
+  resolved?: { at: number; answer: 'fixed' | 'stays'; text?: string };
 }
 
 export interface DriverPlan {
@@ -816,6 +847,8 @@ export interface DriverPlan {
   waitlist?: { id: number; day: string; from_min: number; to_min: number; place: number }[];
   /** The dispatcher's break rule (D-268). */
   break_rule?: { after_min: number; min: number } | null;
+  /** The earliest start after today's shift by the rest of the law (D-534). */
+  law_rest_until?: { day: string; min: number };
   /** The last ten requests of 30 days (D-270). */
   recent_asks?: { at: number; day: string; from_min: number | null; to_min: number | null; result: string }[];
   /** His record of 30 days (D-288). */

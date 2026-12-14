@@ -1,6 +1,6 @@
 import { Store, type Shift } from '@liefo/engine';
 import { describe, expect, it } from 'vitest';
-import { askResultText, breakHint, checkinText, checkinVia, coverDraft, coverDrafts, driverCardLines, partSuggestion, routesText, skipText, startRows, asksText, bonusExperience, callsText, coverCell, cellStatus, plannedFactor, previewText, rainText, weekAskText, confirmedExtra, hourCounts, needDiff, projectedPay, proposePlan, quietAnswers, reliabilityText, instructionCount, samePersonnelNo, childSickLimit, minijobCap, vacationDays, overWeekLaw, bonusRateNote, yearPay, leaveTakenDays, ruleProblems, specialGapText, unreliable, weekMinutes, weekStartOf, type PlanWish } from './shiftplan';
+import { askResultText, breakHint, checkinText, checkinVia, coverDraft, coverDrafts, driverCardLines, partSuggestion, routesText, skipText, startRows, asksText, bonusExperience, callsText, coverCell, cellStatus, plannedFactor, previewText, rainText, weekAskText, confirmedExtra, hourCounts, needDiff, projectedPay, proposePlan, quietAnswers, reliabilityText, instructionCount, samePersonnelNo, childSickLimit, minijobCap, vacationDays, overWeekLaw, bonusRateNote, yearPay, leaveTakenDays, yearOverCap, bonusCalendar, ruleProblems, specialGapText, unreliable, weekMinutes, weekStartOf, type PlanWish } from './shiftplan';
 
 const wish = (driver_id: string, from_min: number, to_min: number, more: Partial<PlanWish> = {}): PlanWish => ({
   day: '2026-12-10',
@@ -508,3 +508,36 @@ describe('the law in the proposal, wishes over 60 h, the rates of the days, a mi
   });
 });
 
+
+describe('leave in the proposal, the mini job year without tips and with a shift, the days with a rate (D-518, D-524, D-525, D-531)', () => {
+  const day = '2026-12-10';
+  const w = (driver_id: string, first_name: string, from_min: number, to_min: number) => ({ ...wish(driver_id, from_min, to_min), first_name, day });
+  it('does not propose a driver on leave (D-518)', () => {
+    const wishes = [w('lea', 'Lea', 660, 900), w('can', 'Can', 660, 900)];
+    const r = proposePlan({ today: '2026-12-09', wishes, leave: { lea: [{ from: '2026-12-10', to: '2026-12-11' }] } }, wishes, day, new Map([[12, 2]]));
+    expect(r.onLeave).toEqual(['Lea']);
+    expect(r.proposals.map((p) => p.driver_id)).toEqual(['can']);
+  });
+  it('sums the year without the tips when asked (D-525)', () => {
+    const earnings = { lea: { months: { '2026-11': 30000, '2026-12': 20000 }, rate_cents_per_h: 1400, tips: { '2026-11': 1000 } } };
+    expect(yearPay(earnings, undefined, 'lea', 2026, '2026-12')).toBe(50000);
+    expect(yearPay(earnings, undefined, 'lea', 2026, '2026-12', { tips: false })).toBe(49000);
+  });
+  it('warns when a shift would take a mini job year over 12 times the limit (D-524)', () => {
+    const basis = { today: '2026-12-09', wishes: [], earnings: { lea: { months: { '2026-11': 7150_00 }, rate_cents_per_h: 1400 } }, limits: { lea: 60300 } };
+    expect(yearOverCap(basis, 'lea', { day, fromMin: 660, toMin: 1260 }, true)).toEqual({ total: 7150_00 + 14000, cap: 12 * 60300 });
+    expect(yearOverCap(basis, 'lea', { day, fromMin: 660, toMin: 720 }, true)).toBeNull();
+    expect(yearOverCap({ ...basis, limits: { lea: 100000 } }, 'lea', { day, fromMin: 660, toMin: 1260 }, true)).toBeNull();
+  });
+  it('lists the days with a § 3b rate of a year (D-531)', () => {
+    const c = bonusCalendar(2027);
+    expect(c[0]).toEqual({ day: '2027-01-01', name: 'Neujahr', rate: '125 %' });
+    expect(c.find((x) => x.day === '2027-05-01')?.rate).toBe('150 %');
+    expect(c.slice(-4).map((x) => [x.day, x.rate])).toEqual([
+      ['2027-12-24', '150 % ab 14 Uhr'],
+      ['2027-12-25', '150 %'],
+      ['2027-12-26', '150 %'],
+      ['2027-12-31', '125 % ab 14 Uhr'],
+    ]);
+  });
+});

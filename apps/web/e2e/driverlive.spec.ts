@@ -1689,3 +1689,72 @@ test('driver app live: "stimmt nicht" for the cash, the cash days, my leave (D-5
   await month.screenshot({ path: 'test-results/driver-month-39.png' });
 });
 
+
+test('driver app live: leave requested and withdrawn, sick days back and carry-over, the top-up, my work times, cash corrected, the rest after the shift (D-517, D-519, D-520, D-523, D-529, D-530, D-534)', async ({ page }) => {
+  const calls: { path: string; body: unknown }[] = [];
+  let requests: unknown[] = [];
+  const row = (cash: number, handed: number) => ({ driverId: 'drv_lea', name: 'Lea', hours: 6, delivered: 12, perHour: 2, km: 30, emptyKmShare: 0.3, avgDeliveryMin: 30, onTimeShare: 1, complaints: 0, tipsCents: 0, payCents: 7600, breakMin: 30, firstStartMin: 660, cashCents: cash, handedCents: handed });
+  const leave = () => ({ year: 2026, per_week: 2.5, entitled: 10, taken: 1, ranges: [{ from: '2026-12-21', to: '2026-12-23' }], sick_back: 0.5, carry: 0, carry_left: 0, carry_lapsed: 0, left: 9, requests });
+  const plan = { wishes: [{ day: '2026-12-08', from_min: 1080, to_min: 1380, confirmed_from: 1080, confirmed_to: 1380, cancelled: false }], offers: [], open_shifts: [], law_rest_until: { day: '2026-12-09', min: 600 } };
+  await page.route('**/functions/v1/liefo/**', async (route) => {
+    const req = route.request();
+    const path = new URL(req.url()).pathname.replace(/.*\/liefo/, '');
+    if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': '*' } });
+    const json = (b: unknown) => route.fulfill({ status: 200, contentType: 'application/json', headers: { 'access-control-allow-origin': '*' }, body: JSON.stringify(b) });
+    const body = req.postData() ? JSON.parse(req.postData() as string) : null;
+    calls.push({ path, body });
+    if (path === '/driver/login') return json({ token: 'drv-token-e2e', driver_id: 'drv_lea', topic: 'drv-e2e' });
+    if (path === '/driver/state') return json({ now: 50_000, epoch_ms: Date.UTC(2026, 11, 8, 11), console_online: true, tables: { drivers: [driver], vehicles: [{ id: 'veh_lea', type: 'bike', speedFactor: 1, capacity: 2 }] } });
+    if (path === '/driver/cash') return json({ day: '2026-12-08', collected_cents: 0, shift_cents: 0, handed_cents: 0 });
+    if (path === '/driver/month')
+      return json({
+        month: '2026-12',
+        months: ['2026-11', '2026-12'],
+        days: [{ day: '2026-12-07', row: row(3000, 2500), plan: null }],
+        ack: null,
+        cash: { collected_cents: 3000, handed_cents: 2500 },
+        cash_ack: { at: Date.UTC(2026, 11, 7, 20), collected_cents: 3000, handed_cents: 2500, disputed: 'Am 7.12. 30 € abgegeben', resolved: { at: Date.UTC(2026, 11, 8, 9), answer: 'fixed', text: 'Beleg gefunden.' } },
+        leave: leave(),
+        topup_cents: 1150,
+      });
+    if (path === '/driver/leave-request') {
+      if (body?.cancel_id) requests = [];
+      else requests = [{ id: 77, from: body.from_day, to: body.to_day, at: Date.UTC(2026, 11, 8, 15, 45), status: 'open', ...(body.note ? { note: body.note } : {}) }];
+      return json({ leave: leave() });
+    }
+    if (path === '/driver/worktime') return json({ rows: [{ day: '2026-12-07', start_min: 660, end_min: 1020, break_min: 30, work_min: 330 }] });
+    if (path === '/driver/absences' || path === '/driver/prefs') return json({ absences: [], max_week_min: null, min_week_min: null, quiet_from_min: null, quiet_days: [], quiet_end_min: null, rest_until: null, rain_ok: false, more_until: null, ...plan });
+    return json({ ...plan, running: false });
+  });
+  await page.clock.install({ time: new Date('2026-12-08T15:45:00Z') });
+  await page.goto('./#/driver?live=1');
+  for (const k of '1001') await page.getByRole('button', { name: k, exact: true }).click();
+  // the rest after today's shift (D-534)
+  const box = page.getByTestId('driver-wishes');
+  await box.locator('> summary').click();
+  await expect(box.getByTestId('driver-law-rest')).toHaveText('Ruhezeit: nach deiner Schicht heute frühestens wieder Mi., 09.12. ab 10:00.');
+  const month = page.getByTestId('driver-month');
+  await month.locator('> summary').click();
+  // the top-up (D-530), cash corrected (D-523)
+  await expect(month.getByTestId('month-topup')).toHaveText('Aufstockung auf Mindestlohn+11,50 €');
+  await expect(month.getByTestId('month-cash-fixed')).toContainText('Die Disposition hat korrigiert – bitte neu bestätigen. Beleg gefunden.');
+  await expect(month.getByTestId('month-cash-ack')).toBeVisible();
+  // leave: sick days back (D-519), requested and withdrawn (D-517)
+  await expect(month.getByTestId('month-leave')).toContainText('übrig 9. 0,5 Tage wegen Krankheit mit eAU zurückgebucht.');
+  await month.getByTestId('month-leave-open').click();
+  await month.getByTestId('month-leave-from').fill('2027-01-04');
+  await month.getByTestId('month-leave-to').fill('2027-01-08');
+  await month.getByTestId('month-leave-note').fill('Familie');
+  await month.getByTestId('month-leave-send').click();
+  await expect.poll(() => calls.find((c) => c.path === '/driver/leave-request')?.body).toEqual({ from_day: '2027-01-04', to_day: '2027-01-08', note: 'Familie' });
+  await expect(month.getByTestId('month-leave-req-open')).toContainText('Urlaubsantrag 04.01.–08.01.: offen');
+  await month.screenshot({ path: 'test-results/driver-month-40.png' });
+  await month.getByTestId('month-leave-req-cancel').click();
+  await expect(month.getByTestId('month-leave-req-open')).toHaveCount(0);
+  // my work times (D-529)
+  const dl = page.waitForEvent('download');
+  await month.getByTestId('month-worktime').click();
+  const csv = (await (await (await dl).createReadStream()).toArray().then((b) => Buffer.concat(b).toString('utf8'))).split('\r\n');
+  expect(csv[0]).toBe('﻿Datum;Beginn;Ende;Pause Min.;Arbeitszeit Std.');
+  expect(csv[1]).toBe('07.12.2026;11:00;17:00;30;5,5');
+});

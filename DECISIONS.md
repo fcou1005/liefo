@@ -1107,3 +1107,44 @@ Die Spalten und die Tabelle kommen mit `20261210000001_bonus_free_swap.sql` (bis
 **D-514 Bargeld-Tage in der App.** Unter „Mein Monat“ stehen die Tage mit Bargeld, kassiert und abgegeben.
 
 **D-515 Wer hat „geprüft“ abgehakt.** Die DATEV-Vorschau zeigt „„Geprüft“ zuletzt geändert: Edge · Mac, 27.12., 09:10“ mit dem Namen der Konsole (`ops.datevCheckedBy`).
+
+**D-516 Hinweis auf Resturlaub.** Gesetzlicher Urlaub verfällt nach der Rechtsprechung des BAG nur, wenn der Arbeitgeber rechtzeitig auf den Rest und den Verfall hingewiesen hat. „Hinweis auf Resturlaub senden“ (Karte „Jahreswechsel“ und Fahrerkarte) schickt jedem mit Rest eine Nachricht mit Tagen, Frist 31.12. und Übertrag nur bis 31.03.; wann geschickt und gelesen, steht in Karte und Fahrerkarte (`/console/leave-notice`, `ops.leaveNotice`, `leave_notice`).
+
+**D-517 Urlaubsantrag aus der App.** Unter „Mein Monat“ beantragt der Fahrer Urlaub (von–bis, Notiz) und kann einen offenen Antrag zurückziehen; die Alarm-Handys hören davon (ruhig). Im Schichtplan stehen offene Anträge mit „Genehmigen“ / „Ablehnen“ und optionaler Antwort; genehmigt wird der Urlaub eingetragen, der Fahrer bekommt einen Push (`/driver/leave-request`, `/console/leave-answer`, `ops.leaveRequests`).
+
+**D-518 Urlaub sperrt die Planung.** Eingetragener Urlaub zählt beim Fragen, Ausschreiben, Einspringen, Nachrücken und in der Standardwoche wie eine Abwesenheit (`absencesWithLeave`, `leaveAbsences`); der Vorschlag lässt Fahrer im Urlaub weg („Urlaub eingetragen, nicht vorgeschlagen“), ein Wunsch an einem Urlaubstag steht mit „Urlaub“ im Plan, „Bestätigen“ fragt nach (409 `law`, mit „Trotzdem bestätigen“).
+
+**D-519 Krank im Urlaub.** Tage einer eigenen Krankmeldung mit abgerufener eAU zählen nicht als Urlaub (§ 9 BUrlG: nur ärztlich nachgewiesene Tage); Fahrerkarte und App nennen sie „zurückgebucht“ (`certifiedSickDays`, `leaveYear().sick_back`). Kind krank zählt nicht.
+
+**D-520 Übertrag bis 31.03.** Von Dezember bis März trägt die Fahrerkarte übertragene Tage ein (`/console/leave-carry`, `ops.leaveCarry`, in halben Tagen bis 30). Im neuen Jahr wird Urlaub bis 31.03. zuerst vom Übertrag genommen, der Rest verfällt danach (§ 7 Abs. 3 BUrlG; `leaveYear` mit `carry_left`, `carry_lapsed`).
+
+**D-521 Arbeitszeit nicht aufgezeichnet.** Bestätigte Schichten im Tagesbericht ohne Stunden (nicht abgesagt, nicht „nicht erschienen“, nicht krank) stehen mit Frist (7. Tag danach, § 17 Abs. 1 MiLoG) im Schichtplan und im Monats-Check; 5 Tage danach hören die Alarm-Handys einmal je Fahrer und Tag (`recordGaps`, `record_gaps`, `recordGapAlarm`, `ops.recordGapAlarmed`).
+
+**D-522 Garantielohn ab einem Monat.** Der Tarif der App (je Bestellung und km) steckt in der unveränderten Engine. Statt ihn zu ändern, trägt die Disposition unter „Lohnabrechnung“ einen Stundenlohn ab einem Monat ein, der über dem Mindestlohn liegt; die Spalte „Aufstockung“ stockt dann darauf auf, der Tarif-Check rechnet mit ihm (`/console/wage-floor`, `ops.wageFloor`, `wageFloor`, `TimesheetDay.floorCents`).
+
+**D-523 Bargeld-Einwand beantworten.** Im Schichtplan stehen „stimmt nicht“-Meldungen (D-503) mit „Korrigiert“ (der Fahrer bestätigt neu) oder „Bleibt so“ (mit Begründung); der Fahrer bekommt Push und sieht die Antwort unter „Mein Monat“. Der Monats-Check nennt korrigierte ohne neue Bestätigung (`/console/cash-dispute`, `cashAcks[…].resolved`).
+
+**D-524 Minijob-Jahr beim Bestätigen.** Beim Bestätigen warnt der Plan, wenn ein Fahrer mit Minijob-Grenze mit der Schicht im Jahr über 12 × Grenze käme, wie bei der Monatsgrenze (`yearOverCap`).
+
+**D-525 Minijob-Jahr ohne Trinkgeld.** Trinkgeld der Kunden ist steuerfrei und zählt nicht zum Verdienst für die Minijob-Grenze. Die Jahressumme rechnet deshalb ohne Trinkgeld; „Trinkgeld mitzählen“ schaltet das vorsichtige Rechnen je Computer ein (localStorage `liefo-minijob-tips`, `earnings[…].tips`, `yearPay(…, { tips })`). Abgeschlossene Monate außerhalb der 60 Tage zählen ganz.
+
+**D-526 Unterweisung vor der ersten Schicht.** Hat ein Fahrer noch nie gefahren (120 Tage Tagesberichte) und offene wichtige Unterweisungen, fragt „Bestätigen“ nach („… vor der ersten Schicht noch nicht bestätigt“; `firstShiftInstructions`).
+
+**D-527 Urlaub in der Lohn-CSV.** Die Monats-CSV hat „Urlaubstage“ (an seine Tage pro Woche angepasst) und „Urlaubsentgelt EUR“ (Verdienst ohne Trinkgeld je gefahrenem Tag der 13 Wochen davor, soweit die geladenen Berichte reichen; § 11 BUrlG) (`leaveForMonth`). Nicht in DATEV.
+
+**D-528 Lohnart in der DATEV-Vorschau.** Bei „Ohne Lohnart“ steht je Spalte ein Feld für die Nummer; „Lohnarten speichern“ übernimmt sie in die Spalten-Einstellung und prüft neu.
+
+**D-529 „Meine Arbeitszeiten“.** Unter „Mein Monat“ lädt der Fahrer seine Arbeitszeiten der letzten 2 Jahre als CSV (`/driver/worktime`, Datenschutz-Protokoll „self_export“).
+
+**D-530 Aufstockung in „Mein Monat“.** Der Fahrer sieht „Aufstockung auf Mindestlohn“ wie die Spalte der Lohn-CSV, auch auf einen Garantielohn (`topup_cents`, `topupFor`).
+
+**D-531 Zuschlagstage.** Im Schichtplan listet „Zuschlagstage“ die Tage mit Satz nach § 3b EStG für dieses und nächstes Jahr (`bonusCalendar`).
+
+**D-532 Karte „Jahreswechsel“.** Im Dezember und bis 15. Januar: Resturlaub mit Hinweis-Stand, Minijob-Jahr ohne Trinkgeld, Mindestlohn und Minijob-Grenze des neuen Jahres, Dezember abschließen, Sicherung.
+
+**D-533 Aufräumen im Wochenbericht.** Was das Aufräumen am Montag entfernt hat, steht im Wochenbericht („Aufgeräumt Mo., 14.12.: Einzelnachrichten 1.“; `ops.retentionAutoLast`).
+
+**D-534 Ruhezeit in der App.** Hat der Fahrer heute eine Schicht, nach der die Ruhezeit in den nächsten Morgen nach 6 Uhr reicht, zeigt die App „frühestens wieder Mi., 09.12. ab 10:00“ (`law_rest_until`, § 5 ArbZG mit der eingestellten Ruhezeit).
+
+**D-535 Kind-krank-Tage in der Lohn-CSV.** Spalte „Kind krank Tage“ neben den Stunden (D-419), für das Kinderkrankengeld der Kasse.
+

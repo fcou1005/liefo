@@ -21,6 +21,8 @@ export interface TimesheetDay {
   sick?: boolean;
   /** … for a sick child (D-419): apart from his own sickness. */
   childSick?: boolean;
+  /** A guaranteed hourly wage above the minimum wage in this month (D-522), in cents; the topup goes up to it. */
+  floorCents?: number;
 }
 
 /** The driver's own confirmation of his month (D-149), as the console gets it. */
@@ -66,8 +68,10 @@ const round1 = (v: number) => Math.round(v * 10) / 10;
  * Month timesheet per driver from the day reports (D-138): planned against driven hours, starts, deliveries, pay,
  * tips and cash. Drivers by first name (reports before 09.12.2026 carry no id). A basis for the payroll, not one.
  */
-export function timesheet(reports: { day: string; data: DayReport }[], month: string, acks: TimesheetAckView[] = []): TimesheetRow[] {
+export function timesheet(reports: { day: string; data: DayReport }[], month: string, acks: TimesheetAckView[] = [], opts: { floors?: { from: string; cents: number }[] } = {}): TimesheetRow[] {
   const by = new Map<string, TimesheetDay[]>();
+  // a guaranteed wage above the minimum wage (D-522)
+  const floor = wageFloor(month, opts.floors);
   const ids = new Map<string, string>();
   for (const { day, data } of [...reports].filter((r) => r.day.startsWith(month)).sort((a, b) => a.day.localeCompare(b.day))) {
     const checks = planCheck(data);
@@ -92,6 +96,7 @@ export function timesheet(reports: { day: string; data: DayReport }[], month: st
         startMin: typeof row?.firstStartMin === 'number' ? row.firstStartMin : (c?.startMin ?? null),
         ...(planned?.sick ? { sick: true } : {}),
         ...(planned?.childSick ? { childSick: true } : {}),
+        ...(floor > minWageCents(month) ? { floorCents: floor } : {}),
       };
       by.set(name, [...(by.get(name) ?? []), entry]);
     }
@@ -174,6 +179,12 @@ export function correctionReasons(closed: Record<string, { history?: { reason: s
   return [...by].map(([reason, n]) => ({ reason, n })).sort((a, b) => b.n - a.n || a.reason.localeCompare(b.reason, 'de'));
 }
 
+/** The hourly wage the payroll tops up to (D-522): the minimum wage, or a higher one guaranteed from a month on. */
+export function wageFloor(month: string, floors: { from: string; cents: number }[] | undefined): number {
+  const own = [...(floors ?? [])].filter((f) => f.from <= month).sort((a, b) => a.from.localeCompare(b.from)).pop();
+  return Math.max(minWageCents(month), own?.cents ?? 0);
+}
+
 /** The statutory minimum wage per hour in cents for a month (D-477), § 1 MiLoG: 12,82 € 2025, 13,90 € 2026, 14,60 € from 2027. */
 export function minWageCents(month: string): number {
   return month >= '2027-01' ? 1460 : month >= '2026-01' ? 1390 : month >= '2025-01' ? 1282 : 1241;
@@ -230,10 +241,15 @@ export const PAYROLL_COLUMNS = [
   { key: 'child', head: 'Kind krank (Std. laut Plan)' },
   // what is missing to the minimum wage in the month (D-496): only in the month CSV and DATEV
   { key: 'topup', head: 'Aufstockung Mindestlohn EUR' },
+  // days called off for a sick child (D-535), for the Kinderkrankengeld of the health insurance
+  { key: 'child_days', head: 'Kind krank Tage' },
+  // leave days of the month and the leave pay by the average of 13 weeks (D-527), § 11 BUrlG: only in the month CSV
+  { key: 'leave', head: 'Urlaubstage' },
+  { key: 'leave_pay', head: 'Urlaubsentgelt EUR' },
 ] as const;
 
 /** The columns that can carry a wage type number of the payroll program (D-329): amounts and hours, not who and when. */
-export const WAGE_TYPE_COLUMNS: readonly PayrollColumn[] = ['hours', 'break', 'work', 'pay', 'tips', 'bonus', 'night', 'sunday', 'holiday', 'high', 'sick', 'child', 'topup'];
+export const WAGE_TYPE_COLUMNS: readonly PayrollColumn[] = ['hours', 'break', 'work', 'pay', 'tips', 'bonus', 'night', 'sunday', 'holiday', 'high', 'sick', 'child', 'topup', 'child_days', 'leave', 'leave_pay'];
 /** A wage type number as the payroll program knows it: letters and digits, at most 10. */
 export function cleanWageType(v: string): string {
   return v.replace(/[^0-9A-Za-z]/g, '').slice(0, 10);
@@ -288,10 +304,12 @@ export function payrollCsv(
     personnel?: Record<string, string>;
     /** Sick days without the eAU, by driver (D-359). */
     eauMissing?: Record<string, string[]>;
+    /** Leave days and pay of the month by driver (D-527). */
+    leave?: Record<string, { days: number; payCents: number }>;
   },
 ): string {
   const sep = opts?.sep ?? ';';
-  if (opts?.perMonth) return payrollMonthCsv(rows, rule, sep, opts.columns, opts.codes, opts.personnel, opts.eauMissing);
+  if (opts?.perMonth) return payrollMonthCsv(rows, rule, sep, opts.columns, opts.codes, opts.personnel, opts.eauMissing, opts.leave);
   const pick = PAYROLL_COLUMNS.filter((c) => !opts?.columns || opts.columns.includes(c.key));
   const n = (x: number) => (sep === ',' ? String(x) : num(x));
   const money = (c: number) => (sep === ',' ? eur(c).replace(',', '.') : eur(c));
@@ -324,6 +342,9 @@ export function payrollCsv(
       eau: d.sick && !d.childSick && opts?.eauMissing?.[r.driverId ?? '']?.includes(d.day) ? 'fehlt' : '',
       // a sum of the month (D-496), not per day
       topup: '',
+      child_days: d.childSick ? '1' : '',
+      leave: '',
+      leave_pay: '',
     };
     return pick.map((c) => cell[c.key]).join(sep);
   });
@@ -344,6 +365,7 @@ function payrollMonthCsv(
   codes?: Partial<Record<PayrollColumn, string>>,
   personnel?: Record<string, string>,
   eauMissing?: Record<string, string[]>,
+  leave?: Record<string, { days: number; payCents: number }>,
 ): string {
   const pick = PAYROLL_COLUMNS.filter((c) => c.key !== 'from' && c.key !== 'to' && (!columns || columns.includes(c.key)));
   const n = (x: number) => (sep === ',' ? String(x) : num(x));
@@ -383,6 +405,9 @@ function payrollMonthCsv(
         child: n(round1(sum((d) => childHours(d)))),
         eau: String(days.filter((d) => d.sick && !d.childSick && eauMissing?.[r.driverId ?? '']?.includes(d.day)).length),
         topup: money(topupCents(days)),
+        child_days: String(days.filter((d) => d.childSick).length),
+        leave: n(leave?.[r.driverId ?? '']?.days ?? 0),
+        leave_pay: money(leave?.[r.driverId ?? '']?.payCents ?? 0),
       };
       const vals = pick.map((c) => cell[c.key]);
       return [...vals.slice(0, at), String(days.length), ...vals.slice(at)].join(sep);
@@ -446,6 +471,8 @@ export function monthCheck(
     closed?: { at: number; totals: Record<string, { name: string; hours: number; pay_cents: number; sick_hours: number }> };
     /** Cash of the month the drivers confirmed in their app (D-459). */
     cashAcks?: Record<string, Record<string, unknown>>;
+    /** Shifts without recorded work time (D-521). */
+    recordGaps?: { day: string; driver_id: string; name: string; due: string }[];
   },
 ): string[] {
   const out: string[] = [];
@@ -486,10 +513,12 @@ export function monthCheck(
     const unacked = rows.filter((r) => r.driverId && r.perDay.some((d) => (d.cashCents ?? 0) > 0 || (d.handedCents ?? 0) > 0) && !opts.cashAcks?.[r.driverId]?.[opts.month]);
     if (unacked.length) out.push(`Bargeld nicht in der App bestätigt: ${unacked.map((r) => r.name).join(', ')}`);
     // the driver says it is wrong (D-503)
-    const disputed = rows
-      .map((r) => ({ r, why: r.driverId ? (opts.cashAcks?.[r.driverId]?.[opts.month] as { disputed?: string } | undefined)?.disputed : undefined }))
-      .filter((x) => x.why);
+    // not answered yet (D-523); corrected, the driver confirms anew
+    const ackOf = (r: TimesheetRow) => (r.driverId ? (opts.cashAcks?.[r.driverId]?.[opts.month] as { disputed?: string; resolved?: { answer: string } } | undefined) : undefined);
+    const disputed = rows.map((r) => ({ r, why: ackOf(r)?.resolved ? undefined : ackOf(r)?.disputed })).filter((x) => x.why);
     if (disputed.length) out.push(`Bargeld vom Fahrer bestritten: ${disputed.map((x) => `${x.r.name} („${x.why}“)`).join(', ')}`);
+    const fixed = rows.filter((r) => ackOf(r)?.disputed && ackOf(r)?.resolved?.answer === 'fixed');
+    if (fixed.length) out.push(`Bargeld korrigiert, neue Bestätigung fehlt: ${fixed.map((r) => r.name).join(', ')}`);
     // confirmed, and the reports changed since (D-486)
     const moved = rows.filter((r) => {
       const a = r.driverId ? (opts.cashAcks?.[r.driverId]?.[opts.month] as { collected_cents?: number; handed_cents?: number; disputed?: string } | undefined) : undefined;
@@ -514,9 +543,13 @@ export function monthCheck(
     })
     .filter((x) => x.r.driverId && x.rate !== null && x.rate < minWage);
   if (low.length) out.push(`Unter Mindestlohn (${eur(minWage)} €/h, ohne Trinkgeld und Zuschläge): ${low.map((x) => `${x.r.name} ${eur(Math.floor(x.rate!))} €/h`).join(', ')}`);
-  // what to pay on top (D-496), as in the column "Aufstockung Mindestlohn"
-  const top = low.map((x) => ({ name: x.r.name, cents: topupCents(x.r.perDay) })).filter((x) => x.cents > 0);
-  if (top.length) out.push(`Aufstockung auf Mindestlohn: ${top.map((x) => `${x.name} ${eur(x.cents)} €`).join(', ')}`);
+  // what to pay on top (D-496), as in the column "Aufstockung Mindestlohn"; up to a guaranteed wage when one is set (D-522)
+  const floor = rows.flatMap((r) => r.perDay).find((d) => d.floorCents)?.floorCents;
+  const top = (floor ? rows.filter((r) => r.driverId).map((r) => ({ r })) : low).map((x) => ({ name: x.r.name, cents: topupCents(x.r.perDay) })).filter((x) => x.cents > 0);
+  if (top.length) out.push(`Aufstockung auf ${floor ? `${eur(floor)} €/h (Garantielohn)` : 'Mindestlohn'}: ${top.map((x) => `${x.name} ${eur(x.cents)} €`).join(', ')}`);
+  // work time not recorded (D-521), § 17 MiLoG: by the 7th day after the work
+  const gaps = (opts.recordGaps ?? []).filter((g) => g.day.startsWith(opts.month));
+  if (gaps.length) out.push(`Arbeitszeit nicht aufgezeichnet (§ 17 MiLoG): ${gaps.map((g) => `${g.name} ${g.day.slice(8, 10)}.${g.day.slice(5, 7)}. (Frist ${g.due.slice(8, 10)}.${g.due.slice(5, 7)}.)`).join(', ')}`);
   // changed since the month went to the payroll (D-379)
   if (opts.closed) {
     const fix = monthCorrections(opts.closed.totals, rows);
@@ -579,18 +612,52 @@ const DATEV_BS: Partial<Record<PayrollColumn, { bs: number; value: (d: Timesheet
  * What is missing to the minimum wage in a month (D-496), § 1 MiLoG: the minimum wage times the hours of work (driven
  * minus breaks) less the pay without tips; bonuses not counted. 0 under 1 hour of work or when the pay is enough.
  */
-export function topupCents(days: Pick<TimesheetDay, 'day' | 'hours' | 'breakMin' | 'payCents' | 'tipsCents'>[]): number {
+export function topupCents(days: Pick<TimesheetDay, 'day' | 'hours' | 'breakMin' | 'payCents' | 'tipsCents' | 'floorCents'>[]): number {
   const work = days.reduce((a, d) => a + d.hours - (d.breakMin ?? 0) / 60, 0);
   if (work < 1 || !days[0]) return 0;
   const pay = days.reduce((a, d) => a + d.payCents - d.tipsCents, 0);
-  return Math.max(0, Math.ceil(minWageCents(days[0].day.slice(0, 7)) * work - pay));
+  // up to a guaranteed wage above the minimum wage (D-522)
+  return Math.max(0, Math.ceil((days[0].floorCents ?? minWageCents(days[0].day.slice(0, 7))) * work - pay));
+}
+
+/**
+ * Leave of a month for the payroll (D-527): per driver the leave days in it (Monday to Saturday without holidays, scaled
+ * to his days per week) and the leave pay, § 11 BUrlG: his pay without tips per day driven in the 13 weeks before the
+ * month, as far as the reports at hand reach, times the days.
+ */
+export function leaveForMonth(
+  reports: { day: string; data: DayReport }[],
+  leave: Record<string, { from: string; to: string }[]> | undefined,
+  month: string,
+  perWeek: Record<string, number> | undefined,
+): Record<string, { days: number; payCents: number }> {
+  const first = `${month}-01`;
+  const last = new Date(Date.UTC(Number(month.slice(0, 4)), Number(month.slice(5, 7)), 0)).toISOString().slice(0, 10);
+  const since = new Date(Date.parse(`${first}T12:00:00Z`) - 91 * 86_400_000).toISOString().slice(0, 10);
+  const holidays = new Set(holidaysBW(Number(month.slice(0, 4))).filter((h) => !h.busy).map((h) => h.day));
+  const out: Record<string, { days: number; payCents: number }> = {};
+  for (const [id, ranges] of Object.entries(leave ?? {})) {
+    let n = 0;
+    for (const r of ranges)
+      for (let t = Date.parse(`${r.from < first ? first : r.from}T12:00:00Z`); t <= Date.parse(`${r.to > last ? last : r.to}T12:00:00Z`); t += 86_400_000) {
+        const d = new Date(t).toISOString().slice(0, 10);
+        if (new Date(t).getUTCDay() !== 0 && !holidays.has(d)) n++;
+      }
+    if (!n) continue;
+    const days = Math.round(((n * Math.min(6, Math.max(0, perWeek?.[id] ?? 6))) / 6) * 2) / 2;
+    const rows = reports.filter((r) => r.day >= since && r.day < first).flatMap((r) => (r.data.driverRows ?? []).filter((x) => x.driverId === id && x.hours > 0));
+    const perDay = rows.length ? rows.reduce((a, x) => a + x.payCents - (x.tipsCents ?? 0), 0) / rows.length : 0;
+    out[id] = { days, payCents: Math.round(perDay * days) };
+  }
+  return out;
 }
 
 /** Columns with values in the month but no wage type (D-500): not in the DATEV file, with their sum. */
-export function datevUncoded(rows: TimesheetRow[], month: string, codes: Partial<Record<PayrollColumn, string>> | undefined): { column: string; value: number; unit: 'Std.' | 'EUR' }[] {
+export function datevUncoded(rows: TimesheetRow[], month: string, codes: Partial<Record<PayrollColumn, string>> | undefined): { key: PayrollColumn; column: string; value: number; unit: 'Std.' | 'EUR' }[] {
   return (Object.keys(DATEV_BS) as PayrollColumn[])
     .filter((k) => !/^\d{1,4}$/.test(codes?.[k] ?? ''))
     .map((k) => ({
+      key: k,
       column: PAYROLL_COLUMNS.find((c) => c.key === k)!.head,
       value: Math.round(rows.reduce((a, r) => a + DATEV_BS[k]!.value(r.perDay.filter((d) => d.day.startsWith(month))), 0) * 100) / 100,
       unit: DATEV_BS[k]!.bs === 1 ? ('Std.' as const) : ('EUR' as const),

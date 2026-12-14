@@ -165,7 +165,7 @@ export interface OpsState {
   /** Bonus added at the alarm phone per open shift (D-411), the last step first taken back. */
   alarmBonus?: Record<string, { cents: number; at: number }[]>;
   /** The driver confirmed his cash of a month in the app (D-444): driver → month → sums as he saw them. */
-  cashAcks?: Record<string, Record<string, { at: number; collected_cents: number; handed_cents: number; disputed?: string }>>;
+  cashAcks?: Record<string, Record<string, { at: number; collected_cents: number; handed_cents: number; disputed?: string; resolved?: { at: number; answer: 'fixed' | 'stays'; text?: string } }>>;
   /** Rows of the core tables counted once a day (D-453), and what went missing since the day before. */
   rowCheck?: {
     day: string;
@@ -188,6 +188,30 @@ export interface OpsState {
   /** The kept lists cut to their time every Monday by the 18:00 check (D-505), and when it last ran. */
   retentionAuto?: boolean;
   retentionAutoAt?: number;
+  /** What the last Monday cleanup removed (D-533), for the weekly report. */
+  retentionAutoLast?: { at: number; removed: Record<string, number> };
+  /** The note on leave left sent to a driver (D-516), § 7 BUrlG: when, for which year, how many days, the message's id. */
+  leaveNotice?: Record<string, { at: number; year: number; left: number; msgId: number }>;
+  /** Leave asked for in the app (D-517): open until the dispatcher answers; this and the last year. */
+  leaveRequests?: Record<string, LeaveRequest[]>;
+  /** Leave carried into the next year (D-520), § 7 (3) BUrlG: from which year, how many days; usable until 31.03. */
+  leaveCarry?: Record<string, { year: number; days: number }>;
+  /** Days without recorded work time the alarm phones heard of (D-521), driver|day, the last 100. */
+  recordGapAlarmed?: string[];
+  /** A guaranteed hourly wage from a month on (D-522), above the minimum wage; the payroll tops up to it. */
+  wageFloor?: { from: string; cents: number }[];
+}
+
+/** Leave asked for by a driver in the app (D-517). */
+export interface LeaveRequest {
+  id: number;
+  from: string;
+  to: string;
+  at: number;
+  note?: string;
+  status: 'open' | 'ok' | 'no';
+  answeredAt?: number;
+  answer?: string;
 }
 
 /** A notice as kept for the drivers to read again (D-407). */
@@ -1303,12 +1327,121 @@ export function leaveByLaw(daysPerWeek: number): number {
  * Days of leave taken in a year (D-499): working days Monday to Saturday in the ranges, without public holidays,
  * scaled to the days the driver works per week (6 days of leave in a week cost a 2-day driver 2), to the half day.
  */
-export function leaveTaken(ranges: { from: string; to: string }[] | undefined, year: number, daysPerWeek: number): number {
+export function leaveTaken(ranges: { from: string; to: string }[] | undefined, year: number, daysPerWeek: number, skip?: Set<string>): number {
   let days = 0;
   for (const r of ranges ?? [])
     for (let d = r.from < `${year}-01-01` ? `${year}-01-01` : r.from; d <= r.to && d.startsWith(String(year)); d = addDays(d, 1))
-      if (isoWeekday(d) <= 6 && !publicHoliday(d)) days++;
+      if (isoWeekday(d) <= 6 && !publicHoliday(d) && !skip?.has(d)) days++;
   return Math.round(((days * Math.min(6, Math.max(0, daysPerWeek))) / 6) * 2) / 2;
+}
+
+/** Days of a year a driver was sick with a doctor's note (D-519), § 9 BUrlG: his own sick calls whose eAU was fetched. */
+export function certifiedSickDays(sick: { from: string; until: string; eauAt?: number | null; child?: boolean }[] | undefined, year: number): Set<string> {
+  const out = new Set<string>();
+  for (const x of sick ?? [])
+    if (!x.child && x.eauAt) for (let d = x.from; d <= x.until; d = addDays(d, 1)) if (d.startsWith(String(year))) out.add(d);
+  return out;
+}
+
+/** A driver's leave of a year (D-499, D-516 to D-520). */
+export interface LeaveYear {
+  year: number;
+  per_week: number;
+  entitled: number;
+  /** Days taken, without the sick days with a doctor's note in them (D-519). */
+  taken: number;
+  sick_back: number;
+  /** Carried over from the year before (D-520): days, still usable, lapsed after 31.03. */
+  carry: number;
+  carry_left: number;
+  carry_lapsed: number;
+  left: number;
+  ranges: { from: string; to: string }[];
+}
+
+/**
+ * The leave of a year (D-499, D-519, D-520): by law for the days per week, taken in the ranges without certified sick
+ * days, the days carried over from the year before used first and lapsed after 31.03. (§ 7 (3) BUrlG).
+ */
+export function leaveYear(
+  ranges: { from: string; to: string }[] | undefined,
+  year: number,
+  perWeek: number,
+  today: string,
+  opts: { sick?: { from: string; until: string; eauAt?: number | null; child?: boolean }[]; carry?: { year: number; days: number } } = {},
+): LeaveYear {
+  const mine = (ranges ?? []).filter((r) => r.from <= `${year}-12-31` && r.to >= `${year}-01-01`);
+  const cert = certifiedSickDays(opts.sick, year);
+  const all = leaveTaken(mine, year, perWeek);
+  const taken = leaveTaken(mine, year, perWeek, cert);
+  const carry = opts.carry && opts.carry.year === year - 1 ? opts.carry.days : 0;
+  const q1 = mine.map((r) => ({ from: r.from, to: r.to < `${year}-03-31` ? r.to : `${year}-03-31` })).filter((r) => r.from <= r.to);
+  const used = Math.min(carry, leaveTaken(q1, year, perWeek, cert));
+  const lapsed = today > `${year}-03-31` ? carry - used : 0;
+  const carryLeft = carry - used - lapsed;
+  const entitled = leaveByLaw(perWeek);
+  return {
+    year,
+    per_week: perWeek,
+    entitled,
+    taken,
+    sick_back: Math.round((all - taken) * 2) / 2,
+    carry,
+    carry_left: carryLeft,
+    carry_lapsed: lapsed,
+    left: Math.round((entitled - (taken - used) + carryLeft) * 2) / 2,
+    ranges: mine,
+  };
+}
+
+/** Leave entered by the dispatcher as absences (D-518): asks, offers and the standard week skip a driver on leave. */
+export function leaveAbsences(leave: OpsState['leave']): DriverAbsence[] {
+  return Object.entries(leave ?? {}).flatMap(([driverId, l]) => l.map((r) => ({ driverId, fromDay: r.from, toDay: r.to })));
+}
+
+/** The leave range a day of a driver falls in (D-518), or null. */
+export function onLeave(leave: OpsState['leave'], driverId: string, day: string): { from: string; to: string } | null {
+  return (leave?.[driverId] ?? []).find((r) => r.from <= day && r.to >= day) ?? null;
+}
+
+/**
+ * Confirmed shifts without recorded work time (D-521), § 17 (1) MiLoG: start, end and duration are due by the end of
+ * the 7th day after the work. From the day reports of 31 days: in the plan, not called off, missed or sick, no hours.
+ */
+export function recordGaps(reports: { day: string; data: unknown }[], today: string, days = 31): { day: string; driver_id: string; name: string; due: string }[] {
+  const out: { day: string; driver_id: string; name: string; due: string }[] = [];
+  for (const r of reports.filter((x) => x.day < today && x.day >= addDays(today, -days))) {
+    const data = obj(r.data);
+    const driven = new Set(((data.driverRows as { driverId?: string; hours?: number }[] | undefined) ?? []).filter((x) => x.driverId && (x.hours ?? 0) > 0).map((x) => x.driverId!));
+    for (const x of (data.shiftPlan as { driverId?: string; name?: string; cancelled?: boolean; noShow?: boolean; sick?: boolean }[] | undefined) ?? [])
+      if (x.driverId && !x.cancelled && !x.noShow && !x.sick && !driven.has(x.driverId) && !out.some((o) => o.day === r.day && o.driver_id === x.driverId))
+        out.push({ day: r.day, driver_id: x.driverId, name: x.name ?? x.driverId, due: addDays(r.day, 7) });
+  }
+  return out.sort((a, b) => a.day.localeCompare(b.day) || a.name.localeCompare(b.name, 'de'));
+}
+
+/** The hourly wage the payroll tops up to in a month (D-522): the minimum wage, or a higher one guaranteed from a month on. */
+export function wageFloorCents(month: string, floors: OpsState['wageFloor']): number {
+  const own = [...(floors ?? [])].filter((f) => f.from <= month).sort((a, b) => a.from.localeCompare(b.from)).pop();
+  return Math.max(minWageCentsFor(month), own?.cents ?? 0);
+}
+
+/** What is missing to that wage in a month (D-530), as the payroll's column (D-496): hours of work less breaks, pay without tips. */
+export function topupFor(rows: unknown[], month: string, floors?: OpsState['wageFloor']): number {
+  let work = 0;
+  let pay = 0;
+  for (const r of rows) {
+    const x = obj(r);
+    if (typeof x.hours !== 'number') continue;
+    work += x.hours - (typeof x.breakMin === 'number' ? x.breakMin : 0) / 60;
+    pay += (typeof x.payCents === 'number' ? x.payCents : 0) - (typeof x.tipsCents === 'number' ? x.tipsCents : 0);
+  }
+  return work < 1 ? 0 : Math.max(0, Math.ceil(wageFloorCents(month, floors) * work - pay));
+}
+
+/** Leave in German days: "8,5". */
+export function leaveDays(n: number): string {
+  return String(n).replace('.', ',');
 }
 
 /** Drivers whose pay without tips per hour of work fell under the minimum wage in reports (D-511), by name. */
@@ -2579,6 +2712,12 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
           const makeUp = await makeUpBlocker(driverId, day, from, to);
           if (makeUp) law.push(makeUp);
         }
+        // leave entered for that day (D-518), and important instructions not confirmed before the first shift (D-526)
+        const opsC = await db.opsState().catch(() => null);
+        const lv = onLeave(opsC?.leave, driverId, day);
+        if (lv) law.push(`Urlaub eingetragen (${dayLabel(lv.from)}–${dayLabel(lv.to)})`);
+        const first = await firstShiftInstructions(driverId, opsC);
+        if (first) law.push(first);
         if (law.length && body.force !== true) return problem(409, 'law', `${law.join(', ')}. Trotzdem bestätigen?`);
       } else if (wish.confirmedFrom == null) return problem(409, 'not_confirmed', 'Diese Schicht ist nicht bestätigt');
       await db.confirmWish(driverId, day, window);
@@ -2757,7 +2896,7 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
       const [drv] = await db.rows('drivers', 'id', [driverId]);
       if (!drv) return problem(404, 'not_found', 'Fahrer unbekannt');
       const name = String(drv.firstName ?? driverId);
-      if (away(await db.absences().catch(() => [] as DriverAbsence[]), driverId, day)) return problem(409, 'absent', `${name} ist an dem Tag nicht da`);
+      if (away(await absencesWithLeave(), driverId, day)) return problem(409, 'absent', `${name} ist an dem Tag nicht da (abwesend oder Urlaub)`);
       const mine = (await db.wishes(today, driverId)).find((w) => w.day === day);
       if (mine) return problem(409, 'exists', activeShift(mine) ? `${name} hat an dem Tag schon eine Schicht` : `${name} hat für den Tag einen Wunsch eingetragen: bitte über den Wunsch bestätigen`);
       const blockers = await swapBlockers(driverId, day, from, to);
@@ -3394,6 +3533,149 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
       if (!list.length) delete leave[driverId];
       await db.putOpsState({ ...ops, leave });
       return json(200, { leave });
+    }
+    if (path === '/console/leave-notice') {
+      // the note on leave left (D-516): each driver with days left this year hears how many and that they lapse,
+      // by a message he reads in the app; kept as proof that he was told (BAG on § 7 (1) BUrlG)
+      const today = berlinDate(deps.now());
+      const year = Number(today.slice(0, 4));
+      const ops = (await db.opsState()) ?? { alerted: false, at: 0 };
+      const reports = await db.reports(62);
+      const perWeek = workDaysPerWeek(reports, today);
+      const wanted = Array.isArray(body.driver_ids) ? [...new Set((body.driver_ids as unknown[]).map(String))] : [...new Set([...Object.keys(perWeek), ...Object.keys(ops.leave ?? {})])];
+      if (wanted.length > 60) return problem(400, 'validation_failed', 'höchstens 60 Fahrer');
+      const found = wanted.length ? await db.rows('drivers', 'id', wanted) : [];
+      const first = new Map(found.map((d) => [String(d.id), String(d.firstName ?? '')]));
+      const all = { ...(ops.directMessages ?? {}) };
+      let log = ops.directLog;
+      const notices = { ...(ops.leaveNotice ?? {}) };
+      const sent: { driver_id: string; left: number }[] = [];
+      const at = deps.now();
+      for (const id of wanted.filter((x) => first.has(x))) {
+        const y = leaveYear(ops.leave?.[id], year, perWeek[id] ?? 0, today, { sick: ops.sickLog?.[id], carry: ops.leaveCarry?.[id] });
+        if (y.left <= 0) continue;
+        const text =
+          `Hallo ${first.get(id) || 'du'}, du hast für ${year} noch ${leaveDays(y.left)} ${y.left === 1 ? 'Urlaubstag' : 'Urlaubstage'} (gesetzlicher Urlaub). ` +
+          `Bitte nimm ${y.left === 1 ? 'ihn' : 'sie'} bis 31.12.${year} – beantragen kannst du in der App unter „Mein Monat“. ` +
+          `Nicht genommener Urlaub verfällt sonst mit dem Jahresende; übertragen wird er nur aus dringenden Gründen bis 31.03.${year + 1}.`;
+        const m: DirectMessage = { id: at + sent.length, at, text, read: false };
+        all[id] = m;
+        log = logMessage(log, id, m);
+        notices[id] = { at, year, left: y.left, msgId: m.id };
+        sent.push({ driver_id: id, left: y.left });
+      }
+      if (!sent.length) return problem(404, 'not_found', 'Niemand hat noch Urlaub offen.');
+      await db.putOpsState({ ...ops, directMessages: all, directLog: log, leaveNotice: notices });
+      const push = { sent: 0, failed: 0 };
+      for (const x of sent) {
+        const r = await pushDrivers(
+          await db.subscriptionsFor([x.driver_id]),
+          (lang) => ({
+            title: { de: 'Liefo: Dein Resturlaub', en: 'Liefo: Your leave left', tr: 'Liefo: Kalan iznin', ar: 'Liefo: إجازتك المتبقية' }[lang],
+            body: { de: `Noch ${leaveDays(x.left)} Tage für ${year} – bitte bis 31.12. nehmen.`, en: `${leaveDays(x.left)} days left for ${year} – please take them by 31 Dec.`, tr: `${year} için ${leaveDays(x.left)} gün kaldı – lütfen 31.12.'ye kadar kullan.`, ar: `تبقى ${leaveDays(x.left)} أيام لعام ${year} – يرجى أخذها قبل 31.12.` }[lang],
+            tag: 'liefo-message',
+            badge: true,
+            url: `${deps.env.appUrl}#/driver?live=1`,
+          }),
+          NOTICE_MS / 1000,
+        );
+        push.sent += r.sent;
+        push.failed += r.failed;
+      }
+      return json(200, { sent, leave_notice: notices, push });
+    }
+    if (path === '/console/leave-answer') {
+      // the dispatcher answers a leave request from the app (D-517): granted it is entered, the driver hears of it
+      const driverId = String(body.driver_id ?? '');
+      const id = Number(body.id);
+      const ops = (await db.opsState()) ?? { alerted: false, at: 0 };
+      const req = (ops.leaveRequests?.[driverId] ?? []).find((r) => r.id === id);
+      if (!req || req.status !== 'open') return problem(404, 'not_found', 'Diesen offenen Antrag gibt es nicht');
+      const ok = body.ok === true;
+      const answer = String(body.text ?? '').replace(/\s+/g, ' ').trim();
+      if (answer.length > 200) return problem(400, 'validation_failed', 'Antwort höchstens 200 Zeichen');
+      let leave = ops.leave ?? {};
+      if (ok) {
+        const list = leave[driverId] ?? [];
+        if (list.some((x) => x.from <= req.to && x.to >= req.from)) return problem(409, 'overlap', 'Überschneidet sich mit eingetragenem Urlaub');
+        leave = { ...leave, [driverId]: [...list, { from: req.from, to: req.to }].sort((a, b) => a.from.localeCompare(b.from)) };
+      }
+      const done: LeaveRequest = { ...req, status: ok ? 'ok' : 'no', answeredAt: deps.now(), ...(answer ? { answer } : {}) };
+      const leaveRequests = { ...(ops.leaveRequests ?? {}), [driverId]: (ops.leaveRequests?.[driverId] ?? []).map((r) => (r.id === id ? done : r)) };
+      await db.putOpsState({ ...ops, leave, leaveRequests });
+      const range = `${dayLabel(req.from)}–${dayLabel(req.to)}`;
+      const push = await pushDrivers(
+        await db.subscriptionsFor([driverId]),
+        (lang) => ({
+          title: ok
+            ? { de: 'Liefo: Urlaub genehmigt', en: 'Liefo: Leave granted', tr: 'Liefo: İzin onaylandı', ar: 'Liefo: تمت الموافقة على الإجازة' }[lang]
+            : { de: 'Liefo: Urlaub nicht genehmigt', en: 'Liefo: Leave not granted', tr: 'Liefo: İzin onaylanmadı', ar: 'Liefo: لم تتم الموافقة على الإجازة' }[lang],
+          body: `${lang === 'de' ? range : `${dayIn(lang, req.from)}–${dayIn(lang, req.to)}`}${answer ? ` – ${answer}` : ''}`,
+          tag: `liefo-leave-${id}`,
+          url: `${deps.env.appUrl}#/driver?live=1&month=${berlinDate(deps.now()).slice(0, 7)}`,
+        }),
+        7 * 24 * 3600,
+      );
+      return json(200, { leave, leave_requests: leaveRequests, push });
+    }
+    if (path === '/console/leave-carry') {
+      // leave carried into the next year (D-520), § 7 (3) BUrlG: in December for this year, until March for the last
+      const driverId = String(body.driver_id ?? '');
+      const [d] = driverId ? await db.rows('drivers', 'id', [driverId]) : [];
+      if (!d) return problem(404, 'not_found', 'Fahrer unbekannt');
+      const today = berlinDate(deps.now());
+      const year = Number(today.slice(5, 7)) <= 3 ? Number(today.slice(0, 4)) - 1 : Number(today.slice(0, 4));
+      const days = body.days === null ? null : Number(body.days);
+      if (days !== null && (!Number.isFinite(days) || days < 0 || days > 30 || Math.round(days * 2) !== days * 2)) return problem(400, 'validation_failed', 'days: 0 bis 30 in halben Tagen oder null');
+      const ops = (await db.opsState()) ?? { alerted: false, at: 0 };
+      const leaveCarry = { ...(ops.leaveCarry ?? {}) };
+      if (!days) delete leaveCarry[driverId];
+      else leaveCarry[driverId] = { year, days };
+      await db.putOpsState({ ...ops, leaveCarry });
+      return json(200, { leave_carry: leaveCarry, year });
+    }
+    if (path === '/console/cash-dispute') {
+      // the answer to a driver's "Stimmt nicht" about his cash (D-523): corrected (he confirms again) or it stays
+      const driverId = String(body.driver_id ?? '');
+      const month = String(body.month ?? '');
+      const answer: 'fixed' | 'stays' | null = body.answer === 'fixed' ? 'fixed' : body.answer === 'stays' ? 'stays' : null;
+      if (!answer) return problem(400, 'validation_failed', 'answer: fixed oder stays');
+      const text = String(body.text ?? '').replace(/\s+/g, ' ').trim();
+      if (text.length > 200 || (answer === 'stays' && text.length < 3)) return problem(400, 'validation_failed', answer === 'stays' ? 'Bitte kurz begründen (3 bis 200 Zeichen).' : 'Text höchstens 200 Zeichen');
+      const ops = (await db.opsState()) ?? { alerted: false, at: 0 };
+      const ack = ops.cashAcks?.[driverId]?.[month];
+      if (!ack?.disputed) return problem(404, 'not_found', 'Kein Einwand zu diesem Monat');
+      const cashAcks = { ...(ops.cashAcks ?? {}), [driverId]: { ...(ops.cashAcks?.[driverId] ?? {}), [month]: { ...ack, resolved: { at: deps.now(), answer, ...(text ? { text } : {}) } } } };
+      await db.putOpsState({ ...ops, cashAcks });
+      const name = new Intl.DateTimeFormat('de-DE', { month: 'long', timeZone: 'UTC' }).format(Date.parse(`${month}-15T12:00:00Z`));
+      const push = await pushDrivers(
+        await db.subscriptionsFor([driverId]),
+        (lang) => ({
+          title: { de: `Liefo: Antwort zum Bargeld ${name}`, en: 'Liefo: Answer about your cash', tr: 'Liefo: Nakit hakkında yanıt', ar: 'Liefo: رد بخصوص النقد' }[lang],
+          body:
+            answer === 'fixed'
+              ? `${{ de: 'Korrigiert – bitte in „Mein Monat“ neu bestätigen.', en: 'Corrected – please confirm again in "My month".', tr: 'Düzeltildi – lütfen „Ayım“ bölümünde tekrar onayla.', ar: 'تم التصحيح – يرجى التأكيد مرة أخرى في „شهري“.' }[lang]}${text ? ` ${text}` : ''}`
+              : `${{ de: 'Bleibt so:', en: 'Stays as it is:', tr: 'Böyle kalıyor:', ar: 'يبقى كما هو:' }[lang]} ${text}`,
+          tag: `liefo-month-cash-${month}`,
+          url: `${deps.env.appUrl}#/driver?live=1&month=${month}`,
+        }),
+        7 * 24 * 3600,
+      );
+      return json(200, { cash_acks: cashAcks, push });
+    }
+    if (path === '/console/wage-floor') {
+      // a guaranteed hourly wage from a month on (D-522), above the minimum wage; null cents removes that month's
+      const from = String(body.from_month ?? '');
+      if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(from) || from < '2024-01') return problem(400, 'validation_failed', 'from_month als JJJJ-MM');
+      const cents = body.cents === null ? null : Number(body.cents);
+      if (cents !== null && (!Number.isInteger(cents) || cents < 1000 || cents > 5000)) return problem(400, 'validation_failed', 'cents: 1000 bis 5000 (10 bis 50 €/h) oder null');
+      if (cents !== null && cents <= minWageCentsFor(from)) return problem(400, 'validation_failed', `Liegt nicht über dem Mindestlohn (${eur(minWageCentsFor(from))}/h)`);
+      const ops = (await db.opsState()) ?? { alerted: false, at: 0 };
+      const list = (ops.wageFloor ?? []).filter((f) => f.from !== from);
+      if (cents !== null) list.push({ from, cents });
+      const wageFloor = list.sort((a, b) => a.from.localeCompare(b.from)).slice(-12);
+      await db.putOpsState({ ...ops, wageFloor });
+      return json(200, { wage_floor: wageFloor });
     }
     if (path === '/console/worktime') {
       // work time records for an inspection (D-498), § 16 (2) ArbZG: two years of the day reports by default
@@ -4405,6 +4687,26 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
           .map(([id, l]) => [id, l.filter((x) => x.child && x.until >= addDays(today, -62)).map((x) => ({ from: x.from, until: x.until, eau_at: x.eauAt ?? null }))] as const)
           .filter(([, l]) => l.length),
       ),
+      // the leave of this year per driver with sick days back and carry-over (D-519, D-520), requests from the app (D-517)
+      leave_year: Object.fromEntries(
+        [...new Set([...Object.keys(workDaysPerWeek(reports, today)), ...Object.keys(opsNow?.leave ?? {}), ...Object.keys(opsNow?.leaveCarry ?? {})])].map((id) => [
+          id,
+          leaveYear(opsNow?.leave?.[id], Number(today.slice(0, 4)), workDaysPerWeek(reports, today)[id] ?? 0, today, { sick: opsNow?.sickLog?.[id], carry: opsNow?.leaveCarry?.[id] }),
+        ]),
+      ),
+      leave_requests: Object.fromEntries(
+        Object.entries(opsNow?.leaveRequests ?? {})
+          .map(([id, l]) => [id, l.filter((r) => r.status === 'open' || (r.answeredAt ?? 0) > now - 30 * 86_400_000)] as const)
+          .filter(([, l]) => l.length),
+      ),
+      leave_carry: opsNow?.leaveCarry ?? {},
+      // the note on leave left (D-516) and when the driver read it
+      leave_notice: Object.fromEntries(
+        Object.entries(opsNow?.leaveNotice ?? {}).map(([id, n]) => [id, { at: n.at, year: n.year, left: n.left, read_at: (opsNow?.directLog?.[id] ?? []).find((m) => m.id === n.msgId)?.readAt ?? null }]),
+      ),
+      // shifts without recorded work time (D-521), the guaranteed hourly wage (D-522)
+      record_gaps: recordGaps(reports, today),
+      wage_floor: opsNow?.wageFloor ?? [],
     };
   }
 
@@ -4762,8 +5064,30 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
     if (!ops?.retentionAuto || isoWeekday(berlinDate(now)) !== 1 || (ops.retentionAutoAt ?? 0) > now - 6 * 86_400_000) return null;
     const p = await retentionCleanNow();
     const cur = (await db.opsState()) ?? p.ops;
-    await db.putOpsState({ ...cur, retentionAutoAt: now });
+    // what went, for the weekly report (D-533)
+    await db.putOpsState({ ...cur, retentionAutoAt: now, retentionAutoLast: { at: now, removed: p.removed } });
     return p.removed;
+  }
+
+  /** Shifts of the day reports without work time 5 days on (D-521): one alarm listing those not heard of yet. */
+  async function recordGapAlarm(): Promise<number> {
+    const today = berlinDate(deps.now());
+    const ops = await db.opsState().catch(() => null);
+    const heard = new Set(ops?.recordGapAlarmed ?? []);
+    const due = recordGaps(await db.reports(40), today).filter((g) => addDays(g.day, 5) <= today && !heard.has(`${g.driver_id}|${g.day}`));
+    if (!due.length) return 0;
+    await alarm(
+      {
+        title: 'Liefo: Arbeitszeit nicht aufgezeichnet',
+        body: `${due.map((g) => `${g.name} ${dayLabel(g.day)} (bis ${dayLabel(g.due)})`).join(', ')} – geplant, aber keine Stunden im Tagesbericht. § 17 MiLoG: bis zum 7. Tag nachtragen.`,
+        tag: 'liefo-record-gaps',
+      },
+      [],
+      { calm: true },
+    );
+    const cur = (await db.opsState()) ?? { alerted: false, at: 0 };
+    await db.putOpsState({ ...cur, recordGapAlarmed: [...(cur.recordGapAlarmed ?? []), ...due.map((g) => `${g.driver_id}|${g.day}`)].slice(-100) });
+    return due.length;
   }
 
   /** The cash of the month before not confirmed (D-485): once more by push on the 4th to 7th, once a month. */
@@ -5359,18 +5683,20 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
   }
 
   function earnings(reports: { day: string; data: unknown }[]) {
-    const by = new Map<string, { months: Record<string, number>; pay: number; hours: number }>();
+    const by = new Map<string, { months: Record<string, number>; tips: Record<string, number>; pay: number; hours: number }>();
     let fleetPay = 0;
     let fleetHours = 0;
     for (const r of reports) {
-      const rows = ((r.data as { driverRows?: { driverId?: string; hours?: number; payCents?: number }[] } | null)?.driverRows ?? []).filter((x) => typeof x.payCents === 'number');
+      const rows = ((r.data as { driverRows?: { driverId?: string; hours?: number; payCents?: number; tipsCents?: number }[] } | null)?.driverRows ?? []).filter((x) => typeof x.payCents === 'number');
       for (const x of rows) {
         fleetPay += x.payCents ?? 0;
         fleetHours += x.hours ?? 0;
         if (!x.driverId) continue;
-        const e = by.get(x.driverId) ?? { months: {}, pay: 0, hours: 0 };
+        const e = by.get(x.driverId) ?? { months: {}, tips: {}, pay: 0, hours: 0 };
         const month = r.day.slice(0, 7);
         e.months[month] = (e.months[month] ?? 0) + (x.payCents ?? 0);
+        // the tips of the month apart (D-525), for the mini job year without them
+        if (x.tipsCents) e.tips[month] = (e.tips[month] ?? 0) + x.tipsCents;
         e.pay += x.payCents ?? 0;
         e.hours += x.hours ?? 0;
         by.set(x.driverId, e);
@@ -5379,7 +5705,7 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
     const fleetRate = fleetHours >= 2 ? Math.round(fleetPay / fleetHours) : null;
     return {
       fleet_rate_cents_per_h: fleetRate,
-      earnings: Object.fromEntries([...by.entries()].map(([id, e]) => [id, { months: e.months, rate_cents_per_h: e.hours >= 2 ? Math.round(e.pay / e.hours) : fleetRate }])),
+      earnings: Object.fromEntries([...by.entries()].map(([id, e]) => [id, { months: e.months, rate_cents_per_h: e.hours >= 2 ? Math.round(e.pay / e.hours) : fleetRate, ...(Object.keys(e.tips).length ? { tips: e.tips } : {}) }])),
     };
   }
 
@@ -5572,7 +5898,11 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
     // his sick calls that need an eAU and whether it is there (D-384)
     const opsSick = await db.opsState().catch(() => null);
     const sickCalls = (opsSick?.sickLog?.[driverId] ?? []).filter((x) => eauNeeded(x) && x.until >= addDays(berlinDate(deps.now()), -62));
+    // the earliest start after today's shift by the rest of the law (D-534), when it reaches into the next morning
+    const todayShift = mine.find((w) => w.day === today && activeShift(w));
+    const restEnd = todayShift ? (todayShift.confirmedTo as number) + (await lawRest().catch(() => LAW_MIN_REST_MIN)) : 0;
     return {
+      ...(todayShift && restEnd > 1440 + 6 * 60 ? { law_rest_until: { day: addDays(today, 1), min: restEnd - 1440 } } : {}),
       ...(year && year.left !== null ? { sundays_left: year.left } : {}),
       ...(year && year.avg24 > 0 ? { avg_24w_min: year.avg24 } : {}),
       // what the law leaves him this week (D-422), when it is getting close
@@ -6057,7 +6387,7 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
   async function askSpecialDay(day: string, ops: OpsState, gaps = '', auto = false): Promise<{ asked: number; push: { sent: number; failed: number } }> {
     const today = berlinDate(deps.now());
     const wished = new Set((await db.wishes(day)).filter((w) => w.day === day).map((w) => w.driverId));
-    const gone = await db.absences().catch(() => [] as DriverAbsence[]);
+    const gone = await absencesWithLeave();
     const targets = (await db.allSubscriptions()).filter((x) => !wished.has(x.driverId) && !away(gone, x.driverId, day));
     const bonus = await specialBonus(day);
     const keep = (m: Record<string, number> | undefined) => Object.fromEntries(Object.entries(m ?? {}).filter(([d]) => d >= today));
@@ -6382,7 +6712,7 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
     const today = berlinDate(now);
     const rows = await db.template();
     const names = new Map((await db.rows('drivers', 'id', [...new Set(rows.map((t) => t.driverId))])).map((d) => [String(d.id), String(d.firstName ?? '')]));
-    const gone = (await db.absences().catch(() => [] as DriverAbsence[])).filter((a) => a.toDay >= today);
+    const gone = (await absencesWithLeave()).filter((a) => a.toDay >= today);
     const plan = templateWeek(rows, names, days.filter((d) => d >= today), await db.wishes(today), gone, today, berlinHour(now) * 60);
     let planned = 0;
     const skipped: string[] = [];
@@ -6399,10 +6729,46 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
   }
 
   /** Drivers' phones for an open shift: no shift that day and not away (D-146). */
+  /**
+   * Important instructions a driver has not confirmed before his first shift (D-526): only while no day report has him
+   * driving in 120 days; null when none are open or he has driven.
+   */
+  async function firstShiftInstructions(driverId: string, ops: OpsState | null): Promise<string | null> {
+    const vt = (ops?.noticeLog ?? []).some((e) => e.vehicle) ? (await vehicleTypes([driverId]).catch(() => new Map<string, string>())).get(driverId) : undefined;
+    const open = instructionsOf(ops?.noticeLog, driverId, deps.now(), vt, ops?.driverGroups).pending.length;
+    if (!open) return null;
+    const driven = (await db.reports(120).catch(() => [])).some((r) => ((obj(r.data).driverRows as { driverId?: string; hours?: number }[] | undefined) ?? []).some((x) => x.driverId === driverId && (x.hours ?? 0) > 0));
+    return driven ? null : `${open} ${open === 1 ? 'Unterweisung' : 'Unterweisungen'} vor der ersten Schicht noch nicht bestätigt`;
+  }
+
+  /** A driver's leave of this year (D-512, D-516 to D-520): by law, taken, carried over, sick back, and his requests. */
+  async function driverLeave(driverId: string, reports?: { day: string; data: unknown }[], ops?: OpsState | null) {
+    const today = berlinDate(deps.now());
+    const year = Number(today.slice(0, 4));
+    const o = ops === undefined ? await db.opsState().catch(() => null) : ops;
+    const perWeek = workDaysPerWeek(reports ?? (await db.reports(62)), today)[driverId] ?? 0;
+    const requests = (o?.leaveRequests?.[driverId] ?? []).filter((r) => r.status === 'open' || (r.answeredAt ?? 0) > deps.now() - 60 * 86_400_000);
+    if (!perWeek && !o?.leave?.[driverId]?.length && !requests.length && !o?.leaveCarry?.[driverId]) return null;
+    const y = leaveYear(o?.leave?.[driverId], year, perWeek, today, { sick: o?.sickLog?.[driverId], carry: o?.leaveCarry?.[driverId] });
+    const notice = o?.leaveNotice?.[driverId];
+    return {
+      ...y,
+      requests: requests.map((r) => ({ id: r.id, from: r.from, to: r.to, at: r.at, status: r.status, ...(r.note ? { note: r.note } : {}), ...(r.answer ? { answer: r.answer } : {}) })),
+      ...(notice && notice.year === year ? { notice_at: notice.at } : {}),
+    };
+  }
+
+  /** Absences and the leave the dispatcher entered (D-518): who is not asked, offered or planned on a day. */
+  async function absencesWithLeave(): Promise<DriverAbsence[]> {
+    const gone = await db.absences().catch(() => [] as DriverAbsence[]);
+    const ops = await db.opsState().catch(() => null);
+    return [...gone, ...leaveAbsences(ops?.leave)];
+  }
+
   async function openShiftTargets(day: string, exclude: string[] = [], reliableOnly = false, span?: { from: number; to: number }) {
     const len = span ? span.to - span.from : undefined;
     const busy = new Set((await db.wishes(day)).filter((w) => w.day === day && activeShift(w)).map((w) => w.driverId));
-    const gone = await db.absences().catch(() => [] as DriverAbsence[]);
+    const gone = await absencesWithLeave();
     // only reliable drivers (D-252)
     const shaky = reliableOnly ? await unreliable() : new Set<string>();
     // not those the law leaves too little that week (D-457), § 3 ArbZG
@@ -6495,7 +6861,7 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
     const list = o?.waitlist ?? [];
     if (!o || !list.length) return null;
     const today = berlinDate(deps.now());
-    const gone = await db.absences().catch(() => [] as DriverAbsence[]);
+    const gone = await absencesWithLeave();
     for (const [i, id] of list.entries()) {
       if (away(gone, id, day) || activeShift((await db.wishes(today, id)).find((w) => w.day === day))) continue;
       if ((await proposalBlockers(id, day, fromMin, toMin)).length) continue;
@@ -7061,7 +7427,7 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
     }
     const rows = await db.template().catch(() => [] as TemplateRow[]);
     const names = new Map((await db.rows('drivers', 'id', [...new Set(rows.map((t) => t.driverId))])).map((d) => [String(d.id), String(d.firstName ?? '')]));
-    const gone = (await db.absences().catch(() => [] as DriverAbsence[])).filter((a) => a.toDay >= today);
+    const gone = (await absencesWithLeave()).filter((a) => a.toDay >= today);
     const fill = templateWeek(rows, names, days, wishes, gone, today, -1).length;
     const shifts = wishes.filter((w) => days.includes(w.day) && activeShift(w)).length;
     // wishes not confirmed yet in those days (D-225): one tap confirms the proposal for each day
@@ -7221,7 +7587,7 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
     const keys = await vapid();
     const subs = await db.allSubscriptions();
     const drivers = new Map((await db.rows('drivers', 'id', [...new Set(subs.map((s) => s.driverId))])).map((d) => [String(d.id), d]));
-    const gone = await db.absences().catch(() => [] as DriverAbsence[]);
+    const gone = await absencesWithLeave();
     const today = berlinDate(deps.now());
     const off = subs.filter((s) => !working(drivers.get(s.driverId)) && !away(gone, s.driverId, today));
     const nowMin = berlinHour(deps.now()) * 60;
@@ -7488,7 +7854,7 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
     const drivers = new Map((await db.rows('drivers', 'id', [...wave.first, ...wave.rest])).map((d) => [String(d.id), d]));
     if (wave.first.some((id) => working(drivers.get(id)))) return json(200, { asked: 0, sent: 0, failed: 0, skipped: 'answered' });
     const today = berlinDate(deps.now());
-    const gone = await db.absences().catch(() => [] as DriverAbsence[]);
+    const gone = await absencesWithLeave();
     const targets = (await db.subscriptionsFor(wave.rest)).filter((s) => !working(drivers.get(s.driverId)) && !away(gone, s.driverId, today));
     const r = await pushDrivers(targets, callPush(wave.extraMin), 900, { ask: true });
     return json(200, { asked: new Set(targets.map((t) => t.driverId)).size, ...r });
@@ -7696,6 +8062,8 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
     await cashNudge().catch((e) => console.error('[liefo] cash nudge', e));
     // the kept lists cut on Mondays when switched on (D-505)
     await retentionAutoRun().catch((e) => console.error('[liefo] retention auto', e));
+    // work time not recorded 5 days after the shift (D-521), § 17 MiLoG: the alarm phones, once per day and driver
+    await recordGapAlarm().catch((e) => console.error('[liefo] record gaps', e));
     const tomorrow = berlinDate(deps.now() + 86_400_000);
     const need = await needWithRain(await db.reports(60), tomorrow, await db.planSettings().catch(() => NO_SETTINGS));
     if (!need) return json(200, { special, special_gaps: specialGaps, special_open: specialOpen, repeated, au, unread, backup, former, eau_late: eauLateN, asked: 0, sent: 0, failed: 0, skipped: 'no_history' });
@@ -7743,7 +8111,7 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
     if (!gaps) return json(200, { special, special_gaps: specialGaps, special_open: specialOpen, repeated, au, unread, backup, former, eau_late: eauLateN, asked: 0, sent: 0, failed: 0, skipped: 'no_gap', holes, ops });
     const offered = new Set(wishes.map((w) => w.driverId));
     // a driver away tomorrow is not asked (D-142)
-    const gone = await db.absences().catch(() => [] as DriverAbsence[]);
+    const gone = await absencesWithLeave();
     const targets = (await db.allSubscriptions()).filter((s) => !offered.has(s.driverId) && !away(gone, s.driverId, tomorrow));
     // rain tomorrow with the rain setting (D-243): said in the push
     const st = await db.planSettings().catch(() => NO_SETTINGS);
@@ -8264,6 +8632,12 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
     const low = underMinWage(reports31.filter((x) => x.day >= addDays(berlinDate(now), -7)));
     if (low.length) text.body += ` Unter Mindestlohn (7 Tage, ohne Trinkgeld): ${low.map((x) => `${x.name} ${eur(x.rate)}/h`).join(', ')}.`;
     if (cashOpen.length) text.body += ` Bargeld ${prevMonth.slice(5, 7)}/${prevMonth.slice(0, 4)} nicht bestätigt: ${cashOpen.map((x) => x.name).join(', ')}.`;
+    // what the Monday cleanup removed in the last 7 days (D-533)
+    const cleaned = opsW?.retentionAutoLast;
+    if (cleaned && cleaned.at > now - 7 * 86_400_000)
+      text.body += Object.keys(cleaned.removed).length
+        ? ` Aufgeräumt ${dayLabel(berlinDate(cleaned.at))}: ${Object.entries(cleaned.removed).map(([k, n]) => `${k} ${n}`).join(', ')}.`
+        : ` Aufgeräumt ${dayLabel(berlinDate(cleaned.at))}: nichts fällig.`;
     const r = await alarm({ ...text, tag: 'liefo-weekly' }, [], { calm: true });
     return json(200, { ...r, summary, text: text.body });
   }
@@ -8927,15 +9301,57 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
           // his cash of the month and whether he confirmed it (D-444)
           cash: monthCash(days.map((x) => x.row)),
           cash_ack: cashAck,
-          // his leave by law and what the dispatcher entered this year (D-512)
-          leave: await (async () => {
-            const year = Number(berlinDate(deps.now()).slice(0, 4));
-            const perWeek = workDaysPerWeek(reports, berlinDate(deps.now()))[session.driverId] ?? 0;
-            const ranges = ((await db.opsState().catch(() => null))?.leave?.[session.driverId] ?? []).filter((x) => x.to.startsWith(String(year)) || x.from.startsWith(String(year)));
-            if (!perWeek && !ranges.length) return null;
-            return { year, per_week: perWeek, entitled: leaveByLaw(perWeek), taken: leaveTaken(ranges, year, perWeek), ranges };
-          })(),
+          // his leave by law and what the dispatcher entered this year (D-512), with requests, carry and sick days (D-517 to D-520)
+          leave: await driverLeave(session.driverId, reports),
+          // what the payroll tops up to the minimum wage or the guaranteed wage (D-530, D-522)
+          topup_cents: topupFor(
+            days.map((x) => x.row),
+            month,
+            (await db.opsState().catch(() => null))?.wageFloor,
+          ),
         });
+      }
+      case '/driver/leave-request': {
+        // leave asked for in the app (D-517): the alarm phones hear of it, the dispatcher answers in the shift plan;
+        // an open one can be taken back
+        const ops = (await db.opsState()) ?? { alerted: false, at: 0 };
+        const today = berlinDate(deps.now());
+        const keepFrom = `${Number(today.slice(0, 4)) - 1}-01-01`;
+        let mine = (ops.leaveRequests?.[session.driverId] ?? []).filter((r) => r.to >= keepFrom);
+        if (body.cancel_id != null) {
+          const r = mine.find((x) => x.id === Number(body.cancel_id) && x.status === 'open');
+          if (!r) return problem(404, 'not_found', 'Diesen offenen Antrag gibt es nicht');
+          mine = mine.filter((x) => x !== r);
+        } else {
+          const from = String(body.from_day ?? '');
+          const to = String(body.to_day ?? '');
+          if (!isDay(from) || !isDay(to) || from < today || to < from || to > addDays(from, 60) || from > addDays(today, 400))
+            return problem(400, 'validation_failed', 'Von–bis ab heute, höchstens 60 Tage, bis in gut einem Jahr');
+          const note = String(body.note ?? '').replace(/\s+/g, ' ').trim();
+          if (note.length > 200) return problem(400, 'validation_failed', 'Notiz höchstens 200 Zeichen');
+          if ((ops.leave?.[session.driverId] ?? []).some((x) => x.from <= to && x.to >= from)) return problem(409, 'overlap', 'Da ist schon Urlaub eingetragen');
+          if (mine.some((x) => x.status === 'open' && x.from <= to && x.to >= from)) return problem(409, 'overlap', 'Dafür läuft schon ein Antrag');
+          if (mine.filter((x) => x.status === 'open').length >= 5) return problem(409, 'too_many', 'Höchstens 5 offene Anträge');
+          const req: LeaveRequest = { id: deps.now(), from, to, at: deps.now(), status: 'open', ...(note ? { note } : {}) };
+          mine = [...mine, req].slice(-20);
+          const [me] = await db.rows('drivers', 'id', [session.driverId]);
+          await db.putOpsState({ ...ops, leaveRequests: { ...(ops.leaveRequests ?? {}), [session.driverId]: mine } });
+          await alarm(
+            { title: 'Liefo: Urlaubsantrag', body: `${String(me?.firstName ?? session.driverId)}: ${dayLabel(from)}–${dayLabel(to)}${note ? ` („${note}“)` : ''} – im Schichtplan beantworten.`, tag: `liefo-leave-${session.driverId}-${req.id}` },
+            [],
+            { calm: true },
+          );
+          return json(200, { leave: await driverLeave(session.driverId) });
+        }
+        await db.putOpsState({ ...ops, leaveRequests: { ...(ops.leaveRequests ?? {}), [session.driverId]: mine } });
+        return json(200, { leave: await driverLeave(session.driverId) });
+      }
+      case '/driver/worktime': {
+        // his own work times of two years (D-529), § 17 MiLoG, as the console's record (D-498)
+        const today = berlinDate(deps.now());
+        const rows = workTimeRows((await db.reports(733)).filter((r) => r.day >= addDays(today, -731) && r.day < today)).filter((r) => r.driver_id === session.driverId);
+        await notePrivacy({ at: deps.now(), what: 'self_export', driver_id: session.driverId, detail: 'Arbeitszeiten' });
+        return json(200, { rows: rows.map(({ day, start_min, end_min, break_min, work_min }) => ({ day, start_min, end_min, break_min, work_min })) });
       }
       case '/driver/cash-ack': {
         // the driver confirms his cash of a month (D-444): what Liefo sums now, kept with the time

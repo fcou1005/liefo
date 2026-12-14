@@ -1630,6 +1630,15 @@ function ShiftWishes() {
           {plan.avg_24w_min > 48 * 60 ? ` ${tr('Mehr als 48 h – sprich mit der Disposition.')}` : ''}
         </p>
       )}
+      {plan?.law_rest_until && (
+        // the earliest start after today's shift (D-534), § 5 ArbZG
+        <p className="small muted" data-testid="driver-law-rest">
+          {trf('Ruhezeit: nach deiner Schicht heute frühestens wieder {day} ab {time}.', {
+            day: new Intl.DateTimeFormat(lang === 'de' ? 'de-DE' : lang, { weekday: 'short', day: '2-digit', month: '2-digit', timeZone: 'UTC' }).format(Date.parse(`${plan.law_rest_until.day}T12:00:00Z`)),
+            time: hhmm(plan.law_rest_until.min),
+          })}
+        </p>
+      )}
       {plan?.week_left_min != null && (
         // what the law leaves him this week (D-422)
         <p className={`small ${plan.week_left_min < 5 * 60 ? 'warn' : 'muted'}`} data-testid="driver-week-left">
@@ -2158,6 +2167,15 @@ function MyMonth() {
                   <b>{euro(sum.payCents)}</b> (Trinkgeld {euro(sum.tipsCents)})
                 </td>
               </tr>
+              {(data?.topup_cents ?? 0) > 0 && (
+                // what the employer tops up to the minimum wage (D-530)
+                <tr data-testid="month-topup">
+                  <td>{tr('Aufstockung auf Mindestlohn')}</td>
+                  <td>
+                    <b>+{euro(data!.topup_cents!)}</b>
+                  </td>
+                </tr>
+              )}
               {sum.bonusCents > 0 && (
                 <tr data-testid="month-bonus">
                   <td>Zuschläge für offene Schichten</td>
@@ -2211,14 +2229,99 @@ function MyMonth() {
                 n: String(data.leave.entitled).replace('.', ','),
                 w: String(data.leave.per_week).replace('.', ','),
                 taken: String(data.leave.taken).replace('.', ','),
-                left: String(Math.max(0, data.leave.entitled - data.leave.taken)).replace('.', ','),
+                left: String(data.leave.left ?? Math.max(0, data.leave.entitled - data.leave.taken)).replace('.', ','),
               })}
+              {(data.leave.sick_back ?? 0) > 0 && (
+                // sick with an eAU in the leave (D-519)
+                <span data-testid="month-leave-sick-back"> {trf('{n} Tage wegen Krankheit mit eAU zurückgebucht.', { n: String(data.leave.sick_back).replace('.', ',') })}</span>
+              )}
+              {(data.leave.carry_left ?? 0) > 0 && (
+                // carried over until 31.03. (D-520)
+                <span data-testid="month-leave-carry"> {trf('Aus {y} übertragen: noch {n} Tage bis 31.03.', { y: String(data.leave.year - 1), n: String(data.leave.carry_left).replace('.', ',') })}</span>
+              )}
             </p>
           )}
+          {data && <LeaveRequest data={data} onLeave={(leave) => setData({ ...data, leave })} />}
+          {data && <MyWorktime />}
         </>
       )}
       {err && <p className="err small">{err}</p>}
     </details>
+  );
+}
+
+/** Leave asked for in the app (D-517): from, to and a note; open requests can be taken back, answers are shown. */
+function LeaveRequest({ data, onLeave }: { data: DriverMonth; onLeave: (leave: DriverMonth['leave']) => void }) {
+  const [from, setFrom] = useState('');
+  const [to, setTo] = useState('');
+  const [note, setNote] = useState('');
+  const [err, setErr] = useState('');
+  const [open, setOpen] = useState(false);
+  const reqs = data.leave?.requests ?? [];
+  const dmy = (d: string) => `${d.slice(8, 10)}.${d.slice(5, 7)}.`;
+  const done = (r: { leave: DriverMonth['leave'] } | { error: string }) => {
+    if ('error' in r) return setErr(r.error);
+    setErr('');
+    setFrom('');
+    setTo('');
+    setNote('');
+    setOpen(false);
+    onLeave(r.leave);
+  };
+  return (
+    <div className="small" data-testid="month-leave-request">
+      {reqs.map((x) => (
+        <p key={x.id} className={x.status === 'no' ? 'warn' : 'muted'} data-testid={`month-leave-req-${x.status}`}>
+          {tr('Urlaubsantrag')} {dmy(x.from)}–{dmy(x.to)}: {x.status === 'open' ? tr('offen') : x.status === 'ok' ? tr('genehmigt') : tr('abgelehnt')}
+          {x.answer ? ` – ${x.answer}` : ''}{' '}
+          {x.status === 'open' && (
+            <button className="btn small" onClick={() => void remote.leaveRequestCancel(x.id).then(done)} data-testid="month-leave-req-cancel">
+              {tr('Zurückziehen')}
+            </button>
+          )}
+        </p>
+      ))}
+      {open ? (
+        <p className="row-btns">
+          <input type="date" value={from} onChange={(e) => setFrom(e.target.value)} aria-label={tr('Urlaub von')} data-testid="month-leave-from" />–
+          <input type="date" value={to} onChange={(e) => setTo(e.target.value)} aria-label={tr('Urlaub bis')} data-testid="month-leave-to" />{' '}
+          <input value={note} onChange={(e) => setNote(e.target.value)} maxLength={200} placeholder={tr('Notiz (optional)')} aria-label={tr('Notiz (optional)')} data-testid="month-leave-note" />{' '}
+          <button className="btn small" disabled={!from || !to} onClick={() => void remote.leaveRequest(from, to, note.trim() || undefined).then(done)} data-testid="month-leave-send">
+            {tr('Beantragen')}
+          </button>
+        </p>
+      ) : (
+        <button className="btn small" onClick={() => setOpen(true)} data-testid="month-leave-open">
+          {tr('Urlaub beantragen')}
+        </button>
+      )}
+      {err && <span className="err"> {err}</span>}
+    </div>
+  );
+}
+
+/** His own work times of two years as a file (D-529), § 17 MiLoG. */
+function MyWorktime() {
+  const [err, setErr] = useState('');
+  const hm = (m: number | null) => (m == null ? '' : `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`);
+  return (
+    <p className="small">
+      <button
+        className="btn small"
+        onClick={() =>
+          void remote.worktime().then((r) => {
+            if ('error' in r) return setErr(r.error);
+            setErr('');
+            const lines = r.rows.map((x) => [x.day.split('-').reverse().join('.'), hm(x.start_min), hm(x.end_min), String(x.break_min), (Math.round(x.work_min / 6) / 10).toString().replace('.', ',')].join(';'));
+            downloadCsvLike('liefo-meine-arbeitszeiten.csv', `\uFEFF${['Datum;Beginn;Ende;Pause Min.;Arbeitszeit Std.', ...lines].join('\r\n')}\r\n`, 'text/csv;charset=utf-8');
+          })
+        }
+        data-testid="month-worktime"
+      >
+        {tr('Meine Arbeitszeiten (2 Jahre)')}
+      </button>
+      {err && <span className="err"> {err}</span>}
+    </p>
   );
 }
 
@@ -2246,15 +2349,25 @@ function MonthCashAck({ data, onAck }: { data: DriverMonth; onAck: (ack: NonNull
     <>
     <p className="small row-btns" data-testid="month-cash">
       {tr('Bargeld im Monat')}: {euro(c.collected_cents)} {tr('kassiert')}, {euro(c.handed_cents)} {tr('abgegeben')}, {tr('offen')} <b>{euro(c.collected_cents - c.handed_cents)}</b>.{' '}
-      {ack?.disputed && !changed ? (
+      {ack?.disputed && !changed && ack.resolved?.answer !== 'fixed' ? (
         <span className="warn" data-testid="month-cash-disputed">
           {trf('Von dir als „stimmt nicht“ gemeldet am {at}: {why}', { at: when(ack.at), why: ack.disputed })}
+          {ack.resolved && (
+            // the dispatcher's answer (D-523)
+            <span data-testid="month-cash-resolved"> {trf('Antwort der Disposition: bleibt so – {text}', { text: ack.resolved.text ?? '' })}</span>
+          )}
         </span>
-      ) : ack && !changed ? (
+      ) : ack && !changed && !ack.disputed ? (
         <span data-testid="month-cash-acked">{trf('✓ Von dir bestätigt am {at}', { at: when(ack.at) })}</span>
       ) : (
         <>
           {changed && <span className="warn">{tr('Seit deiner Bestätigung geändert.')} </span>}
+          {ack?.resolved?.answer === 'fixed' && (
+            <span className="warn" data-testid="month-cash-fixed">
+              {tr('Die Disposition hat korrigiert – bitte neu bestätigen.')}
+              {ack.resolved.text ? ` ${ack.resolved.text}` : ''}{' '}
+            </span>
+          )}
           <button
             className="btn small"
             onClick={() => send()}

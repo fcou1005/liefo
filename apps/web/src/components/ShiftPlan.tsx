@@ -19,6 +19,7 @@ import { berlinDay } from '../ui/day';
 import { downloadCsv } from '../ui/settlement';
 import { berlinMinutes } from '../live/sync';
 import { euro, parseEuro } from '../ui/format';
+import { BonusCalendar, CashDisputes, LeaveRequests, RecordGaps, YearEnd } from './LeaveAndYear';
 import { appUrl } from '../live/config';
 import {
   bonusExperience,
@@ -46,6 +47,7 @@ import {
   samePersonnelNo,
   childSickLimit,
   minijobCap,
+  yearOverCap,
   vacationDays,
   bonusRateNote,
   overWeekLaw,
@@ -60,7 +62,7 @@ import {
   type RuleProblem,
   type WeekBasis,
 } from '../ui/shiftplan';
-import { loadNoticeTemplateOpts, saveNoticeTemplateOpts } from '../ui/consoleSettings';
+import { loadMinijobTips, loadNoticeTemplateOpts, saveMinijobTips, saveNoticeTemplateOpts } from '../ui/consoleSettings';
 import { Copy } from './Copy';
 import { CallDrivers } from './LiveAccess';
 import { WeekPlanPrint } from './WeekPlanPrint';
@@ -358,6 +360,13 @@ function WishRow({ w, plan, onDone }: { w: ShiftWishRow; plan: Plan; onDone: (r:
       </td>
       <td>
         {hhmm(w.from_min)}–{hhmm(w.to_min)}
+        {!w.cancelled && (plan.leave?.[w.driver_id] ?? []).some((r) => r.from <= w.day && r.to >= w.day) && (
+          // a wish on a day of entered leave (D-518)
+          <span className="warn small" data-testid="wish-on-leave" title="An diesem Tag ist Urlaub eingetragen">
+            {' '}
+            · Urlaub
+          </span>
+        )}
         {!w.cancelled && overWeekLaw(plan.week_law, w) && (
           // over the 60 hours of the week with it (D-508)
           <span className="warn small" data-testid="wish-over-60" title="Mit dieser Schicht über 60 Stunden in der Woche (§ 3 ArbZG)">
@@ -466,6 +475,20 @@ function WishRow({ w, plan, onDone }: { w: ShiftWishRow; plan: Plan; onDone: (r:
               ) : null;
             })()}
             {(() => {
+              // the mini job year with this shift (D-524)
+              const y = yearOverCap(
+                { today: plan.today ?? w.day, wishes: plan.wishes, earnings: plan.earnings, fleet_rate_cents_per_h: plan.fleet_rate_cents_per_h, limits: plan.limits, closed: plan.month_closed },
+                w.driver_id,
+                { day: w.day, fromMin: from, toMin: Math.max(to, from + 60) },
+                loadMinijobTips(),
+              );
+              return y ? (
+                <div className="warn small" data-testid="year-warning">
+                  ⚠ {w.first_name} käme {w.day.slice(0, 4)} auf ≈ {euro(y.total)} (Minijob-Jahresgrenze {euro(y.cap)}).
+                </div>
+              ) : null;
+            })()}
+            {(() => {
               const warn = weekWarning(plan, w, { fromMin: from, toMin: Math.max(to, from + 60) });
               return warn ? (
                 <div className="warn small" data-testid="week-warning">
@@ -556,6 +579,9 @@ export function ShiftPlan() {
           Abwesend: {plan.absences?.map((a) => `${a.first_name} ${dm(a.from_day)}–${dm(a.to_day)}`).join(', ')}
         </p>
       )}
+      {plan && <LeaveRequests plan={plan} onChange={(p) => setPlan({ ...plan, ...p })} />}
+      {plan && <CashDisputes plan={plan} onChange={(p) => setPlan({ ...plan, ...p })} />}
+      {plan && <RecordGaps plan={plan} />}
       {plan && (plan.free_today?.length ?? 0) > 0 && (
         <p className="small" data-testid="free-today">
           Heute noch frei: {plan.free_today?.map((f) => `${f.first_name} bis ${hhmm(f.until_min)}`).join(', ')}
@@ -720,6 +746,8 @@ export function ShiftPlan() {
       {plan && <PlanLink />}
       {plan && <Patterns plan={plan} />}
       {plan && <Rules plan={plan} onChange={(settings) => setPlan({ ...plan, settings })} />}
+      {plan && <YearEnd plan={plan} onChange={(p) => setPlan({ ...plan, ...p })} />}
+      {plan && <BonusCalendar today={plan.today ?? ''} />}
       {plan && <Limits plan={plan} onChange={(limits) => setPlan({ ...plan, limits })} />}
       <DriverPhones />
       {msg && <p className="err small">{msg}</p>}
@@ -761,6 +789,8 @@ function Limits({ plan, onChange }: { plan: Plan; onChange: (limits: Record<stri
   };
   const sorted = [...drivers].sort((a, c) => a.name.localeCompare(c.name, 'de'));
   const month = (plan.today ?? '').slice(0, 7);
+  // the mini job year with or without the tips (D-525), per computer
+  const [tips, setTips] = useState(loadMinijobTips);
   // the mini job limit follows the minimum wage (D-478): in December a note, from January a button for the old figure
   const year = Number(month.slice(0, 4));
   const nextCap = minijobCap(year + 1);
@@ -790,11 +820,24 @@ function Limits({ plan, onChange }: { plan: Plan; onChange: (limits: Record<stri
         // the year of those with a mini job limit (D-504): 12 times the monthly limit
         const rows = sorted
           .filter((d) => plan.limits?.[d.id] != null && plan.limits[d.id]! <= minijobCap(year))
-          .map((d) => ({ d, pay: yearPay(plan.earnings, plan.month_closed, d.id, year, month) }))
+          .map((d) => ({ d, pay: yearPay(plan.earnings, plan.month_closed, d.id, year, month, { tips }) }))
           .filter((x) => x.pay > 0);
         return rows.length > 0 ? (
           <p className="small" data-testid="limits-year">
-            Jahr {year} bisher (inkl. Trinkgeld, Grenze 12 × {euro(minijobCap(year))} = {euro(12 * minijobCap(year))}):{' '}
+            Jahr {year} bisher ({tips ? 'inkl.' : 'ohne'} Trinkgeld, Grenze 12 × {euro(minijobCap(year))} = {euro(12 * minijobCap(year))}){' '}
+            <label title="Trinkgeld der Kunden ist steuerfrei und zählt nicht zum Verdienst für die Minijob-Grenze; eingeschaltet rechnet Liefo vorsichtig mit">
+              <input
+                type="checkbox"
+                checked={tips}
+                onChange={(e) => {
+                  saveMinijobTips(e.target.checked);
+                  setTips(e.target.checked);
+                }}
+                data-testid="limits-year-tips"
+              />{' '}
+              Trinkgeld mitzählen
+            </label>
+            :{' '}
             {rows.map((x, i) => (
               <span key={x.d.id} className={x.pay > 12 * minijobCap(year) ? 'warn' : undefined}>
                 {i ? ', ' : ''}
@@ -906,6 +949,8 @@ function ProposalBox({
         monthMinutes: Object.fromEntries(Object.entries(plan.month_minutes ?? {}).map(([id, m]) => [id, m.driven_min + m.planned_min])),
         avg24: plan.avg_24w,
         weekLaw: plan.week_law,
+        // on leave that day (D-518)
+        leave: plan.leave,
       },
       plan.wishes,
       day,
@@ -989,7 +1034,7 @@ function ProposalBox({
               </tbody>
             </table>
           )}
-          {(shown.gaps.length > 0 || shown.overLimit.length > 0 || shown.overWeek.length > 0 || shown.overRules.length > 0 || shown.overAvg.length > 0 || shown.overLaw.length > 0) && (
+          {(shown.gaps.length > 0 || shown.overLimit.length > 0 || shown.overWeek.length > 0 || shown.overRules.length > 0 || shown.overAvg.length > 0 || shown.overLaw.length > 0 || shown.onLeave.length > 0) && (
             <p className="small" data-testid="proposal-gaps">
               {shown.gaps.length > 0 && <span className="err">Danach fehlen noch Fahrer: {hoursText(shown.gaps)}. </span>}
               {shown.overLimit.length > 0 && <span className="warn">Über der Verdienstgrenze, nicht vorgeschlagen: {shown.overLimit.join(', ')}. </span>}
@@ -1000,6 +1045,12 @@ function ProposalBox({
                 <span className="warn" data-testid="propose-over-law">
                   {' '}
                   Damit über 60 h in der Woche, nicht vorgeschlagen: {shown.overLaw.join(', ')}.
+                </span>
+              )}
+              {shown.onLeave.length > 0 && (
+                <span className="warn" data-testid="propose-on-leave">
+                  {' '}
+                  Urlaub eingetragen, nicht vorgeschlagen: {shown.onLeave.join(', ')}.
                 </span>
               )}
               {shown.gaps.length > 0 && (
@@ -3193,6 +3244,12 @@ function DriverExtras({ plan, driverId, name, names }: { plan: Plan; driverId: s
   const [leave, setLeave] = useState(plan.leave?.[driverId] ?? []);
   const [leaveFrom, setLeaveFrom] = useState('');
   const [leaveTo, setLeaveTo] = useState('');
+  // carried into the next year (D-520), the note on leave left (D-516)
+  const ly = plan.leave_year?.[driverId];
+  const carryYear = Number((plan.today ?? '').slice(5, 7)) <= 3 ? Number((plan.today ?? '').slice(0, 4)) - 1 : Number((plan.today ?? '').slice(0, 4));
+  const showCarry = ['12', '01', '02', '03'].includes((plan.today ?? '').slice(5, 7));
+  const [carry, setCarry] = useState(plan.leave_carry?.[driverId]?.year === carryYear ? String(plan.leave_carry[driverId]!.days).replace('.', ',') : '');
+  const [leaveNotice, setLeaveNotice] = useState(plan.leave_notice?.[driverId] ?? null);
   // the instructions for a new driver (D-507): the important templates of this computer
   const firstTexts = loadTemplates().filter((t) => loadNoticeTemplateOpts()[t]?.confirm);
   const [firstPick, setFirstPick] = useState<string[] | null>(null);
@@ -3396,6 +3453,60 @@ function DriverExtras({ plan, driverId, name, names }: { plan: Plan; driverId: s
               </button>
             </span>
           ))}
+          {ly && ly.sick_back > 0 && (
+            // sick with an eAU during the leave (D-519), § 9 BUrlG
+            <span data-testid="driver-leave-sick-back"> · {String(ly.sick_back).replace('.', ',')} wegen Krankheit (eAU) zurückgebucht</span>
+          )}
+          {ly && ly.carry > 0 && (
+            <span data-testid="driver-leave-carry-info">
+              {' '}
+              · aus {ly.year - 1} übertragen {String(ly.carry).replace('.', ',')}
+              {ly.carry_left > 0 ? `, davon noch ${String(ly.carry_left).replace('.', ',')} bis 31.03.` : ly.carry_lapsed > 0 ? `, ${String(ly.carry_lapsed).replace('.', ',')} am 31.03. verfallen` : ', genommen'}
+            </span>
+          )}
+          {ly && <span data-testid="driver-leave-left"> · übrig {String(ly.left).replace('.', ',')}</span>}
+          {(leaveNotice || (ly?.left ?? 0) > 0) && (
+            // the note on leave left (D-516): without it the leave by law does not lapse
+            <span data-testid="driver-leave-notice">
+              <br />
+              {leaveNotice
+                ? `Hinweis auf Resturlaub (${String(leaveNotice.left).replace('.', ',')} Tage) ${dm(berlinDay(leaveNotice.at))} geschickt, ${leaveNotice.read_at ? `gelesen ${dm(berlinDay(leaveNotice.read_at))}` : 'noch nicht gelesen'}.`
+                : 'Noch kein Hinweis auf den Resturlaub geschickt.'}{' '}
+              {(ly?.left ?? 0) > 0 && (
+                <button
+                  className="btn small"
+                  onClick={() =>
+                    void b.leaveNotice([driverId]).then((r) => {
+                      if ('error' in r) setMsg(r.error);
+                      else if (r.leave_notice[driverId]) setLeaveNotice({ ...r.leave_notice[driverId]!, read_at: null });
+                    })
+                  }
+                  data-testid="driver-leave-notice-send"
+                >
+                  Hinweis schicken
+                </button>
+              )}
+            </span>
+          )}
+          {showCarry && (
+            // carried into the next year until 31.03. (D-520), § 7 (3) BUrlG
+            <span data-testid="driver-leave-carry">
+              <br />
+              Übertrag {carryYear} → {carryYear + 1}:{' '}
+              <input value={carry} onChange={(e) => setCarry(e.target.value)} inputMode="decimal" placeholder="0" aria-label="Übertragene Urlaubstage" style={{ width: '3.5rem' }} data-testid="driver-leave-carry-days" /> Tage{' '}
+              <button
+                className="btn small"
+                onClick={() => {
+                  const n = carry.trim() ? Number(carry.replace(',', '.')) : null;
+                  void b.leaveCarry(driverId, n).then((r) => setMsg('error' in r ? r.error : n ? `Übertrag gespeichert, bis 31.03.${carryYear + 1} zu nehmen.` : 'Übertrag entfernt.'));
+                }}
+                data-testid="driver-leave-carry-save"
+              >
+                Speichern
+              </button>{' '}
+              <span className="muted">nur aus dringenden Gründen; verfällt am 31.03.</span>
+            </span>
+          )}
           <br />
           <input type="date" value={leaveFrom} onChange={(e) => setLeaveFrom(e.target.value)} aria-label="Urlaub von" data-testid="driver-leave-from" />–
           <input type="date" value={leaveTo} onChange={(e) => setLeaveTo(e.target.value)} aria-label="Urlaub bis" data-testid="driver-leave-to" />{' '}
