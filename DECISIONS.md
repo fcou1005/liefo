@@ -1486,7 +1486,7 @@ Die Spalten und die Tabelle kommen mit `20261210000001_bonus_free_swap.sql` (bis
 
 **D-704 Kein Tempo-Lohn in der Schwangerschaft.** Fahrerkarte und Prüfung weisen bei Schwangeren darauf hin, dass Bezahlung pro Lieferung und km Arbeit mit Tempo-Lohn ist und nach Stunden bezahlt werden muss (§ 11 Abs. 6 Nr. 1 MuSchG).
 
-**D-705 Notruf-Knopf.** „SOS“ in der Fahrer-App zeigt 112 und 110 zum Antippen und alarmiert auf Wunsch die Alarm-Handys sofort, mit Standort, wenn das Handy ihn hergibt (OpenStreetMap-Link), höchstens einmal je Minute (`/driver/sos`, `sosLog`).
+**D-705 Notruf-Knopf.** „SOS“ in der Fahrer-App zeigt 112 und 110 zum Antippen und alarmiert auf Wunsch die Alarm-Handys sofort, mit Standort, wenn das Handy ihn hergibt (OpenStreetMap-Link), höchstens einmal je Minute (`/driver/sos`, `sosLog`). Erreicht der Notruf kein Alarm-Handy (`sent: 0`), sagt die App das und verweist auf 112/110 und die Disposition.
 
 **D-706 Benachrichtigung der Aufsichtsbehörde.** Die Fahrerkarte druckt die Benachrichtigung nach § 27 Abs. 1 MuSchG mit Name, Entbindungstermin oder Stillzeit, Tätigkeit, Wochenstunden, Sonntagsarbeit und Gefährdungsbeurteilung (`MotherReportPrint`).
 

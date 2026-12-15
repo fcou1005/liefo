@@ -1061,7 +1061,16 @@ function SosButton() {
     const go = (at?: { lat: number; lng: number }) =>
       void remote.sos(at).then((r) => {
         setBusy(false);
-        setMsg('error' in r ? r.error : r.located ? tr('Notruf mit Standort an die Disposition gesendet.') : tr('Notruf an die Disposition gesendet (ohne Standort).'));
+        // no alarm phone reached: say so, the numbers stay beside it
+        setMsg(
+          'error' in r
+            ? r.error
+            : r.sent === 0
+              ? tr('Kein Alarm-Handy erreicht – ruf 112/110 oder die Disposition direkt an.')
+              : r.located
+                ? tr('Notruf mit Standort an die Disposition gesendet.')
+                : tr('Notruf an die Disposition gesendet (ohne Standort).'),
+        );
       });
     if (!navigator.geolocation) return go();
     navigator.geolocation.getCurrentPosition(

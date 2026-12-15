@@ -422,6 +422,7 @@ const TEXTS: Record<string, [string, string, string]> = {
   'Rettung/Feuerwehr': ['Ambulance/fire', 'Ambulans/itfaiye', 'الإسعاف/الإطفاء'],
   Polizei: ['Police', 'Polis', 'الشرطة'],
   Schließen: ['Close', 'Kapat', 'إغلاق'],
+  'Kein Alarm-Handy erreicht – ruf 112/110 oder die Disposition direkt an.': ['No alarm phone reached – call 112/110 or dispatch directly.', 'Hiçbir alarm telefonuna ulaşılamadı – 112/110 veya sevk merkezini doğrudan ara.', 'لم يتم الوصول إلى أي هاتف إنذار – اتصل بـ 112/110 أو بالإرسال مباشرة.'],
   'Disposition alarmieren': ['Alert dispatch', 'Sevk merkezini uyar', 'تنبيه الإرسال'],
   'Notruf mit Standort an die Disposition gesendet.': ['Emergency call with your location sent to dispatch.', 'Konumunla birlikte acil çağrı sevk merkezine gönderildi.', 'تم إرسال نداء الطوارئ مع موقعك إلى الإرسال.'],
   'Notruf an die Disposition gesendet (ohne Standort).': ['Emergency call sent to dispatch (without location).', 'Acil çağrı sevk merkezine gönderildi (konumsuz).', 'تم إرسال نداء الطوارئ إلى الإرسال (بدون موقع).'],

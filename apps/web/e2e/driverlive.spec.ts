@@ -2151,6 +2151,7 @@ test('driver app live: looking for work before the end, free weeks and her prote
 test('driver app live: the emergency button, the law for all and his school days in the week (D-705, D-714, D-715)', async ({ page, context }) => {
   const plan = { wishes: [], offers: [], open_shifts: [], mother_notice: { law_url: 'https://www.gesetze-im-internet.de/muschg_2018/' }, vocational: [{ day: '2026-12-22', end: 780 }] };
   const sos: unknown[] = [];
+  let sosSent = 2;
   await page.route('**/functions/v1/liefo/**', async (route) => {
     const req = route.request();
     const path = new URL(req.url()).pathname.replace(/.*\/liefo/, '');
@@ -2162,7 +2163,7 @@ test('driver app live: the emergency button, the law for all and his school days
     if (path === '/driver/sos') {
       const body = JSON.parse(req.postData() ?? '{}') as { lat?: number };
       sos.push(body);
-      return json({ sent: 2, located: body.lat != null });
+      return json({ sent: sosSent, located: body.lat != null });
     }
     return json({ ...plan, running: false });
   });
@@ -2187,7 +2188,13 @@ test('driver app live: the emergency button, the law for all and his school days
   await expect(panel.getByTestId('driver-sos-110')).toHaveAttribute('href', 'tel:110');
   await panel.getByTestId('driver-sos-send').click();
   await expect(panel.getByTestId('driver-sos-msg')).toHaveText('Notruf mit Standort an die Disposition gesendet.');
-  expect(sos).toEqual([{ lat: 48.7758, lng: 9.1829 }]);
+  expect(sos[0]).toEqual({ lat: 48.7758, lng: 9.1829 });
   await expect(panel.getByTestId('driver-sos-send')).toBeDisabled();
   await page.screenshot({ path: 'test-results/driver-sos-49.png' });
+  // no alarm phone reached: the driver is told to call himself
+  sosSent = 0;
+  await panel.getByTestId('driver-sos-close').click();
+  await page.getByTestId('driver-sos').click();
+  await page.getByTestId('driver-sos-send').click();
+  await expect(page.getByTestId('driver-sos-msg')).toHaveText('Kein Alarm-Handy erreicht – ruf 112/110 oder die Disposition direkt an.');
 });
