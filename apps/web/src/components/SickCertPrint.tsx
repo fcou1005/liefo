@@ -64,6 +64,14 @@ export function SickCertPrint({ c, generatedAt }: { c: SickCert; generatedAt: nu
               <th>Trinkgeld (nicht Arbeitsentgelt)</th>
               <td>{euro(c.tips_cents)}</td>
             </tr>
+            <tr>
+              <th>Vorerkrankungen 12 Monate</th>
+              {/* the sick calls before (D-662) and six new weeks (D-657) */}
+              <td data-testid="sick-cert-prior">
+                {c.prior?.length ? c.prior.map((p) => `${dmy(p.from)}–${dmy(p.until)} (${p.days} Tage)`).join(', ') : 'keine'}
+                {c.renewed ? `; neuer Anspruch nach § 3 Abs. 1 Satz 2 EFZG (${c.renewed === '6m' ? '6 Monate ohne' : '12 Monate seit Beginn'})` : ''}
+              </td>
+            </tr>
           </tbody>
         </table>
         <footer>Erstellt {new Date(generatedAt).toLocaleString('de-DE', { timeZone: 'Europe/Berlin', dateStyle: 'short', timeStyle: 'short' })} aus Liefo. Netto und Beiträge rechnet das Lohnbüro.</footer>

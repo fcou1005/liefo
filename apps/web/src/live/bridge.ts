@@ -541,8 +541,8 @@ class LiveBridge {
     day: string,
     window: { fromMin: number; toMin: number } | null,
     force = false,
-  ): Promise<(ShiftPlan & { push: { sent: number; failed: number } }) | { error: string; law?: boolean }> {
-    const r = await this.post<ShiftPlan & { push: { sent: number; failed: number } }>(
+  ): Promise<(ShiftPlan & { push: { sent: number; failed: number }; authority_hint?: string }) | { error: string; law?: boolean }> {
+    const r = await this.post<ShiftPlan & { push: { sent: number; failed: number }; authority_hint?: string }>(
       '/console/shift-confirm',
       window ? { driver_id: driverId, day, from_min: window.fromMin, to_min: window.toMin, ...(force ? { force: true } : {}) } : { driver_id: driverId, day, clear: true },
     );
@@ -730,6 +730,11 @@ class LiveBridge {
     const r = await this.post<SickCert>('/console/sick-cert', { driver_id: driverId, from });
     return r.status === 200 ? r.body : { error: errorText(r) };
   }
+  /** The week he tapped as free time to settle the time account (D-663). */
+  async settleTake(driverId: string): Promise<{ settle_free: { from: string; to: string }[] } | { error: string }> {
+    const r = await this.post<{ settle_free: { from: string; to: string }[] }>('/console/settle-take', { driver_id: driverId });
+    return r.status === 200 ? r.body : { error: errorText(r) };
+  }
   /** Ice counted like rain for the need and the bonus (D-648). */
   async iceBoost(on: boolean): Promise<{ ice_boost: boolean } | { error: string }> {
     const r = await this.post<{ ice_boost: boolean }>('/console/ice-boost', { on });
@@ -816,6 +821,8 @@ class LiveBridge {
       motherReported?: string | null;
       nachweisAt?: string | null;
       fixedSignedAt?: string | null;
+      motherWorkBefore?: boolean;
+      school?: boolean;
     } = {},
   ): Promise<{ employment: Record<string, Employment>; after_exit?: { driver_id: string; day: string }[] } | { error: string }> {
     const r = await this.post<{ employment: Record<string, Employment>; after_exit?: { driver_id: string; day: string }[] }>('/console/employment', {
@@ -835,6 +842,9 @@ class LiveBridge {
       ...(more.motherReported !== undefined ? { mother_reported: more.motherReported } : {}),
       ...(more.nachweisAt !== undefined ? { nachweis_at: more.nachweisAt } : {}),
       ...(more.fixedSignedAt !== undefined ? { fixed_signed_at: more.fixedSignedAt } : {}),
+      // working on before the birth (D-659), a pupil (D-666)
+      ...(more.motherWorkBefore !== undefined ? { mother_work_before: more.motherWorkBefore } : {}),
+      ...(more.school !== undefined ? { school: more.school } : {}),
     });
     return r.status === 200 ? r.body : { error: errorText(r) };
   }
@@ -940,12 +950,13 @@ class LiveBridge {
     dueMin?: number | null,
     reId?: number | null,
     choices?: string[],
+    choiceRanges?: { from: string; to: string }[],
   ): Promise<{ message: DirectMessage | null; push?: { sent: number; failed: number } } | { error: string }> {
     // with a deadline for the answer (D-383), as the answer to his words (D-445)
     const r = await this.post<{ message: DirectMessage | null; push?: { sent: number; failed: number } }>(
       '/console/driver-message',
       // answers to tap (D-647)
-      text === null ? { driver_id: driverId, clear: true } : { driver_id: driverId, text, ...(dueMin ? { due_min: dueMin } : {}), ...(reId ? { re_id: reId } : {}), ...(choices?.length ? { choices } : {}) },
+      text === null ? { driver_id: driverId, clear: true } : { driver_id: driverId, text, ...(dueMin ? { due_min: dueMin } : {}), ...(reId ? { re_id: reId } : {}), ...(choices?.length ? { choices } : {}), ...(choiceRanges?.length ? { choice_ranges: choiceRanges } : {}) },
     );
     return r.status === 200 ? r.body : { error: errorText(r) };
   }
@@ -1934,6 +1945,9 @@ export interface ShiftPlan {
   /** Ice counted like rain (D-648), the authority for the notice under 18 (D-655), the night ban in hours by month (D-651). */
   ice_boost?: boolean;
   youth_authority?: string | null;
+  /** Opening hours of the restaurants for the printed week plan (D-675), free weeks to settle (D-663). */
+  opening_hours?: { id: string; name: string; hours: Record<string, [number, number] | null> }[];
+  settle_free?: Record<string, { from: string; to: string }[]>;
   mother_block?: Record<string, Record<string, number>>;
 }
 /** The probation at a glance (D-608). */
@@ -1973,6 +1987,8 @@ export interface Employment {
   motherReported?: string;
   nachweisAt?: string;
   fixedSignedAt?: string;
+  motherWorkBefore?: boolean;
+  school?: boolean;
 }
 /** A wish of the leave round on paper (D-628), with the week that would fit instead (D-646). */
 export interface LeaveDraftItem {
@@ -2003,6 +2019,9 @@ export interface SickCert {
   tips_cents: number;
   work_days: number;
   topup_cents: number;
+  /** The sick calls of the 12 months before (D-662); six new weeks for the same sickness (D-657). */
+  prior?: { from: string; until: string; days: number }[];
+  renewed?: '6m' | '12m';
 }
 /** Sick calls as one sickness (D-618): days so far and the first day without sick pay. */
 export interface SickChain {
@@ -2010,6 +2029,8 @@ export interface SickChain {
   until: string;
   days: number;
   unpaid_from: string | null;
+  /** Six new weeks for the same sickness (D-657). */
+  renewed?: '6m' | '12m';
 }
 /** The round for next year's leave (D-582). */
 export interface LeaveRound {
@@ -2244,8 +2265,10 @@ export interface DirectMessage {
   dueAlarmedAt?: number;
   /** His words the dispatcher answered (D-445). */
   re?: string;
-  /** Answers to tap (D-647). */
+  /** Answers to tap (D-647), the weeks behind them and the one he tapped (D-663). */
   choices?: string[];
+  choiceRanges?: { from: string; to: string }[];
+  choiceIndex?: number;
 }
 
 /** To whom a notice goes (D-322). */

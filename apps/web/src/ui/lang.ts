@@ -395,6 +395,13 @@ const TEXTS: Record<string, [string, string, string]> = {
   'befristet bis {d}': ['fixed term until {d}', '{d} tarihine kadar süreli', 'محدد المدة حتى {d}'],
   'Austritt {d}': ['Leaving {d}', 'Ayrılış {d}', 'المغادرة {d}'],
   '{h} pro Woche vereinbart': ['{h} a week agreed', 'haftada {h} kararlaştırıldı', '{h} أسبوعيًا متفق عليها'],
+  // his wage, leave and the youth law (D-664, D-672, D-673)
+  'Stundenlohn {w}': ['Hourly wage {w}', 'Saatlik ücret {w}', 'الأجر بالساعة {w}'],
+  'ab {d}: {w}': ['from {d}: {w}', '{d} itibarıyla: {w}', 'من {d}: {w}'],
+  'Urlaub mindestens {n} Tage (Jugendarbeitsschutzgesetz)': ['Leave at least {n} days (Youth Employment Protection Act)', 'En az {n} gün izin (Genç İşçileri Koruma Kanunu)', 'إجازة {n} يومًا على الأقل (قانون حماية الشباب العاملين)'],
+  'Für dich gilt das Jugendarbeitsschutzgesetz.': ['The Youth Employment Protection Act applies to you.', 'Genç İşçileri Koruma Kanunu senin için geçerli.', 'ينطبق عليك قانون حماية الشباب العاملين.'],
+  'Gesetz lesen': ['Read the law', 'Kanunu oku', 'اقرأ القانون'],
+  'Aufsichtsbehörde: {a}': ['Supervisory authority: {a}', 'Denetim makamı: {a}', 'جهة الرقابة: {a}'],
 };
 
 const COL: Record<Exclude<Lang, 'de'>, 0 | 1 | 2> = { en: 0, tr: 1, ar: 2 };

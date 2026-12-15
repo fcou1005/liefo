@@ -2045,9 +2045,9 @@ test('live tab: late and check-in markers, cover click, rain bonus, reliable thr
   const pc = page.getByTestId('payroll-columns');
   await pc.locator('> summary').click();
   // the columns for night, Sunday, holiday and sick (D-306, D-313) are off here too
-  for (const k of ['id', 'pno', 'from', 'to', 'tips', 'bonus', 'night', 'sunday', 'holiday', 'high', 'sick', 'topup', 'eau', 'child', 'child_days', 'leave', 'leave_pay', 'holiday_off', 'payout', 'sick_wait', 'account', 'sick_over', 'mother']) await pc.getByTestId(`payroll-col-${k}`).uncheck();
+  for (const k of ['id', 'pno', 'from', 'to', 'tips', 'bonus', 'night', 'sunday', 'holiday', 'high', 'sick', 'topup', 'eau', 'child', 'child_days', 'leave', 'leave_pay', 'holiday_off', 'payout', 'sick_wait', 'account', 'sick_over', 'mother', 'midijob']) await pc.getByTestId(`payroll-col-${k}`).uncheck();
   await pc.getByTestId('payroll-sep').selectOption(',');
-  await expect(pc.locator('> summary')).toHaveText('Spalten (7/30, Komma)');
+  await expect(pc.locator('> summary')).toHaveText('Spalten (7/31, Komma)');
   await page.getByTestId('timesheet').screenshot({ path: 'test-results/payroll-columns.png' });
   const dl = page.waitForEvent('download');
   await page.getByTestId('payroll-csv').click();
@@ -2247,7 +2247,7 @@ test('live tab: shift start bar, late start offered, holidays, all red cells, dr
   await page.getByTestId('payroll-check-go').click();
   const csv = await (await (await dl).createReadStream()).toArray().then((b) => Buffer.concat(b).toString('utf8'));
   expect(csv.split('\r\n')[0]).toBe(
-    'Monat;Fahrer;Fahrer-ID;Personalnummer;Tage;Std. gefahren;Pause Min. gesamt;Arbeitszeit Std.;Verdienst EUR (inkl. Trinkgeld);davon Trinkgeld EUR;Zuschlag EUR;Pausenregel zu kurz (Tage);Std. ab 20 Uhr;Std. Sonntag;Std. Feiertag;Std. 150 % Weihnachten/1. Mai;Krank (Std. laut Plan);eAU fehlt (Tage);Kind krank (Std. laut Plan);Aufstockung Mindestlohn EUR;Kind krank Tage;Urlaubstage;Urlaubsentgelt EUR;Feiertag frei Std. (EFZG);Urlaubsabgeltung EUR;Krank in der Wartezeit Std. (EFZG);Zeitkonto Saldo Std.;Krank nach 6 Wochen Std. (EFZG);Mutterschutz gesperrt Std. (§ 18 MuSchG)',
+    'Monat;Fahrer;Fahrer-ID;Personalnummer;Tage;Std. gefahren;Pause Min. gesamt;Arbeitszeit Std.;Verdienst EUR (inkl. Trinkgeld);davon Trinkgeld EUR;Zuschlag EUR;Pausenregel zu kurz (Tage);Std. ab 20 Uhr;Std. Sonntag;Std. Feiertag;Std. 150 % Weihnachten/1. Mai;Krank (Std. laut Plan);eAU fehlt (Tage);Kind krank (Std. laut Plan);Aufstockung Mindestlohn EUR;Kind krank Tage;Urlaubstage;Urlaubsentgelt EUR;Feiertag frei Std. (EFZG);Urlaubsabgeltung EUR;Krank in der Wartezeit Std. (EFZG);Zeitkonto Saldo Std.;Krank nach 6 Wochen Std. (EFZG);Mutterschutz gesperrt Std. (§ 18 MuSchG);Midijob-Hinweis',
   );
   // 06.12. was a Sunday (D-306)
   expect(csv).toContain('12.2026;"Lea";drv_01;;2;13;40;12,3;182,00;12,00;0,00;2;0;6,5;0;0');
@@ -5270,4 +5270,141 @@ test('live tab: written terms, the fixed term signed, a mother reported, the sic
   await page.setViewportSize({ width: 800, height: 900 });
   await page.emulateMedia({ media: 'print' });
   await page.getByTestId('sick-cert-print').screenshot({ path: 'test-results/sick-cert-46.png' });
+});
+
+test('live tab: a Sunday in pregnancy, her protective period, a pupil, the written terms, a notice in the probation, a week taken as free time, six new weeks, earlier sicknesses and the opening hours on the week plan (D-656, D-657, D-659, D-662, D-663, D-665, D-666, D-674, D-675)', async ({ page }) => {
+  await page.addInitScript(() => {
+    window.print = () => undefined;
+  });
+  const plan = () => ({
+    today: '2026-12-21',
+    wishes: [
+      { day: '2026-12-27', driver_id: 'drv_01', first_name: 'Lena', from_min: 600, to_min: 900, confirmed_from: null, confirmed_to: null, cancelled: false },
+      { day: '2026-12-22', driver_id: 'drv_02', first_name: 'Can', from_min: 660, to_min: 960, confirmed_from: 660, confirmed_to: 960, cancelled: false },
+    ],
+    week: Array.from({ length: 7 }, (_, i) => ({ day: `2026-12-${String(21 + i).padStart(2, '0')}`, need: null })),
+    month_minutes: { drv_01: { driven_min: 600, planned_min: 300 }, drv_02: { driven_min: 1880, planned_min: 0 } },
+    employment: { drv_01: { due: '2027-03-01' }, drv_02: { entry: '2026-12-01', probation: '2027-01-31', born: '2010-03', youthExam: '2026-11-20' } },
+    work_days: { drv_01: 4, drv_02: 3 },
+    wage_floor: [{ from: '2026-06', cents: 1450 }],
+    sick_pay: {
+      drv_02: {
+        calls: [
+          { from: '2026-03-02', until: '2026-03-20', cont: false, near: null },
+          { from: '2026-11-02', until: '2026-12-21', cont: true, near: null },
+        ],
+        chains: [
+          { from: '2026-03-02', until: '2026-03-20', days: 19, unpaid_from: null },
+          { from: '2026-11-02', until: '2026-12-21', days: 50, unpaid_from: '2026-12-14', renewed: '6m' },
+        ],
+        unpaid: [{ from: '2026-12-14', to: '2026-12-21' }],
+      },
+    },
+    direct_messages: {
+      drv_02: { id: 77, at: Date.UTC(2026, 11, 21, 8), text: 'Welche Woche?', read: true, reply: 'text', replyText: 'Mo., 11.01.–Sa., 16.01.', choices: ['Mo., 04.01.–Sa., 09.01.', 'Mo., 11.01.–Sa., 16.01.'], choiceRanges: [{ from: '2027-01-04', to: '2027-01-09' }, { from: '2027-01-11', to: '2027-01-16' }], choiceIndex: 1 },
+    },
+    settle_free: {},
+    opening_hours: [{ id: 'rst_burgerwerk', name: 'Burgerwerk', hours: { '1': [660, 1320], '2': [660, 1320], '3': [660, 1320], '4': [660, 1320], '5': [660, 1380], '7': null, h: null } }],
+    settings: { max_shift_min: null, min_rest_min: null, law_rest_min: 660 },
+  });
+  const calls = await mockFunction(page, (path, body) => {
+    if (path === '/console/wishes') return plan();
+    if (path === '/console/shift-confirm')
+      return { ...plan(), push: { sent: 1, failed: 0 }, authority_hint: 'Sonn- oder Feiertagsarbeit in der Schwangerschaft: Aufsichtsbehörde benachrichtigen (§ 27 Abs. 1 Nr. 2 MuSchG, in Baden-Württemberg das Regierungspräsidium) – ihre Erklärung schriftlich aufheben.' };
+    if (path === '/console/employment') return { employment: { [String(body.driver_id)]: { school: body.school, motherWorkBefore: body.mother_work_before } }, after_exit: [] };
+    if (path === '/console/contract-hours')
+      return {
+        contract_hours: { drv_02: { from: body.from_day, weekMin: body.week_min } },
+        account: {
+          week_min: 600,
+          month: { due_min: 2000, done_min: 1880, diff_min: -120 },
+          year: { due_min: 26000, done_min: 27700, diff_min: 1700 },
+          milog: { over: [], open: [{ month: '2026-11', min: 1700, by: '2027-11-30' }], balance_min: 1700 },
+        },
+      };
+    if (path === '/console/settle-take') return { settle_free: [{ from: '2027-01-11', to: '2027-01-16' }] };
+    if (path === '/console/sick-cert')
+      return {
+        driver_id: 'drv_02',
+        first_name: 'Can',
+        last_name: 'Demir',
+        personnel_no: '1002',
+        entry: '2026-12-01',
+        week_min: 600,
+        sick_from: '2026-11-02',
+        sick_until: '2026-12-21',
+        days: 50,
+        paid_until: '2026-12-13',
+        unpaid_from: '2026-12-14',
+        month: '2026-10',
+        work_min: 2580,
+        gross_cents: 61200,
+        tips_cents: 3400,
+        work_days: 11,
+        topup_cents: 0,
+        prior: [{ from: '2026-03-02', until: '2026-03-20', days: 19 }],
+        renewed: '6m',
+      };
+    return undefined;
+  });
+  await page.clock.install({ time: new Date('2026-12-21T15:00:00Z') });
+  await startLive(page);
+  await expect(page.getByTestId('live-status')).toHaveText('live');
+  await page.getByTestId('wishes-load').click();
+  // a Sunday in pregnancy (D-656): the authority to tell
+  await page.getByTestId('wish-row').first().getByTestId('shift-confirm').click();
+  await expect(page.getByTestId('shift-note')).toContainText('Lena: bestätigt, per Push benachrichtigt. Sonn- oder Feiertagsarbeit in der Schwangerschaft: Aufsichtsbehörde benachrichtigen');
+  await page.getByTestId('shift-note').screenshot({ path: 'test-results/sunday-mother-47.png' });
+  // the opening hours on the week plan (D-675)
+  await page.getByTestId('weekplan-btn').click();
+  await expect(page.getByTestId('weekplan-opening')).toHaveText('Öffnungszeiten: Burgerwerk Mo–Do 11–22, Fr 11–23, So Ruhetag, Feiertag Ruhetag');
+  await page.keyboard.press('Escape');
+  // her protective period (D-659)
+  await page.getByTestId('driver-search').fill('Lena');
+  let card = page.getByTestId('month-hours');
+  await card.getByTestId('driver-mother-work-before').check();
+  await card.getByTestId('driver-employment-save').click();
+  await expect.poll(() => calls.find((c) => c.path === '/console/employment')?.body).toMatchObject({ driver_id: 'drv_01', mother_work_before: true });
+  await card.getByTestId('driver-mother').screenshot({ path: 'test-results/mother-work-before-47.png' });
+  // a pupil (D-666), the written terms (D-665) and a notice in the probation (D-674)
+  await page.getByTestId('driver-search').fill('Can');
+  card = page.getByTestId('month-hours');
+  await card.getByTestId('driver-school').check();
+  await card.getByTestId('driver-employment-save').click();
+  await expect.poll(() => calls.filter((c) => c.path === '/console/employment').at(-1)?.body).toMatchObject({ driver_id: 'drv_02', school: true, mother_work_before: false });
+  await card.getByTestId('driver-contract-hours-h').fill('10');
+  await card.getByTestId('driver-terms-print').click();
+  const terms = page.getByTestId('contract-terms-print');
+  await expect(terms).toContainText('Beginn01.12.2026');
+  await expect(terms).toContainText('Probezeit bis31.01.2027 (Kündigungsfrist zwei Wochen, § 622 Abs. 3 BGB)');
+  await expect(terms).toContainText('Arbeitszeit10 Stunden pro Woche an 3 Tagen');
+  await expect(terms).toContainText(/Entgelt14,50\s€ pro Stunde brutto/);
+  await expect(terms).toContainText('Urlaub15 Arbeitstage im Kalenderjahr');
+  await page.setViewportSize({ width: 800, height: 1100 });
+  await page.emulateMedia({ media: 'print' });
+  await terms.screenshot({ path: 'test-results/contract-terms-47.png' });
+  await page.emulateMedia({ media: 'screen' });
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await card.getByTestId('driver-probation-notice-day').fill('2027-01-25');
+  await card.getByTestId('driver-probation-notice-print').click();
+  const notice = page.getByTestId('probation-notice-print');
+  await expect(notice).toContainText('mit einer Frist von zwei Wochen zum 08.02.2027');
+  await expect(notice).toContainText('Zugang spätestens am letzten Tag der Probezeit (31.01.2027).');
+  await page.setViewportSize({ width: 800, height: 1100 });
+  await page.emulateMedia({ media: 'print' });
+  await notice.screenshot({ path: 'test-results/probation-notice-47.png' });
+  await page.emulateMedia({ media: 'screen' });
+  await page.setViewportSize({ width: 1280, height: 900 });
+  // six new weeks (D-657) and the earlier sicknesses on the certificate (D-662)
+  await expect(card.getByTestId('driver-sick-renewed-2026-11-02')).toHaveText(' Neue sechs Wochen: 6 Monate nicht wegen dieser Krankheit krank (§ 3 Abs. 1 Satz 2 EFZG).');
+  await card.getByTestId('driver-sick-pay').screenshot({ path: 'test-results/sick-renewed-47.png' });
+  await card.getByTestId('driver-sick-cert-2026-11-02').click();
+  await expect(page.getByTestId('sick-cert-prior')).toHaveText('02.03.2026–20.03.2026 (19 Tage); neuer Anspruch nach § 3 Abs. 1 Satz 2 EFZG (6 Monate ohne)');
+  // the week he tapped as free time (D-663)
+  await card.getByTestId('driver-contract-hours-save').click();
+  await expect(card.getByTestId('driver-settle-chosen')).toContainText('Gewählt: Mo., 11.01.–Sa., 16.01.');
+  await card.getByTestId('driver-settle-take').click();
+  await expect(card.getByTestId('driver-settle-chosen')).toHaveText(' Gewählt: Mo., 11.01.–Sa., 16.01. · als Freizeitausgleich eingetragen');
+  expect(calls.filter((c) => c.path === '/console/settle-take').map((c) => c.body)).toEqual([expect.objectContaining({ driver_id: 'drv_02' })]);
+  await card.getByTestId('driver-contract-hours').screenshot({ path: 'test-results/settle-take-47.png' });
 });

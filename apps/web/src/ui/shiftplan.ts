@@ -856,3 +856,19 @@ export function driverCardLines(x: {
   if (x.moreUntil) lines.push(`Will mehr Stunden bis ${dm(x.moreUntil)}`);
   return lines;
 }
+
+/**
+ * The leave a contract names at least (D-665): four weeks by § 3 BUrlG, under 18 by § 19 JArbSchG (30, 27 or 25
+ * working days by the age at the start of the year), for his days per week.
+ */
+export function termsLeaveDays(perWeek: number, born: string | undefined, year: number): number {
+  const werktage = born && born >= `${year - 16}-01` ? 30 : born && born >= `${year - 17}-01` ? 27 : born && born >= `${year - 18}-01` ? 25 : 24;
+  return Math.round(((werktage * Math.min(6, Math.max(1, perWeek))) / 6) * 2) / 2;
+}
+
+/** The end of a notice in the probation (D-674), § 622 (3) BGB: two weeks from the day it is received; late after the probation's end. */
+export function probationNoticeEnd(received: string, probationEnd: string | undefined): { end: string; late: boolean } {
+  const d = new Date(`${received}T12:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + 14);
+  return { end: d.toISOString().slice(0, 10), late: !!probationEnd && received > probationEnd };
+}

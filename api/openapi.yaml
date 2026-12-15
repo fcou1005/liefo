@@ -341,8 +341,23 @@ paths:
         content: { application/json: { schema: { $ref: '#/components/schemas/OpeningHours' } } }
       responses:
         '200':
-          description: Gespeicherte Öffnungszeiten
-          content: { application/json: { schema: { $ref: '#/components/schemas/OpeningHours' } } }
+          description: 'Gespeicherte Öffnungszeiten; `affected` nennt bestätigte Schichten der nächsten 14 Tage, die jetzt außerhalb liegen (D-661)'
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - { $ref: '#/components/schemas/OpeningHours' }
+                  - type: object
+                    properties:
+                      affected:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            driver_id: { type: string }
+                            day: { type: string, format: date }
+                            from_min: { type: integer }
+                            to_min: { type: integer }
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
   /api/v1/orders/{id}:
@@ -636,7 +651,7 @@ components:
       properties:
         hours:
           type: [object, 'null']
-          description: 'Wochentag 1 (Montag) bis 7 (Sonntag): [von, bis] in Minuten nach Mitternacht, Viertelstunden, oder null für Ruhetag; fehlende Tage ohne Einschränkung (D-645)'
+          description: 'Wochentag 1 (Montag) bis 7 (Sonntag), dazu h für Feiertage in Baden-Württemberg (D-671): [von, bis] in Minuten nach Mitternacht, Viertelstunden, oder null für Ruhetag; fehlende Tage ohne Einschränkung (D-645)'
           additionalProperties:
             type: [array, 'null']
             items: { type: integer, minimum: 0, maximum: 1440, multipleOf: 15 }
@@ -652,6 +667,7 @@ components:
         webhook_url: { type: string }
         delivery_radius_m: { type: integer }
         closes_today_min: { type: [integer, 'null'], description: 'Heute früher geschlossen ab dieser Minute nach Mitternacht (D-606, D-631)' }
+        last_order_today_min: { type: [integer, 'null'], description: 'Letzte Bestellung heute: vor dem früheren Schluss oder Ende der Öffnungszeit (D-670)' }
     WebhookEvent:
       type: object
       properties:

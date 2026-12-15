@@ -1387,3 +1387,44 @@ Die Spalten und die Tabelle kommen mit `20261210000001_bonus_free_swap.sql` (bis
 **D-654 Garantielöhne mitziehen.** Statt eines Knopfs „auf 14,60 € anheben“ (die Aufstockung auf den Mindestlohn rechnet Liefo ohnehin) hebt „Garantielöhne mitziehen“ Garantielöhne über dem Mindestlohn ab Januar um denselben Schritt an (2027: 0,70 €), und „Fahrer darunter informieren“ schreibt den Fahrern unter dem neuen Mindestlohn (`/console/wage-year`).
 
 **D-655 Aushang Jugendliche.** Mit Fahrern unter 18 fragt der Schichtplan nach der Aufsichtsbehörde; der gedruckte Wochenplan nennt das Gesetz und die Anschrift (§ 47 JArbSchG), die Eintrittsprüfung erinnert, solange sie fehlt.
+
+**D-656 Sonntag in der Schwangerschaft.** Bestätigt die Disposition eine Sonn- oder Feiertagsschicht einer Schwangeren „trotzdem“, sagt Liefo dazu, dass die Aufsichtsbehörde zu benachrichtigen ist (§ 27 Abs. 1 Nr. 2 MuSchG) und ihre Erklärung schriftlich aufzuheben ist (`authority_hint`).
+
+**D-657 Sechs neue Wochen.** Ist eine Krankmeldung als dieselbe Krankheit markiert, beginnt trotzdem ein neuer Anspruch, wenn sie sechs Monate nicht deswegen krank war oder seit Beginn der ersten Krankmeldung zwölf Monate vergangen sind (§ 3 Abs. 1 Satz 2 EFZG; `efzgChains` mit `renewed`).
+
+**D-658 BEM.** Mehr als 42 Krankheitstage in 12 Monaten: die 18-Uhr-Meldung erinnert einmal im Jahr an das Betriebliche Eingliederungsmanagement (§ 167 Abs. 2 SGB IX), die Prüfung zeigt es.
+
+**D-659 Schutzfristen als Abwesenheit.** Mit dem Entbindungstag sind sechs Wochen davor bis acht Wochen danach Abwesenheit (`motherAbsences`), ohne Einträge in der Datenbank; „arbeitet in den 6 Wochen davor auf eigenen Wunsch“ kürzt auf die Zeit danach.
+
+**D-660 Bedarf nach Öffnungszeiten.** In Stunden, in denen kein Restaurant offen hat, ist der Bedarf 0 (`openNeedCut`). Ein Restaurant ohne Öffnungszeiten gilt als offen, damit nichts unerwartet wegfällt.
+
+**D-661 Geänderte Öffnungszeiten.** Ändert ein Restaurant die Öffnungszeiten, meldet Liefo bestätigte Schichten der nächsten 14 Tage, die jetzt außerhalb liegen, ans Alarm-Handy; die API gibt sie als `affected` zurück.
+
+**D-662 Vorerkrankungen.** Der Druck für die Krankenkasse listet die eigenen Krankmeldungen der 12 Monate davor (`priorSick`).
+
+**D-663 Gewählte Woche eintragen.** „Ausgleich vorschlagen“ schickt zu jeder Antwort die Tage mit; hat der Fahrer eine Woche angetippt, trägt „Als Freizeitausgleich eintragen“ sie als Abwesenheit ein (`/console/settle-take`, `ops.settleFree`).
+
+**D-664 Aushang in der App.** Fahrer unter 18 sehen in der App den Link zum Jugendarbeitsschutzgesetz und die Aufsichtsbehörde (`youth_notice`).
+
+**D-665 Niederschrift drucken.** Die Fahrerkarte druckt die Vertragsbedingungen nach § 2 NachwG aus den gespeicherten Daten (Beginn, Befristung, Probezeit, Stunden, Lohn, Urlaub, Kündigung); was Liefo nicht weiß, bleibt als Linie zum Ausfüllen.
+
+**D-666 Ferienarbeit von Schülern.** Mit „schulpflichtig“ lehnen Bestätigen und Übernehmen eine Schicht ab, wenn sie eine fünfte Woche mit Arbeit im Kalenderjahr wäre (§ 5 Abs. 4 JArbSchG; `schoolWeeksBlocker`). Ob Ferien sind, prüft Liefo nicht.
+
+**D-667 Erste Glätte.** Ist Glätte angesagt und die Unterweisung „Fahren bei Glätte“ diesen Winter noch nicht verschickt, erinnert die 18-Uhr-Meldung einmal je Winter.
+
+**D-668 Midijob im Lohn-CSV.** Die Spalte „Midijob-Hinweis“ steht bei Minijobbern mit drei oder mehr Monaten über der Grenze auf „ja“.
+
+**D-669 Kalender nur mit erlaubten Schichten.** Das Kalender-Abo zeigt nur offene Schichten, die der Fahrer nach Jugendarbeitsschutz, Mutterschutz und Ruhezeit nehmen darf.
+
+**D-670 Letzte Bestellung am Tablet.** `GET /api/v1/restaurant` nennt `last_order_today_min` (vor dem früheren Schluss oder Ende der Öffnungszeit); das Tablet zeigt sie oben.
+
+**D-671 Feiertage.** Öffnungszeiten haben eine eigene Zeile „Feiertag“ (`h`), die an Feiertagen in Baden-Württemberg statt des Wochentags gilt.
+
+**D-672 Urlaub unter 18 in der App.** „Mein Monat“ nennt Fahrern unter 18 den Mindesturlaub nach § 19 JArbSchG.
+
+**D-673 Lohn ab Januar in der App.** „Mein Monat“ nennt den Stundenlohn und im Dezember den ab 1. Januar.
+
+**D-674 Kündigung in der Probezeit.** Solange die Probezeit läuft, druckt die Fahrerkarte eine Vorlage mit dem Zugangstag, dem Ende zwei Wochen danach und dem Hinweis zur Arbeitsuchendmeldung; nach Ende der Probezeit warnt sie. Nur schriftlich mit Unterschrift (§ 623 BGB).
+
+**D-675 Öffnungszeiten auf dem Wochenplan.** Der gedruckte Wochenplan nennt die Öffnungszeiten der Restaurants, gleiche Tage zusammengefasst.
+

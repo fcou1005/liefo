@@ -804,7 +804,18 @@ export interface DriverMonth {
     milog?: { over: { month: string; plus_min: number; cap_min: number }[]; open: { month: string; min: number; by: string }[]; balance_min: number };
   } | null;
   /** His contract in short (D-634). */
-  contract?: { entry: string | null; probation: string | null; contract_end: string | null; exit: string | null; week_min: number | null } | null;
+  contract?: {
+    entry: string | null;
+    probation: string | null;
+    contract_end: string | null;
+    exit: string | null;
+    week_min: number | null;
+    /** His hourly wage and the one from January (D-673), his leave by the law under 18 (D-672). */
+    wage_cents?: number;
+    wage_next_cents?: number;
+    wage_next_from?: string;
+    leave_law_days?: number;
+  } | null;
 }
 /** Shifts without hours, what he entered, what was entered for him (D-559, D-560). */
 export interface DriverRecords {
@@ -848,6 +859,8 @@ export interface CashAckView extends MonthCash {
 
 export interface DriverPlan {
   wishes: ShiftWish[];
+  /** The notice under 18 (D-664): the law and the supervisory authority. */
+  youth_notice?: { law_url: string; authority: string | null };
   offers?: SwapOffer[];
   /** Shifts the dispatcher offers to all (D-146); `mine` waits for approval. */
   open_shifts?: {

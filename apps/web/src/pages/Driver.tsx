@@ -1065,7 +1065,7 @@ function PinnedNotes() {
   const message = plan.message && !plan.message.read ? plan.message : null;
   const earlier = plan.earlier_offer;
   const instructions = plan.instructions ?? [];
-  if (!notice && !message && !earlier && !instructions.length && !(plan.push_gone != null && remote.push !== 'on') && !note) return null;
+  if (!notice && !message && !earlier && !instructions.length && !plan.youth_notice && !(plan.push_gone != null && remote.push !== 'on') && !note) return null;
   return (
     <div className="drv-pinned" data-testid="pinned">
       {instructions.length > 0 && (
@@ -1085,6 +1085,16 @@ function PinnedNotes() {
           ))}
           {lang !== 'de' && <p className="muted small">{tr('Originaltext auf Deutsch.')}</p>}
         </div>
+      )}
+      {plan.youth_notice && (
+        // the law and the authority under 18 (D-664), § 47 JArbSchG
+        <p className="small muted" data-testid="driver-youth-notice">
+          {tr('Für dich gilt das Jugendarbeitsschutzgesetz.')}{' '}
+          <a href={plan.youth_notice.law_url} target="_blank" rel="noreferrer">
+            {tr('Gesetz lesen')}
+          </a>
+          {plan.youth_notice.authority ? ` · ${trf('Aufsichtsbehörde: {a}', { a: plan.youth_notice.authority })}` : ''}
+        </p>
       )}
       {message && (
         <div className="drv-notice drv-message" data-testid="driver-message">
@@ -2346,6 +2356,12 @@ function MyMonth() {
             data.contract.contract_end ? trf('befristet bis {d}', { d: data.contract.contract_end.split('-').reverse().join('.') }) : '',
             data.contract.exit ? trf('Austritt {d}', { d: data.contract.exit.split('-').reverse().join('.') }) : '',
             data.contract.week_min ? trf('{h} pro Woche vereinbart', { h: hoursOf(data.contract.week_min) }) : '',
+            // his wage and the one from January (D-673), his leave under 18 (D-672)
+            data.contract.wage_cents ? trf('Stundenlohn {w}', { w: euro(data.contract.wage_cents) }) : '',
+            data.contract.wage_next_cents && data.contract.wage_next_from
+              ? trf('ab {d}: {w}', { d: data.contract.wage_next_from.split('-').reverse().join('.'), w: euro(data.contract.wage_next_cents) })
+              : '',
+            data.contract.leave_law_days ? trf('Urlaub mindestens {n} Tage (Jugendarbeitsschutzgesetz)', { n: String(data.contract.leave_law_days).replace('.', ',') }) : '',
           ]
             .filter(Boolean)
             .join(' · ')}

@@ -1,7 +1,7 @@
 import { RESTAURANTS, type Id } from '@liefo/engine';
 import { Fragment, useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { useBridge, type AlarmLogRow, type AlarmPhonesView, type CashAck, type HealthView, type MonthClosed, type RecordLogRow, type WageFloor } from '../live/bridge';
+import { useBridge, type ShiftPlan, type AlarmLogRow, type AlarmPhonesView, type CashAck, type HealthView, type MonthClosed, type RecordLogRow, type WageFloor } from '../live/bridge';
 import { appUrl, FUNCTION_URL } from '../live/config';
 import { integrationSnippets } from '../ui/integration';
 import { useMirror } from '../state/mirror';
@@ -54,7 +54,7 @@ import {
 } from '../ui/timesheet';
 import { browserLabel } from '../live/http';
 import { RecordLogPrint } from './RecordLogPrint';
-import { callsText, routesText } from '../ui/shiftplan';
+import { callsText, routesText, midijobHint } from '../ui/shiftplan';
 import { QrCode, QrToggle } from './Qr';
 
 /** This browser has no working token yet: redeem a code from a registered console (D-70). */
@@ -64,6 +64,11 @@ const DATEV_CHECKED_KEY = 'liefo-datev-checked';
 /** Her standard week in the night ban, minutes of the month by driver (D-651), § 18 MuSchG. */
 function motherOf(plan: { mother_block?: Record<string, Record<string, number>> } | null | undefined, month: string): Record<string, number> {
   return Object.fromEntries(Object.entries(plan?.mother_block ?? {}).flatMap(([id, m]) => (m[month] ? [[id, m[month]]] : [])));
+}
+/** Mini jobs too often over the limit (D-668), as in the limits card. */
+function midiOf(plan: Pick<ShiftPlan, 'today' | 'earnings' | 'month_closed' | 'limits'> | null | undefined): string[] {
+  if (!plan?.today) return [];
+  return midijobHint(plan.earnings, plan.month_closed, plan.limits, Object.keys(plan.limits ?? {}).map((id) => ({ id, name: id })), plan.today).map((x) => x.id);
 }
 function unpaidOf(plan: { sick_pay?: Record<string, { unpaid: { from: string; to: string }[] }> } | null | undefined): Record<string, { from: string; to: string }[]> {
   return Object.fromEntries(Object.entries(plan?.sick_pay ?? {}).map(([id, x]) => [id, x.unpaid]));
@@ -949,6 +954,7 @@ export function DayReports() {
           payout: payoutFor(list, plan?.leave_year, month),
           ...('error' in acc ? {} : { accounts: acc.accounts }),
           mother: motherOf(plan, month),
+          midijob: midiOf(plan),
         }),
       },
       { name: `liefo-stundenzettel-${month}.csv`, data: timesheetCsv(rows) },
@@ -1009,6 +1015,7 @@ export function DayReports() {
             payout: payoutFor(list, plan?.leave_year, month),
             ...(acc && !('error' in acc) ? { accounts: acc.accounts } : {}),
             mother: motherOf(plan, month),
+            midijob: midiOf(plan),
           }),
         );
         setPayrollMsg('');

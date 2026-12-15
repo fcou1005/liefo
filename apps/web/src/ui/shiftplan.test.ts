@@ -1,6 +1,6 @@
 import { Store, type Shift } from '@liefo/engine';
 import { describe, expect, it } from 'vitest';
-import { askResultText, breakHint, checkinText, checkinVia, coverDraft, coverDrafts, driverCardLines, partSuggestion, routesText, skipText, startRows, asksText, bonusExperience, callsText, coverCell, cellStatus, plannedFactor, previewText, rainText, weekAskText, confirmedExtra, hourCounts, needDiff, projectedPay, proposePlan, quietAnswers, reliabilityText, instructionCount, samePersonnelNo, childSickLimit, minijobCap, vacationDays, overWeekLaw, bonusRateNote, yearPay, leaveTakenDays, leaveCost, leaveRuleNote, yearOverCap, bonusCalendar, minijobForecast, ruleProblems, specialGapText, unreliable, weekMinutes, weekStartOf, yearChange, youthNotice, midijobHint, type PlanWish } from './shiftplan';
+import { askResultText, breakHint, checkinText, checkinVia, coverDraft, coverDrafts, driverCardLines, partSuggestion, routesText, skipText, startRows, asksText, bonusExperience, callsText, coverCell, cellStatus, plannedFactor, previewText, rainText, weekAskText, confirmedExtra, hourCounts, needDiff, projectedPay, proposePlan, quietAnswers, reliabilityText, instructionCount, samePersonnelNo, childSickLimit, minijobCap, vacationDays, overWeekLaw, bonusRateNote, yearPay, leaveTakenDays, leaveCost, leaveRuleNote, yearOverCap, bonusCalendar, minijobForecast, ruleProblems, specialGapText, unreliable, weekMinutes, weekStartOf, yearChange, youthNotice, midijobHint, termsLeaveDays, probationNoticeEnd, type PlanWish } from './shiftplan';
 
 const wish = (driver_id: string, from_min: number, to_min: number, more: Partial<PlanWish> = {}): PlanWish => ({
   day: '2026-12-10',
@@ -606,5 +606,12 @@ describe('the turn of the year for pay and the notice for drivers under 18 (D-61
     ];
     expect(midijobHint(earnings, closed, { a: 60300, b: 60300 }, drivers, '2026-12-08')).toEqual([{ id: 'a', name: 'Ali', months: ['2026-09', '2026-10', '2026-11'] }]);
     expect(midijobHint(earnings, closed, { a: 200000 }, drivers, '2026-12-08')).toEqual([]);
+  });
+
+  it('names the leave in the written terms and the end of a notice in the probation (D-665, D-674)', () => {
+    // four weeks by § 3 BUrlG for 5 days a week, more under 18 by § 19 JArbSchG
+    expect([termsLeaveDays(5, undefined, 2027), termsLeaveDays(6, '2011-05', 2027), termsLeaveDays(3, '2009-05', 2027), termsLeaveDays(5, '2000-01', 2027)]).toEqual([20, 30, 12.5, 20]);
+    expect(probationNoticeEnd('2026-12-15', '2026-12-31')).toEqual({ end: '2026-12-29', late: false });
+    expect(probationNoticeEnd('2027-01-02', '2026-12-31')).toEqual({ end: '2027-01-16', late: true });
   });
 });

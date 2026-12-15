@@ -52,6 +52,8 @@ interface RestaurantInfo {
   extra_prep_min: number;
   /** Closing early today (D-631), minutes after midnight. */
   closes_today_min?: number | null;
+  /** The last order today (D-670). */
+  last_order_today_min?: number | null;
 }
 
 const read = (k: string) => {
@@ -244,6 +246,12 @@ export function TabletPage() {
         {rest.closes_today_min != null && (
           <span className="pill warn" data-testid="tablet-closes-today">
             heute bis {String(Math.floor(rest.closes_today_min / 60)).padStart(2, '0')}:{String(rest.closes_today_min % 60).padStart(2, '0')}
+          </span>
+        )}
+        {rest.last_order_today_min != null && rest.last_order_today_min !== rest.closes_today_min && (
+          // the last order today (D-670)
+          <span className="pill" data-testid="tablet-last-order">
+            letzte Bestellung {String(Math.floor(rest.last_order_today_min / 60)).padStart(2, '0')}:{String(rest.last_order_today_min % 60).padStart(2, '0')}
           </span>
         )}
         <span className="tablet-tools">
@@ -688,7 +696,9 @@ function Closed({ call }: { call: (m: 'GET' | 'POST', p: string, body?: unknown)
   );
 }
 
-const WEEKDAYS = ['Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa', 'So'];
+const WEEKDAYS = ['Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa', 'So', 'Feiertag'];
+/** The key of a row: weekday 1 to 7, h for public holidays (D-671). */
+const hoursKey = (i: number) => (i === 7 ? 'h' : String(i + 1));
 
 /** Opening hours by weekday (D-645): outside them Liefo takes no orders; an empty row keeps that day open as before. */
 function OpeningHours({ call }: { call: (m: 'GET' | 'POST', p: string, body?: unknown) => Promise<{ status: number; body: unknown }> }) {
@@ -700,7 +710,7 @@ function OpeningHours({ call }: { call: (m: 'GET' | 'POST', p: string, body?: un
     if (r.status !== 200) return setMsg(errorText(r as Parameters<typeof errorText>[0]));
     const h = (r.body as { hours: Record<string, [number, number] | null> | null }).hours ?? {};
     setRows(WEEKDAYS.map((_, i) => {
-      const v = h[String(i + 1)];
+      const v = h[hoursKey(i)];
       return v === null ? { from: '', to: '', off: true } : v ? { from: hm(v[0]), to: hm(v[1]), off: false } : { from: '', to: '', off: false };
     }));
   };
@@ -709,8 +719,8 @@ function OpeningHours({ call }: { call: (m: 'GET' | 'POST', p: string, body?: un
     if (!rows) return;
     const hours: Record<string, [number, number] | null> = {};
     rows.forEach((r, i) => {
-      if (r.off) hours[String(i + 1)] = null;
-      else if (r.from && r.to) hours[String(i + 1)] = [min(r.from), r.to === '00:00' ? 1440 : min(r.to)];
+      if (r.off) hours[hoursKey(i)] = null;
+      else if (r.from && r.to) hours[hoursKey(i)] = [min(r.from), r.to === '00:00' ? 1440 : min(r.to)];
     });
     const r = await call('POST', '/api/v1/opening-hours', { hours: Object.keys(hours).length ? hours : null });
     setMsg(r.status === 200 ? 'Gespeichert: außerhalb nimmt Liefo keine Bestellungen an.' : errorText(r as Parameters<typeof errorText>[0]));
@@ -720,11 +730,11 @@ function OpeningHours({ call }: { call: (m: 'GET' | 'POST', p: string, body?: un
       <summary>Öffnungszeiten</summary>
       {rows?.map((r, i) => (
         <p key={WEEKDAYS[i]} className="small row-btns">
-          <b style={{ display: 'inline-block', width: '2rem' }}>{WEEKDAYS[i]}</b>
-          <input type="time" step={900} value={r.from} disabled={r.off} onChange={(e) => setRows(rows.map((x, j) => (j === i ? { ...x, from: e.target.value } : x)))} aria-label={`${WEEKDAYS[i]} von`} data-testid={`tablet-hours-from-${i + 1}`} />–
-          <input type="time" step={900} value={r.to} disabled={r.off} onChange={(e) => setRows(rows.map((x, j) => (j === i ? { ...x, to: e.target.value } : x)))} aria-label={`${WEEKDAYS[i]} bis`} data-testid={`tablet-hours-to-${i + 1}`} />{' '}
+          <b style={{ display: 'inline-block', width: i === 7 ? 'auto' : '2rem' }}>{WEEKDAYS[i]}</b>
+          <input type="time" step={900} value={r.from} disabled={r.off} onChange={(e) => setRows(rows.map((x, j) => (j === i ? { ...x, from: e.target.value } : x)))} aria-label={`${WEEKDAYS[i]} von`} data-testid={`tablet-hours-from-${hoursKey(i)}`} />–
+          <input type="time" step={900} value={r.to} disabled={r.off} onChange={(e) => setRows(rows.map((x, j) => (j === i ? { ...x, to: e.target.value } : x)))} aria-label={`${WEEKDAYS[i]} bis`} data-testid={`tablet-hours-to-${hoursKey(i)}`} />{' '}
           <label>
-            <input type="checkbox" checked={r.off} onChange={(e) => setRows(rows.map((x, j) => (j === i ? { ...x, off: e.target.checked } : x)))} data-testid={`tablet-hours-off-${i + 1}`} /> Ruhetag
+            <input type="checkbox" checked={r.off} onChange={(e) => setRows(rows.map((x, j) => (j === i ? { ...x, off: e.target.checked } : x)))} data-testid={`tablet-hours-off-${hoursKey(i)}`} /> Ruhetag
           </label>
         </p>
       ))}
@@ -733,7 +743,7 @@ function OpeningHours({ call }: { call: (m: 'GET' | 'POST', p: string, body?: un
           <button className="btn small" onClick={() => void save()} data-testid="tablet-hours-save">
             Speichern
           </button>{' '}
-          <span className="muted">Leere Tage bleiben ohne Einschränkung.</span>
+          <span className="muted">Leere Tage bleiben ohne Einschränkung; „Feiertag“ gilt an Feiertagen in Baden-Württemberg statt des Wochentags.</span>
         </p>
       )}
       {msg && <p className="small" data-testid="tablet-hours-msg">{msg}</p>}

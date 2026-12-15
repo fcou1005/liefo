@@ -268,10 +268,12 @@ export const PAYROLL_COLUMNS = [
   { key: 'sick_over', head: 'Krank nach 6 Wochen Std. (EFZG)' },
   // her standard week in the night ban (D-651), the base of the pay of § 18 MuSchG: a sum of the month
   { key: 'mother', head: 'Mutterschutz gesperrt Std. (§ 18 MuSchG)' },
+  // a mini job too often over the limit (D-668): the payroll office checks the transition area
+  { key: 'midijob', head: 'Midijob-Hinweis' },
 ] as const;
 
 /** The columns that can carry a wage type number of the payroll program (D-329): amounts and hours, not who and when. */
-export const WAGE_TYPE_COLUMNS: readonly PayrollColumn[] = ['hours', 'break', 'work', 'pay', 'tips', 'bonus', 'night', 'sunday', 'holiday', 'high', 'sick', 'child', 'topup', 'child_days', 'leave', 'leave_pay', 'holiday_off', 'payout', 'sick_wait', 'account', 'sick_over', 'mother'];
+export const WAGE_TYPE_COLUMNS: readonly PayrollColumn[] = ['hours', 'break', 'work', 'pay', 'tips', 'bonus', 'night', 'sunday', 'holiday', 'high', 'sick', 'child', 'topup', 'child_days', 'leave', 'leave_pay', 'holiday_off', 'payout', 'sick_wait', 'account', 'sick_over', 'mother', 'midijob'];
 /** A wage type number as the payroll program knows it: letters and digits, at most 10. */
 export function cleanWageType(v: string): string {
   return v.replace(/[^0-9A-Za-z]/g, '').slice(0, 10);
@@ -349,10 +351,12 @@ export function payrollCsv(
     accounts?: Record<string, { balance_min: number }>;
     /** Her standard week in the night ban by driver, minutes of the month (D-651). */
     mother?: Record<string, number>;
+    /** Mini jobs too often over the limit (D-668). */
+    midijob?: string[];
   },
 ): string {
   const sep = opts?.sep ?? ';';
-  if (opts?.perMonth) return payrollMonthCsv(rows, rule, sep, opts.columns, opts.codes, opts.personnel, opts.eauMissing, opts.leave, opts.holidayOff, opts.payout, opts.accounts, opts.mother);
+  if (opts?.perMonth) return payrollMonthCsv(rows, rule, sep, opts.columns, opts.codes, opts.personnel, opts.eauMissing, opts.leave, opts.holidayOff, opts.payout, opts.accounts, opts.mother, opts.midijob);
   const pick = PAYROLL_COLUMNS.filter((c) => !opts?.columns || opts.columns.includes(c.key));
   const n = (x: number) => (sep === ',' ? String(x) : num(x));
   const money = (c: number) => (sep === ',' ? eur(c).replace(',', '.') : eur(c));
@@ -394,6 +398,7 @@ export function payrollCsv(
       account: '',
       sick_over: n(sickOverHours(d)),
       mother: '',
+      midijob: '',
     };
     return pick.map((c) => cell[c.key]).join(sep);
   });
@@ -419,6 +424,7 @@ function payrollMonthCsv(
   payout?: Record<string, { days: number; payCents: number; exit: string }>,
   accounts?: Record<string, { balance_min: number }>,
   mother?: Record<string, number>,
+  midijob?: string[],
 ): string {
   const pick = PAYROLL_COLUMNS.filter((c) => c.key !== 'from' && c.key !== 'to' && (!columns || columns.includes(c.key)));
   const n = (x: number) => (sep === ',' ? String(x) : num(x));
@@ -467,6 +473,7 @@ function payrollMonthCsv(
         account: accounts?.[r.driverId ?? ''] ? n(round1(accounts[r.driverId ?? '']!.balance_min / 60)) : '',
         sick_over: n(round1(sum((d) => sickOverHours(d)))),
         mother: mother?.[r.driverId ?? ''] ? n(round1(mother[r.driverId ?? '']! / 60)) : '',
+        midijob: midijob?.includes(r.driverId ?? '') ? 'ja' : '',
       };
       const vals = pick.map((c) => cell[c.key]);
       return [...vals.slice(0, at), String(days.length), ...vals.slice(at)].join(sep);

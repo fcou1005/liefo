@@ -111,6 +111,31 @@ export function WeekBoardTable({
 }
 
 /** The confirmed shifts of the next seven days as a notice, A4 landscape through the print dialog (D-158). */
+const WD = ['Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa', 'So'];
+const hm = (m: number) => (m % 60 ? `${Math.floor(m / 60)}:${String(m % 60).padStart(2, '0')}` : String(Math.floor(m / 60)));
+
+/** Opening hours in short (D-675): days with the same hours joined, e.g. "Mo–Fr 11–22, So Ruhetag, Feiertag Ruhetag". */
+function openingText(hours: Record<string, [number, number] | null>): string {
+  const parts: string[] = [];
+  let i = 0;
+  while (i < 7) {
+    const k = String(i + 1);
+    if (!(k in hours)) {
+      i++;
+      continue;
+    }
+    const v = JSON.stringify(hours[k]);
+    let j = i;
+    while (j + 1 < 7 && String(j + 2) in hours && JSON.stringify(hours[String(j + 2)]) === v) j++;
+    const days = j > i ? `${WD[i]}–${WD[j]}` : WD[i];
+    const h = hours[k];
+    parts.push(`${days} ${h ? `${hm(h[0])}–${hm(h[1])}` : 'Ruhetag'}`);
+    i = j + 1;
+  }
+  if ('h' in hours) parts.push(`Feiertag ${hours.h ? `${hm(hours.h[0])}–${hm(hours.h[1])}` : 'Ruhetag'}`);
+  return parts.join(', ');
+}
+
 export function WeekPlanPrint({
   days,
   wishes,
@@ -121,6 +146,7 @@ export function WeekPlanPrint({
   rates,
   youth,
   authority,
+  opening,
 }: {
   days: string[];
   wishes: BoardWish[];
@@ -135,6 +161,8 @@ export function WeekPlanPrint({
   youth?: { name: string; shifts: string[] }[];
   /** The supervisory authority (D-655), § 47 JArbSchG. */
   authority?: string | null;
+  /** Opening hours of the restaurants (D-675). */
+  opening?: { id: string; name: string; hours: Record<string, [number, number] | null> }[];
 }) {
   const anyOpen = open.some((o) => days.includes(o.day));
   return (
@@ -156,6 +184,12 @@ export function WeekPlanPrint({
               {' '}
               · Jugendarbeitsschutzgesetz: liegt in der Zentrale aus, online unter gesetze-im-internet.de/jarbschg.{authority ? ` Aufsichtsbehörde: ${authority}.` : ''}
             </span>
+          </p>
+        ) : null}
+        {opening?.length ? (
+          // the opening hours of the restaurants (D-675)
+          <p data-testid="weekplan-opening">
+            Öffnungszeiten: {opening.map((o) => `${o.name} ${openingText(o.hours)}`).join(' · ')}
           </p>
         ) : null}
         <footer>
