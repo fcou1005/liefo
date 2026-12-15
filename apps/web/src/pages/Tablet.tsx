@@ -4,6 +4,7 @@ import { tabletTopic } from '../live/b64';
 import { callFn, errorText, type FleetLoad } from '../live/http';
 import { listen } from '../live/realtime';
 import { berlinMinutes } from '../live/sync';
+import { berlinDay } from '../ui/day';
 import { bagCode } from '../ui/receipt';
 
 /**
@@ -783,6 +784,24 @@ function OpeningHours({ call }: { call: (m: 'GET' | 'POST', p: string, body?: un
           <button className="btn small" onClick={() => setSpecial([...special, { day: '', from: '', to: '', off: false }])} title="Ein einzelner Tag mit eigenen Zeiten, z. B. Heiligabend bis 14 Uhr; vergangene fallen weg" data-testid="tablet-special-add">
             Sondertag
           </button>{' '}
+          {(() => {
+            // Christmas Eve and New Year's Eve suggested in November and December (D-711), only if not entered yet
+            const today = berlinDay(Date.now());
+            if (today.slice(5, 7) !== '11' && today.slice(5, 7) !== '12') return null;
+            const y = today.slice(0, 4);
+            const from = (d: string) => rows[(new Date(`${d}T12:00:00Z`).getUTCDay() + 6) % 7]?.from || '11:00';
+            const add = [
+              { day: `${y}-12-24`, from: from(`${y}-12-24`), to: '14:00', off: false },
+              { day: `${y}-12-31`, from: from(`${y}-12-31`), to: '18:00', off: false },
+            ].filter((x) => x.day >= today && !special.some((s) => s.day === x.day));
+            return add.length ? (
+              <>
+                <button className="btn small" onClick={() => setSpecial([...special, ...add])} title="Heiligabend bis 14 Uhr, Silvester bis 18 Uhr – Zeiten danach anpassen und speichern" data-testid="tablet-special-suggest">
+                  Heiligabend/Silvester
+                </button>{' '}
+              </>
+            ) : null;
+          })()}
           <button className="btn small" onClick={() => void save()} data-testid="tablet-hours-save">
             Speichern
           </button>{' '}

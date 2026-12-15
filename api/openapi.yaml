@@ -126,7 +126,7 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '409':
-          description: 'external_id existiert bereits für dieses Restaurant; closed: das Restaurant hat an diesem Tag Betriebsferien eingetragen (D-592) oder schließt heute ab einer Uhrzeit und die ist erreicht (D-606)'
+          description: 'external_id existiert bereits für dieses Restaurant; closed: das Restaurant hat an diesem Tag Betriebsferien eingetragen (D-592) oder schließt heute ab einer Uhrzeit und die ist erreicht (D-606); bei closed nennt error.next_open, wann wieder Bestellungen gehen, bis 31 Tage voraus (D-710)'
           content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
         '422':
           description: >-
@@ -712,4 +712,10 @@ components:
             message: { type: string }
             rating: { type: string, enum: [ok, missing, cold, not_arrived], description: 'nur bei order.feedback' }
             waited_min: { type: integer, description: 'nur bei order.pickup_abandoned' }
+            next_open:
+              type: [object, 'null']
+              description: 'nur bei 409 closed: wann das Restaurant wieder Bestellungen annimmt, bis 31 Tage voraus; null ohne Öffnungszeiten (D-710)'
+              properties:
+                day: { type: string, format: date }
+                min: { type: integer, description: 'Minute nach Mitternacht' }
             details: {}

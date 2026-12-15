@@ -27,6 +27,7 @@ export function feedIcs(
   leave: { from: string; to: string; half?: boolean | 'am' | 'pm' }[] = [],
   open: { id: number; day: string; fromMin: number; toMin: number; bonusCents?: number }[] = [],
   settle: { from: string; to: string }[] = [],
+  vocational: { day: string; end: number | null }[] = [],
 ): string {
   const lines = [
     'BEGIN:VCALENDAR',
@@ -75,6 +76,9 @@ export function feedIcs(
   for (const r of leave) lines.push(...allDay(`liefo-leave-${driverId}-${r.from}@liefo`, now, r.from, r.to, r.half ? `Urlaub (${r.half === 'am' ? 'vormittags' : r.half === 'pm' ? 'nachmittags' : 'halber Tag'})` : 'Urlaub'));
   // his free weeks to settle the time account (D-693)
   for (const r of settle) lines.push(...allDay(`liefo-settle-${driverId}-${r.from}@liefo`, now, r.from, r.to, 'Freizeitausgleich'));
+  // his days at the vocational school (D-715), with the end of lessons when it is kept
+  const hm = (m: number) => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
+  for (const v of vocational) lines.push(...allDay(`liefo-school-${driverId}-${v.day}@liefo`, now, v.day, v.day, v.end != null ? `Berufsschule bis ${hm(v.end)}` : 'Berufsschule'));
   lines.push('END:VCALENDAR');
   return lines.join('\r\n') + '\r\n';
 }

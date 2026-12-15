@@ -71,6 +71,7 @@ import {
   nursingNote,
   wageChangePages,
   workCertMonths,
+  maternityMonths,
   type CellStatus,
   type PlanRules,
   type RuleProblem,
@@ -89,6 +90,11 @@ import { BemInvitePrint } from './BemInvitePrint';
 import { ChangeNoticePrint, type ChangeItem } from './ChangeNoticePrint';
 import { MotherRiskPrint } from './MotherRiskPrint';
 import { WorkCertPrint, type WorkCertMonth } from './WorkCertPrint';
+import { BemLogPrint } from './BemLogPrint';
+import { MotherReportPrint } from './MotherReportPrint';
+import { LeaveCertPrint } from './LeaveCertPrint';
+import { ReferencePrint } from './ReferencePrint';
+import { MaternityPayPrint } from './MaternityPayPrint';
 
 const hhmm = (min: number) => `${String(Math.floor(min / 60)).padStart(2, '0')}:${String(min % 60).padStart(2, '0')}`;
 const dm = (day: string) => `${day.slice(8, 10)}.${day.slice(5, 7)}.`;
@@ -619,6 +625,7 @@ export function ShiftPlan() {
         )}
       </p>
       {plan && Object.values(plan.employment ?? {}).some((e) => e.born) && <YouthAuthority plan={plan} onChange={(youth_authority) => setPlan({ ...plan, youth_authority })} />}
+      {plan && <MotherNotice plan={plan} onChange={(mother_notice) => setPlan({ ...plan, mother_notice })} />}
       {plan && <ShiftStart plan={plan} reload={load} />}
       <CallDrivers />
       {plan && <NeedTable need={plan.need} wishes={plan.wishes} day={tomorrow} />}
@@ -896,6 +903,35 @@ function YouthAuthority({ plan, onChange }: { plan: Plan; onChange: (text: strin
       <span className="muted">Wer Jugendliche beschäftigt, legt das Jugendarbeitsschutzgesetz aus und gibt die Anschrift der Aufsichtsbehörde bekannt (§ 47 JArbSchG).</span>
       {msg && <span data-testid="youth-authority-msg"> {msg}</span>}
     </details>
+  );
+}
+
+/**
+ * The Mutterschutzgesetz in every driver's app (D-714), § 26 MuSchG: with more than three women employed the law must be
+ * where all can read it; an electronic directory counts.
+ */
+function MotherNotice({ plan, onChange }: { plan: Plan; onChange: (on: boolean) => void }) {
+  const b = useBridge();
+  const [msg, setMsg] = useState('');
+  return (
+    <p className="small muted" data-testid="law-notice">
+      <label title="Bei mehr als drei beschäftigten Frauen: das Mutterschutzgesetz auslegen oder elektronisch zugänglich machen (§ 26 MuSchG)">
+        <input
+          type="checkbox"
+          checked={!!plan.mother_notice}
+          onChange={(e) =>
+            void b.lawNotice(e.target.checked).then((r) => {
+              if ('error' in r) return setMsg(r.error);
+              onChange(r.mother_notice);
+              setMsg(r.mother_notice ? ' Alle Fahrer sehen das Gesetz in ihrer App.' : '');
+            })
+          }
+          data-testid="law-notice-mother"
+        />{' '}
+        Mutterschutzgesetz in der Fahrer-App zeigen (§ 26 MuSchG)
+      </label>
+      {msg && <span data-testid="law-notice-msg">{msg}</span>}
+    </p>
   );
 }
 
@@ -3550,6 +3586,19 @@ function DriverExtras({ plan, driverId, name, names }: { plan: Plan; driverId: s
   // nursing (D-689), weekdays at the vocational school (D-692)
   const [nursingUntil, setNursingUntil] = useState(plan.employment?.[driverId]?.nursingUntil ?? '');
   const [vocational, setVocational] = useState<number[]>(plan.employment?.[driverId]?.vocationalDays ?? []);
+  // the end of lessons (D-699) and days the school gives off itself (D-697)
+  const [vocEnd, setVocEnd] = useState<Record<string, string>>(
+    Object.fromEntries(Object.entries(plan.employment?.[driverId]?.vocationalEnd ?? {}).map(([k, m]) => [k, `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`])),
+  );
+  const [schoolFree, setSchoolFree] = useState<string[]>(plan.employment?.[driverId]?.schoolFreeDays ?? []);
+  const [schoolFreeAdd, setSchoolFreeAdd] = useState('');
+  // a ban on work (D-702), the risk assessment adapted (D-703)
+  const [banFrom, setBanFrom] = useState(plan.employment?.[driverId]?.banFrom ?? '');
+  const [banUntil, setBanUntil] = useState(plan.employment?.[driverId]?.banUntil ?? '');
+  const [riskDone, setRiskDone] = useState(plan.employment?.[driverId]?.riskDoneAt ?? '');
+  // a talk of the integration management (D-700)
+  const [bemMeasures, setBemMeasures] = useState('');
+  const [bemResult, setBemResult] = useState('');
   // the integration management (D-678) and its invitation (D-679)
   const [bem, setBem] = useState(plan.bem?.[driverId] ?? []);
   const [bemDue, setBemDue] = useState(plan.bem_due?.[driverId] ?? null);
@@ -3557,7 +3606,10 @@ function DriverExtras({ plan, driverId, name, names }: { plan: Plan; driverId: s
   // a changed term (D-681), the risk assessment in pregnancy (D-688), the data for the Arbeitsbescheinigung (D-695)
   const [change, setChange] = useState<ChangeItem>({ what: 'Arbeitszeit', before: '', after: '' });
   const [changeFrom, setChangeFrom] = useState(plan.today ?? '');
-  const [print2, setPrint2] = useState<{ at: number; kind: 'bem' | 'change' | 'risk' | 'cert'; months?: WorkCertMonth[] } | null>(null);
+  const [print2, setPrint2] = useState<{ at: number; kind: 'bem' | 'change' | 'risk' | 'cert' | 'bemlog' | 'report' | 'leave' | 'reference' | 'maternity'; months?: WorkCertMonth[] } | null>(null);
+  // the change notice prepared after new agreed hours (D-709)
+  const [changeOpen, setChangeOpen] = useState(false);
+  const [weekSaved, setWeekSaved] = useState<number | null>(plan.contract_hours?.[driverId]?.weekMin ?? null);
   useEffect(() => {
     if (print2) window.print();
   }, [print2]);
@@ -3671,10 +3723,39 @@ function DriverExtras({ plan, driverId, name, names }: { plan: Plan; driverId: s
                 </>
               )}
               {open && last.answer === 'yes' && (
-                <button className="btn small" onClick={() => go('closed')} data-testid="driver-bem-closed">
-                  Abgeschlossen
-                </button>
+                <>
+                  <input value={bemMeasures} onChange={(e) => setBemMeasures(e.target.value)} maxLength={500} placeholder="Maßnahmen (keine Diagnosen)" aria-label="Vereinbarte Maßnahmen" style={{ width: '14rem' }} data-testid="driver-bem-measures" />{' '}
+                  <input value={bemResult} onChange={(e) => setBemResult(e.target.value)} maxLength={300} placeholder="Ergebnis" aria-label="Ergebnis" style={{ width: '9rem' }} data-testid="driver-bem-result" />{' '}
+                  <button
+                    className="btn small"
+                    disabled={!bemMeasures.trim()}
+                    onClick={() =>
+                      void b.bem(driverId, 'talk', bemDay || undefined, { measures: bemMeasures, result: bemResult }).then((r) => {
+                        if ('error' in r) return setMsg(r.error);
+                        setBem(r.bem);
+                        setBemMeasures('');
+                        setBemResult('');
+                      })
+                    }
+                    data-testid="driver-bem-talk"
+                  >
+                    Gespräch eintragen
+                  </button>{' '}
+                  <button className="btn small" onClick={() => go('closed')} data-testid="driver-bem-closed">
+                    Abgeschlossen
+                  </button>
+                </>
               )}
+              {last?.talks?.length ? (
+                // the talks of the round (D-700)
+                <span data-testid="driver-bem-talks">
+                  {' '}
+                  · {last.talks.length} {last.talks.length === 1 ? 'Gespräch' : 'Gespräche'}, zuletzt {dm(last.talks[last.talks.length - 1]!.day)}: {last.talks[last.talks.length - 1]!.measures}{' '}
+                  <button className="btn small" onClick={() => setPrint2({ at: Date.now(), kind: 'bemlog' })} data-testid="driver-bem-log-print">
+                    Protokoll drucken
+                  </button>
+                </span>
+              ) : null}
             </p>
           );
         })()}
@@ -3682,6 +3763,38 @@ function DriverExtras({ plan, driverId, name, names }: { plan: Plan; driverId: s
         createPortal(<BemInvitePrint key={print2.at} name={name} days={bemDue?.days ?? sick12} since={bemDue?.since ?? addDaysIso(plan.today ?? '', -365)} generatedAt={print2.at} />, document.body)}
       {print2?.kind === 'change' && createPortal(<ChangeNoticePrint key={print2.at} pages={[{ name, from: changeFrom, items: [change] }]} generatedAt={print2.at} />, document.body)}
       {print2?.kind === 'risk' && createPortal(<MotherRiskPrint key={print2.at} name={name} due={dueDay || null} generatedAt={print2.at} />, document.body)}
+      {print2?.kind === 'bemlog' && bem.length > 0 && createPortal(<BemLogPrint key={print2.at} name={name} round={bem[bem.length - 1]!} generatedAt={print2.at} />, document.body)}
+      {print2?.kind === 'report' &&
+        createPortal(
+          <MotherReportPrint
+            key={print2.at}
+            name={name}
+            born={born || null}
+            due={dueDay || null}
+            nursingUntil={nursingUntil || null}
+            weekHours={weekH}
+            sundays={plan.wishes.some((w) => w.driver_id === driverId && w.confirmed_from != null && new Date(`${w.day}T12:00:00Z`).getUTCDay() === 0)}
+            riskDone={riskDone || null}
+            generatedAt={print2.at}
+          />,
+          document.body,
+        )}
+      {print2?.kind === 'leave' && ly && exit &&
+        createPortal(<LeaveCertPrint key={print2.at} name={name} entry={entry || null} exit={exit} year={ly.year} perWeek={ly.per_week} entitled={ly.entitled} taken={ly.taken} payout={ly.payout ?? null} generatedAt={print2.at} />, document.body)}
+      {print2?.kind === 'reference' && exit &&
+        createPortal(
+          <ReferencePrint
+            key={print2.at}
+            name={name}
+            entry={entry || null}
+            exit={exit}
+            vehicle={({ bike: 'dem Fahrrad', ebike: 'dem E-Bike', cargo: 'dem Lastenrad', scooter: 'dem Roller', car: 'dem Auto' } as Record<string, string>)[vehicleType ?? ''] ?? null}
+            generatedAt={print2.at}
+          />,
+          document.body,
+        )}
+      {print2?.kind === 'maternity' && dueDay &&
+        createPortal(<MaternityPayPrint key={print2.at} name={name} personnelNo={plan.personnel_no?.[driverId] ?? null} due={dueDay} months={print2.months ?? []} generatedAt={print2.at} />, document.body)}
       {print2?.kind === 'cert' &&
         createPortal(
           <WorkCertPrint
@@ -3956,23 +4069,65 @@ function DriverExtras({ plan, driverId, name, names }: { plan: Plan; driverId: s
                 <label title="Vollzeitschulpflichtig: höchstens 4 Wochen Ferienarbeit im Jahr (§ 5 Abs. 4 JArbSchG)">
                   <input type="checkbox" checked={school} onChange={(e) => setSchool(e.target.checked)} data-testid="driver-school" /> schulpflichtig
                 </label>{' '}
+                {school && (
+                  // movable holidays and days the school gives off itself (D-697)
+                  <span data-testid="driver-school-free" title="Bewegliche Ferientage und andere schulfreie Tage seiner Schule: dort wie in den Ferien einsetzbar">
+                    schulfrei{' '}
+                    <input type="date" value={schoolFreeAdd} onChange={(e) => setSchoolFreeAdd(e.target.value)} aria-label="Schulfreier Tag" data-testid="driver-school-free-day" />{' '}
+                    <button
+                      className="btn small"
+                      disabled={!schoolFreeAdd || schoolFree.includes(schoolFreeAdd) || schoolFree.length >= 10}
+                      onClick={() => {
+                        setSchoolFree([...schoolFree, schoolFreeAdd].sort());
+                        setSchoolFreeAdd('');
+                      }}
+                      data-testid="driver-school-free-add"
+                    >
+                      +
+                    </button>{' '}
+                    {schoolFree.map((d, i) => (
+                      <button key={d} className="btn small" onClick={() => setSchoolFree(schoolFree.filter((x) => x !== d))} title="Entfernen" data-testid={`driver-school-free-${i}`}>
+                        {dm(d)} ×
+                      </button>
+                    ))}{' '}
+                  </span>
+                )}
               </span>
             )}
-            <span data-testid="driver-vocational" title="Berufsschultage: ganze Tage frei im Plan, nicht in den Schulferien (§ 9 JArbSchG, § 15 BBiG)">
+            <span data-testid="driver-vocational" title="Berufsschultage: ganze Tage frei im Plan oder Schichten erst nach dem Unterricht, nicht in den Schulferien (§ 9 JArbSchG, § 15 BBiG)">
               Berufsschule{' '}
               {['Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa'].map((l, i) => (
-                <label key={l}>
-                  <input
-                    type="checkbox"
-                    checked={vocational.includes(i + 1)}
-                    onChange={(e) => setVocational(e.target.checked ? [...vocational, i + 1].sort() : vocational.filter((x) => x !== i + 1))}
-                    data-testid={`driver-vocational-${i + 1}`}
-                  />
-                  {l}{' '}
-                </label>
+                <Fragment key={l}>
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={vocational.includes(i + 1)}
+                      onChange={(e) => setVocational(e.target.checked ? [...vocational, i + 1].sort() : vocational.filter((x) => x !== i + 1))}
+                      data-testid={`driver-vocational-${i + 1}`}
+                    />
+                    {l}{' '}
+                  </label>
+                  {vocational.includes(i + 1) && (
+                    // the end of lessons (D-699): shifts only after it, empty = the whole day off
+                    <>
+                      bis{' '}
+                      <input
+                        type="time"
+                        value={vocEnd[String(i + 1)] ?? ''}
+                        min="07:00"
+                        max="18:00"
+                        onChange={(e) => setVocEnd({ ...vocEnd, [String(i + 1)]: e.target.value })}
+                        aria-label={`Unterricht ${l} bis`}
+                        title="Unterricht bis: Schichten erst danach; leer lassen = ganzer Tag frei"
+                        style={{ width: '5.5rem' }}
+                        data-testid={`driver-vocational-end-${i + 1}`}
+                      />{' '}
+                    </>
+                  )}
+                </Fragment>
               ))}
             </span>
-            <details className="inline" data-testid="driver-mother" {...(dueDay || protectUntil || nursingUntil ? { open: true } : {})}>
+            <details className="inline" data-testid="driver-mother" {...(dueDay || protectUntil || nursingUntil || banFrom ? { open: true } : {})}>
               <summary>Mutterschutz</summary>
               Entbindung voraussichtlich <input type="date" value={dueDay} onChange={(e) => setDueDay(e.target.value)} aria-label="Entbindung voraussichtlich" data-testid="driver-due" /> Schutz (Nacht, Sonntag) bis{' '}
               <input type="date" value={protectUntil} onChange={(e) => setProtectUntil(e.target.value)} aria-label="Schutz bis" data-testid="driver-protect-until" /> Aufsichtsbehörde benachrichtigt{' '}
@@ -3993,6 +4148,36 @@ function DriverExtras({ plan, driverId, name, names }: { plan: Plan; driverId: s
               <button className="btn small" onClick={() => setPrint2({ at: Date.now(), kind: 'risk' })} data-testid="driver-mother-risk-print">
                 Gefährdungsbeurteilung drucken
               </button>{' '}
+              angepasst am{' '}
+              <input type="date" value={riskDone} max={plan.today} onChange={(e) => setRiskDone(e.target.value)} aria-label="Gefährdungsbeurteilung angepasst am" title="Mit Gespräch angeboten (§ 10 Abs. 2 MuSchG); bis dahin erinnert Liefo" data-testid="driver-risk-done" />{' '}
+              Beschäftigungsverbot ab{' '}
+              <input type="date" value={banFrom} onChange={(e) => setBanFrom(e.target.value)} aria-label="Beschäftigungsverbot ab" title="Ärztlich (§ 16) oder betrieblich (§ 13 MuSchG): keine Schichten, Mutterschutzlohn über U2" data-testid="driver-ban-from" /> bis{' '}
+              <input type="date" value={banUntil} onChange={(e) => setBanUntil(e.target.value)} aria-label="Beschäftigungsverbot bis" title="Leer: bis zur Schutzfrist" data-testid="driver-ban-until" />{' '}
+              <button className="btn small" disabled={!dueDay && !nursingUntil} onClick={() => setPrint2({ at: Date.now(), kind: 'report' })} title="Unverzüglich an die Aufsichtsbehörde (§ 27 Abs. 1 Nr. 1 MuSchG)" data-testid="driver-mother-report-print">
+                Benachrichtigung Behörde drucken
+              </button>{' '}
+              {dueDay && (
+                <button
+                  className="btn small"
+                  onClick={() => {
+                    // the three billed months before the protective period (D-713)
+                    const y = Number(dueDay.slice(0, 4));
+                    void Promise.all([b.yearAccount(driverId, y - 1), b.yearAccount(driverId, y)]).then((r) => {
+                      const months = r.flatMap((x) => ('error' in x ? [] : x.months));
+                      setPrint2({ at: Date.now(), kind: 'maternity', months: maternityMonths(months, dueDay) });
+                    });
+                  }}
+                  title="Die drei abgerechneten Monate vor der Schutzfrist, für die Entgeltbescheinigung und den Zuschuss (§§ 20, 21 MuSchG)"
+                  data-testid="driver-maternity-pay-print"
+                >
+                  Daten Mutterschaftsgeld
+                </button>
+              )}{' '}
+              {dueDay && plan.today && plan.today <= dueDay && (
+                <span className="warn" data-testid="driver-piece-pay">
+                  Bezahlung pro Lieferung und km ist Tempo-Lohn: in der Schwangerschaft nach Stunden bezahlen (§ 11 Abs. 6 Nr. 1 MuSchG).{' '}
+                </span>
+              )}
               <span className="muted">Nachts 20–6 Uhr nie, 8 Wochen nach der Entbindung nie, 6 Wochen davor und sonntags nur auf ihren Wunsch (MuSchG). Nach dem Ende wieder leeren.</span>
             </details>{' '}
             <button
@@ -4014,6 +4199,18 @@ function DriverExtras({ plan, driverId, name, names }: { plan: Plan; driverId: s
                     school,
                     nursingUntil: nursingUntil || null,
                     vocationalDays: vocational.length ? vocational : null,
+                    ...(() => {
+                      const ends = Object.fromEntries(
+                        Object.entries(vocEnd)
+                          .filter(([k, v]) => /^\d\d:\d\d$/.test(v) && vocational.includes(Number(k)))
+                          .map(([k, v]) => [k, Number(v.slice(0, 2)) * 60 + Number(v.slice(3, 5))]),
+                      );
+                      return { vocationalEnd: Object.keys(ends).length ? ends : null };
+                    })(),
+                    schoolFreeDays: schoolFree.length ? schoolFree : null,
+                    banFrom: banFrom || null,
+                    banUntil: banFrom ? banUntil || null : null,
+                    riskDoneAt: riskDone || null,
                   })
                   .then((r) => {
                     setMsg('error' in r ? r.error : 'Ein- und Austritt gespeichert; der Urlaub im Jahr wird anteilig gerechnet (§ 5 BUrlG). Nach dem Austritt ist die App für ihn gesperrt.');
@@ -4039,7 +4236,7 @@ function DriverExtras({ plan, driverId, name, names }: { plan: Plan; driverId: s
             <button className="btn small" onClick={() => setDocPrint({ at: Date.now(), kind: 'terms' })} data-testid="driver-terms-print">
               Vertragsbedingungen drucken
             </button>{' '}
-            <details className="inline" data-testid="driver-change">
+            <details className="inline" data-testid="driver-change" open={changeOpen} onToggle={(e) => setChangeOpen(e.currentTarget.open)}>
               <summary>Änderung mitteilen</summary>
               <select value={change.what} onChange={(e) => setChange({ ...change, what: e.target.value })} aria-label="Was ändert sich" data-testid="driver-change-what">
                 {['Arbeitszeit', 'Stundenlohn brutto', 'Arbeitstage pro Woche', 'Befristet bis', 'Tätigkeit', 'Sonstiges'].map((x) => (
@@ -4078,6 +4275,24 @@ function DriverExtras({ plan, driverId, name, names }: { plan: Plan; driverId: s
               >
                 Daten Arbeitsbescheinigung
               </button>
+            )}
+            {exit && (
+              // the leave certificate (D-707) and a simple reference (D-708)
+              <>
+                {' '}
+                <button
+                  className="btn small"
+                  disabled={!ly || String(ly.year) !== exit.slice(0, 4)}
+                  onClick={() => setPrint2({ at: Date.now(), kind: 'leave' })}
+                  title="Gewährter und abgegoltener Urlaub im Austrittsjahr (§ 6 Abs. 2 BUrlG); erst im Jahr des Austritts"
+                  data-testid="driver-leave-cert-print"
+                >
+                  Urlaubsbescheinigung
+                </button>{' '}
+                <button className="btn small" onClick={() => setPrint2({ at: Date.now(), kind: 'reference' })} title="Einfaches Zeugnis: Art und Dauer der Tätigkeit (§ 109 GewO)" data-testid="driver-reference-print">
+                  Zeugnis (einfach)
+                </button>
+              </>
             )}
             {probation && plan.today && probation >= plan.today && (
               <span data-testid="driver-probation-notice">
@@ -4118,7 +4333,18 @@ function DriverExtras({ plan, driverId, name, names }: { plan: Plan; driverId: s
                 void b.contractHours(driverId, weekH.trim() ? Math.round(Number(weekH.replace(',', '.')) * 60) : null, weekFrom || undefined).then((r) => {
                   if ('error' in r) return setMsg(r.error);
                   setAccount(r.account);
-                  setMsg(r.account ? 'Gespeichert; der Fahrer sieht sein Zeitkonto in „Mein Monat“.' : 'Vereinbarte Stunden entfernt.');
+                  // changed hours: the written notice prepared (D-709), § 3 NachwG
+                  const now = weekH.trim() ? Math.round(Number(weekH.replace(',', '.')) * 60) : null;
+                  const hh = (m: number) => `${String(m / 60).replace('.', ',')} h pro Woche`;
+                  if (weekSaved != null && now != null && now !== weekSaved) {
+                    setChange({ what: 'Arbeitszeit', before: hh(weekSaved), after: hh(now) });
+                    setChangeFrom(weekFrom && weekFrom > (plan.today ?? '') ? weekFrom : (plan.today ?? ''));
+                    setChangeOpen(true);
+                  }
+                  setWeekSaved(now);
+                  setMsg(
+                    `${r.account ? 'Gespeichert; der Fahrer sieht sein Zeitkonto in „Mein Monat“.' : 'Vereinbarte Stunden entfernt.'}${weekSaved != null && now != null && now !== weekSaved ? ' Mitteilung der Änderung ist vorbereitet (§ 3 NachwG).' : ''}`,
+                  );
                 })
               }
               data-testid="driver-contract-hours-save"

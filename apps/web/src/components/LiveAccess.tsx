@@ -70,6 +70,10 @@ function midiOf(plan: Pick<ShiftPlan, 'today' | 'earnings' | 'month_closed' | 'l
   if (!plan?.today) return [];
   return midijobHint(plan.earnings, plan.month_closed, plan.limits, Object.keys(plan.limits ?? {}).map((id) => ({ id, name: id })), plan.today).map((x) => x.id);
 }
+/** Who nurses until when (D-696), from the birth. */
+function nursingOf(plan: { employment?: Record<string, { due?: string; nursingUntil?: string }> } | null | undefined): Record<string, { from?: string; until: string }> {
+  return Object.fromEntries(Object.entries(plan?.employment ?? {}).flatMap(([id, e]) => (e.nursingUntil ? [[id, { ...(e.due ? { from: e.due } : {}), until: e.nursingUntil }]] : [])));
+}
 function unpaidOf(plan: { sick_pay?: Record<string, { unpaid: { from: string; to: string }[] }> } | null | undefined): Record<string, { from: string; to: string }[]> {
   return Object.fromEntries(Object.entries(plan?.sick_pay ?? {}).map(([id, x]) => [id, x.unpaid]));
 }
@@ -955,6 +959,7 @@ export function DayReports() {
           ...('error' in acc ? {} : { accounts: acc.accounts }),
           mother: motherOf(plan, month),
           midijob: midiOf(plan),
+          nursing: nursingOf(plan),
         }),
       },
       { name: `liefo-stundenzettel-${month}.csv`, data: timesheetCsv(rows) },
@@ -1016,6 +1021,7 @@ export function DayReports() {
             ...(acc && !('error' in acc) ? { accounts: acc.accounts } : {}),
             mother: motherOf(plan, month),
             midijob: midiOf(plan),
+            nursing: nursingOf(plan),
           }),
         );
         setPayrollMsg('');

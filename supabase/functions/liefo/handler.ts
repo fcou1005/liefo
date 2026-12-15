@@ -236,8 +236,19 @@ export interface OpsState {
       /** Nursing until (D-689), § 7 (2) MuSchG: paid time off to nurse; weekdays at the vocational school (D-692), 1 to 6. */
       nursingUntil?: string;
       vocationalDays?: number[];
+      /** Days the school gave off itself (D-697); the end of lessons per vocational weekday, minutes (D-699). */
+      schoolFreeDays?: string[];
+      vocationalEnd?: Record<string, number>;
+      /** A ban on work in pregnancy (D-702), §§ 13, 16 MuSchG; the risk assessment done (D-703), § 10 MuSchG. */
+      banFrom?: string;
+      banUntil?: string;
+      riskDoneAt?: string;
     }
   >;
+  /** Emergency calls from the driver app (D-705), the last 50. */
+  sosLog?: { driverId: string; at: number; lat?: number; lng?: number }[];
+  /** The Mutterschutzgesetz shown to every driver in the app (D-714), § 26 MuSchG. */
+  motherNotice?: boolean;
   /** The integration management per driver (D-678), § 167 (2) SGB IX: offered, his answer and the close, newest last. */
   bem?: Record<string, BemStep[]>;
   /** The note on leave left on 1 October and 1 December by itself (D-542), and the months it went. */
@@ -706,6 +717,8 @@ export interface BemStep {
   answer?: 'yes' | 'no';
   answeredAt?: string;
   closed?: string;
+  /** The talks of the round (D-700): measures and result, no diagnoses. */
+  talks?: { day: string; measures: string; result: string }[];
 }
 
 export interface WishPattern {
@@ -2050,8 +2063,10 @@ export function addMonthsDay(d: string, n: number): string {
  * 6 weeks before (§ 3 (1)) and on Sundays and holidays (§ 6) only when she says so herself: there the dispatcher
  * confirms with "trotzdem".
  */
-export function motherRules(emp: { due?: string; protectUntil?: string } | undefined, day: string, from: number, to: number): { block: string[]; ask: string[] } {
+export function motherRules(emp: { due?: string; protectUntil?: string; banFrom?: string; banUntil?: string } | undefined, day: string, from: number, to: number): { block: string[]; ask: string[] } {
   const out = { block: [] as string[], ask: [] as string[] };
+  // a ban on work (D-702)
+  if (emp?.banFrom && day >= emp.banFrom && day <= (emp.banUntil ?? '9999-12-31')) out.block.push('Beschäftigungsverbot eingetragen (§§ 13, 16 MuSchG)');
   if (!emp?.due && !emp?.protectUntil) return out;
   const until = [emp.protectUntil, emp.due ? addDays(emp.due, 55) : undefined].filter(Boolean).sort().pop()!;
   if (day > until) return out;
@@ -2131,8 +2146,8 @@ export function schoolWeeksBlocker(emp: { born?: string; school?: boolean } | un
  * A pupil's shift outside the school holidays of Baden-Württemberg (D-677), § 5 (4) JArbSchG: the dispatcher confirms
  * it only "trotzdem", for a day the school gave off itself (bewegliche Ferientage are not known); unknown years pass.
  */
-export function schoolTermAsk(emp: { born?: string; school?: boolean } | undefined, day: string): string[] {
-  if (!emp?.school || !isMinor(emp.born, day)) return [];
+export function schoolTermAsk(emp: { born?: string; school?: boolean; schoolFreeDays?: string[] } | undefined, day: string): string[] {
+  if (!emp?.school || !isMinor(emp.born, day) || emp.schoolFreeDays?.includes(day)) return [];
   return schoolFreeBW(day) === false ? ['schulpflichtig: an diesem Tag keine Schulferien in Baden-Württemberg – nur an einem beweglichen Ferientag der Schule (§ 5 Abs. 4 JArbSchG)'] : [];
 }
 
@@ -2154,7 +2169,7 @@ export function bemDue(spells: { from: string; until: string; child?: boolean }[
 }
 
 /** A step of the integration management (D-678): offered, yes, no, closed; null with the reason it does not fit. */
-export function bemStep(steps: BemStep[] | undefined, step: string, day: string): { steps: BemStep[] } | { error: string } {
+export function bemStep(steps: BemStep[] | undefined, step: string, day: string, talk?: { measures: string; result: string }): { steps: BemStep[] } | { error: string } {
   const list = [...(steps ?? [])];
   const last = list[list.length - 1];
   if (step === 'offered') {
@@ -2167,12 +2182,21 @@ export function bemStep(steps: BemStep[] | undefined, step: string, day: string)
     if (day < last.offered) return { error: 'Antwort vor dem Angebot' };
     return { steps: [...list.slice(0, -1), { ...last, answer: step, answeredAt: day, ...(step === 'no' ? { closed: day } : {}) }] };
   }
+  // a talk of the round (D-700)
+  if (step === 'talk') {
+    if (last.answer !== 'yes') return { error: 'Gespräche erst nach seiner Zusage' };
+    if (day < (last.answeredAt ?? last.offered)) return { error: 'Gespräch vor der Zusage' };
+    const measures = (talk?.measures ?? '').trim().slice(0, 500);
+    if (!measures) return { error: 'Maßnahmen fehlen' };
+    if ((last.talks?.length ?? 0) >= 20) return { error: 'Höchstens 20 Gespräche je Runde' };
+    return { steps: [...list.slice(0, -1), { ...last, talks: [...(last.talks ?? []), { day, measures, result: (talk?.result ?? '').trim().slice(0, 300) }] }] };
+  }
   if (step === 'closed') {
     if (last.answer !== 'yes') return { error: 'Abschließen erst nach seiner Zusage' };
     if (day < (last.answeredAt ?? last.offered)) return { error: 'Abschluss vor der Zusage' };
     return { steps: [...list.slice(0, -1), { ...last, closed: day }] };
   }
-  return { error: 'step: offered, yes, no oder closed' };
+  return { error: 'step: offered, yes, no, talk oder closed' };
 }
 
 /**
@@ -2183,12 +2207,66 @@ export function vocationalAbsences(employment: OpsState['employment'], today: st
   const out: DriverAbsence[] = [];
   for (const [driverId, e] of Object.entries(employment ?? {})) {
     if (!e.vocationalDays?.length || (e.exit && e.exit < today)) continue;
-    for (let i = 0; i < 70; i++) {
-      const d = addDays(today, i);
-      if (e.vocationalDays.includes(isoWeekday(d)) && schoolFreeBW(d) !== true && !publicHoliday(d)) out.push({ driverId, fromDay: d, toDay: d });
-    }
+    for (const v of vocationalDates(e, today)) if (v.end == null) out.push({ driverId, fromDay: v.day, toDay: v.day });
   }
   return out;
+}
+
+/** His vocational school days for ten weeks (D-692, D-699), with the end of lessons when it is kept: not in the holidays or on public holidays. */
+export function vocationalDates(e: { vocationalDays?: number[]; vocationalEnd?: Record<string, number> } | undefined, today: string, days = 70): { day: string; end: number | null }[] {
+  const out: { day: string; end: number | null }[] = [];
+  if (!e?.vocationalDays?.length) return out;
+  for (let i = 0; i < days; i++) {
+    const d = addDays(today, i);
+    const wd = isoWeekday(d);
+    if (e.vocationalDays.includes(wd) && schoolFreeBW(d) !== true && !publicHoliday(d)) out.push({ day: d, end: e.vocationalEnd?.[String(wd)] ?? null });
+  }
+  return out;
+}
+
+/**
+ * A shift on a vocational school day (D-692, D-699), § 9 JArbSchG, § 15 BBiG: with the end of lessons kept only after
+ * it, else the whole day only "trotzdem".
+ */
+export function vocationalAsk(e: { vocationalDays?: number[]; vocationalEnd?: Record<string, number> } | undefined, day: string, from: number): string[] {
+  const v = vocationalDates(e, day, 1)[0];
+  if (!v) return [];
+  if (v.end == null) return ['Berufsschultag: freistellen – nicht vor einem Unterricht ab 9 Uhr, an einem langen Schultag (mehr als 5 Stunden) gar nicht (§ 9 JArbSchG, § 15 BBiG)'];
+  return from < v.end ? [`Berufsschule bis ${String(Math.floor(v.end / 60)).padStart(2, '0')}:${String(v.end % 60).padStart(2, '0')}: Schicht erst danach (§ 9 JArbSchG, § 15 BBiG)`] : [];
+}
+
+/**
+ * The replacement rest day after a Sunday or public holiday in pregnancy (D-701), § 6 (1) 3 MuSchG: in a week (Monday
+ * to Sunday) with such a shift at least one working day without a shift. Days with shifts, this one included.
+ */
+export function replacementRestMissing(days: string[], day: string): boolean {
+  const monday = addDays(day, 1 - isoWeekday(day));
+  const week = Array.from({ length: 7 }, (_, i) => addDays(monday, i));
+  const worked = new Set([...days.filter((d) => week.includes(d)), day]);
+  if (!week.some((d) => worked.has(d) && (isoWeekday(d) === 7 || publicHoliday(d)))) return false;
+  return week.filter((d) => isoWeekday(d) !== 7 && !publicHoliday(d)).every((d) => worked.has(d));
+}
+
+/** Until when the protection of pregnancy and after the birth lasts (D-622); null without one. */
+export function motherUntil(emp: { due?: string; protectUntil?: string } | undefined): string | null {
+  if (!emp?.due && !emp?.protectUntil) return null;
+  return [emp.protectUntil, emp.due ? addDays(emp.due, 55) : undefined].filter(Boolean).sort().pop()!;
+}
+
+/** The days of a ban on work (D-702), §§ 13, 16 MuSchG: absent; open-ended until the protective period. */
+export function motherBanAbsences(employment: OpsState['employment']): DriverAbsence[] {
+  return Object.entries(employment ?? {}).flatMap(([driverId, e]) =>
+    e.banFrom ? [{ driverId, fromDay: e.banFrom, toDay: e.banUntil ?? (e.due ? addDays(e.due, -43) : addDays(e.banFrom, 365)) }].filter((r) => r.toDay >= r.fromDay) : [],
+  );
+}
+
+/** Planned minutes of shifts called off sick in a span (D-712), from the day reports: the sick pay to refund by U1. */
+export function sickPlanMin(reports: { day: string; data: unknown }[], driverId: string, from: string, to: string): number {
+  let sum = 0;
+  for (const r of reports.filter((x) => x.day >= from && x.day <= to))
+    for (const x of (obj(r.data).shiftPlan as { driverId?: string; from?: number; to?: number; sick?: boolean; childSick?: boolean }[] | undefined) ?? [])
+      if (x.driverId === driverId && x.sick && !x.childSick && typeof x.from === 'number' && typeof x.to === 'number') sum += Math.max(0, x.to - x.from);
+  return sum;
 }
 
 /**
@@ -2209,6 +2287,7 @@ export function openState(
   closed: { from: string; to: string; close_min?: number }[] | undefined,
   day: string,
   nowMin: number,
+  ahead = 7,
 ): { open_now: boolean | null; next_open: { day: string; min: number } | null } {
   const spanOf = (d: string): [number, number] | null | undefined => {
     const c = (closed ?? []).find((r) => r.from <= d && r.to >= d);
@@ -2222,7 +2301,7 @@ export function openState(
   if (t === undefined) return { open_now: null, next_open: null };
   if (t && nowMin >= t[0] && nowMin < t[1]) return { open_now: true, next_open: null };
   if (t && nowMin < t[0]) return { open_now: false, next_open: { day, min: t[0] } };
-  for (let i = 1; i <= 7; i++) {
+  for (let i = 1; i <= ahead; i++) {
     const d = addDays(day, i);
     const x = spanOf(d);
     if (x === undefined) break;
@@ -2250,7 +2329,7 @@ export function uLists(
   sickLog: OpsState['sickLog'],
   employment: OpsState['employment'],
   month: string,
-): { u1: { driver_id: string; from: string; until: string; days: number; paid_days: number; paid_from: string | null; paid_to: string | null }[]; u2: { driver_id: string; from: string; to: string; days: number }[] } {
+): { u1: { driver_id: string; from: string; until: string; days: number; paid_days: number; paid_from: string | null; paid_to: string | null }[]; u2: { driver_id: string; from: string; to: string; days: number; kind: 'protect' | 'ban' }[] } {
   const first = `${month}-01`;
   const last = addDays(addMonthsDay(first, 1), -1);
   const cut = (a: string, b: string) => (b < a ? 0 : dayDiff(a, b) + 1);
@@ -2269,9 +2348,10 @@ export function uLists(
         return { driver_id: id, from: x.from, until: x.until, days: cut(x.from > first ? x.from : first, x.until < last ? x.until : last), paid_days: paid, paid_from: paid ? a : null, paid_to: paid ? b : null };
       });
   });
-  const u2 = motherAbsences(employment)
+  // the protective periods and the days of a ban on work (D-702), Mutterschutzlohn of § 18 MuSchG
+  const u2 = [...motherAbsences(employment).map((r) => ({ ...r, kind: 'protect' as const })), ...motherBanAbsences(employment).map((r) => ({ ...r, kind: 'ban' as const }))]
     .filter((r) => r.fromDay <= last && r.toDay >= first)
-    .map((r) => ({ driver_id: r.driverId, from: r.fromDay, to: r.toDay, days: cut(r.fromDay > first ? r.fromDay : first, r.toDay < last ? r.toDay : last) }));
+    .map((r) => ({ driver_id: r.driverId, from: r.fromDay, to: r.toDay, days: cut(r.fromDay > first ? r.fromDay : first, r.toDay < last ? r.toDay : last), kind: r.kind }));
   return { u1, u2 };
 }
 
@@ -3499,10 +3579,14 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
       const nowMin = berlinHour(deps.now()) * 60 + new Date(deps.now()).getUTCMinutes();
       // the last order so many minutes before closing early (D-644)
       const closed = opsOrder?.restaurantClosed?.[restaurantId]?.find((r) => r.from <= today && r.to >= today && (r.close_min == null || nowMin >= r.close_min - (r.last_order_min ?? 0)));
+      // when it takes orders again (D-710): the shop can say so
+      const refuse = (message: string): Response => {
+        let st = openState(opsOrder?.openingHours?.[restaurantId], opsOrder?.restaurantClosed?.[restaurantId], today, nowMin, 31);
+        if (st.open_now) st = openState(opsOrder?.openingHours?.[restaurantId], opsOrder?.restaurantClosed?.[restaurantId], today, 24 * 60, 31);
+        return json(409, { error: { code: 'closed', message, next_open: st.next_open } });
+      };
       if (closed)
-        return problem(
-          409,
-          'closed',
+        return refuse(
           closed.close_min != null
             ? nowMin < closed.close_min
               ? `Heute letzte Bestellung ${hhmm(closed.close_min - (closed.last_order_min ?? 0))}, Schluss ${hhmm(closed.close_min)}: keine Bestellungen mehr.`
@@ -3511,8 +3595,8 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
         );
       // the opening hours of the weekday (D-645)
       const open = openingToday(opsOrder?.openingHours?.[restaurantId], today);
-      if (open === null) return problem(409, 'closed', 'Heute Ruhetag: keine Bestellungen.');
-      if (open && (nowMin < open[0] || nowMin >= open[1])) return problem(409, 'closed', `Heute geöffnet ${hhmm(open[0])}–${hhmm(open[1])}: keine Bestellungen außerhalb.`);
+      if (open === null) return refuse('Heute Ruhetag: keine Bestellungen.');
+      if (open && (nowMin < open[0] || nowMin >= open[1])) return refuse(`Heute geöffnet ${hhmm(open[0])}–${hhmm(open[1])}: keine Bestellungen außerhalb.`);
     }
     // "Gleich fertig" for the waiting driver (D-324): straight from here, no console round trip
     const soonPath = /^\/api\/v1\/orders\/([A-Za-z0-9_-]{1,80})\/soon$/.exec(plain);
@@ -3940,9 +4024,11 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
         // the doctor's certificates under 18 (D-624)
         const empC = opsC?.employment?.[driverId];
         // 12 hours free and 5 days a week under 18 (D-636)
-        const weekShifts = isMinor(empC?.born, day)
-          ? (await db.wishes(addDays(day, -7), driverId)).filter((w) => activeShift(w) && w.day <= addDays(day, 7)).map((w) => ({ day: w.day, from: w.confirmedFrom!, to: w.confirmedTo! }))
-          : [];
+        // and the replacement rest day in pregnancy (D-701)
+        const weekShifts =
+          isMinor(empC?.born, day) || motherUntil(empC)
+            ? (await db.wishes(addDays(day, -7), driverId)).filter((w) => activeShift(w) && w.day <= addDays(day, 7) && w.day !== day).map((w) => ({ day: w.day, from: w.confirmedFrom!, to: w.confirmedTo! }))
+            : [];
         const minor = [
           ...minorBlockers(empC?.born, day, from, to),
           ...youthExamBlockers(empC, day),
@@ -3955,9 +4041,12 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
         const mother = motherRules(empC, day, from, to);
         if (mother.block.length) return problem(409, 'mother', `${mother.block.join(', ')}.`);
         law.push(...mother.ask);
-        // a pupil outside the school holidays (D-677), a day at the vocational school (D-692)
+        const mu = motherUntil(empC);
+        if (mu && day <= mu && replacementRestMissing(weekShifts.map((w) => w.day), day))
+          law.push('Mutterschutz: nach Sonn- oder Feiertagsarbeit in dieser Woche einen Ersatzruhetag freihalten (§ 6 Abs. 1 Nr. 3 MuSchG)');
+        // a pupil outside the school holidays (D-677), a day at the vocational school (D-692) and its end of lessons (D-699)
         law.push(...schoolTermAsk(empC, day));
-        if (empC?.vocationalDays?.includes(isoWeekday(day)) && schoolFreeBW(day) !== true) law.push('Berufsschultag: freistellen – nicht vor einem Unterricht ab 9 Uhr, an einem langen Schultag (mehr als 5 Stunden) gar nicht (§ 9 JArbSchG, § 15 BBiG)');
+        law.push(...vocationalAsk(empC, day, from));
         if (law.length && body.force !== true) return problem(409, 'law', `${law.join(', ')}. Trotzdem bestätigen?`);
         const nb = nursingBreakMin(empC, day, to - from);
         if (nb) nursingHint = `Stillzeit: mindestens ${nb === 90 ? '2× 45 min' : '2× 30 min'} bezahlt freistellen, nicht nacharbeiten (§ 7 Abs. 2, § 23 MuSchG).`;
@@ -5076,7 +5165,8 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
       const day = body.day == null || body.day === '' ? today : String(body.day);
       if (!isDay(day) || day > today || day < addDays(today, -400)) return problem(400, 'validation_failed', 'day als JJJJ-MM-TT bis heute');
       const ops = (await db.opsState()) ?? { alerted: false, at: 0 };
-      const r = bemStep(ops.bem?.[driverId], String(body.step ?? ''), day);
+      // a talk (D-700): measures and result, no diagnoses
+      const r = bemStep(ops.bem?.[driverId], String(body.step ?? ''), day, body.step === 'talk' ? { measures: String(body.measures ?? ''), result: String(body.result ?? '') } : undefined);
       if ('error' in r) return problem(409, 'bem', r.error);
       const bem = { ...(ops.bem ?? {}), [driverId]: r.steps };
       await db.putOpsState({ ...ops, bem });
@@ -5089,13 +5179,19 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
       if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month) || month > today.slice(0, 7) || `${month}-01` < addDays(today, -400)) return problem(400, 'validation_failed', 'month als JJJJ-MM, bis zu 13 Monate zurück');
       const ops = await db.opsState().catch(() => null);
       const l = uLists(ops?.sickLog, ops?.employment, month);
+      // the planned hours of the paid sick days and their pay at least by the wage floor (D-712)
+      const reps = l.u1.length ? await db.reports(400).catch(() => [] as { day: string; data: unknown }[]) : [];
+      const u1 = l.u1.map((x) => {
+        const paid_min = x.paid_from && x.paid_to ? sickPlanMin(reps, x.driver_id, x.paid_from, x.paid_to) : 0;
+        return { ...x, paid_min, paid_cents: Math.round((paid_min / 60) * wageFloorCents(month, ops?.wageFloor, x.driver_id)) };
+      });
       // the night ban's hours of her standard week (D-651): Mutterschutzlohn, also refunded by U2
       const week = await db.template().catch(() => [] as TemplateRow[]);
       const block = Object.entries(ops?.employment ?? {}).map(([id, e]) => ({ driver_id: id, min: motherBlockMin(e, week.filter((t) => t.driverId === id), month) })).filter((x) => x.min > 0);
       const ids = [...new Set([...l.u1, ...l.u2, ...block].map((x) => x.driver_id))];
       const rows = new Map((await db.rows('drivers', 'id', ids).catch(() => [] as Row[])).map((d) => [String(d.id), d]));
       const who = (id: string) => ({ first_name: String(rows.get(id)?.firstName ?? ''), last_name: String(rows.get(id)?.lastName ?? ''), personnel_no: ops?.personnelNo?.[id] ?? null });
-      return json(200, { month, u1: l.u1.map((x) => ({ ...x, ...who(x.driver_id) })), u2: l.u2.map((x) => ({ ...x, ...who(x.driver_id) })), block: block.map((x) => ({ ...x, ...who(x.driver_id) })) });
+      return json(200, { month, u1: u1.map((x) => ({ ...x, ...who(x.driver_id) })), u2: l.u2.map((x) => ({ ...x, ...who(x.driver_id) })), block: block.map((x) => ({ ...x, ...who(x.driver_id) })) });
     }
     if (path === '/console/settle-take') {
       // the week he tapped becomes free time to settle the time account (D-663): nobody asks or plans him then
@@ -5157,6 +5253,14 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
       const { youthAuthority: _y, ...rest } = ops;
       await db.putOpsState(text ? { ...rest, youthAuthority: text } : rest);
       return json(200, { youth_authority: text || null });
+    }
+    if (path === '/console/law-notice') {
+      // the Mutterschutzgesetz in every driver's app (D-714), § 26 MuSchG: more than three women, or by choice
+      if (typeof body.mother !== 'boolean') return problem(400, 'validation_failed', 'mother: true oder false');
+      const ops = (await db.opsState()) ?? { alerted: false, at: 0 };
+      const { motherNotice: _m, ...rest } = ops;
+      await db.putOpsState(body.mother ? { ...rest, motherNotice: true } : rest);
+      return json(200, { mother_notice: body.mother });
     }
     if (path === '/console/opening-hours') {
       // opening hours of a restaurant (D-645), as the tablet sets them
@@ -5431,6 +5535,10 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
         ['fixed_signed_at', 'fixedSignedAt', true],
         // nursing until (D-689)
         ['nursing_until', 'nursingUntil', false],
+        // a ban on work (D-702), the risk assessment done (D-703)
+        ['ban_from', 'banFrom', false],
+        ['ban_until', 'banUntil', false],
+        ['risk_done_at', 'riskDoneAt', true],
       ] as const) {
         if (!(k in body)) continue;
         const v = body[k];
@@ -5446,6 +5554,24 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
         if (v === null || (Array.isArray(v) && !v.length)) delete cur.vocationalDays;
         else if (Array.isArray(v) && v.length <= 6 && v.every((x) => Number.isInteger(x) && (x as number) >= 1 && (x as number) <= 6)) cur.vocationalDays = [...new Set(v as number[])].sort();
         else return problem(400, 'validation_failed', 'vocational_days: Wochentage 1 (Montag) bis 6 (Samstag) oder null');
+      }
+      if (cur.banUntil && (!cur.banFrom || cur.banUntil < cur.banFrom)) return problem(400, 'validation_failed', 'ban_until nur mit ban_from und nicht davor');
+      // the end of lessons per vocational weekday (D-699), minutes from 7 to 18 o'clock
+      if ('vocational_end' in body) {
+        const v = body.vocational_end;
+        const e = obj(v);
+        if (v === null || (v && typeof v === 'object' && !Object.keys(e).length)) delete cur.vocationalEnd;
+        else if (v && typeof v === 'object' && !Array.isArray(v) && Object.entries(e).every(([k, m]) => /^[1-6]$/.test(k) && (m === null || (Number.isInteger(m) && (m as number) >= 420 && (m as number) <= 1080))))
+          cur.vocationalEnd = Object.fromEntries(Object.entries(e).filter(([, m]) => m != null)) as Record<string, number>;
+        else return problem(400, 'validation_failed', 'vocational_end: {"1".."6": Minuten 420 bis 1080} oder null');
+        if (cur.vocationalEnd && !Object.keys(cur.vocationalEnd).length) delete cur.vocationalEnd;
+      }
+      // days the school gave off itself (D-697): movable holidays, at most 10
+      if ('school_free_days' in body) {
+        const v = body.school_free_days;
+        if (v === null || (Array.isArray(v) && !v.length)) delete cur.schoolFreeDays;
+        else if (Array.isArray(v) && v.length <= 10 && v.every((x) => isDay(String(x)) && String(x) >= addDays(todayE, -400) && String(x) <= addDays(todayE, 400))) cur.schoolFreeDays = [...new Set(v.map(String))].sort();
+        else return problem(400, 'validation_failed', 'school_free_days: höchstens 10 Tage als JJJJ-MM-TT oder null');
       }
       const employment = { ...(ops.employment ?? {}) };
       if (Object.keys(cur).length) employment[driverId] = cur;
@@ -5560,6 +5686,16 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
       // registering as looking for work before the end (D-683)
       const seek = jobSeek(emp, today);
       if (seek) entry.push({ key: 'job_seek', ok: null, text: `Ende ${dayLabel(seek.end)}: auf § 38 SGB III hinweisen – arbeitsuchend melden ${seek.late ? 'binnen drei Tagen' : `bis ${dayLabel(seek.by)}`}` });
+      // pregnant: the risk assessment (D-703), no pay by tempo (D-704), a ban on work (D-702)
+      if (emp?.due && today <= emp.due) {
+        entry.push({ key: 'risk', ok: !!emp.riskDoneAt, text: emp.riskDoneAt ? `Gefährdungsbeurteilung angepasst ${dayLabel(emp.riskDoneAt)}` : 'Gefährdungsbeurteilung für sie anpassen und ihr ein Gespräch anbieten (§ 10 Abs. 2 MuSchG)' });
+        entry.push({ key: 'piece_pay', ok: null, text: 'Pro Lieferung und pro km bezahlt: in der Schwangerschaft nach Stunden bezahlen, Arbeit mit Tempo-Lohn ist verboten (§ 11 Abs. 6 Nr. 1 MuSchG)' });
+      }
+      if (emp?.banFrom && emp.banFrom <= today && (!emp.banUntil || emp.banUntil >= today))
+        entry.push({ key: 'ban', ok: null, text: `Beschäftigungsverbot seit ${dayLabel(emp.banFrom)}${emp.banUntil ? ` bis ${dayLabel(emp.banUntil)}` : ''}: Mutterschutzlohn zahlen (§ 18 MuSchG), über U2 erstatten lassen` });
+      // a pupil when the school holidays are not known any more (D-698)
+      if (emp?.school && isMinor(emp.born, today) && schoolFreeBW(addDays(today, 60)) === null)
+        entry.push({ key: 'school_holidays', ok: false, text: 'Schulferien Baden-Württemberg ab Herbst unbekannt: Einsätze außerhalb der Ferien selbst prüfen' });
       // nursing (D-689)
       if (emp?.nursingUntil && emp.nursingUntil >= today) entry.push({ key: 'nursing', ok: null, text: `Stillzeit bis ${dayLabel(emp.nursingUntil)}: je Schicht mindestens 2× 30 min bezahlt freistellen, über 8 h 2× 45 min (§ 7 Abs. 2 MuSchG)` });
       // the last instruction he confirmed (D-629), § 12 ArbSchG: at least once a year
@@ -6743,6 +6879,8 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
       })),
       // the supervisory authority for the notice under 18 (D-655)
       youth_authority: opsNow?.youthAuthority ?? null,
+      // the Mutterschutzgesetz in the app (D-714)
+      mother_notice: opsNow?.motherNotice === true,
       // the night ban's hours of her standard week, this month and the one before (D-651), § 18 MuSchG
       mother_block: Object.fromEntries(
         Object.entries(opsNow?.employment ?? {})
@@ -7496,6 +7634,12 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
           id,
           text: (nm) => `${nm} endet am ${dayLabel(j.end)}: auf die Meldung bei der Agentur für Arbeit hinweisen – ${j.late ? 'binnen drei Tagen' : `bis ${dayLabel(j.by)}`} arbeitsuchend melden (§ 38 Abs. 1 SGB III); er sieht es in seiner App.`,
         });
+    }
+    // pregnant without the risk assessment adapted (D-703), § 10 (2) MuSchG
+    for (const [id, e] of Object.entries(ops?.employment ?? {})) {
+      if (!e.due || e.riskDoneAt || today > e.due || (e.exit && e.exit < today)) continue;
+      const key = `${id}|risk|${e.due}`;
+      if (!heard.has(key)) due.push({ key, id, text: (nm) => `${nm} ist schwanger: Gefährdungsbeurteilung für sie anpassen, Schutzmaßnahmen festlegen und ihr ein Gespräch anbieten (§ 10 Abs. 2 MuSchG) – in Liefo als erledigt vermerken.` });
     }
     // the first ice of the winter without the instruction (D-667)
     const season = Number(today.slice(5, 7)) >= 7 ? Number(today.slice(0, 4)) : Number(today.slice(0, 4)) - 1;
@@ -8441,6 +8585,15 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
       ...(await (async () => {
         const j = jobSeek((await db.opsState().catch(() => null))?.employment?.[driverId], today);
         return j ? { job_seek: { end: j.end, by: j.by, late: j.late, url: 'https://www.arbeitsagentur.de/arbeitslos-arbeit-finden/arbeitslosengeld/ihre-schritte-wenn-sie-arbeitslos-werden/wie-sie-sich-arbeitsuchend-melden' } } : {};
+      })()),
+      // the Mutterschutzgesetz for all (D-714), § 26 MuSchG; his days at the vocational school, two weeks (D-715)
+      ...(await (async () => {
+        const o = await db.opsState().catch(() => null);
+        const school = vocationalDates(o?.employment?.[driverId], today, 14);
+        return {
+          ...(o?.motherNotice ? { mother_notice: { law_url: 'https://www.gesetze-im-internet.de/muschg_2018/' } } : {}),
+          ...(school.length ? { vocational: school } : {}),
+        };
       })()),
       // his own record (D-288) and the rain in his next shifts (D-293)
       ...(await myStats(driverId)),
@@ -9559,7 +9712,7 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
     // and those who left (D-556)
     // the protective periods (D-659) and the free weeks to settle (D-663)
     // and the days at the vocational school (D-692)
-    return [...gone, ...leaveAbsences(ops?.leave), ...exitAbsences(ops?.employment), ...motherAbsences(ops?.employment), ...settleAbsences(ops?.settleFree), ...vocationalAbsences(ops?.employment, berlinDate(deps.now()))];
+    return [...gone, ...leaveAbsences(ops?.leave), ...exitAbsences(ops?.employment), ...motherAbsences(ops?.employment), ...motherBanAbsences(ops?.employment), ...settleAbsences(ops?.settleFree), ...vocationalAbsences(ops?.employment, berlinDate(deps.now()))];
   }
 
   /**
@@ -10475,12 +10628,15 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
         !minorBlockers(empF?.born, o.day, o.fromMin, o.toMin).length &&
         !youthExamBlockers(empF, o.day).length &&
         !schoolTermAsk(empF, o.day).length &&
+        !vocationalAsk(empF, o.day, o.fromMin).length &&
         !motherRules(empF, o.day, o.fromMin, o.toMin).block.length &&
         !lawBlockers(mineW, o.day, o.fromMin, o.toMin, restF).length,
     );
     // his free weeks to settle the time account (D-693)
     const settle = (opsF?.settleFree?.[driverId] ?? []).filter((r) => r.to >= addDays(today, -30));
-    return new Response(feedIcs(shifts, driverId, deps.now(), deps.env.appUrl, saver ? 'PT4H' : saverSoft && saverMode !== 'off' ? 'PT2H' : 'PT1H', leave, open, settle), {
+    // and his days at the vocational school (D-715), two weeks
+    const school = vocationalDates(empF, today, 14);
+    return new Response(feedIcs(shifts, driverId, deps.now(), deps.env.appUrl, saver ? 'PT4H' : saverSoft && saverMode !== 'off' ? 'PT2H' : 'PT1H', leave, open, settle, school), {
       status: 200,
       headers: { ...CORS_HEADERS, 'Content-Type': 'text/calendar; charset=utf-8', 'Cache-Control': 'private, max-age=900' },
     });
@@ -12236,20 +12392,25 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
         if (lawNow.length) return problem(409, 'law', `${lawNow.join(', ')}: diese Schicht geht für dich nicht.`);
         // under 18 (D-610)
         const empNow = (await db.opsState().catch(() => null))?.employment?.[session.driverId];
-        const weekNow = isMinor(empNow?.born, o.day)
-          ? (await db.wishes(addDays(o.day, -7), session.driverId)).filter((w) => activeShift(w) && w.day <= addDays(o.day, 7)).map((w) => ({ day: w.day, from: w.confirmedFrom!, to: w.confirmedTo! }))
-          : [];
+        const weekNow =
+          isMinor(empNow?.born, o.day) || motherUntil(empNow)
+            ? (await db.wishes(addDays(o.day, -7), session.driverId)).filter((w) => activeShift(w) && w.day <= addDays(o.day, 7)).map((w) => ({ day: w.day, from: w.confirmedFrom!, to: w.confirmedTo! }))
+            : [];
         const minorNow = [
           ...minorBlockers(empNow?.born, o.day, o.fromMin, o.toMin),
           ...youthExamBlockers(empNow, o.day),
           ...minorWeekBlockers(empNow?.born, weekNow, o.day, o.fromMin, o.toMin),
           ...schoolWeeksBlocker(empNow, empNow?.school ? await workDaysOfYear(session.driverId, o.day) : [], o.day),
-          // only in the school holidays (D-677)
+          // only in the school holidays (D-677), after the vocational school (D-699)
           ...schoolTermAsk(empNow, o.day),
+          ...vocationalAsk(empNow, o.day, o.fromMin),
         ];
         if (minorNow.length) return problem(409, 'minor', `${minorNow.join(', ')}: diese Schicht geht für dich nicht.`);
         // pregnant or nursing (D-622): what needs her word goes through the dispatcher
         const motherNow = motherRules(empNow, o.day, o.fromMin, o.toMin);
+        // the replacement rest day (D-701)
+        const muNow = motherUntil(empNow);
+        if (muNow && o.day <= muNow && replacementRestMissing(weekNow.map((w) => w.day).filter((d) => d !== o.day), o.day)) motherNow.ask.push('Mutterschutz: Ersatzruhetag nach Sonn- oder Feiertagsarbeit (§ 6 Abs. 1 Nr. 3 MuSchG)');
         if (motherNow.block.length || motherNow.ask.length) return problem(409, 'mother', `${[...motherNow.block, ...motherNow.ask].join(', ')}: diese Schicht bitte mit der Disposition absprechen.`);
         // for reliable drivers only (D-252)
         if (o.reliableOnly && (await unreliable()).has(session.driverId))
@@ -12654,6 +12815,27 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
         const rows = workTimeRows((await db.reports(733)).filter((r) => r.day >= addDays(today, -731) && r.day < today)).filter((r) => r.driver_id === session.driverId);
         await notePrivacy({ at: deps.now(), what: 'self_export', driver_id: session.driverId, detail: 'Arbeitszeiten' });
         return json(200, { rows: rows.map(({ day, start_min, end_min, break_min, work_min }) => ({ day, start_min, end_min, break_min, work_min })) });
+      }
+      case '/driver/sos': {
+        // the emergency button (D-705): the alarm phones at once, with where he is if the phone tells
+        const lat = body.lat == null ? null : Number(body.lat);
+        const lng = body.lng == null ? null : Number(body.lng);
+        const where = lat != null && lng != null && Number.isFinite(lat) && Number.isFinite(lng) && Math.abs(lat) <= 90 && Math.abs(lng) <= 180 ? { lat: Math.round(lat * 1e5) / 1e5, lng: Math.round(lng * 1e5) / 1e5 } : null;
+        const ops = (await db.opsState()) ?? { alerted: false, at: 0 };
+        const last = (ops.sosLog ?? []).filter((x) => x.driverId === session.driverId).at(-1);
+        if (last && deps.now() - last.at < 60_000) return problem(429, 'rate_limited', 'Notruf ist schon raus – die Disposition meldet sich. Bei Gefahr 110 oder 112.');
+        await db.putOpsState({ ...ops, sosLog: [...(ops.sosLog ?? []), { driverId: session.driverId, at: deps.now(), ...(where ?? {}) }].slice(-50) });
+        const [me] = await db.rows('drivers', 'id', [session.driverId]);
+        const r = await alarm(
+          {
+            title: 'Liefo: NOTRUF',
+            body: `${String(me?.firstName ?? 'Ein Fahrer')} hat den Notruf gedrückt${where ? ` – Standort https://www.openstreetmap.org/?mlat=${where.lat}&mlon=${where.lng}#map=17/${where.lat}/${where.lng}` : ', Standort unbekannt'}. Sofort anrufen.`,
+            tag: `sos-${session.driverId}`,
+          },
+          [],
+          { force: true },
+        );
+        return json(200, { sent: r.sent, located: !!where });
       }
       case '/driver/cash-ack': {
         // the driver confirms his cash of a month (D-444): what Liefo sums now, kept with the time

@@ -732,8 +732,13 @@ class LiveBridge {
   }
   /** The week he tapped as free time to settle the time account (D-663). */
   /** A step of the integration management (D-678): offered, his yes or no, closed; on a day up to today. */
-  async bem(driverId: string, step: 'offered' | 'yes' | 'no' | 'closed', day?: string): Promise<{ bem: BemStep[]; due: { days: number; since: string } | null } | { error: string }> {
-    const r = await this.post<{ bem: BemStep[]; due: { days: number; since: string } | null }>('/console/bem', { driver_id: driverId, step, ...(day ? { day } : {}) });
+  async bem(
+    driverId: string,
+    step: 'offered' | 'yes' | 'no' | 'closed' | 'talk',
+    day?: string,
+    talk?: { measures: string; result: string },
+  ): Promise<{ bem: BemStep[]; due: { days: number; since: string } | null } | { error: string }> {
+    const r = await this.post<{ bem: BemStep[]; due: { days: number; since: string } | null }>('/console/bem', { driver_id: driverId, step, ...(day ? { day } : {}), ...(talk ?? {}) });
     return r.status === 200 ? r.body : { error: errorText(r) };
   }
   /** The lists for the refunds U1 and U2 of a month (D-690, D-691). */
@@ -753,6 +758,11 @@ class LiveBridge {
   /** The supervisory authority for the notice under 18 (D-655); empty removes it. */
   async youthAuthority(text: string): Promise<{ youth_authority: string | null } | { error: string }> {
     const r = await this.post<{ youth_authority: string | null }>('/console/youth-authority', { text });
+    return r.status === 200 ? r.body : { error: errorText(r) };
+  }
+  /** The Mutterschutzgesetz in every driver's app (D-714). */
+  async lawNotice(mother: boolean): Promise<{ mother_notice: boolean } | { error: string }> {
+    const r = await this.post<{ mother_notice: boolean }>('/console/law-notice', { mother });
     return r.status === 200 ? r.body : { error: errorText(r) };
   }
   /** The guaranteed wages raised by the minimum wage's step at the turn of the year (D-654). */
@@ -835,6 +845,11 @@ class LiveBridge {
       school?: boolean;
       nursingUntil?: string | null;
       vocationalDays?: number[] | null;
+      vocationalEnd?: Record<string, number> | null;
+      schoolFreeDays?: string[] | null;
+      banFrom?: string | null;
+      banUntil?: string | null;
+      riskDoneAt?: string | null;
     } = {},
   ): Promise<{ employment: Record<string, Employment>; after_exit?: { driver_id: string; day: string }[] } | { error: string }> {
     const r = await this.post<{ employment: Record<string, Employment>; after_exit?: { driver_id: string; day: string }[] }>('/console/employment', {
@@ -860,6 +875,12 @@ class LiveBridge {
       // nursing (D-689), the vocational school (D-692)
       ...(more.nursingUntil !== undefined ? { nursing_until: more.nursingUntil } : {}),
       ...(more.vocationalDays !== undefined ? { vocational_days: more.vocationalDays } : {}),
+      // the end of lessons (D-699), days the school gives off (D-697), a ban on work (D-702), the risk assessment (D-703)
+      ...(more.vocationalEnd !== undefined ? { vocational_end: more.vocationalEnd } : {}),
+      ...(more.schoolFreeDays !== undefined ? { school_free_days: more.schoolFreeDays } : {}),
+      ...(more.banFrom !== undefined ? { ban_from: more.banFrom } : {}),
+      ...(more.banUntil !== undefined ? { ban_until: more.banUntil } : {}),
+      ...(more.riskDoneAt !== undefined ? { risk_done_at: more.riskDoneAt } : {}),
     });
     return r.status === 200 ? r.body : { error: errorText(r) };
   }
@@ -1960,6 +1981,8 @@ export interface ShiftPlan {
   /** Ice counted like rain (D-648), the authority for the notice under 18 (D-655), the night ban in hours by month (D-651). */
   ice_boost?: boolean;
   youth_authority?: string | null;
+  /** The Mutterschutzgesetz in the app (D-714). */
+  mother_notice?: boolean;
   /** Opening hours of the restaurants for the printed week plan (D-675), free weeks to settle (D-663). */
   opening_hours?: { id: string; name: string; hours: Record<string, [number, number] | null> }[];
   settle_free?: Record<string, { from: string; to: string }[]>;
@@ -2010,19 +2033,26 @@ export interface Employment {
   /** Nursing until (D-689), weekdays at the vocational school 1 to 6 (D-692). */
   nursingUntil?: string;
   vocationalDays?: number[];
+  /** The end of lessons per weekday (D-699), days the school gives off (D-697), a ban on work (D-702), the risk assessment (D-703). */
+  vocationalEnd?: Record<string, number>;
+  schoolFreeDays?: string[];
+  banFrom?: string;
+  banUntil?: string;
+  riskDoneAt?: string;
 }
-/** One round of the integration management (D-678). */
+/** One round of the integration management (D-678), with its talks (D-700). */
 export interface BemStep {
   offered: string;
   answer?: 'yes' | 'no';
   answeredAt?: string;
   closed?: string;
+  talks?: { day: string; measures: string; result: string }[];
 }
 /** The refund lists of a month (D-690, D-691): sick pay (U1), protective periods and the night ban's hours (U2). */
 export interface ULists {
   month: string;
-  u1: { driver_id: string; first_name: string; last_name: string; personnel_no: string | null; from: string; until: string; days: number; paid_days: number; paid_from: string | null; paid_to: string | null }[];
-  u2: { driver_id: string; first_name: string; last_name: string; personnel_no: string | null; from: string; to: string; days: number }[];
+  u1: { driver_id: string; first_name: string; last_name: string; personnel_no: string | null; from: string; until: string; days: number; paid_days: number; paid_from: string | null; paid_to: string | null; paid_min?: number; paid_cents?: number }[];
+  u2: { driver_id: string; first_name: string; last_name: string; personnel_no: string | null; from: string; to: string; days: number; kind?: 'protect' | 'ban' }[];
   block: { driver_id: string; first_name: string; last_name: string; personnel_no: string | null; min: number }[];
 }
 /** A wish of the leave round on paper (D-628), with the week that would fit instead (D-646). */

@@ -60,9 +60,9 @@ export function publicHoliday(day: string): string | null {
 }
 
 /**
- * School holidays in Baden-Württemberg (D-677), first and last day as the Kultusministerium set them for the school
- * year 2026/27 (Reformationstag 31.10.2026 and Karfreitag/Ostermontag inside); days the schools add themselves
- * (bewegliche Ferientage) are not known. Outside the known span: null.
+ * School holidays in Baden-Württemberg (D-677, D-698), first and last day as the Kultusministerium set them for the
+ * school years 2026/27 to 2028/29 (Reformationstag 31.10.2026 and Karfreitag/Ostermontag inside); days the schools add
+ * themselves (bewegliche Ferientage) are not known. Outside the known span: null.
  */
 export const SCHOOL_HOLIDAYS_BW: [string, string][] = [
   ['2026-10-26', '2026-10-31'],
@@ -70,8 +70,18 @@ export const SCHOOL_HOLIDAYS_BW: [string, string][] = [
   ['2027-03-25', '2027-04-03'],
   ['2027-05-18', '2027-05-29'],
   ['2027-07-29', '2027-09-11'],
+  ['2027-11-02', '2027-11-06'],
+  ['2027-12-23', '2028-01-08'],
+  ['2028-04-13', '2028-04-22'],
+  ['2028-06-06', '2028-06-17'],
+  ['2028-07-27', '2028-09-09'],
+  ['2028-10-30', '2028-11-03'],
+  ['2028-12-23', '2029-01-05'],
+  ['2029-03-26', '2029-04-07'],
+  ['2029-05-22', '2029-06-01'],
+  ['2029-07-26', '2029-09-08'],
 ];
-export const SCHOOL_HOLIDAYS_BW_SPAN: [string, string] = ['2026-09-13', '2027-09-11'];
+export const SCHOOL_HOLIDAYS_BW_SPAN: [string, string] = ['2026-09-13', '2029-09-08'];
 
 /** In the school holidays (D-677)? Weekends in term are no holidays (§ 5 (4) JArbSchG). null outside the known school year. */
 export function schoolFreeBW(day: string): boolean | null {

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { DayDriver, DayReport } from './dayReport';
-import { wageFloorLow, holidayOffHours, payoutFor, duplicateCodes, payPerDay, leaveForMonth, wageFloor, ackText, breakCheck, correctionReasons, minWageCents, topupCents, datevUncoded, tariffCheck, cleanWageType, correctionCsv, correctionHistoryCsv, repeatCorrections, datevCorrections, datevLodas, datevSums, eauMissingDays, monthCashOpen, monthCheck, monthCorrections, monthRests, monthTotals, parsePersonnelCsv, payrollCsv, personnelCsv, sfnHours, sickHours, timesheet, timesheetCsv, yearAccountsCsv, payrollReadme, waitingHours, efzgWaiting, sickOverHours } from './timesheet';
+import { wageFloorLow, holidayOffHours, payoutFor, duplicateCodes, payPerDay, leaveForMonth, wageFloor, ackText, breakCheck, correctionReasons, minWageCents, topupCents, datevUncoded, tariffCheck, cleanWageType, correctionCsv, correctionHistoryCsv, repeatCorrections, datevCorrections, datevLodas, datevSums, eauMissingDays, monthCashOpen, monthCheck, monthCorrections, monthRests, monthTotals, parsePersonnelCsv, payrollCsv, personnelCsv, sfnHours, sickHours, timesheet, timesheetCsv, yearAccountsCsv, payrollReadme, waitingHours, efzgWaiting, sickOverHours, nursingHours } from './timesheet';
 
 const row = (name: string, hours: number, more: Partial<DayDriver> = {}): DayDriver => ({
   driverId: `drv_${name.toLowerCase()}`,
@@ -78,7 +78,7 @@ describe('timesheet per driver and month (D-138)', () => {
   it('writes one payroll line per driver and day with the break rule (D-245, D-246)', () => {
     const csv = payrollCsv(timesheet(reports, '2026-12'), { break_after_min: 240, break_min: 30 }).split('\r\n');
     expect(csv[0]).toBe(
-      'Datum;Fahrer;Fahrer-ID;Personalnummer;geplant von;geplant bis;Std. gefahren;Pause Min.;Arbeitszeit Std.;Verdienst EUR (inkl. Trinkgeld);davon Trinkgeld EUR;Zuschlag EUR;Pausenregel;Std. ab 20 Uhr;Std. Sonntag;Std. Feiertag;Std. 150 % Weihnachten/1. Mai;Krank (Std. laut Plan);eAU fehlt;Kind krank (Std. laut Plan);Aufstockung Mindestlohn EUR;Kind krank Tage;Urlaubstage;Urlaubsentgelt EUR;Feiertag frei Std. (EFZG);Urlaubsabgeltung EUR;Krank in der Wartezeit Std. (EFZG);Zeitkonto Saldo Std.;Krank nach 6 Wochen Std. (EFZG);Mutterschutz gesperrt Std. (§ 18 MuSchG);Midijob-Hinweis',
+      'Datum;Fahrer;Fahrer-ID;Personalnummer;geplant von;geplant bis;Std. gefahren;Pause Min.;Arbeitszeit Std.;Verdienst EUR (inkl. Trinkgeld);davon Trinkgeld EUR;Zuschlag EUR;Pausenregel;Std. ab 20 Uhr;Std. Sonntag;Std. Feiertag;Std. 150 % Weihnachten/1. Mai;Krank (Std. laut Plan);eAU fehlt;Kind krank (Std. laut Plan);Aufstockung Mindestlohn EUR;Kind krank Tage;Urlaubstage;Urlaubsentgelt EUR;Feiertag frei Std. (EFZG);Urlaubsabgeltung EUR;Krank in der Wartezeit Std. (EFZG);Zeitkonto Saldo Std.;Krank nach 6 Wochen Std. (EFZG);Mutterschutz gesperrt Std. (§ 18 MuSchG);Midijob-Hinweis;Stillzeit bezahlt Std. (§ 23 MuSchG)',
     );
     const line = (start: string) => csv.find((l) => l.startsWith(start));
     expect(line('08.12.2026;"Lea";drv_lea;;11:00;15:00;4;30;3,5;56,00;2,00;0,00;erfüllt;')).toBeDefined();
@@ -103,7 +103,7 @@ describe('timesheet per driver and month (D-138)', () => {
     expect(tab[0]).toBe('Fahrer-ID\tStd. gefahren');
     expect(tab).toContain('drv_lea\t2,5');
     // without options: as before
-    expect(payrollCsv(t).split('\r\n')[0]?.split(';')).toHaveLength(31);
+    expect(payrollCsv(t).split('\r\n')[0]?.split(';')).toHaveLength(32);
   });
 
   it('writes the personnel number per driver (D-336)', () => {
@@ -378,13 +378,17 @@ describe('the top-up to the minimum wage, columns without a wage type, the tarif
     expect(topupCents(t[0]!.perDay)).toBe(170);
     expect(topupCents([])).toBe(0);
     const csv = payrollCsv(t, undefined, { perMonth: true }).split('\r\n');
-    expect(csv[0]?.endsWith(';Aufstockung Mindestlohn EUR;Kind krank Tage;Urlaubstage;Urlaubsentgelt EUR;Feiertag frei Std. (EFZG);Urlaubsabgeltung EUR;Krank in der Wartezeit Std. (EFZG);Zeitkonto Saldo Std.;Krank nach 6 Wochen Std. (EFZG);Mutterschutz gesperrt Std. (§ 18 MuSchG);Midijob-Hinweis')).toBe(true);
-    expect(csv[1]?.endsWith(';1,70;0;0;0,00;0;0,00;0;;0;;')).toBe(true);
-    expect(payrollCsv(t).split('\r\n')[1]?.endsWith(';0;;0;;')).toBe(true);
+    expect(csv[0]?.endsWith(';Aufstockung Mindestlohn EUR;Kind krank Tage;Urlaubstage;Urlaubsentgelt EUR;Feiertag frei Std. (EFZG);Urlaubsabgeltung EUR;Krank in der Wartezeit Std. (EFZG);Zeitkonto Saldo Std.;Krank nach 6 Wochen Std. (EFZG);Mutterschutz gesperrt Std. (§ 18 MuSchG);Midijob-Hinweis;Stillzeit bezahlt Std. (§ 23 MuSchG)')).toBe(true);
+    expect(csv[1]?.endsWith(';1,70;0;0;0,00;0;0,00;0;;0;;;0')).toBe(true);
+    expect(payrollCsv(t).split('\r\n')[1]?.endsWith(';0;;0;;;0')).toBe(true);
     // her standard week in the night ban as a sum of the month (D-651)
-    expect(payrollCsv(t, undefined, { perMonth: true, mother: { [t[0]!.driverId!]: 150 } }).split('\r\n')[1]?.endsWith(';0;;0;2,5;')).toBe(true);
+    expect(payrollCsv(t, undefined, { perMonth: true, mother: { [t[0]!.driverId!]: 150 } }).split('\r\n')[1]?.endsWith(';0;;0;2,5;;0')).toBe(true);
     // a mini job too often over the limit (D-668)
-    expect(payrollCsv(t, undefined, { perMonth: true, midijob: [t[0]!.driverId!] }).split('\r\n')[1]?.endsWith(';0;;0;;ja')).toBe(true);
+    expect(payrollCsv(t, undefined, { perMonth: true, midijob: [t[0]!.driverId!] }).split('\r\n')[1]?.endsWith(';0;;0;;ja;0')).toBe(true);
+    // paid nursing time on the days worked (D-696): 1 hour, over 8 hours 1.5
+    expect(payrollCsv(t, undefined, { nursing: { [t[0]!.driverId!]: { from: '2026-06-01', until: '2027-05-31' } } }).split('\r\n')[1]?.endsWith(';;1')).toBe(true);
+    expect(payrollCsv(t, undefined, { nursing: { [t[0]!.driverId!]: { until: '2026-12-07' } } }).split('\r\n')[1]?.endsWith(';;0')).toBe(true);
+    expect([nursingHours({ day: '2026-12-08', hours: 9, plan: { from: 600, to: 1140 } }, { until: '2027-01-01' }), nursingHours({ day: '2026-12-08', hours: 0 }, { until: '2027-01-01' })]).toEqual([1.5, 0]);
   });
   it('names columns with values but no wage type (D-500)', () => {
     const t = timesheet([day('2026-12-24', { driverRows: [row('Lea', 6.5, { firstStartMin: 720, payCents: 9100 })] })], '2026-12');

@@ -897,6 +897,24 @@ export function workCertMonths(
     .map((m) => ({ month: m.month, days: m.days, hours: m.hours, gross_cents: m.pay_cents - m.tips_cents + m.topup_cents }));
 }
 
+/**
+ * The months for the Zuschuss zum Mutterschaftsgeld (D-713), §§ 20, 21 MuSchG: the last three billed calendar months
+ * before the month the protective period starts (six weeks before the expected birth); gross without tips, with the top-up.
+ */
+export function maternityMonths(
+  months: { month: string; days: number; hours: number; pay_cents: number; tips_cents: number; topup_cents: number }[],
+  due: string,
+): { month: string; days: number; hours: number; gross_cents: number }[] {
+  const d = new Date(`${due}T12:00:00Z`);
+  d.setUTCDate(d.getUTCDate() - 42);
+  const start = d.toISOString().slice(0, 7);
+  return months
+    .filter((m) => m.month < start && (m.days > 0 || m.pay_cents > 0))
+    .sort((a, b) => a.month.localeCompare(b.month))
+    .slice(-3)
+    .map((m) => ({ month: m.month, days: m.days, hours: m.hours, gross_cents: m.pay_cents - m.tips_cents + m.topup_cents }));
+}
+
 /** The drivers whose hourly wage changes at the turn of the year (D-682): before and after, for the letters. */
 export function wageChangePages(drivers: { id: string; name: string }[], floors: { from: string; cents: number; driverId?: string }[] | undefined, year: number): { name: string; from: string; items: { what: string; before: string; after: string }[] }[] {
   return drivers.flatMap((d) => {
@@ -915,15 +933,19 @@ export function nursingNote(nursingUntil: string | undefined, day: string, lenMi
 /** The refund lists as one CSV for the payroll office (D-690, D-691): U1 sick pay, U2 protective periods and night ban. */
 export function uListsCsv(l: {
   month: string;
-  u1: { first_name: string; last_name: string; personnel_no: string | null; from: string; until: string; days: number; paid_days: number; paid_from: string | null; paid_to: string | null }[];
-  u2: { first_name: string; last_name: string; personnel_no: string | null; from: string; to: string; days: number }[];
+  u1: { first_name: string; last_name: string; personnel_no: string | null; from: string; until: string; days: number; paid_days: number; paid_from: string | null; paid_to: string | null; paid_min?: number; paid_cents?: number }[];
+  u2: { first_name: string; last_name: string; personnel_no: string | null; from: string; to: string; days: number; kind?: 'protect' | 'ban' }[];
   block: { first_name: string; last_name: string; personnel_no: string | null; min: number }[];
 }): string {
   const dmy = (d: string | null) => (d ? d.split('-').reverse().join('.') : '');
   const q = (v: string) => (/[;"\n]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v);
-  const rows: string[][] = [['Umlage', 'Personalnummer', 'Name', 'von', 'bis', 'Tage im Monat', 'Tage mit Entgeltfortzahlung', 'fortgezahlt von', 'fortgezahlt bis', 'Stunden Beschäftigungsverbot']];
-  for (const x of l.u1) rows.push(['U1 Krankheit', x.personnel_no ?? '', `${x.first_name} ${x.last_name}`.trim(), dmy(x.from), dmy(x.until), String(x.days), String(x.paid_days), dmy(x.paid_from), dmy(x.paid_to), '']);
-  for (const x of l.u2) rows.push(['U2 Schutzfrist', x.personnel_no ?? '', `${x.first_name} ${x.last_name}`.trim(), dmy(x.from), dmy(x.to), String(x.days), '', '', '', '']);
-  for (const x of l.block) rows.push(['U2 Mutterschutzlohn (Nachtverbot)', x.personnel_no ?? '', `${x.first_name} ${x.last_name}`.trim(), '', '', '', '', '', '', String(Math.round(x.min / 6) / 10).replace('.', ',')]);
+  // the planned hours of the paid sick days and their pay at least by the wage floor (D-712)
+  const h = (min: number) => String(Math.round(min / 6) / 10).replace('.', ',');
+  const rows: string[][] = [['Umlage', 'Personalnummer', 'Name', 'von', 'bis', 'Tage im Monat', 'Tage mit Entgeltfortzahlung', 'fortgezahlt von', 'fortgezahlt bis', 'Stunden Beschäftigungsverbot', 'Std. laut Plan fortgezahlt', 'Entgelt mind. EUR']];
+  for (const x of l.u1)
+    rows.push(['U1 Krankheit', x.personnel_no ?? '', `${x.first_name} ${x.last_name}`.trim(), dmy(x.from), dmy(x.until), String(x.days), String(x.paid_days), dmy(x.paid_from), dmy(x.paid_to), '', x.paid_min ? h(x.paid_min) : '', x.paid_cents ? (x.paid_cents / 100).toFixed(2).replace('.', ',') : '']);
+  // a ban on work apart from the protective period (D-702)
+  for (const x of l.u2) rows.push([x.kind === 'ban' ? 'U2 Beschäftigungsverbot' : 'U2 Schutzfrist', x.personnel_no ?? '', `${x.first_name} ${x.last_name}`.trim(), dmy(x.from), dmy(x.to), String(x.days), '', '', '', '', '', '']);
+  for (const x of l.block) rows.push(['U2 Mutterschutzlohn (Nachtverbot)', x.personnel_no ?? '', `${x.first_name} ${x.last_name}`.trim(), '', '', '', '', '', '', h(x.min), '', '']);
   return `\uFEFF${rows.map((r) => r.map(q).join(';')).join('\r\n')}\r\n`;
 }

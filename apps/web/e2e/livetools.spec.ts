@@ -2045,9 +2045,9 @@ test('live tab: late and check-in markers, cover click, rain bonus, reliable thr
   const pc = page.getByTestId('payroll-columns');
   await pc.locator('> summary').click();
   // the columns for night, Sunday, holiday and sick (D-306, D-313) are off here too
-  for (const k of ['id', 'pno', 'from', 'to', 'tips', 'bonus', 'night', 'sunday', 'holiday', 'high', 'sick', 'topup', 'eau', 'child', 'child_days', 'leave', 'leave_pay', 'holiday_off', 'payout', 'sick_wait', 'account', 'sick_over', 'mother', 'midijob']) await pc.getByTestId(`payroll-col-${k}`).uncheck();
+  for (const k of ['id', 'pno', 'from', 'to', 'tips', 'bonus', 'night', 'sunday', 'holiday', 'high', 'sick', 'topup', 'eau', 'child', 'child_days', 'leave', 'leave_pay', 'holiday_off', 'payout', 'sick_wait', 'account', 'sick_over', 'mother', 'midijob', 'nursing']) await pc.getByTestId(`payroll-col-${k}`).uncheck();
   await pc.getByTestId('payroll-sep').selectOption(',');
-  await expect(pc.locator('> summary')).toHaveText('Spalten (7/31, Komma)');
+  await expect(pc.locator('> summary')).toHaveText('Spalten (7/32, Komma)');
   await page.getByTestId('timesheet').screenshot({ path: 'test-results/payroll-columns.png' });
   const dl = page.waitForEvent('download');
   await page.getByTestId('payroll-csv').click();
@@ -2247,7 +2247,7 @@ test('live tab: shift start bar, late start offered, holidays, all red cells, dr
   await page.getByTestId('payroll-check-go').click();
   const csv = await (await (await dl).createReadStream()).toArray().then((b) => Buffer.concat(b).toString('utf8'));
   expect(csv.split('\r\n')[0]).toBe(
-    'Monat;Fahrer;Fahrer-ID;Personalnummer;Tage;Std. gefahren;Pause Min. gesamt;Arbeitszeit Std.;Verdienst EUR (inkl. Trinkgeld);davon Trinkgeld EUR;Zuschlag EUR;Pausenregel zu kurz (Tage);Std. ab 20 Uhr;Std. Sonntag;Std. Feiertag;Std. 150 % Weihnachten/1. Mai;Krank (Std. laut Plan);eAU fehlt (Tage);Kind krank (Std. laut Plan);Aufstockung Mindestlohn EUR;Kind krank Tage;Urlaubstage;Urlaubsentgelt EUR;Feiertag frei Std. (EFZG);Urlaubsabgeltung EUR;Krank in der Wartezeit Std. (EFZG);Zeitkonto Saldo Std.;Krank nach 6 Wochen Std. (EFZG);Mutterschutz gesperrt Std. (§ 18 MuSchG);Midijob-Hinweis',
+    'Monat;Fahrer;Fahrer-ID;Personalnummer;Tage;Std. gefahren;Pause Min. gesamt;Arbeitszeit Std.;Verdienst EUR (inkl. Trinkgeld);davon Trinkgeld EUR;Zuschlag EUR;Pausenregel zu kurz (Tage);Std. ab 20 Uhr;Std. Sonntag;Std. Feiertag;Std. 150 % Weihnachten/1. Mai;Krank (Std. laut Plan);eAU fehlt (Tage);Kind krank (Std. laut Plan);Aufstockung Mindestlohn EUR;Kind krank Tage;Urlaubstage;Urlaubsentgelt EUR;Feiertag frei Std. (EFZG);Urlaubsabgeltung EUR;Krank in der Wartezeit Std. (EFZG);Zeitkonto Saldo Std.;Krank nach 6 Wochen Std. (EFZG);Mutterschutz gesperrt Std. (§ 18 MuSchG);Midijob-Hinweis;Stillzeit bezahlt Std. (§ 23 MuSchG)',
   );
   // 06.12. was a Sunday (D-306)
   expect(csv).toContain('12.2026;"Lea";drv_01;;2;13;40;12,3;182,00;12,00;0,00;2;0;6,5;0;0');
@@ -5574,4 +5574,165 @@ test('live tab: a Sunday in pregnancy on paper, nursing time, the integration ma
   const csv = (await (await d.createReadStream()).toArray().then((b) => Buffer.concat(b))).toString('utf8');
   expect(csv).toContain('U1 Krankheit;1002;Can Demir;02.11.2026;21.12.2026;21;13;01.12.2026;13.12.2026;');
   expect(csv).toContain('U2 Schutzfrist;;Lena;18.01.2027;25.04.2027;0;;;;');
+});
+
+test('live tab: BEM talks, lessons until, movable school days, leave certificate and reference, the change notice prepared, a ban on work, the risk assessment, piece pay, the authority notice, maternity pay data, the law for all and U1 amounts (D-697 to D-714)', async ({ page }) => {
+  await page.addInitScript(() => {
+    window.print = () => undefined;
+  });
+  const plan = () => ({
+    today: '2026-12-21',
+    wishes: [
+      { day: '2026-12-22', driver_id: 'drv_01', first_name: 'Lena', from_min: 600, to_min: 900, confirmed_from: 600, confirmed_to: 900, cancelled: false },
+      { day: '2026-12-23', driver_id: 'drv_02', first_name: 'Can', from_min: 660, to_min: 900, confirmed_from: null, confirmed_to: null, cancelled: false },
+    ],
+    week: Array.from({ length: 7 }, (_, i) => ({ day: `2026-12-${String(21 + i).padStart(2, '0')}`, need: null })),
+    month_minutes: { drv_01: { driven_min: 600, planned_min: 300 }, drv_02: { driven_min: 1880, planned_min: 0 } },
+    employment: { drv_01: { due: '2027-03-01' }, drv_02: { entry: '2025-06-01', exit: '2026-12-31', born: '2010-05', school: true } },
+    work_days: { drv_01: 4, drv_02: 3 },
+    sick_12m: { drv_02: 50 },
+    bem: { drv_02: [{ offered: '2026-12-01', answer: 'yes', answeredAt: '2026-12-03' }] },
+    bem_due: {},
+    personnel_no: { drv_02: '1002' },
+    contract_hours: { drv_02: { from: '2026-01-01', weekMin: 600 } },
+    leave_year: { drv_02: { year: 2026, per_week: 3, entitled: 12, taken: 10, sick_back: 0, carry: 0, carry_left: 0, carry_lapsed: 0, left: 2, ranges: [], exit: '2026-12-31', payout: 2 } },
+    settings: { max_shift_min: null, min_rest_min: null, law_rest_min: 660 },
+  });
+  const months = (y: number) =>
+    Array.from({ length: 12 }, (_, i) => ({ month: `${y}-${String(i + 1).padStart(2, '0')}`, days: 8, hours: 40, work: 2400, pay_cents: 60000, tips_cents: 4000, topup_cents: 0, sick_days: 0, child_days: 0, leave_days: 0 }));
+  const calls = await mockFunction(page, (path, body) => {
+    if (path === '/console/wishes') return plan();
+    if (path === '/console/employment') return { employment: { [String(body.driver_id)]: {} }, after_exit: [] };
+    if (path === '/console/bem') return { bem: [{ offered: '2026-12-01', answer: 'yes', answeredAt: '2026-12-03', talks: [{ day: body.day, measures: body.measures, result: body.result }] }], due: null };
+    if (path === '/console/contract-hours') return { contract_hours: { drv_02: { from: '2026-01-01', weekMin: body.week_min } }, account: null };
+    if (path === '/console/year-account') return { year: body.year, name: 'Lena', personnel_no: null, months: months(Number(body.year)) };
+    if (path === '/console/law-notice') return { mother_notice: body.mother };
+    if (path === '/console/reports')
+      return {
+        reports: [
+          {
+            day: '2026-12-07',
+            data: {
+              day: '2026-12-07',
+              orders: 8,
+              delivered: 8,
+              driverRows: [{ driverId: 'drv_02', name: 'Can', hours: 4, delivered: 8, perHour: 2, km: 20, emptyKmShare: 0.3, avgDeliveryMin: 30, onTimeShare: 1, complaints: 0, tipsCents: 0, payCents: 6000, breakMin: 0, firstStartMin: 660, cashCents: null, handedCents: null }],
+              shiftPlan: [],
+            },
+          },
+        ],
+        acks: [],
+      };
+    if (path === '/console/u-lists')
+      return {
+        month: body.month,
+        u1: [{ driver_id: 'drv_02', first_name: 'Can', last_name: 'Demir', personnel_no: '1002', from: '2026-11-02', until: '2026-12-21', days: 21, paid_days: 13, paid_from: '2026-12-01', paid_to: '2026-12-13', paid_min: 300, paid_cents: 6950 }],
+        u2: [{ driver_id: 'drv_01', first_name: 'Lena', last_name: '', personnel_no: null, from: '2027-01-04', to: '2027-01-17', days: 0, kind: 'ban' }],
+        block: [],
+      };
+    return undefined;
+  });
+  await page.clock.install({ time: new Date('2026-12-21T15:00:00Z') });
+  await startLive(page);
+  await expect(page.getByTestId('live-status')).toHaveText('live');
+  await page.getByTestId('wishes-load').click();
+  // the Mutterschutzgesetz in every app (D-714)
+  await page.getByTestId('law-notice-mother').click();
+  await expect(page.getByTestId('law-notice-mother')).toBeChecked();
+  await expect(page.getByTestId('law-notice-msg')).toHaveText(' Alle Fahrer sehen das Gesetz in ihrer App.');
+  expect(calls.filter((c) => c.path === '/console/law-notice').map((c) => c.body)).toEqual([expect.objectContaining({ mother: true })]);
+  await page.getByTestId('law-notice').screenshot({ path: 'test-results/law-notice-49.png' });
+  // a talk of the integration management (D-700) and its record
+  await page.getByTestId('driver-search').fill('Can');
+  let card = page.getByTestId('month-hours');
+  const bem = card.getByTestId('driver-bem');
+  await bem.getByTestId('driver-bem-measures').fill('Kürzere Schichten, kein Lastenrad');
+  await bem.getByTestId('driver-bem-result').fill('vereinbart bis Februar');
+  await bem.getByTestId('driver-bem-talk').click();
+  await expect(bem.getByTestId('driver-bem-talks')).toContainText('1 Gespräch, zuletzt Mo., 21.12.: Kürzere Schichten, kein Lastenrad');
+  expect(calls.filter((c) => c.path === '/console/bem').map((c) => c.body)).toEqual([expect.objectContaining({ driver_id: 'drv_02', step: 'talk', day: '2026-12-21', measures: 'Kürzere Schichten, kein Lastenrad', result: 'vereinbart bis Februar' })]);
+  await bem.screenshot({ path: 'test-results/bem-talk-49.png' });
+  await bem.getByTestId('driver-bem-log-print').click();
+  const log = page.getByTestId('bem-log-print');
+  await expect(log).toContainText('Betriebliches Eingliederungsmanagement – Verlauf');
+  await expect(log).toContainText('21.12.2026Kürzere Schichten, kein Lastenradvereinbart bis Februar');
+  await page.setViewportSize({ width: 800, height: 1100 });
+  await page.emulateMedia({ media: 'print' });
+  await log.screenshot({ path: 'test-results/bem-log-49.png' });
+  await page.emulateMedia({ media: 'screen' });
+  await page.setViewportSize({ width: 1280, height: 900 });
+  // lessons until 13:00 on Tuesdays (D-699), a movable school day (D-697)
+  await card.getByTestId('driver-vocational-2').check();
+  await card.getByTestId('driver-vocational-end-2').fill('13:00');
+  await card.getByTestId('driver-school-free-day').fill('2027-02-11');
+  await card.getByTestId('driver-school-free-add').click();
+  await expect(card.getByTestId('driver-school-free-0')).toHaveText('Do., 11.02. ×');
+  await card.getByTestId('driver-employment-save').click();
+  await expect
+    .poll(() => calls.filter((c) => c.path === '/console/employment').at(-1)?.body)
+    .toMatchObject({ driver_id: 'drv_02', vocational_days: [2], vocational_end: { 2: 780 }, school_free_days: ['2027-02-11'] });
+  await card.locator('[data-testid="driver-youth-exam"]').screenshot({ path: 'test-results/school-free-49.png' });
+  await card.getByTestId('driver-vocational').screenshot({ path: 'test-results/vocational-end-49.png' });
+  // new agreed hours: the change notice prepared (D-709)
+  await card.getByTestId('driver-contract-hours-h').fill('15');
+  await card.getByTestId('driver-contract-hours-save').click();
+  await expect(card.getByTestId('driver-change-before')).toHaveValue('10 h pro Woche');
+  await expect(card.getByTestId('driver-change-after')).toHaveValue('15 h pro Woche');
+  await expect(card.getByTestId('driver-change-from')).toHaveValue('2026-12-21');
+  await card.getByTestId('driver-change').screenshot({ path: 'test-results/change-prepared-49.png' });
+  // at the exit: the leave certificate (D-707) and a simple reference (D-708)
+  await card.getByTestId('driver-leave-cert-print').click();
+  const leave = page.getByTestId('leave-cert-print');
+  await expect(leave).toContainText('Urlaubsbescheinigung nach § 6 Abs. 2 Bundesurlaubsgesetz');
+  await expect(leave).toContainText('Urlaubsanspruch 2026 bei uns12 Tagedavon gewährt10 Tagedavon abgegolten2 Tage');
+  await page.setViewportSize({ width: 800, height: 1100 });
+  await page.emulateMedia({ media: 'print' });
+  await leave.screenshot({ path: 'test-results/leave-cert-49.png' });
+  await page.emulateMedia({ media: 'screen' });
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await card.getByTestId('driver-reference-print').click();
+  const ref = page.getByTestId('reference-print');
+  await expect(ref).toContainText('vom 01.06.2025 bis zum 31.12.2026 in unserem Betrieb als Auslieferungsfahrer/in beschäftigt');
+  await page.setViewportSize({ width: 800, height: 1100 });
+  await page.emulateMedia({ media: 'print' });
+  await ref.screenshot({ path: 'test-results/reference-49.png' });
+  await page.emulateMedia({ media: 'screen' });
+  await page.setViewportSize({ width: 1280, height: 900 });
+  // pregnant (D-702 to D-706, D-713): piece pay, a ban on work, the risk assessment, the notice to the authority, maternity pay
+  await page.getByTestId('driver-search').fill('Lena');
+  card = page.getByTestId('month-hours');
+  await expect(card.getByTestId('driver-piece-pay')).toContainText('in der Schwangerschaft nach Stunden bezahlen (§ 11 Abs. 6 Nr. 1 MuSchG)');
+  await card.getByTestId('driver-ban-from').fill('2027-01-04');
+  await card.getByTestId('driver-risk-done').fill('2026-12-21');
+  await card.getByTestId('driver-employment-save').click();
+  await expect.poll(() => calls.filter((c) => c.path === '/console/employment').at(-1)?.body).toMatchObject({ driver_id: 'drv_01', ban_from: '2027-01-04', ban_until: null, risk_done_at: '2026-12-21' });
+  await card.getByTestId('driver-mother').screenshot({ path: 'test-results/mother-ban-49.png' });
+  await card.getByTestId('driver-mother-report-print').click();
+  const report = page.getByTestId('mother-report-print');
+  await expect(report).toContainText('Benachrichtigung nach § 27 Abs. 1 Mutterschutzgesetz');
+  await expect(report).toContainText('voraussichtlicher Entbindungstermin01.03.2027');
+  await expect(report).toContainText('Gefährdungsbeurteilung angepasstja, am 21.12.2026');
+  await page.setViewportSize({ width: 800, height: 1100 });
+  await page.emulateMedia({ media: 'print' });
+  await report.screenshot({ path: 'test-results/mother-report-49.png' });
+  await page.emulateMedia({ media: 'screen' });
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await card.getByTestId('driver-maternity-pay-print').click();
+  const mp = page.getByTestId('maternity-pay-print');
+  await expect(mp).toContainText('Schutzfrist ab 18.01.2027');
+  await expect(mp.locator('tbody tr')).toHaveCount(4);
+  await expect(mp.locator('tbody tr').first()).toContainText('10/2026');
+  await expect(mp.locator('tbody tr').last()).toContainText(/Summe24\s*1\.680,00\s€/);
+  await page.setViewportSize({ width: 800, height: 1100 });
+  await page.emulateMedia({ media: 'print' });
+  await mp.screenshot({ path: 'test-results/maternity-pay-49.png' });
+  await page.emulateMedia({ media: 'screen' });
+  await page.setViewportSize({ width: 1280, height: 900 });
+  // U1 with hours and amount, U2 for the ban on work (D-702, D-712)
+  await page.getByTestId('reports-load').click();
+  const dl = page.waitForEvent('download');
+  await page.getByTestId('payroll-ulists').click();
+  const csv = (await (await (await dl).createReadStream()).toArray().then((b) => Buffer.concat(b))).toString('utf8');
+  expect(csv).toContain('U1 Krankheit;1002;Can Demir;02.11.2026;21.12.2026;21;13;01.12.2026;13.12.2026;;5;69,50');
+  expect(csv).toContain('U2 Beschäftigungsverbot;;Lena;04.01.2027;17.01.2027;0;;;;;;');
 });

@@ -579,6 +579,11 @@ class Remote {
     return this.planCall('/driver/instruction-confirm', { id });
   }
 
+  /** The emergency button (D-705): the alarm phones at once, with where he is if the phone tells. */
+  async sos(at?: { lat: number; lng: number }): Promise<{ sent: number; located: boolean } | { error: string }> {
+    return this.planCall('/driver/sos', at ? { lat: at.lat, lng: at.lng } : {});
+  }
+
   /** He confirms his cash of a month (D-444). */
   async cashAck(month: string, wrong?: string): Promise<{ month: string; cash: MonthCash; cash_ack: CashAckView } | { error: string }> {
     // or "stimmt nicht" with what is wrong (D-503)
@@ -866,6 +871,9 @@ export interface DriverPlan {
   youth_notice?: { law_url: string; authority: string | null };
   /** His contract ends: register as looking for work (D-683), § 38 SGB III. */
   job_seek?: { end: string; by: string; late: boolean; url: string };
+  /** The Mutterschutzgesetz for all (D-714); his days at the vocational school, two weeks, with the end of lessons (D-715). */
+  mother_notice?: { law_url: string };
+  vocational?: { day: string; end: number | null }[];
   offers?: SwapOffer[];
   /** Shifts the dispatcher offers to all (D-146); `mine` waits for approval. */
   open_shifts?: {

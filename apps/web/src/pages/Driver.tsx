@@ -761,6 +761,7 @@ export function DriverPage() {
           {big ? 'A−' : 'A+'}
         </button>
         {isLive() && <UnreadCount />}
+        {isLive() && <SosButton />}
         <button className="btn small" onClick={() => void logout()}>
           {tr('Abmelden')}
         </button>
@@ -1046,6 +1047,75 @@ function UnreadCount() {
   );
 }
 
+/**
+ * The emergency button (D-705): two steps, then the alarm phones at once with where he is if the phone tells; the
+ * numbers 110 and 112 always beside it.
+ */
+function SosButton() {
+  useLang();
+  const [open, setOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState('');
+  const send = () => {
+    setBusy(true);
+    const go = (at?: { lat: number; lng: number }) =>
+      void remote.sos(at).then((r) => {
+        setBusy(false);
+        setMsg('error' in r ? r.error : r.located ? tr('Notruf mit Standort an die Disposition gesendet.') : tr('Notruf an die Disposition gesendet (ohne Standort).'));
+      });
+    if (!navigator.geolocation) return go();
+    navigator.geolocation.getCurrentPosition(
+      (p) => go({ lat: p.coords.latitude, lng: p.coords.longitude }),
+      () => go(),
+      { enableHighAccuracy: true, timeout: 4000, maximumAge: 60_000 },
+    );
+  };
+  return (
+    <>
+      <button className="btn small danger" onClick={() => setOpen(true)} aria-label={tr('Notruf')} data-testid="driver-sos">
+        SOS
+      </button>
+      {open &&
+        createPortal(
+          <div className="drv-sos" role="dialog" aria-label={tr('Notruf')} data-testid="driver-sos-panel">
+            <p>
+              <b>{tr('Notruf')}</b>
+            </p>
+            <p>
+              <a className="btn danger" href="tel:112" data-testid="driver-sos-112">
+                112 {tr('Rettung/Feuerwehr')}
+              </a>{' '}
+              <a className="btn danger" href="tel:110" data-testid="driver-sos-110">
+                110 {tr('Polizei')}
+              </a>
+            </p>
+            <p>
+              <button className="btn" disabled={busy || !!msg} onClick={send} data-testid="driver-sos-send">
+                {tr('Disposition alarmieren')}
+              </button>{' '}
+              <button
+                className="btn small"
+                onClick={() => {
+                  setOpen(false);
+                  setMsg('');
+                }}
+                data-testid="driver-sos-close"
+              >
+                {tr('Schließen')}
+              </button>
+            </p>
+            {msg && (
+              <p className="small" data-testid="driver-sos-msg">
+                {msg}
+              </p>
+            )}
+          </div>,
+          document.body,
+        )}
+    </>
+  );
+}
+
 function PinnedNotes() {
   const lang = useLang();
   const [plan, setPlan] = useState<DriverPlan | null>(lastPlan);
@@ -1065,7 +1135,7 @@ function PinnedNotes() {
   const message = plan.message && !plan.message.read ? plan.message : null;
   const earlier = plan.earlier_offer;
   const instructions = plan.instructions ?? [];
-  if (!notice && !message && !earlier && !instructions.length && !plan.youth_notice && !plan.job_seek && !(plan.push_gone != null && remote.push !== 'on') && !note) return null;
+  if (!notice && !message && !earlier && !instructions.length && !plan.youth_notice && !plan.job_seek && !plan.mother_notice && !(plan.push_gone != null && remote.push !== 'on') && !note) return null;
   return (
     <div className="drv-pinned" data-testid="pinned">
       {instructions.length > 0 && (
@@ -1094,6 +1164,15 @@ function PinnedNotes() {
             {tr('Gesetz lesen')}
           </a>
           {plan.youth_notice.authority ? ` · ${trf('Aufsichtsbehörde: {a}', { a: plan.youth_notice.authority })}` : ''}
+        </p>
+      )}
+      {plan.mother_notice && (
+        // the Mutterschutzgesetz for all (D-714), § 26 MuSchG
+        <p className="small muted" data-testid="driver-mother-notice">
+          {tr('Für Schwangere und Stillende gilt das Mutterschutzgesetz.')}{' '}
+          <a href={plan.mother_notice.law_url} target="_blank" rel="noreferrer">
+            {tr('Gesetz lesen')}
+          </a>
         </p>
       )}
       {plan.job_seek && (
@@ -1722,6 +1801,18 @@ function ShiftWishes() {
       {list && <MyMessagesBox />}
       {list && <MyData />}
       {plan?.week && <MyWeek week={plan.week} />}
+      {plan?.vocational?.length ? (
+        // his days at the vocational school, two weeks (D-715)
+        <p className="small muted" data-testid="driver-week-vocational">
+          <b>{tr('Berufsschule:')}</b>{' '}
+          {plan.vocational
+            .map((v) => {
+              const d = new Date(`${v.day}T12:00:00Z`).toLocaleDateString(currentLang() === 'de' ? 'de-DE' : 'en-GB', { weekday: 'short', day: '2-digit', month: '2-digit', timeZone: 'UTC' });
+              return v.end != null ? `${d} ${trf('bis {t}', { t: `${String(Math.floor(v.end / 60)).padStart(2, '0')}:${String(v.end % 60).padStart(2, '0')}` })}` : `${d} ${tr('ganzer Tag frei')}`;
+            })
+            .join(' · ')}
+        </p>
+      ) : null}
       {plan?.asks && (
         <p className="muted small" data-testid="driver-asks">
           {asksText(plan.asks)}{' '}

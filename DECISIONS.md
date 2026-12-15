@@ -1468,3 +1468,42 @@ Die Spalten und die Tabelle kommen mit `20261210000001_bonus_free_swap.sql` (bis
 
 **D-695 Daten für die Arbeitsbescheinigung.** Mit Austrittstag druckt die Fahrerkarte Beschäftigungszeit, Arbeitszeit, Urlaubsabgeltung und die vollen Monate vor dem Austritt (Tage, Stunden, Brutto ohne Trinkgeld) fürs Lohnbüro, das die Bescheinigung über BEA schickt (`workCertMonths`, `WorkCertPrint`).
 
+**D-696 Bezahlte Stillzeit im Lohn-CSV.** Die Lohn-CSV hat die Spalte „Stillzeit bezahlt Std. (§ 23 MuSchG)“: an jedem gefahrenen Tag zwischen Entbindung und „Stillt bis“ 1 Stunde, bei Schichten über 8 Stunden 1,5; sie ist keine Pause und wird nicht nachgearbeitet (`nursingHours`, Spalte `nursing`, auch mit Lohnart).
+
+**D-697 Bewegliche Ferientage.** Bei Schulpflichtigen trägt die Fahrerkarte bis zu zehn schulfreie Tage der eigenen Schule ein; an ihnen fragt das Bestätigen nicht nach den Schulferien (`employment.schoolFreeDays`, `school_free_days`).
+
+**D-698 Schulferien bis 2029.** Die Tabelle der Schulferien Baden-Württemberg reicht bis zum Ende der Sommerferien 2029. Ist bei einem Schulpflichtigen in 60 Tagen kein Ferienstand mehr bekannt, meldet die Prüfung bei Ein- und Austritt, die Ferien selbst zu prüfen (`school_holidays`).
+
+**D-699 Unterricht bis.** Je Berufsschultag lässt sich das Unterrichtsende eintragen (7–18 Uhr). Dann ist der Tag nicht mehr ganz frei; eine Schicht davor bestätigt die Disposition nur „trotzdem“, offene Schichten davor bekommt er nicht (`vocationalEnd`, `vocationalDates`, `vocationalAsk`). Ohne Uhrzeit bleibt der ganze Tag frei (D-692).
+
+**D-700 BEM-Gespräche.** In einer laufenden BEM-Runde trägt die Fahrerkarte Gespräche mit vereinbarten Maßnahmen und Ergebnis ein (ohne Diagnosen) und druckt den Verlauf (`/console/bem` Schritt `talk`, `BemLogPrint`).
+
+**D-701 Ersatzruhetag in der Schwangerschaft.** Arbeitet eine Schwangere oder Stillende in einer Woche sonn- oder feiertags, braucht sie einen freien Werktag in derselben Woche; sonst fragt das Bestätigen „trotzdem“ und die offene Schicht geht über die Disposition (`replacementRestMissing`, § 6 Abs. 1 Nr. 3 MuSchG).
+
+**D-702 Beschäftigungsverbot.** „Beschäftigungsverbot ab/bis“ (ohne Ende bis zur Schutzfrist) sperrt Schichten, steht als Abwesenheit im Plan und als „U2 Beschäftigungsverbot“ mit Tagen in der U1/U2-Liste (`banFrom`, `banUntil`, `motherBanAbsences`, `u2.kind`).
+
+**D-703 Gefährdungsbeurteilung vermerkt.** „angepasst am“ hält fest, wann die Gefährdungsbeurteilung für sie angepasst wurde; bis dahin erinnern die Alarm-Handys einmal je Schwangerschaft und die Prüfung zeigt den Punkt offen (`riskDoneAt`, § 10 Abs. 2 MuSchG).
+
+**D-704 Kein Tempo-Lohn in der Schwangerschaft.** Fahrerkarte und Prüfung weisen bei Schwangeren darauf hin, dass Bezahlung pro Lieferung und km Arbeit mit Tempo-Lohn ist und nach Stunden bezahlt werden muss (§ 11 Abs. 6 Nr. 1 MuSchG).
+
+**D-705 Notruf-Knopf.** „SOS“ in der Fahrer-App zeigt 112 und 110 zum Antippen und alarmiert auf Wunsch die Alarm-Handys sofort, mit Standort, wenn das Handy ihn hergibt (OpenStreetMap-Link), höchstens einmal je Minute (`/driver/sos`, `sosLog`).
+
+**D-706 Benachrichtigung der Aufsichtsbehörde.** Die Fahrerkarte druckt die Benachrichtigung nach § 27 Abs. 1 MuSchG mit Name, Entbindungstermin oder Stillzeit, Tätigkeit, Wochenstunden, Sonntagsarbeit und Gefährdungsbeurteilung (`MotherReportPrint`).
+
+**D-707 Urlaubsbescheinigung.** Mit Austrittstag druckt die Fahrerkarte im Austrittsjahr die Bescheinigung über gewährten und abgegoltenen Urlaub (`LeaveCertPrint`, § 6 Abs. 2 BUrlG).
+
+**D-708 Einfaches Zeugnis.** Mit Austrittstag druckt die Fahrerkarte ein einfaches Zeugnis mit Art und Dauer der Tätigkeit, ohne Bewertung und ohne Grund des Endes (`ReferencePrint`, § 109 GewO).
+
+**D-709 Änderung vorbereitet.** Ändern sich die vereinbarten Stunden, füllt die Fahrerkarte „Änderung mitteilen“ mit alt, neu und Datum und klappt es auf.
+
+**D-710 Wann wieder offen.** `409 closed` bei `POST /api/v1/orders` nennt in `error.next_open`, wann das Restaurant wieder Bestellungen annimmt, bis 31 Tage voraus.
+
+**D-711 Heiligabend und Silvester vorschlagen.** Im November und Dezember schlägt das Tablet Heiligabend bis 14 Uhr und Silvester bis 18 Uhr als Sondertage vor, solange sie fehlen.
+
+**D-712 U1 mit Stunden und Betrag.** Die U1-Zeilen nennen die geplanten Stunden der fortgezahlten Krankheitstage aus den Tagesberichten und das Entgelt dafür mindestens nach Mindest- oder Garantielohn (`paid_min`, `paid_cents`, `sickPlanMin`).
+
+**D-713 Daten Mutterschaftsgeld.** Mit Entbindungstermin druckt die Fahrerkarte die drei abgerechneten Monate vor der Schutzfrist (Brutto ohne Trinkgeld) mit Feldern für Netto, Netto je Kalendertag und Zuschuss über 13 € (`maternityMonths`, `MaternityPayPrint`, §§ 20, 21 MuSchG).
+
+**D-714 Mutterschutzgesetz in der App.** Ein Haken im Schichtplan zeigt allen Fahrern in der App den Hinweis auf das Mutterschutzgesetz mit Link (`/console/law-notice`, `mother_notice`, § 26 MuSchG).
+
+**D-715 Berufsschule in Woche und Kalender.** Die Fahrer-App nennt die Berufsschultage der nächsten zwei Wochen mit Unterrichtsende, das Kalender-Abo trägt sie ganztägig ein (`vocational`, „Berufsschule bis …“).

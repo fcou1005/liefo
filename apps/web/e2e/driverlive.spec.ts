@@ -2147,3 +2147,47 @@ test('driver app live: looking for work before the end, free weeks and her prote
   await expect(month.getByTestId('month-mother')).toHaveText('Mutterschutz 18.01.2027–25.04.2027 · Schutz (nicht 20–6 Uhr, sonntags nur auf deinen Wunsch) bis 25.04.2027');
   await month.locator('[data-testid="month-settle-free"], [data-testid="month-mother"]').first().screenshot({ path: 'test-results/driver-month-48.png' });
 });
+
+test('driver app live: the emergency button, the law for all and his school days in the week (D-705, D-714, D-715)', async ({ page, context }) => {
+  const plan = { wishes: [], offers: [], open_shifts: [], mother_notice: { law_url: 'https://www.gesetze-im-internet.de/muschg_2018/' }, vocational: [{ day: '2026-12-22', end: 780 }] };
+  const sos: unknown[] = [];
+  await page.route('**/functions/v1/liefo/**', async (route) => {
+    const req = route.request();
+    const path = new URL(req.url()).pathname.replace(/.*\/liefo/, '');
+    if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': '*' } });
+    const json = (b: unknown) => route.fulfill({ status: 200, contentType: 'application/json', headers: { 'access-control-allow-origin': '*' }, body: JSON.stringify(b) });
+    if (path === '/driver/login') return json({ token: 'drv-token-e2e', driver_id: 'drv_lea', topic: 'drv-e2e' });
+    if (path === '/driver/state') return json({ now: 50_000, epoch_ms: Date.UTC(2026, 11, 22, 11), console_online: true, tables: { drivers: [driver], vehicles: [{ id: 'veh_lea', type: 'bike', speedFactor: 1, capacity: 2 }] } });
+    if (path === '/driver/cash') return json({ day: '2026-12-22', collected_cents: 0, shift_cents: 0, handed_cents: 0 });
+    if (path === '/driver/sos') {
+      const body = JSON.parse(req.postData() ?? '{}') as { lat?: number };
+      sos.push(body);
+      return json({ sent: 2, located: body.lat != null });
+    }
+    return json({ ...plan, running: false });
+  });
+  await page.clock.install({ time: new Date('2026-12-22T09:00:00Z') });
+  await page.goto('./#/driver?live=1');
+  for (const k of '1001') await page.getByRole('button', { name: k, exact: true }).click();
+  // the Mutterschutzgesetz for all (D-714)
+  const law = page.getByTestId('driver-mother-notice');
+  await expect(law).toHaveText('Für Schwangere und Stillende gilt das Mutterschutzgesetz. Gesetz lesen');
+  await expect(law.getByRole('link')).toHaveAttribute('href', 'https://www.gesetze-im-internet.de/muschg_2018/');
+  // his school days (D-715)
+  await expect(page.getByTestId('driver-week-vocational')).toHaveText('Berufsschule: Di., 22.12. bis 13:00');
+  await page.locator('[data-testid="driver-mother-notice"]').screenshot({ path: 'test-results/driver-law-49.png' });
+  await page.getByTestId('driver-week-vocational').scrollIntoViewIfNeeded();
+  await page.screenshot({ path: 'test-results/driver-school-49.png' });
+  // the emergency button (D-705): 112 and 110 beside it, then the dispatch alerted with the place
+  await context.grantPermissions(['geolocation']);
+  await context.setGeolocation({ latitude: 48.7758, longitude: 9.1829 });
+  await page.getByTestId('driver-sos').click();
+  const panel = page.getByTestId('driver-sos-panel');
+  await expect(panel.getByTestId('driver-sos-112')).toHaveAttribute('href', 'tel:112');
+  await expect(panel.getByTestId('driver-sos-110')).toHaveAttribute('href', 'tel:110');
+  await panel.getByTestId('driver-sos-send').click();
+  await expect(panel.getByTestId('driver-sos-msg')).toHaveText('Notruf mit Standort an die Disposition gesendet.');
+  expect(sos).toEqual([{ lat: 48.7758, lng: 9.1829 }]);
+  await expect(panel.getByTestId('driver-sos-send')).toBeDisabled();
+  await page.screenshot({ path: 'test-results/driver-sos-49.png' });
+});
