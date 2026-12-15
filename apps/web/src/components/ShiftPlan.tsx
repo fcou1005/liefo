@@ -68,6 +68,9 @@ import {
   specialGapText,
   standing,
   weekMinutes,
+  nursingNote,
+  wageChangePages,
+  workCertMonths,
   type CellStatus,
   type PlanRules,
   type RuleProblem,
@@ -81,6 +84,11 @@ import { InstructionPrint } from './InstructionPrint';
 import { SickCertPrint } from './SickCertPrint';
 import { ContractTermsPrint } from './ContractTermsPrint';
 import { ProbationNoticePrint } from './ProbationNoticePrint';
+import { MotherSundayPrint } from './MotherSundayPrint';
+import { BemInvitePrint } from './BemInvitePrint';
+import { ChangeNoticePrint, type ChangeItem } from './ChangeNoticePrint';
+import { MotherRiskPrint } from './MotherRiskPrint';
+import { WorkCertPrint, type WorkCertMonth } from './WorkCertPrint';
 
 const hhmm = (min: number) => `${String(Math.floor(min / 60)).padStart(2, '0')}:${String(min % 60).padStart(2, '0')}`;
 const dm = (day: string) => `${day.slice(8, 10)}.${day.slice(5, 7)}.`;
@@ -312,6 +320,13 @@ function WishRow({ w, plan, onDone }: { w: ShiftWishRow; plan: Plan; onDone: (r:
   const [err, setErr] = useState('');
   // refused by the working hours law (D-298): the dispatcher may confirm anyway
   const [law, setLaw] = useState<{ fromMin: number; toMin: number } | null>(null);
+  // a Sunday in pregnancy (D-680): the notice to the authority and her declaration to print before confirming
+  const [sundayPrint, setSundayPrint] = useState<number | null>(null);
+  useEffect(() => {
+    if (sundayPrint) window.print();
+  }, [sundayPrint]);
+  // nursing time in a confirmed shift (D-689)
+  const nurse = standing(w) && w.confirmed_from != null && w.confirmed_to != null ? nursingNote(plan.employment?.[w.driver_id]?.nursingUntil, w.day, w.confirmed_to - w.confirmed_from) : null;
   const slots = Array.from({ length: (w.to_min - w.from_min) / 30 + 1 }, (_, i) => w.from_min + i * 30);
   const confirmed = standing(w);
   const pushed = (r: { push?: { sent: number } }) => (r.push?.sent ? 'per Push benachrichtigt' : 'kein Push zugestellt (Benachrichtigungen aus?)');
@@ -324,7 +339,8 @@ function WishRow({ w, plan, onDone }: { w: ShiftWishRow; plan: Plan; onDone: (r:
       setLaw(null);
       setErr('');
       // a Sunday in pregnancy confirmed anyway (D-656): the authority to tell
-      onDone(r, w.cancelled ? `${w.first_name}: Absage aus dem Plan entfernt.` : `${w.first_name}: ${window ? 'bestätigt' : 'zurückgenommen'}, ${pushed(r)}.${r.authority_hint ? ` ${r.authority_hint}` : ''}`);
+      // and the nursing time (D-689)
+      onDone(r, w.cancelled ? `${w.first_name}: Absage aus dem Plan entfernt.` : `${w.first_name}: ${window ? 'bestätigt' : 'zurückgenommen'}, ${pushed(r)}.${r.authority_hint ? ` ${r.authority_hint}` : ''}${r.nursing_hint ? ` ${r.nursing_hint}` : ''}`);
     }
   };
   // a called-off shift, offered to all at once (D-151)
@@ -523,11 +539,25 @@ function WishRow({ w, plan, onDone }: { w: ShiftWishRow; plan: Plan; onDone: (r:
           </>
         )}
         {err && <span className="err"> {err}</span>}
+        {law && err.includes('sonn- und feiertags nur mit ihrem Einverständnis') && (
+          <button className="btn small" onClick={() => setSundayPrint(Date.now())} title="Benachrichtigung an die Aufsichtsbehörde und ihre Erklärung, vor dem Bestätigen" data-testid="mother-sunday-print-btn">
+            Meldung und Erklärung drucken
+          </button>
+        )}{' '}
         {law && (
           <button className="btn small" onClick={() => void send(law, true)} data-testid="law-force">
             Trotzdem bestätigen
           </button>
         )}
+        {nurse && (
+          <span className="small muted" data-testid="nursing-note">
+            {' '}
+            {nurse}
+          </span>
+        )}
+        {sundayPrint &&
+          law &&
+          createPortal(<MotherSundayPrint key={sundayPrint} name={w.first_name} day={w.day} fromMin={law.fromMin} toMin={law.toMin} due={plan.employment?.[w.driver_id]?.due ?? null} generatedAt={sundayPrint} />, document.body)}
       </td>
     </tr>
   );
@@ -902,6 +932,11 @@ function Limits({ plan, onChange }: { plan: Plan; onChange: (limits: Record<stri
   };
   // the turn of the year for the guaranteed wages and the drivers under the new minimum wage (D-654)
   const [yearMsg, setYearMsg] = useState('');
+  // the letters on the new hourly wage (D-682), one page per driver
+  const [letters, setLetters] = useState<number | null>(null);
+  useEffect(() => {
+    if (letters) window.print();
+  }, [letters]);
   // a mini job over the limit again and again (D-650)
   const midi = plan.today ? midijobHint(plan.earnings, plan.month_closed, plan.limits, sorted, plan.today) : [];
   return (
@@ -958,6 +993,12 @@ function Limits({ plan, onChange }: { plan: Plan; onChange: (limits: Record<stri
                   Garantielöhne mitziehen
                 </button>
               )}
+              {wageChangePages(sorted, plan.wage_floor, year + 1).length > 0 && (
+                <button className="btn small" onClick={() => setLetters(Date.now())} title="Je Fahrer eine Seite: bisheriger und neuer Stundenlohn ab 01.01., zum Aushändigen" data-testid="limits-year-letters">
+                  Mitteilungen Stundenlohn drucken
+                </button>
+              )}
+              {letters && createPortal(<ChangeNoticePrint key={letters} pages={wageChangePages(sorted, plan.wage_floor, year + 1)} generatedAt={letters} lawOnly />, document.body)}
               {yearMsg && <span data-testid="limits-year-msg"> {yearMsg}</span>}
             </p>
           ) : null;
@@ -3506,6 +3547,20 @@ function DriverExtras({ plan, driverId, name, names }: { plan: Plan; driverId: s
   // working on before the birth (D-659), a pupil (D-666)
   const [motherWorkBefore, setMotherWorkBefore] = useState(!!plan.employment?.[driverId]?.motherWorkBefore);
   const [school, setSchool] = useState(!!plan.employment?.[driverId]?.school);
+  // nursing (D-689), weekdays at the vocational school (D-692)
+  const [nursingUntil, setNursingUntil] = useState(plan.employment?.[driverId]?.nursingUntil ?? '');
+  const [vocational, setVocational] = useState<number[]>(plan.employment?.[driverId]?.vocationalDays ?? []);
+  // the integration management (D-678) and its invitation (D-679)
+  const [bem, setBem] = useState(plan.bem?.[driverId] ?? []);
+  const [bemDue, setBemDue] = useState(plan.bem_due?.[driverId] ?? null);
+  const [bemDay, setBemDay] = useState(plan.today ?? '');
+  // a changed term (D-681), the risk assessment in pregnancy (D-688), the data for the Arbeitsbescheinigung (D-695)
+  const [change, setChange] = useState<ChangeItem>({ what: 'Arbeitszeit', before: '', after: '' });
+  const [changeFrom, setChangeFrom] = useState(plan.today ?? '');
+  const [print2, setPrint2] = useState<{ at: number; kind: 'bem' | 'change' | 'risk' | 'cert'; months?: WorkCertMonth[] } | null>(null);
+  useEffect(() => {
+    if (print2) window.print();
+  }, [print2]);
   // the written terms (D-665) and a notice in the probation (D-674) to print
   const [docPrint, setDocPrint] = useState<{ at: number; kind: 'terms' | 'notice' } | null>(null);
   const [noticeDay, setNoticeDay] = useState(plan.today ?? '');
@@ -3574,6 +3629,74 @@ function DriverExtras({ plan, driverId, name, names }: { plan: Plan; driverId: s
           {sick12 >= 42 ? ' – über 6 Wochen: Entgeltfortzahlung prüfen (§ 3 EFZG, je Krankheit)' : ''}
         </p>
       )}
+      {(bemDue || bem.length > 0) &&
+        (() => {
+          // where the integration management stands (D-678), § 167 (2) SGB IX
+          const last = bem[bem.length - 1];
+          const open = last && !last.closed;
+          const go = (step: 'offered' | 'yes' | 'no' | 'closed') =>
+            void b.bem(driverId, step, bemDay || undefined).then((r) => {
+              if ('error' in r) return setMsg(r.error);
+              setBem(r.bem);
+              setBemDue(r.due);
+            });
+          return (
+            <p className={bemDue ? 'warn' : 'muted'} data-testid="driver-bem">
+              {bemDue
+                ? `BEM anbieten: ${bemDue.days} Tage krank seit ${bemDue.since.split('-').reverse().join('.')}, schriftlich und freiwillig (§ 167 Abs. 2 SGB IX).`
+                : open
+                  ? last.answer === 'yes'
+                    ? `BEM läuft seit ${dm(last.answeredAt!)} (angeboten ${dm(last.offered)}).`
+                    : `BEM angeboten ${dm(last.offered)}, seine Antwort fehlt.`
+                  : `BEM ${last!.answer === 'no' ? 'abgelehnt' : 'abgeschlossen'} ${dm(last!.closed!)}; wieder anbieten, wenn erneut mehr als 6 Wochen in einem Jahr zusammenkommen.`}{' '}
+              <input type="date" value={bemDay} max={plan.today} onChange={(e) => setBemDay(e.target.value)} aria-label="BEM am" data-testid="driver-bem-day" />{' '}
+              {!open && (
+                <>
+                  <button className="btn small" onClick={() => setPrint2({ at: Date.now(), kind: 'bem' })} data-testid="driver-bem-print">
+                    Einladung drucken
+                  </button>{' '}
+                  <button className="btn small" onClick={() => go('offered')} data-testid="driver-bem-offered">
+                    Angeboten
+                  </button>
+                </>
+              )}
+              {open && !last.answer && (
+                <>
+                  <button className="btn small" onClick={() => go('yes')} data-testid="driver-bem-yes">
+                    Zugesagt
+                  </button>{' '}
+                  <button className="btn small" onClick={() => go('no')} data-testid="driver-bem-no">
+                    Abgelehnt
+                  </button>
+                </>
+              )}
+              {open && last.answer === 'yes' && (
+                <button className="btn small" onClick={() => go('closed')} data-testid="driver-bem-closed">
+                  Abgeschlossen
+                </button>
+              )}
+            </p>
+          );
+        })()}
+      {print2?.kind === 'bem' &&
+        createPortal(<BemInvitePrint key={print2.at} name={name} days={bemDue?.days ?? sick12} since={bemDue?.since ?? addDaysIso(plan.today ?? '', -365)} generatedAt={print2.at} />, document.body)}
+      {print2?.kind === 'change' && createPortal(<ChangeNoticePrint key={print2.at} pages={[{ name, from: changeFrom, items: [change] }]} generatedAt={print2.at} />, document.body)}
+      {print2?.kind === 'risk' && createPortal(<MotherRiskPrint key={print2.at} name={name} due={dueDay || null} generatedAt={print2.at} />, document.body)}
+      {print2?.kind === 'cert' &&
+        createPortal(
+          <WorkCertPrint
+            key={print2.at}
+            name={name}
+            personnelNo={plan.personnel_no?.[driverId] ?? null}
+            entry={entry || null}
+            exit={exit}
+            weekHours={weekH}
+            months={print2.months ?? []}
+            payoutDays={ly?.payout ?? null}
+            generatedAt={print2.at}
+          />,
+          document.body,
+        )}
       {childDays > 0 && (
         <p className="muted" data-testid="driver-child-sick">
           Kind krank {(plan.today ?? '').slice(0, 4)}: {childDays} {childDays === 1 ? 'Tag' : 'Tage'} (§ 45 SGB V, nicht seine eigene Krankheit)
@@ -3835,7 +3958,21 @@ function DriverExtras({ plan, driverId, name, names }: { plan: Plan; driverId: s
                 </label>{' '}
               </span>
             )}
-            <details className="inline" data-testid="driver-mother" {...(dueDay || protectUntil ? { open: true } : {})}>
+            <span data-testid="driver-vocational" title="Berufsschultage: ganze Tage frei im Plan, nicht in den Schulferien (§ 9 JArbSchG, § 15 BBiG)">
+              Berufsschule{' '}
+              {['Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa'].map((l, i) => (
+                <label key={l}>
+                  <input
+                    type="checkbox"
+                    checked={vocational.includes(i + 1)}
+                    onChange={(e) => setVocational(e.target.checked ? [...vocational, i + 1].sort() : vocational.filter((x) => x !== i + 1))}
+                    data-testid={`driver-vocational-${i + 1}`}
+                  />
+                  {l}{' '}
+                </label>
+              ))}
+            </span>
+            <details className="inline" data-testid="driver-mother" {...(dueDay || protectUntil || nursingUntil ? { open: true } : {})}>
               <summary>Mutterschutz</summary>
               Entbindung voraussichtlich <input type="date" value={dueDay} onChange={(e) => setDueDay(e.target.value)} aria-label="Entbindung voraussichtlich" data-testid="driver-due" /> Schutz (Nacht, Sonntag) bis{' '}
               <input type="date" value={protectUntil} onChange={(e) => setProtectUntil(e.target.value)} aria-label="Schutz bis" data-testid="driver-protect-until" /> Aufsichtsbehörde benachrichtigt{' '}
@@ -3844,6 +3981,18 @@ function DriverExtras({ plan, driverId, name, names }: { plan: Plan; driverId: s
                 <input type="checkbox" checked={motherWorkBefore} onChange={(e) => setMotherWorkBefore(e.target.checked)} data-testid="driver-mother-work-before" /> arbeitet in den 6 Wochen davor auf
                 eigenen Wunsch (§ 3 Abs. 1 MuSchG)
               </label>{' '}
+              Stillt bis{' '}
+              <input
+                type="date"
+                value={nursingUntil}
+                onChange={(e) => setNursingUntil(e.target.value)}
+                aria-label="Stillt bis"
+                title="In den ersten 12 Monaten nach der Entbindung: je Schicht Stillzeit bezahlt freistellen (§ 7 Abs. 2 MuSchG)"
+                data-testid="driver-nursing-until"
+              />{' '}
+              <button className="btn small" onClick={() => setPrint2({ at: Date.now(), kind: 'risk' })} data-testid="driver-mother-risk-print">
+                Gefährdungsbeurteilung drucken
+              </button>{' '}
               <span className="muted">Nachts 20–6 Uhr nie, 8 Wochen nach der Entbindung nie, 6 Wochen davor und sonntags nur auf ihren Wunsch (MuSchG). Nach dem Ende wieder leeren.</span>
             </details>{' '}
             <button
@@ -3863,6 +4012,8 @@ function DriverExtras({ plan, driverId, name, names }: { plan: Plan; driverId: s
                     fixedSignedAt: fixedSignedAt || null,
                     motherWorkBefore,
                     school,
+                    nursingUntil: nursingUntil || null,
+                    vocationalDays: vocational.length ? vocational : null,
                   })
                   .then((r) => {
                     setMsg('error' in r ? r.error : 'Ein- und Austritt gespeichert; der Urlaub im Jahr wird anteilig gerechnet (§ 5 BUrlG). Nach dem Austritt ist die App für ihn gesperrt.');
@@ -3887,7 +4038,47 @@ function DriverExtras({ plan, driverId, name, names }: { plan: Plan; driverId: s
             </button>{' '}
             <button className="btn small" onClick={() => setDocPrint({ at: Date.now(), kind: 'terms' })} data-testid="driver-terms-print">
               Vertragsbedingungen drucken
-            </button>
+            </button>{' '}
+            <details className="inline" data-testid="driver-change">
+              <summary>Änderung mitteilen</summary>
+              <select value={change.what} onChange={(e) => setChange({ ...change, what: e.target.value })} aria-label="Was ändert sich" data-testid="driver-change-what">
+                {['Arbeitszeit', 'Stundenlohn brutto', 'Arbeitstage pro Woche', 'Befristet bis', 'Tätigkeit', 'Sonstiges'].map((x) => (
+                  <option key={x} value={x}>
+                    {x}
+                  </option>
+                ))}
+              </select>{' '}
+              bisher <input value={change.before} onChange={(e) => setChange({ ...change, before: e.target.value })} aria-label="Bisher" style={{ width: '8rem' }} data-testid="driver-change-before" /> neu{' '}
+              <input value={change.after} onChange={(e) => setChange({ ...change, after: e.target.value })} aria-label="Neu" style={{ width: '8rem' }} data-testid="driver-change-after" /> ab{' '}
+              <input type="date" value={changeFrom} onChange={(e) => setChangeFrom(e.target.value)} aria-label="Gilt ab" data-testid="driver-change-from" />{' '}
+              <button
+                className="btn small"
+                disabled={!changeFrom || !change.after.trim()}
+                onClick={() => setPrint2({ at: Date.now(), kind: 'change' })}
+                title="Spätestens am Tag der Änderung schriftlich aushändigen (§ 3 NachwG)"
+                data-testid="driver-change-print"
+              >
+                Mitteilung drucken
+              </button>
+            </details>
+            {exit && (
+              <button
+                className="btn small"
+                onClick={() => {
+                  // the data for the Arbeitsbescheinigung (D-695): the year accounts of the exit year and the one before
+                  const y = Number(exit.slice(0, 4));
+                  void Promise.all([b.yearAccount(driverId, y - 1), b.yearAccount(driverId, y)]).then((r) => {
+                    const months = r.flatMap((x) => ('error' in x ? [] : x.months));
+                    if (!months.length) return setMsg(r.map((x) => ('error' in x ? x.error : '')).find(Boolean) ?? 'Keine Monate mit Verdienst');
+                    setPrint2({ at: Date.now(), kind: 'cert', months: workCertMonths(months, exit) });
+                  });
+                }}
+                title="Beschäftigungszeit und die abgerechneten Monate vor dem Austritt, für die Arbeitsbescheinigung des Lohnbüros (§ 312 SGB III)"
+                data-testid="driver-work-cert-print"
+              >
+                Daten Arbeitsbescheinigung
+              </button>
+            )}
             {probation && plan.today && probation >= plan.today && (
               <span data-testid="driver-probation-notice">
                 {' '}

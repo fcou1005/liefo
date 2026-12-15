@@ -651,7 +651,7 @@ components:
       properties:
         hours:
           type: [object, 'null']
-          description: 'Wochentag 1 (Montag) bis 7 (Sonntag), dazu h für Feiertage in Baden-Württemberg (D-671): [von, bis] in Minuten nach Mitternacht, Viertelstunden, oder null für Ruhetag; fehlende Tage ohne Einschränkung (D-645)'
+          description: 'Wochentag 1 (Montag) bis 7 (Sonntag), dazu h für Feiertage in Baden-Württemberg (D-671) und einzelne Tage als JJJJ-MM-TT bis ein halbes Jahr voraus, die vorgehen (D-684): [von, bis] in Minuten nach Mitternacht, Viertelstunden, oder null für Ruhetag; fehlende Tage ohne Einschränkung (D-645); vergangene Tage fallen beim Speichern weg'
           additionalProperties:
             type: [array, 'null']
             items: { type: integer, minimum: 0, maximum: 1440, multipleOf: 15 }
@@ -668,6 +668,13 @@ components:
         delivery_radius_m: { type: integer }
         closes_today_min: { type: [integer, 'null'], description: 'Heute früher geschlossen ab dieser Minute nach Mitternacht (D-606, D-631)' }
         last_order_today_min: { type: [integer, 'null'], description: 'Letzte Bestellung heute: vor dem früheren Schluss oder Ende der Öffnungszeit (D-670)' }
+        open_now: { type: [boolean, 'null'], description: 'Jetzt geöffnet nach Öffnungszeiten, Sondertagen und Schließtagen; null ohne Öffnungszeiten (D-686)' }
+        next_open:
+          type: [object, 'null']
+          description: 'Wann es wieder öffnet, bis sieben Tage voraus; null wenn offen oder unbekannt (D-686)'
+          properties:
+            day: { type: string, format: date }
+            min: { type: integer, description: 'Minute nach Mitternacht' }
     WebhookEvent:
       type: object
       properties:

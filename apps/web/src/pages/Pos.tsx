@@ -48,6 +48,19 @@ export function PosPage() {
       setLon(c.location[0]);
     });
   }, [restaurant?.id, graphReady]);
+  // until when orders are taken today (D-687), from the live API with the restaurant's key
+  const [hours, setHours] = useState<{ last: number | null; open: boolean | null; next: { day: string; min: number } | null } | null>(null);
+  const keyNow = meta?.live && restaurant ? liveBridge.keys[restaurant.id] : undefined;
+  useEffect(() => {
+    if (!viaLive || !keyNow) return setHours(null);
+    let gone = false;
+    void callFn<{ last_order_today_min?: number | null; open_now?: boolean | null; next_open?: { day: string; min: number } | null }>('/api/v1/restaurant', { headers: { 'X-Api-Key': keyNow } }).then((r) => {
+      if (!gone && r.status === 200 && r.body) setHours({ last: r.body.last_order_today_min ?? null, open: r.body.open_now ?? null, next: r.body.next_open ?? null });
+    });
+    return () => {
+      gone = true;
+    };
+  }, [viaLive, keyNow]);
   const own = <T,>(set: (v: T) => void) => (v: T) => {
     edited.current = true;
     set(v);
@@ -195,6 +208,13 @@ export function PosPage() {
               <input type="checkbox" checked={useLive} disabled={!liveKey} onChange={(e) => setViaLive(e.target.checked)} /> über die Live-API senden (HTTP an
               Supabase){liveKey ? '' : ' – Keys nur im Browser, der Live gestartet hat'}
             </label>
+          )}
+          {hours && (hours.last != null || hours.open === false) && (
+            <p className={`small${hours.open === false ? ' warn' : ''}`} data-testid="pos-last-order">
+              {hours.open === false
+                ? `Gerade geschlossen${hours.next ? ` – wieder ab ${hours.next.day.split('-').reverse().slice(0, 2).join('.')}. ${String(Math.floor(hours.next.min / 60)).padStart(2, '0')}:${String(hours.next.min % 60).padStart(2, '0')}` : ''}`
+                : `Bestellungen heute bis ${String(Math.floor(hours.last! / 60)).padStart(2, '0')}:${String(hours.last! % 60).padStart(2, '0')}`}
+            </p>
           )}
           <pre className="code">{`POST ${useLive ? FUNCTION_URL : ''}/api/v1/orders\nX-Api-Key: ${useLive ? `${apiKey.slice(0, 14)}…` : apiKey}\nIdempotency-Key: ${idemKey}\n\n${JSON.stringify(sentBody ?? body, null, 2)}`}</pre>
           <h4>Response</h4>

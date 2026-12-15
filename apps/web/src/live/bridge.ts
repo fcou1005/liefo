@@ -541,8 +541,8 @@ class LiveBridge {
     day: string,
     window: { fromMin: number; toMin: number } | null,
     force = false,
-  ): Promise<(ShiftPlan & { push: { sent: number; failed: number }; authority_hint?: string }) | { error: string; law?: boolean }> {
-    const r = await this.post<ShiftPlan & { push: { sent: number; failed: number }; authority_hint?: string }>(
+  ): Promise<(ShiftPlan & { push: { sent: number; failed: number }; authority_hint?: string; nursing_hint?: string }) | { error: string; law?: boolean }> {
+    const r = await this.post<ShiftPlan & { push: { sent: number; failed: number }; authority_hint?: string; nursing_hint?: string }>(
       '/console/shift-confirm',
       window ? { driver_id: driverId, day, from_min: window.fromMin, to_min: window.toMin, ...(force ? { force: true } : {}) } : { driver_id: driverId, day, clear: true },
     );
@@ -731,6 +731,16 @@ class LiveBridge {
     return r.status === 200 ? r.body : { error: errorText(r) };
   }
   /** The week he tapped as free time to settle the time account (D-663). */
+  /** A step of the integration management (D-678): offered, his yes or no, closed; on a day up to today. */
+  async bem(driverId: string, step: 'offered' | 'yes' | 'no' | 'closed', day?: string): Promise<{ bem: BemStep[]; due: { days: number; since: string } | null } | { error: string }> {
+    const r = await this.post<{ bem: BemStep[]; due: { days: number; since: string } | null }>('/console/bem', { driver_id: driverId, step, ...(day ? { day } : {}) });
+    return r.status === 200 ? r.body : { error: errorText(r) };
+  }
+  /** The lists for the refunds U1 and U2 of a month (D-690, D-691). */
+  async uLists(month: string): Promise<ULists | { error: string }> {
+    const r = await this.post<ULists>('/console/u-lists', { month });
+    return r.status === 200 ? r.body : { error: errorText(r) };
+  }
   async settleTake(driverId: string): Promise<{ settle_free: { from: string; to: string }[] } | { error: string }> {
     const r = await this.post<{ settle_free: { from: string; to: string }[] }>('/console/settle-take', { driver_id: driverId });
     return r.status === 200 ? r.body : { error: errorText(r) };
@@ -823,6 +833,8 @@ class LiveBridge {
       fixedSignedAt?: string | null;
       motherWorkBefore?: boolean;
       school?: boolean;
+      nursingUntil?: string | null;
+      vocationalDays?: number[] | null;
     } = {},
   ): Promise<{ employment: Record<string, Employment>; after_exit?: { driver_id: string; day: string }[] } | { error: string }> {
     const r = await this.post<{ employment: Record<string, Employment>; after_exit?: { driver_id: string; day: string }[] }>('/console/employment', {
@@ -845,6 +857,9 @@ class LiveBridge {
       // working on before the birth (D-659), a pupil (D-666)
       ...(more.motherWorkBefore !== undefined ? { mother_work_before: more.motherWorkBefore } : {}),
       ...(more.school !== undefined ? { school: more.school } : {}),
+      // nursing (D-689), the vocational school (D-692)
+      ...(more.nursingUntil !== undefined ? { nursing_until: more.nursingUntil } : {}),
+      ...(more.vocationalDays !== undefined ? { vocational_days: more.vocationalDays } : {}),
     });
     return r.status === 200 ? r.body : { error: errorText(r) };
   }
@@ -1948,6 +1963,9 @@ export interface ShiftPlan {
   /** Opening hours of the restaurants for the printed week plan (D-675), free weeks to settle (D-663). */
   opening_hours?: { id: string; name: string; hours: Record<string, [number, number] | null> }[];
   settle_free?: Record<string, { from: string; to: string }[]>;
+  /** The integration management per driver and who needs one (D-678). */
+  bem?: Record<string, BemStep[]>;
+  bem_due?: Record<string, { days: number; since: string }>;
   mother_block?: Record<string, Record<string, number>>;
 }
 /** The probation at a glance (D-608). */
@@ -1989,6 +2007,23 @@ export interface Employment {
   fixedSignedAt?: string;
   motherWorkBefore?: boolean;
   school?: boolean;
+  /** Nursing until (D-689), weekdays at the vocational school 1 to 6 (D-692). */
+  nursingUntil?: string;
+  vocationalDays?: number[];
+}
+/** One round of the integration management (D-678). */
+export interface BemStep {
+  offered: string;
+  answer?: 'yes' | 'no';
+  answeredAt?: string;
+  closed?: string;
+}
+/** The refund lists of a month (D-690, D-691): sick pay (U1), protective periods and the night ban's hours (U2). */
+export interface ULists {
+  month: string;
+  u1: { driver_id: string; first_name: string; last_name: string; personnel_no: string | null; from: string; until: string; days: number; paid_days: number; paid_from: string | null; paid_to: string | null }[];
+  u2: { driver_id: string; first_name: string; last_name: string; personnel_no: string | null; from: string; to: string; days: number }[];
+  block: { driver_id: string; first_name: string; last_name: string; personnel_no: string | null; min: number }[];
 }
 /** A wish of the leave round on paper (D-628), with the week that would fit instead (D-646). */
 export interface LeaveDraftItem {

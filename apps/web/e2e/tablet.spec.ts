@@ -893,3 +893,42 @@ test('the tablet shows the last order and keeps hours for public holidays (D-670
   await expect.poll(() => calls.find((c) => c.path === '/api/v1/opening-hours' && (c.body as { hours?: unknown }).hours)?.body).toEqual({ hours: { '1': [660, 1320], h: null } });
   await oh.screenshot({ path: 'test-results/tablet-holiday-47.png' });
 });
+
+test('the tablet keeps special days and warns 15 minutes before the last order (D-684, D-685)', async ({ page }) => {
+  const calls: { path: string; body: unknown }[] = [];
+  let hours: Record<string, [number, number] | null> | null = { '1': [660, 1320], '2026-12-24': [660, 840] };
+  await page.route('**/functions/v1/liefo/**', async (route) => {
+    const req = route.request();
+    const path = new URL(req.url()).pathname.replace(/.*\/liefo/, '');
+    if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': '*' } });
+    const json = (body: unknown) => route.fulfill({ status: 200, contentType: 'application/json', headers: { 'access-control-allow-origin': '*', 'access-control-expose-headers': 'x-liefo-console', 'x-liefo-console': 'online' }, body: JSON.stringify(body) });
+    const body = req.postData() ? (JSON.parse(req.postData() as string) as Record<string, unknown>) : {};
+    calls.push({ path, body });
+    if (path === '/api/v1/restaurant') return json({ id: 'rst_burgerwerk', name: 'Burgerwerk Rotebühl', paused_until: null, extra_prep_min: 0, closes_today_min: null, last_order_today_min: 1290, open_now: true, next_open: null });
+    if (path === '/api/v1/orders') return json({ orders: [] });
+    if (path === '/api/v1/today') return json({ orders: 0, delivered: 0, drivers_today: [], drivers_missing: [] });
+    if (path === '/api/v1/opening-hours' && req.method() === 'POST') {
+      hours = body.hours as typeof hours;
+      return json({ hours, affected: [] });
+    }
+    if (path === '/api/v1/opening-hours') return json({ hours });
+    return json({});
+  });
+  // 21:20 Berlin: ten minutes to the last order at 21:30
+  await page.clock.install({ time: new Date('2026-12-08T20:20:00Z') });
+  await page.goto('./#/tablet?key=lk_burgerwerk_fix_test');
+  await expect(page.getByTestId('tablet-last-order')).toHaveText('letzte Bestellung 21:30 · noch 10 min');
+  await expect(page.getByTestId('tablet-last-order')).toHaveClass(/warn/);
+  await page.locator('.tablet-head, header').first().screenshot({ path: 'test-results/tablet-last-order-soon-48.png' });
+  // a special day (D-684): Silvester closed, Heiligabend kept
+  const oh = page.getByTestId('tablet-hours');
+  await oh.locator('summary').click();
+  await expect(oh.getByTestId('tablet-special-day-0')).toHaveValue('2026-12-24');
+  await expect(oh.getByTestId('tablet-special-to-0')).toHaveValue('14:00');
+  await oh.getByTestId('tablet-special-add').click();
+  await oh.getByTestId('tablet-special-day-1').fill('2026-12-31');
+  await oh.getByTestId('tablet-special-off-1').check();
+  await oh.getByTestId('tablet-hours-save').click();
+  await expect.poll(() => calls.filter((c) => c.path === '/api/v1/opening-hours' && (c.body as { hours?: unknown }).hours).at(-1)?.body).toEqual({ hours: { '1': [660, 1320], '2026-12-24': [660, 840], '2026-12-31': null } });
+  await oh.screenshot({ path: 'test-results/tablet-special-48.png' });
+});

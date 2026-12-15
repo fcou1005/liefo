@@ -60,9 +60,11 @@ describe('tablet reads from the stored state (D-99)', () => {
     const rest = await get('/api/v1/restaurant');
     // closing early today (D-631) is the live view's own
     // and the last order today (D-670)
-    const { closes_today_min: closes, last_order_today_min: lastOrder, ...restView } = (await rest.json()) as Record<string, unknown>;
+    // and open now (D-686)
+    const { closes_today_min: closes, last_order_today_min: lastOrder, open_now: openNow, next_open: nextOpen, ...restView } = (await rest.json()) as Record<string, unknown>;
     expect(closes).toBeNull();
     expect(lastOrder).toBeNull();
+    expect([openNow, nextOpen]).toEqual([null, null]);
     expect(restView).toEqual(JSON.parse(JSON.stringify(sim.api.restaurantView(sim.store.must('restaurants', rid)))));
 
     // without a running console the views still answer, marked offline; a write is refused

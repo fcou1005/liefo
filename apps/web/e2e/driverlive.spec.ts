@@ -2105,3 +2105,45 @@ test('driver app live: the youth law with the authority, his wage from January a
   await expect(month.getByTestId('month-contract')).toHaveText(/^Eintritt 01\.12\.2026 · Probezeit bis 31\.01\.2027 · Stundenlohn 13,90\s€ · ab 01\.01\.2027: 14,60\s€ · Urlaub mindestens 30 Tage \(Jugendarbeitsschutzgesetz\)$/);
   await month.getByTestId('month-contract').screenshot({ path: 'test-results/driver-wage-47.png' });
 });
+
+test('driver app live: looking for work before the end, free weeks and her protection in her month (D-683, D-693, D-694)', async ({ page }) => {
+  const plan = { wishes: [], offers: [], open_shifts: [], job_seek: { end: '2027-03-31', by: '2026-12-31', late: false, url: 'https://www.arbeitsagentur.de/arbeitslos-arbeit-finden/arbeitslosengeld/ihre-schritte-wenn-sie-arbeitslos-werden/wie-sie-sich-arbeitsuchend-melden' } };
+  await page.route('**/functions/v1/liefo/**', async (route) => {
+    const req = route.request();
+    const path = new URL(req.url()).pathname.replace(/.*\/liefo/, '');
+    if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': '*' } });
+    const json = (b: unknown) => route.fulfill({ status: 200, contentType: 'application/json', headers: { 'access-control-allow-origin': '*' }, body: JSON.stringify(b) });
+    if (path === '/driver/login') return json({ token: 'drv-token-e2e', driver_id: 'drv_lea', topic: 'drv-e2e' });
+    if (path === '/driver/state') return json({ now: 50_000, epoch_ms: Date.UTC(2026, 11, 22, 11), console_online: true, tables: { drivers: [driver], vehicles: [{ id: 'veh_lea', type: 'bike', speedFactor: 1, capacity: 2 }] } });
+    if (path === '/driver/cash') return json({ day: '2026-12-22', collected_cents: 0, shift_cents: 0, handed_cents: 0 });
+    if (path === '/driver/month')
+      return json({
+        month: '2026-12',
+        months: ['2026-12'],
+        days: [],
+        ack: null,
+        cash: { collected_cents: 0, handed_cents: 0 },
+        cash_ack: null,
+        leave: null,
+        topup_cents: 0,
+        child_sick: null,
+        account: null,
+        contract: null,
+        settle_free: [{ from: '2026-12-28', to: '2027-01-02' }],
+        mother: { from: '2027-01-18', to: '2027-04-25', until: '2027-04-25', nursing_until: null },
+      });
+    return json({ ...plan, running: false });
+  });
+  await page.clock.install({ time: new Date('2026-12-22T09:00:00Z') });
+  await page.goto('./#/driver?live=1');
+  for (const k of '1001') await page.getByRole('button', { name: k, exact: true }).click();
+  const js = page.getByTestId('driver-job-seek');
+  await expect(js).toHaveText('Dein Vertrag endet am 31.03.2027. Melde dich bis 31.12.2026 bei der Agentur für Arbeit arbeitsuchend, sonst kann es beim Arbeitslosengeld eine Sperrzeit geben. Online melden');
+  await expect(js.getByRole('link')).toHaveAttribute('href', /arbeitsagentur\.de/);
+  await js.screenshot({ path: 'test-results/driver-job-seek-48.png' });
+  const month = page.getByTestId('driver-month');
+  await month.locator('> summary').click();
+  await expect(month.getByTestId('month-settle-free')).toHaveText('Freizeitausgleich 28.12.–02.01.2027');
+  await expect(month.getByTestId('month-mother')).toHaveText('Mutterschutz 18.01.2027–25.04.2027 · Schutz (nicht 20–6 Uhr, sonntags nur auf deinen Wunsch) bis 25.04.2027');
+  await month.locator('[data-testid="month-settle-free"], [data-testid="month-mother"]').first().screenshot({ path: 'test-results/driver-month-48.png' });
+});

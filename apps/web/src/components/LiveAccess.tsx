@@ -54,7 +54,7 @@ import {
 } from '../ui/timesheet';
 import { browserLabel } from '../live/http';
 import { RecordLogPrint } from './RecordLogPrint';
-import { callsText, routesText, midijobHint } from '../ui/shiftplan';
+import { callsText, routesText, midijobHint, uListsCsv } from '../ui/shiftplan';
 import { QrCode, QrToggle } from './Qr';
 
 /** This browser has no working token yet: redeem a code from a registered console (D-70). */
@@ -1204,6 +1204,23 @@ export function DayReports() {
             data-testid="payroll-zip-suggest"
           >
             Vorschlagen
+          </button>{' '}
+          <button
+            className="btn small"
+            title="Krankheitstage mit Entgeltfortzahlung (U1) und Schutzfristen samt Stunden des Nachtverbots (U2) des Monats, für die Erstattungsanträge des Lohnbüros"
+            onClick={() =>
+              // the refund lists (D-690, D-691)
+              void b.uLists(month).then((r) => {
+                if ('error' in r) return setPayrollMsg(r.error);
+                downloadCsv(`liefo-umlagen-${r.month}.csv`, uListsCsv(r));
+                setPayrollMsg(
+                  `U1/U2 ${r.month}: ${r.u1.length} Krankmeldungen mit ${r.u1.reduce((a, x) => a + x.paid_days, 0)} Tagen Entgeltfortzahlung, ${r.u2.length} Schutzfristen${r.block.length ? `, ${r.block.length}× Mutterschutzlohn` : ''}. Beträge aus der Lohnabrechnung; Minijobs erstattet die Minijob-Zentrale (U1 80 %, U2 100 %), sonst die Krankenkasse des Fahrers.`,
+                );
+              })
+            }
+            data-testid="payroll-ulists"
+          >
+            U1/U2-Liste
           </button>{' '}
           <button className="btn small" title="Je Fahrer und Monat Tage, Stunden, Verdienst, Krank- und Urlaubstage des Jahres, für den Jahresabschluss im Lohnbüro" onClick={() => void yearAccounts()} data-testid="year-accounts-csv">
             Jahreskonten {month.slice(0, 4)} (CSV)

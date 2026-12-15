@@ -1,6 +1,8 @@
 import type { SimTime, Store } from '@liefo/engine';
 import { trf, type Lang } from './lang';
 import { holidaysBW } from './holidays';
+import { wageFloor } from './timesheet';
+import { euro } from './format';
 
 /** A wish as the console gets it (D-120 to D-130). */
 export interface PlanWish {
@@ -871,4 +873,57 @@ export function probationNoticeEnd(received: string, probationEnd: string | unde
   const d = new Date(`${received}T12:00:00Z`);
   d.setUTCDate(d.getUTCDate() + 14);
   return { end: d.toISOString().slice(0, 10), late: !!probationEnd && received > probationEnd };
+}
+
+/**
+ * The months for the Arbeitsbescheinigung (D-695): full months before the exit (the exit month only when it ends on its
+ * last day), the last twelve, from the year accounts; gross without tips, with the top-up.
+ */
+export function workCertMonths(
+  months: { month: string; days: number; hours: number; pay_cents: number; tips_cents: number; topup_cents: number }[],
+  exit: string,
+): { month: string; days: number; hours: number; gross_cents: number }[] {
+  const d = new Date(`${exit}T12:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + 1);
+  const lastFull = d.toISOString().slice(8, 10) === '01' ? exit.slice(0, 7) : (() => {
+    const p = new Date(`${exit.slice(0, 7)}-01T12:00:00Z`);
+    p.setUTCDate(0);
+    return p.toISOString().slice(0, 7);
+  })();
+  return months
+    .filter((m) => m.month <= lastFull && (m.days > 0 || m.pay_cents > 0))
+    .sort((a, b) => a.month.localeCompare(b.month))
+    .slice(-12)
+    .map((m) => ({ month: m.month, days: m.days, hours: m.hours, gross_cents: m.pay_cents - m.tips_cents + m.topup_cents }));
+}
+
+/** The drivers whose hourly wage changes at the turn of the year (D-682): before and after, for the letters. */
+export function wageChangePages(drivers: { id: string; name: string }[], floors: { from: string; cents: number; driverId?: string }[] | undefined, year: number): { name: string; from: string; items: { what: string; before: string; after: string }[] }[] {
+  return drivers.flatMap((d) => {
+    const before = wageFloor(`${year - 1}-12`, floors, d.id);
+    const after = wageFloor(`${year}-01`, floors, d.id);
+    return after !== before ? [{ name: d.name, from: `${year}-01-01`, items: [{ what: 'Stundenlohn brutto', before: euro(before), after: euro(after) }] }] : [];
+  });
+}
+
+/** The nursing time of a shift (D-689), § 7 (2) MuSchG: null when she does not nurse that day; over 8 hours of work more. */
+export function nursingNote(nursingUntil: string | undefined, day: string, lenMin: number): string | null {
+  if (!nursingUntil || day > nursingUntil) return null;
+  return lenMin > 480 ? 'Stillzeit 2× 45 min bezahlt' : 'Stillzeit 2× 30 min bezahlt';
+}
+
+/** The refund lists as one CSV for the payroll office (D-690, D-691): U1 sick pay, U2 protective periods and night ban. */
+export function uListsCsv(l: {
+  month: string;
+  u1: { first_name: string; last_name: string; personnel_no: string | null; from: string; until: string; days: number; paid_days: number; paid_from: string | null; paid_to: string | null }[];
+  u2: { first_name: string; last_name: string; personnel_no: string | null; from: string; to: string; days: number }[];
+  block: { first_name: string; last_name: string; personnel_no: string | null; min: number }[];
+}): string {
+  const dmy = (d: string | null) => (d ? d.split('-').reverse().join('.') : '');
+  const q = (v: string) => (/[;"\n]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v);
+  const rows: string[][] = [['Umlage', 'Personalnummer', 'Name', 'von', 'bis', 'Tage im Monat', 'Tage mit Entgeltfortzahlung', 'fortgezahlt von', 'fortgezahlt bis', 'Stunden Beschäftigungsverbot']];
+  for (const x of l.u1) rows.push(['U1 Krankheit', x.personnel_no ?? '', `${x.first_name} ${x.last_name}`.trim(), dmy(x.from), dmy(x.until), String(x.days), String(x.paid_days), dmy(x.paid_from), dmy(x.paid_to), '']);
+  for (const x of l.u2) rows.push(['U2 Schutzfrist', x.personnel_no ?? '', `${x.first_name} ${x.last_name}`.trim(), dmy(x.from), dmy(x.to), String(x.days), '', '', '', '']);
+  for (const x of l.block) rows.push(['U2 Mutterschutzlohn (Nachtverbot)', x.personnel_no ?? '', `${x.first_name} ${x.last_name}`.trim(), '', '', '', '', '', '', String(Math.round(x.min / 6) / 10).replace('.', ',')]);
+  return `\uFEFF${rows.map((r) => r.map(q).join(';')).join('\r\n')}\r\n`;
 }

@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { tabletTopic } from '../live/b64';
 import { callFn, errorText, type FleetLoad } from '../live/http';
 import { listen } from '../live/realtime';
+import { berlinMinutes } from '../live/sync';
 import { bagCode } from '../ui/receipt';
 
 /**
@@ -121,6 +122,17 @@ export function TabletPage() {
   useEffect(() => {
     if (receipt) window.print();
   }, [receipt]);
+  // 15 minutes before the last order (D-685): the pill turns and one tone, once a day
+  const lastWarned = useRef('');
+  const lastSoon = rest?.last_order_today_min != null ? rest.last_order_today_min - berlinMinutes(now) : null;
+  const lastUrge = lastSoon != null && lastSoon > 0 && lastSoon <= 15;
+  useEffect(() => {
+    if (!lastUrge) return;
+    const k = `${new Date(now).toISOString().slice(0, 10)}-${rest?.last_order_today_min}`;
+    if (lastWarned.current === k) return;
+    lastWarned.current = k;
+    if (audio.current?.state === 'running') nearBeep(audio.current);
+  }, [lastUrge, now, rest?.last_order_today_min]);
   const print = (order: TabletOrder) => setReceipt((r) => ({ order, n: (r?.n ?? 0) + 1 }));
   const printDay = (day: TodayView) => setReceipt((r) => ({ day, n: (r?.n ?? 0) + 1 }));
   const printWeek = (week: WeekView) => setReceipt((r) => ({ week, n: (r?.n ?? 0) + 1 }));
@@ -250,8 +262,9 @@ export function TabletPage() {
         )}
         {rest.last_order_today_min != null && rest.last_order_today_min !== rest.closes_today_min && (
           // the last order today (D-670)
-          <span className="pill" data-testid="tablet-last-order">
+          <span className={`pill${lastUrge ? ' warn' : ''}`} data-testid="tablet-last-order">
             letzte Bestellung {String(Math.floor(rest.last_order_today_min / 60)).padStart(2, '0')}:{String(rest.last_order_today_min % 60).padStart(2, '0')}
+            {lastUrge ? ` · noch ${lastSoon} min` : ''}
           </span>
         )}
         <span className="tablet-tools">
@@ -703,6 +716,8 @@ const hoursKey = (i: number) => (i === 7 ? 'h' : String(i + 1));
 /** Opening hours by weekday (D-645): outside them Liefo takes no orders; an empty row keeps that day open as before. */
 function OpeningHours({ call }: { call: (m: 'GET' | 'POST', p: string, body?: unknown) => Promise<{ status: number; body: unknown }> }) {
   const [rows, setRows] = useState<{ from: string; to: string; off: boolean }[] | null>(null);
+  // single days with their own hours (D-684), e.g. Heiligabend until 14:00
+  const [special, setSpecial] = useState<{ day: string; from: string; to: string; off: boolean }[]>([]);
   const [msg, setMsg] = useState('');
   const hm = (m: number) => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
   const load = async () => {
@@ -713,6 +728,12 @@ function OpeningHours({ call }: { call: (m: 'GET' | 'POST', p: string, body?: un
       const v = h[hoursKey(i)];
       return v === null ? { from: '', to: '', off: true } : v ? { from: hm(v[0]), to: hm(v[1]), off: false } : { from: '', to: '', off: false };
     }));
+    setSpecial(
+      Object.entries(h)
+        .filter(([k]) => /^\d{4}-\d{2}-\d{2}$/.test(k))
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([day, v]) => (v ? { day, from: hm(v[0]), to: hm(v[1]), off: false } : { day, from: '', to: '', off: true })),
+    );
   };
   const min = (t: string) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3, 5));
   const save = async () => {
@@ -722,6 +743,11 @@ function OpeningHours({ call }: { call: (m: 'GET' | 'POST', p: string, body?: un
       if (r.off) hours[hoursKey(i)] = null;
       else if (r.from && r.to) hours[hoursKey(i)] = [min(r.from), r.to === '00:00' ? 1440 : min(r.to)];
     });
+    for (const x of special) {
+      if (!x.day) continue;
+      if (x.off) hours[x.day] = null;
+      else if (x.from && x.to) hours[x.day] = [min(x.from), x.to === '00:00' ? 1440 : min(x.to)];
+    }
     const r = await call('POST', '/api/v1/opening-hours', { hours: Object.keys(hours).length ? hours : null });
     setMsg(r.status === 200 ? 'Gespeichert: außerhalb nimmt Liefo keine Bestellungen an.' : errorText(r as Parameters<typeof errorText>[0]));
   };
@@ -738,8 +764,25 @@ function OpeningHours({ call }: { call: (m: 'GET' | 'POST', p: string, body?: un
           </label>
         </p>
       ))}
+      {rows &&
+        special.map((x, i) => (
+          <p key={i} className="small row-btns" data-testid="tablet-special">
+            <input type="date" value={x.day} onChange={(e) => setSpecial(special.map((y, j) => (j === i ? { ...y, day: e.target.value } : y)))} aria-label="Sondertag" data-testid={`tablet-special-day-${i}`} />{' '}
+            <input type="time" step={900} value={x.from} disabled={x.off} onChange={(e) => setSpecial(special.map((y, j) => (j === i ? { ...y, from: e.target.value } : y)))} aria-label="Sondertag von" data-testid={`tablet-special-from-${i}`} />–
+            <input type="time" step={900} value={x.to} disabled={x.off} onChange={(e) => setSpecial(special.map((y, j) => (j === i ? { ...y, to: e.target.value } : y)))} aria-label="Sondertag bis" data-testid={`tablet-special-to-${i}`} />{' '}
+            <label>
+              <input type="checkbox" checked={x.off} onChange={(e) => setSpecial(special.map((y, j) => (j === i ? { ...y, off: e.target.checked } : y)))} data-testid={`tablet-special-off-${i}`} /> zu
+            </label>{' '}
+            <button className="btn small" onClick={() => setSpecial(special.filter((_, j) => j !== i))} aria-label="Sondertag entfernen">
+              ×
+            </button>
+          </p>
+        ))}
       {rows && (
         <p className="small row-btns">
+          <button className="btn small" onClick={() => setSpecial([...special, { day: '', from: '', to: '', off: false }])} title="Ein einzelner Tag mit eigenen Zeiten, z. B. Heiligabend bis 14 Uhr; vergangene fallen weg" data-testid="tablet-special-add">
+            Sondertag
+          </button>{' '}
           <button className="btn small" onClick={() => void save()} data-testid="tablet-hours-save">
             Speichern
           </button>{' '}

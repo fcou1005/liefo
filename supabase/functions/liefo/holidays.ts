@@ -58,3 +58,23 @@ export function holidaysBW(year: number): Holiday[] {
 export function publicHoliday(day: string): string | null {
   return holidaysBW(Number(day.slice(0, 4))).find((h) => h.day === day && !h.busy)?.name ?? null;
 }
+
+/**
+ * School holidays in Baden-Württemberg (D-677), first and last day as the Kultusministerium set them for the school
+ * year 2026/27 (Reformationstag 31.10.2026 and Karfreitag/Ostermontag inside); days the schools add themselves
+ * (bewegliche Ferientage) are not known. Outside the known span: null.
+ */
+export const SCHOOL_HOLIDAYS_BW: [string, string][] = [
+  ['2026-10-26', '2026-10-31'],
+  ['2026-12-23', '2027-01-09'],
+  ['2027-03-25', '2027-04-03'],
+  ['2027-05-18', '2027-05-29'],
+  ['2027-07-29', '2027-09-11'],
+];
+export const SCHOOL_HOLIDAYS_BW_SPAN: [string, string] = ['2026-09-13', '2027-09-11'];
+
+/** In the school holidays (D-677)? Weekends in term are no holidays (§ 5 (4) JArbSchG). null outside the known school year. */
+export function schoolFreeBW(day: string): boolean | null {
+  if (day < SCHOOL_HOLIDAYS_BW_SPAN[0] || day > SCHOOL_HOLIDAYS_BW_SPAN[1]) return null;
+  return SCHOOL_HOLIDAYS_BW.some(([a, b]) => day >= a && day <= b);
+}

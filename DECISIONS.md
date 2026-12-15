@@ -1428,3 +1428,43 @@ Die Spalten und die Tabelle kommen mit `20261210000001_bonus_free_swap.sql` (bis
 
 **D-675 Öffnungszeiten auf dem Wochenplan.** Der gedruckte Wochenplan nennt die Öffnungszeiten der Restaurants, gleiche Tage zusammengefasst.
 
+**D-676 Ferienarbeit in Arbeitstagen.** Die vier Wochen Ferienarbeit von Schülern zählen als 20 Arbeitstage im Kalenderjahr (Fünf-Tage-Woche), nicht mehr als Kalenderwochen (`schoolWeeksBlocker`, `SCHOOL_WORK_DAYS`).
+
+**D-677 Nur in den Schulferien.** Liefo kennt die Schulferien in Baden-Württemberg für das Schuljahr 2026/27 (`SCHOOL_HOLIDAYS_BW`, `schoolFreeBW`). Eine Schicht eines Schulpflichtigen außerhalb davon bestätigt die Disposition nur „trotzdem“ (bewegliche Ferientage der Schule kennt Liefo nicht); Übernehmen in der App und das Kalender-Abo lassen sie weg (`schoolTermAsk`). Außerhalb des bekannten Schuljahrs prüft Liefo nicht.
+
+**D-678 BEM-Verlauf.** Je Fahrer Runden aus angeboten, Zusage oder Ablehnung und Abschluss (`ops.bem`, `/console/bem`, `bemStep`). Gezählt wird nach dem Abschluss oder der Ablehnung neu; während einer Runde erinnert Liefo nicht (`bemDue`, BAG 18.11.2021 – 2 AZR 138/21). Die 18-Uhr-Meldung erinnert einmal je Runde (`|bem|<Abschluss>`), die Fahrerkarte zeigt Stand und Knöpfe, der Plan `bem` und `bem_due`.
+
+**D-679 BEM-Einladung.** Die Fahrerkarte druckt eine Einladung mit Anlass, Freiwilligkeit, Vertrauensperson, Datenschutz und Antwortabschnitt (`BemInvitePrint`).
+
+**D-680 Sonntag in der Schwangerschaft auf Papier.** Lehnt das Bestätigen eine Sonn- oder Feiertagsschicht einer Schwangeren ab, druckt „Meldung und Erklärung drucken“ vor dem „Trotzdem“ die Benachrichtigung an die Aufsichtsbehörde (§ 27 Abs. 1 Nr. 2 b MuSchG) mit Ersatzruhetag und Alleinarbeit und ihre widerrufliche Erklärung (§ 6 Abs. 1 MuSchG; `MotherSundayPrint`).
+
+**D-681 Änderungsnachweis.** „Änderung mitteilen“ in der Fahrerkarte druckt eine geänderte Bedingung mit bisher, neu und Stichtag, spätestens an dem Tag auszuhändigen (§ 3 NachwG; `ChangeNoticePrint`).
+
+**D-682 Mitteilung zum Mindestlohn.** Im Dezember druckt „Mitteilungen Stundenlohn drucken“ je Fahrer, dessen Stundenlohn zum 1. Januar steigt, eine Seite mit altem und neuem Lohn (`wageChangePages`). Ändert sich nur das Gesetz, ist das keine Pflicht (§ 3 Abs. 1 Satz 2 NachwG); der Druck sagt das.
+
+**D-683 Arbeitsuchend melden.** Ab vier Monaten vor dem Ende einer Befristung oder einem Austritt nennt die Fahrer-App den Tag, bis zu dem er sich arbeitsuchend melden muss (drei Monate vorher, sonst binnen drei Tagen; § 38 Abs. 1 SGB III), mit Link zur Agentur für Arbeit (`jobSeek`, `job_seek`). Die 18-Uhr-Meldung erinnert die Disposition einmal (`|seek|<Ende>`), die Eintritts-Prüfung zeigt es.
+
+**D-684 Sondertage in den Öffnungszeiten.** Einzelne Tage (`JJJJ-MM-TT`, bis ein halbes Jahr voraus) haben eigene Zeiten oder „zu“ und gehen vor Feiertag und Wochentag; vergangene fallen beim Speichern weg. Am Tablet „Sondertag“.
+
+**D-685 Letzte Bestellung naht.** 15 Minuten vor der letzten Bestellung färbt das Tablet die Anzeige, zeigt die Minuten und spielt einmal am Tag einen Ton.
+
+**D-686 Offen jetzt.** `GET /api/v1/restaurant` nennt `open_now` und `next_open` (Tag, Minute) aus Öffnungszeiten, Sondertagen und Schließtagen, sieben Tage voraus; ohne Öffnungszeiten beide null (`openState`).
+
+**D-687 Bestellschluss auf der Bestellseite.** Die Bestellseite (Mock-Kasse) zeigt im Live-Modus „Bestellungen heute bis …“ oder „Gerade geschlossen – wieder ab …“.
+
+**D-688 Gefährdungsbeurteilung Mutterschutz.** Im Abschnitt Mutterschutz druckt die Fahrerkarte eine Checkliste nach §§ 10, 11 MuSchG für die Lieferarbeit (Lasten, Fahrzeug, Stürze und Überfälle, Leistungslohn, Alleinarbeit, Ausruhen) mit Ergebnis und angebotenem Gespräch (`MotherRiskPrint`).
+
+**D-689 Stillzeiten.** „Stillt bis“ (höchstens zwölf Monate nach der Entbindung) zeigt an bestätigten Schichten die bezahlte Stillzeit (2× 30 min, über 8 h 2× 45 min; § 7 Abs. 2, § 23 MuSchG); das Bestätigen meldet sie (`nursingBreakMin`, `nursing_hint`, `employment.nursingUntil`).
+
+**D-690 U1-Liste.** „U1/U2-Liste“ beim Lohn lädt je Monat die Krankmeldungen mit Tagen und Tagen mit Entgeltfortzahlung (nicht in den ersten vier Wochen, nicht nach sechs Wochen derselben Krankheit) als CSV fürs Lohnbüro (`/console/u-lists`, `uLists`, `uListsCsv`).
+
+**D-691 U2-Liste.** Dieselbe CSV nennt die Schutzfristen im Monat und die Stunden des Nachtverbots (Mutterschutzlohn, D-651). Die Beträge kommen aus der Lohnabrechnung.
+
+**D-692 Berufsschultage.** Wochentage der Berufsschule (Mo–Sa) machen den Fahrer an diesen Tagen für zehn Wochen abwesend, nicht in den Schulferien und an Feiertagen (`vocationalAbsences`, `employment.vocationalDays`); eine Schicht an so einem Tag bestätigt die Disposition nur „trotzdem“ (§ 9 JArbSchG, § 15 BBiG).
+
+**D-693 Freizeitausgleich beim Fahrer.** „Mein Monat“ und das Kalender-Abo zeigen die eingetragenen Wochen Freizeitausgleich (`settle_free`, ganztägige Einträge).
+
+**D-694 Schutzfrist in „Mein Monat“.** „Mein Monat“ nennt der Fahrerin die Schutzfrist, das Ende des Schutzes und die Stillzeit (`mother`).
+
+**D-695 Daten für die Arbeitsbescheinigung.** Mit Austrittstag druckt die Fahrerkarte Beschäftigungszeit, Arbeitszeit, Urlaubsabgeltung und die vollen Monate vor dem Austritt (Tage, Stunden, Brutto ohne Trinkgeld) fürs Lohnbüro, das die Bescheinigung über BEA schickt (`workCertMonths`, `WorkCertPrint`).
+

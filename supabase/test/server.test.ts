@@ -77,6 +77,14 @@ import {
   settleAbsences,
   openNeedCut,
   schoolWeeksBlocker,
+  schoolTermAsk,
+  bemDue,
+  bemStep,
+  vocationalAbsences,
+  nursingBreakMin,
+  openState,
+  jobSeek,
+  uLists,
   priorSick,
   reportRestaurants,
   lastInstructionAck,
@@ -7427,11 +7435,11 @@ describe('Sundays in pregnancy, six new weeks, integration management, protectiv
     // holidays by their own entry (D-671): Christmas closed, Friday otherwise open
     const hol = { '5': [660, 1320] as [number, number], h: null };
     expect([openingToday(hol, '2026-12-25'), openingToday(hol, '2026-12-18'), openingToday({ '5': [660, 1320] as [number, number] }, '2026-12-25')]).toEqual([null, [660, 1320], [660, 1320]]);
-    // four weeks of holiday work for a pupil (D-666)
-    const days = ['2026-07-06', '2026-07-07', '2026-07-14', '2026-07-21', '2026-07-28'];
-    expect(schoolWeeksBlocker({ born: '2011-03', school: true }, days, '2026-08-04')).toEqual(['schulpflichtig: höchstens 4 Wochen Ferienarbeit im Jahr (§ 5 Abs. 4 JArbSchG)']);
-    expect(schoolWeeksBlocker({ born: '2011-03', school: true }, days, '2026-07-29')).toEqual([]);
-    expect(schoolWeeksBlocker({ born: '2011-03' }, days, '2026-08-04')).toEqual([]);
+    // four weeks of holiday work for a pupil (D-666), counted as 20 working days since D-676
+    const days = Array.from({ length: 20 }, (_, i) => new Date(Date.UTC(2026, 6, 30 + i)).toISOString().slice(0, 10));
+    expect(schoolWeeksBlocker({ born: '2011-03', school: true }, days, '2026-08-20')).toEqual(['schulpflichtig: höchstens 20 Arbeitstage (vier Wochen) Ferienarbeit im Jahr (§ 5 Abs. 4 JArbSchG)']);
+    expect(schoolWeeksBlocker({ born: '2011-03', school: true }, days.slice(1), '2026-07-30')).toEqual([]);
+    expect(schoolWeeksBlocker({ born: '2011-03' }, days, '2026-08-20')).toEqual([]);
     // the sicknesses of the 12 months before (D-662)
     expect(priorSick([{ from: '2025-10-01', until: '2025-10-03' }, { from: '2026-03-02', until: '2026-03-04' }, { from: '2026-05-01', until: '2026-05-02', child: true }], '2026-11-02')).toEqual([{ from: '2026-03-02', until: '2026-03-04', days: 3 }]);
     expect([...reportRestaurants([{ data: { restaurants: [{ restaurantId: 'r1', name: 'Eins' }] } }, { data: {} }]).entries()]).toEqual([['r1', 'Eins']]);
@@ -7447,10 +7455,16 @@ describe('Sundays in pregnancy, six new weeks, integration management, protectiv
     expect(sun.authority_hint).toContain('Aufsichtsbehörde benachrichtigen (§ 27 Abs. 1 Nr. 2 MuSchG');
     expect((await t.post('/console/employment', { driver_id: ida.id, mother_work_before: 'ja' })).status).toBe(400);
     expect((await (await t.post('/console/employment', { driver_id: ida.id, mother_work_before: true })).json()).employment[ida.id]).toMatchObject({ motherWorkBefore: true });
-    // a pupil in his fifth week (D-666)
+    // a pupil past his 20 days (D-666, D-676), outside the school holidays only "trotzdem" (D-677)
     await t.post('/console/employment', { driver_id: lea.id, entry_day: '2026-07-01', born: '2011-03', youth_exam: '2026-06-15', school: true });
-    for (const d of ['2026-07-06', '2026-07-14', '2026-07-21', '2026-07-28']) await t.db.putReport(d, { day: d, driverRows: [{ driverId: lea.id, name: 'Lena', hours: 4, payCents: 5000 }] });
-    expect((await (await confirm(c, lea.id, '2026-12-09', 600, 840)).json()).error.message).toContain('höchstens 4 Wochen Ferienarbeit im Jahr (§ 5 Abs. 4 JArbSchG)');
+    const put = async (i: number) => {
+      const d = new Date(Date.UTC(2026, 6, 30 + i)).toISOString().slice(0, 10);
+      await t.db.putReport(d, { day: d, driverRows: [{ driverId: lea.id, name: 'Lena', hours: 4, payCents: 5000 }] });
+    };
+    for (let i = 0; i < 19; i++) await put(i);
+    expect((await (await confirm(c, lea.id, '2026-12-09', 600, 840)).json()).error.message).toContain('an diesem Tag keine Schulferien in Baden-Württemberg');
+    await put(19);
+    expect((await (await t.post('/console/shift-confirm', { driver_id: lea.id, day: '2026-12-09', from_min: 600, to_min: 840, force: true })).json()).error.message).toContain('höchstens 20 Arbeitstage (vier Wochen) Ferienarbeit im Jahr');
     await t.post('/console/employment', { driver_id: lea.id, school: false });
     expect((await confirm(c, lea.id, '2026-12-09', 600, 840)).status).toBe(200);
     // his notice, wage from January and leave under 18 (D-664, D-672, D-673)
@@ -7462,10 +7476,10 @@ describe('Sundays in pregnancy, six new weeks, integration management, protectiv
     const hear = await phoneReader(t);
     await cron('/cron/wish-reminder');
     const body = (await hear()).map((x) => String(x.body)).join(' ');
-    expect(body).toContain('war in 12 Monaten 50 Tage krank: Betriebliches Eingliederungsmanagement (BEM) anbieten');
+    expect(body).toContain('50 Tage krank: Betriebliches Eingliederungsmanagement (BEM) anbieten');
     expect(body).toContain('Glätte angesagt und die Unterweisung „Fahren bei Glätte“ ist diesen Winter noch nicht verschickt');
-    expect((await t.db.opsState())?.employmentReminded).toEqual(expect.arrayContaining([`${can.id}|bem|2026`, '|ice|2026']));
-    expect((await (await t.post('/console/driver-check', { driver_id: can.id })).json()).entry).toContainEqual(expect.objectContaining({ key: 'bem', text: expect.stringContaining('50 Tage krank in 12 Monaten') }));
+    expect((await t.db.opsState())?.employmentReminded).toEqual(expect.arrayContaining([`${can.id}|bem|0`, '|ice|2026']));
+    expect((await (await t.post('/console/driver-check', { driver_id: can.id })).json()).entry).toContainEqual(expect.objectContaining({ key: 'bem', text: expect.stringContaining('50 Tage krank seit') }));
     // a week to tap becomes free time (D-663)
     expect((await t.post('/console/driver-message', { driver_id: can.id, text: 'Welche Woche?', choices: ['A'], choice_ranges: [{ from: '2027-01-04', to: '2027-01-09' }, { from: '2027-01-11', to: '2027-01-16' }] })).status).toBe(400);
     expect((await t.post('/console/settle-take', { driver_id: can.id })).status).toBe(404);
@@ -7505,5 +7519,112 @@ describe('Sundays in pregnancy, six new weeks, integration management, protectiv
     const ics = await (await t.handle(new Request(`${LIEFO}/calendar/${token}.ics`))).text();
     expect(ics.match(/SUMMARY:Offene Schicht/g)).toHaveLength(1);
     expect(ics).toContain('DTSTART:20261212T0900');
+  });
+});
+
+describe('pupils by days and holidays, the integration management, vocational school, nursing, special opening days, open now, looking for work, refund lists, free weeks and protection in his month (D-676 to D-694)', () => {
+  const confirm = async (c: Awaited<ReturnType<typeof crew>>, id: string, day: string, from: number, to: number, force = false) => {
+    await c.as(id)('/driver/wish', { day, from_min: from, to_min: to });
+    return c.t.post('/console/shift-confirm', { driver_id: id, day, from_min: from, to_min: to, ...(force ? { force: true } : {}) });
+  };
+
+  it('knows the school holidays, rounds of the integration management, vocational days, nursing time, open now, looking for work and the refund lists (D-677, D-678, D-683, D-684, D-686, D-689, D-690, D-691, D-692)', () => {
+    // only in the school holidays of Baden-Württemberg (D-677); unknown years pass
+    const pupil = { born: '2011-03', school: true };
+    expect(schoolTermAsk(pupil, '2026-12-09')).toHaveLength(1);
+    expect([schoolTermAsk(pupil, '2026-12-28'), schoolTermAsk(pupil, '2027-10-04'), schoolTermAsk({ born: '2011-03' }, '2026-12-09'), schoolTermAsk({ born: '2000-01', school: true }, '2026-12-09')]).toEqual([[], [], [], []]);
+    // six weeks counted again after a round closed (D-678), none while one runs
+    const sick = [
+      { from: '2026-01-05', until: '2026-02-28' },
+      { from: '2026-09-01', until: '2026-10-20' },
+    ];
+    expect(bemDue(sick, undefined, '2026-12-08')).toEqual({ days: 105, since: '2025-12-08' });
+    expect(bemDue(sick, [{ offered: '2026-03-02', answer: 'yes', answeredAt: '2026-03-05', closed: '2026-04-30' }], '2026-12-08')).toEqual({ days: 50, since: '2026-05-01' });
+    expect(bemDue(sick, [{ offered: '2026-09-20', answer: 'no', answeredAt: '2026-10-01', closed: '2026-10-01' }], '2026-12-08')).toBeNull();
+    expect(bemDue(sick, [{ offered: '2026-11-01' }], '2026-12-08')).toBeNull();
+    expect(bemStep(undefined, 'yes', '2026-12-08')).toEqual({ error: 'Erst das BEM anbieten' });
+    const one = bemStep(undefined, 'offered', '2026-12-01') as { steps: { offered: string }[] };
+    expect(one.steps).toEqual([{ offered: '2026-12-01' }]);
+    expect(bemStep(one.steps, 'offered', '2026-12-02')).toEqual({ error: expect.stringContaining('BEM läuft schon') });
+    expect(bemStep(one.steps, 'closed', '2026-12-02')).toEqual({ error: 'Abschließen erst nach seiner Zusage' });
+    expect(bemStep(one.steps, 'no', '2026-12-03')).toEqual({ steps: [{ offered: '2026-12-01', answer: 'no', answeredAt: '2026-12-03', closed: '2026-12-03' }] });
+    // Tuesdays at the vocational school, not in the holidays (D-692)
+    expect(vocationalAbsences({ a: { vocationalDays: [2] }, b: {} }, '2026-12-08').map((x) => x.fromDay)).toEqual(['2026-12-08', '2026-12-15', '2026-12-22', '2027-01-12', '2027-01-19', '2027-01-26', '2027-02-02', '2027-02-09']);
+    // nursing time per shift (D-689)
+    expect([nursingBreakMin({ nursingUntil: '2027-06-30' }, '2026-12-09', 300), nursingBreakMin({ nursingUntil: '2027-06-30' }, '2026-12-09', 540), nursingBreakMin({ nursingUntil: '2026-12-08' }, '2026-12-09', 300)]).toEqual([60, 90, null]);
+    // open now and when next, with a special day (D-684, D-686)
+    const full: Record<string, [number, number] | null> = { ...Object.fromEntries(['1', '2', '3', '4', '5', '6', '7'].map((k) => [k, [660, 1320] as [number, number]])), h: null, '2026-12-24': [660, 840] };
+    expect(openingToday(full, '2026-12-24')).toEqual([660, 840]);
+    expect(openState(full, [], '2026-12-08', 600)).toEqual({ open_now: false, next_open: { day: '2026-12-08', min: 660 } });
+    expect(openState(full, [], '2026-12-08', 700)).toEqual({ open_now: true, next_open: null });
+    expect(openState(full, [{ from: '2026-12-09', to: '2026-12-09' }], '2026-12-08', 1330)).toEqual({ open_now: false, next_open: { day: '2026-12-10', min: 660 } });
+    expect(openState(full, [{ from: '2026-12-08', to: '2026-12-08', close_min: 1200 }], '2026-12-08', 1210)).toEqual({ open_now: false, next_open: { day: '2026-12-09', min: 660 } });
+    expect(openState(full, [], '2026-12-24', 900)).toEqual({ open_now: false, next_open: { day: '2026-12-27', min: 660 } });
+    expect(openState(undefined, [], '2026-12-08', 700)).toEqual({ open_now: null, next_open: null });
+    // looking for work three months before, or within three days (D-683)
+    expect(jobSeek({ contractEnd: '2027-03-31' }, '2026-12-08')).toEqual({ end: '2027-03-31', by: '2026-12-31', late: false });
+    expect(jobSeek({ contractEnd: '2027-05-31' }, '2026-12-08')).toBeNull();
+    expect(jobSeek({ exit: '2027-01-15', contractEnd: '2027-03-31' }, '2026-12-08')).toEqual({ end: '2027-01-15', by: '2026-12-11', late: true });
+    // the refund lists (D-690, D-691): sick pay after four weeks of work and within six weeks, the protective periods
+    const log = { a: [{ from: '2026-10-20', until: '2026-12-10' }], b: [{ from: '2026-11-03', until: '2026-11-05', child: true }] };
+    const emp = { a: { entry: '2026-01-01' }, m: { due: '2027-01-10' } };
+    expect(uLists(log, emp, '2026-11')).toEqual({
+      u1: [{ driver_id: 'a', from: '2026-10-20', until: '2026-12-10', days: 30, paid_days: 30, paid_from: '2026-11-01', paid_to: '2026-11-30' }],
+      u2: [{ driver_id: 'm', from: '2026-11-29', to: '2027-03-06', days: 2 }],
+    });
+    expect(uLists(log, emp, '2026-12').u1).toEqual([{ driver_id: 'a', from: '2026-10-20', until: '2026-12-10', days: 10, paid_days: 0, paid_from: null, paid_to: null }]);
+    expect(uLists(log, { a: { entry: '2026-10-01' } }, '2026-10').u1).toEqual([{ driver_id: 'a', from: '2026-10-20', until: '2026-12-10', days: 12, paid_days: 3, paid_from: '2026-10-29', paid_to: '2026-10-31' }]);
+  });
+
+  it('runs the integration management, asks for vocational days and pupils, hints at nursing, tells of looking for work, lists the refunds, opens special days and shows free weeks and protection in his month and calendar (D-678, D-683, D-684, D-686, D-689, D-690, D-692, D-693, D-694)', async () => {
+    const c = await crew();
+    const { t, can, ida, as, cron } = c;
+    const api = (path: string, body?: unknown, key = 'k-1') =>
+      t.handle(new Request(`${LIEFO}${path}`, body ? { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Api-Key': API_KEY, 'Idempotency-Key': key }, body: JSON.stringify(body) } : { headers: { 'X-Api-Key': API_KEY } }));
+    // the integration management, step by step (D-678)
+    const o = (await t.db.opsState()) ?? { alerted: false, at: 0 };
+    await t.db.putOpsState({ ...o, sickLog: { [can.id]: [{ from: '2026-09-01', until: '2026-10-20' }] } });
+    expect((await (await t.post('/console/wishes', {})).json()).bem_due).toEqual({ [can.id]: { days: 50, since: '2025-12-08' } });
+    expect((await t.post('/console/bem', { driver_id: can.id, step: 'yes' })).status).toBe(409);
+    expect((await t.post('/console/bem', { driver_id: can.id, step: 'offered', day: '2026-12-09' })).status).toBe(400);
+    expect((await (await t.post('/console/bem', { driver_id: can.id, step: 'offered', day: '2026-12-01' })).json()).due).toBeNull();
+    expect((await (await t.post('/console/driver-check', { driver_id: can.id })).json()).entry).toContainEqual(expect.objectContaining({ key: 'bem', text: expect.stringContaining('seine Antwort fehlt') }));
+    await t.post('/console/bem', { driver_id: can.id, step: 'yes', day: '2026-12-03' });
+    const closed = await (await t.post('/console/bem', { driver_id: can.id, step: 'closed' })).json();
+    expect(closed).toEqual({ bem: [{ offered: '2026-12-01', answer: 'yes', answeredAt: '2026-12-03', closed: '2026-12-08' }], due: null });
+    expect((await (await t.post('/console/wishes', {})).json()).bem).toEqual({ [can.id]: closed.bem });
+    // a fixed term ending in less than four months (D-683): the alarm phones and his app
+    await t.post('/console/employment', { driver_id: can.id, contract_end_day: '2027-03-31' });
+    await cron('/cron/wish-reminder');
+    expect((await t.db.opsState())?.employmentReminded).toContain(`${can.id}|seek|2027-03-31`);
+    expect((await (await as(can.id)('/driver/wishes', {})).json()).job_seek).toMatchObject({ end: '2027-03-31', by: '2026-12-31', late: false, url: expect.stringContaining('arbeitsagentur.de') });
+    // Tuesdays at the vocational school (D-692): a day off, and a wish before it only "trotzdem"
+    await as(can.id)('/driver/wish', { day: '2026-12-15', from_min: 600, to_min: 900 });
+    expect((await t.post('/console/employment', { driver_id: can.id, vocational_days: [2, 7] })).status).toBe(400);
+    expect((await (await t.post('/console/employment', { driver_id: can.id, vocational_days: [2] })).json()).employment[can.id].vocationalDays).toEqual([2]);
+    expect((await (await t.post('/console/shift-confirm', { driver_id: can.id, day: '2026-12-15', from_min: 600, to_min: 900 })).json()).error.message).toContain('Berufsschultag: freistellen');
+    expect((await t.post('/console/shift-assign', { driver_id: can.id, day: '2026-12-08', from_min: 900, to_min: 1200 })).status).toBe(409);
+    // nursing time (D-689): within the first twelve months, a hint on the confirmed shift
+    await t.post('/console/employment', { driver_id: ida.id, due_day: '2026-06-01' });
+    expect((await t.post('/console/employment', { driver_id: ida.id, nursing_until: '2027-07-01' })).status).toBe(400);
+    await t.post('/console/employment', { driver_id: ida.id, nursing_until: '2027-05-31' });
+    expect((await (await confirm(c, ida.id, '2026-12-09', 600, 900)).json()).nursing_hint).toContain('mindestens 2× 30 min bezahlt freistellen');
+    // her protection and her free week in her month (D-693, D-694), and in her calendar
+    await t.post('/console/employment', { driver_id: ida.id, due_day: '2027-01-10', nursing_until: null });
+    const o2 = (await t.db.opsState())!;
+    await t.db.putOpsState({ ...o2, settleFree: { [ida.id]: [{ from: '2026-12-14', to: '2026-12-19' }] } });
+    expect(await (await as(ida.id)('/driver/month', {})).json()).toMatchObject({ settle_free: [{ from: '2026-12-14', to: '2026-12-19' }], mother: { from: '2026-11-29', to: '2027-03-06', until: '2027-03-06', nursing_until: null } });
+    const { token } = await (await as(ida.id)('/driver/calendar', {})).json();
+    expect(await (await t.handle(new Request(`${LIEFO}/calendar/${token}.ics`))).text()).toContain('SUMMARY:Freizeitausgleich');
+    // the refund lists of a month (D-690, D-691)
+    expect((await t.post('/console/u-lists', { month: '2027-01' })).status).toBe(400);
+    const u = await (await t.post('/console/u-lists', { month: '2026-12' })).json();
+    expect(u.u2).toEqual([expect.objectContaining({ driver_id: ida.id, from: '2026-11-29', to: '2027-03-06', days: 31, first_name: expect.any(String) })]);
+    // a special day in the opening hours and open now for the API (D-684, D-686)
+    expect((await api('/api/v1/opening-hours', { hours: { '2026-12-24': [660, 840] } }, 'k-2')).status).toBe(400);
+    expect((await api('/api/v1/opening-hours', { hours: { 2: [600, 1380], 3: [600, 1380], '2027-12-24': [660, 840] } }, 'k-3')).status).toBe(400);
+    const set = await (await api('/api/v1/opening-hours', { hours: { 2: [840, 1380], 3: [600, 1380], '2026-12-01': [600, 700], '2026-12-24': [660, 840] } }, 'k-4')).json();
+    expect(set.hours).toEqual({ 2: [840, 1380], 3: [600, 1380], '2026-12-24': [660, 840] });
+    expect(await (await api('/api/v1/restaurant')).json()).toMatchObject({ open_now: false, next_open: { day: '2026-12-08', min: 840 } });
   });
 });

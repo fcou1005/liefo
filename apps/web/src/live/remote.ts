@@ -816,6 +816,9 @@ export interface DriverMonth {
     wage_next_from?: string;
     leave_law_days?: number;
   } | null;
+  /** His free weeks to settle the time account in this month (D-693), her protective periods (D-694). */
+  settle_free?: { from: string; to: string }[];
+  mother?: { from?: string; to?: string; until: string | null; nursing_until: string | null };
 }
 /** Shifts without hours, what he entered, what was entered for him (D-559, D-560). */
 export interface DriverRecords {
@@ -861,6 +864,8 @@ export interface DriverPlan {
   wishes: ShiftWish[];
   /** The notice under 18 (D-664): the law and the supervisory authority. */
   youth_notice?: { law_url: string; authority: string | null };
+  /** His contract ends: register as looking for work (D-683), § 38 SGB III. */
+  job_seek?: { end: string; by: string; late: boolean; url: string };
   offers?: SwapOffer[];
   /** Shifts the dispatcher offers to all (D-146); `mine` waits for approval. */
   open_shifts?: {

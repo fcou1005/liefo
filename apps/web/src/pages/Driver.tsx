@@ -1065,7 +1065,7 @@ function PinnedNotes() {
   const message = plan.message && !plan.message.read ? plan.message : null;
   const earlier = plan.earlier_offer;
   const instructions = plan.instructions ?? [];
-  if (!notice && !message && !earlier && !instructions.length && !plan.youth_notice && !(plan.push_gone != null && remote.push !== 'on') && !note) return null;
+  if (!notice && !message && !earlier && !instructions.length && !plan.youth_notice && !plan.job_seek && !(plan.push_gone != null && remote.push !== 'on') && !note) return null;
   return (
     <div className="drv-pinned" data-testid="pinned">
       {instructions.length > 0 && (
@@ -1094,6 +1094,22 @@ function PinnedNotes() {
             {tr('Gesetz lesen')}
           </a>
           {plan.youth_notice.authority ? ` · ${trf('Aufsichtsbehörde: {a}', { a: plan.youth_notice.authority })}` : ''}
+        </p>
+      )}
+      {plan.job_seek && (
+        // the end of his contract (D-683), § 38 SGB III
+        <p className="small warn" data-testid="driver-job-seek">
+          {plan.job_seek.late
+            ? trf('Dein Vertrag endet am {end}. Melde dich innerhalb von drei Tagen bei der Agentur für Arbeit arbeitsuchend, sonst kann es beim Arbeitslosengeld eine Sperrzeit geben.', {
+                end: plan.job_seek.end.split('-').reverse().join('.'),
+              })
+            : trf('Dein Vertrag endet am {end}. Melde dich bis {by} bei der Agentur für Arbeit arbeitsuchend, sonst kann es beim Arbeitslosengeld eine Sperrzeit geben.', {
+                end: plan.job_seek.end.split('-').reverse().join('.'),
+                by: plan.job_seek.by.split('-').reverse().join('.'),
+              })}{' '}
+          <a href={plan.job_seek.url} target="_blank" rel="noreferrer">
+            {tr('Online melden')}
+          </a>
         </p>
       )}
       {message && (
@@ -2362,6 +2378,24 @@ function MyMonth() {
               ? trf('ab {d}: {w}', { d: data.contract.wage_next_from.split('-').reverse().join('.'), w: euro(data.contract.wage_next_cents) })
               : '',
             data.contract.leave_law_days ? trf('Urlaub mindestens {n} Tage (Jugendarbeitsschutzgesetz)', { n: String(data.contract.leave_law_days).replace('.', ',') }) : '',
+          ]
+            .filter(Boolean)
+            .join(' · ')}
+        </p>
+      )}
+      {data?.settle_free && data.settle_free.length > 0 && (
+        // his free weeks to settle the time account (D-693)
+        <p className="small" data-testid="month-settle-free">
+          {data.settle_free.map((r) => trf('Freizeitausgleich {from}–{to}', { from: r.from.split('-').reverse().slice(0, 2).join('.') + '.', to: r.to.split('-').reverse().join('.') })).join(' · ')}
+        </p>
+      )}
+      {data?.mother && (
+        // her protective periods and protection (D-694)
+        <p className="small" data-testid="month-mother">
+          {[
+            data.mother.from && data.mother.to ? trf('Mutterschutz {from}–{to}', { from: data.mother.from.split('-').reverse().join('.'), to: data.mother.to.split('-').reverse().join('.') }) : '',
+            data.mother.until ? trf('Schutz (nicht 20–6 Uhr, sonntags nur auf deinen Wunsch) bis {d}', { d: data.mother.until.split('-').reverse().join('.') }) : '',
+            data.mother.nursing_until ? trf('Stillzeit bis {d}: in jeder Schicht bezahlt frei zum Stillen', { d: data.mother.nursing_until.split('-').reverse().join('.') }) : '',
           ]
             .filter(Boolean)
             .join(' · ')}

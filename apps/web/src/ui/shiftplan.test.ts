@@ -1,6 +1,7 @@
 import { Store, type Shift } from '@liefo/engine';
 import { describe, expect, it } from 'vitest';
-import { askResultText, breakHint, checkinText, checkinVia, coverDraft, coverDrafts, driverCardLines, partSuggestion, routesText, skipText, startRows, asksText, bonusExperience, callsText, coverCell, cellStatus, plannedFactor, previewText, rainText, weekAskText, confirmedExtra, hourCounts, needDiff, projectedPay, proposePlan, quietAnswers, reliabilityText, instructionCount, samePersonnelNo, childSickLimit, minijobCap, vacationDays, overWeekLaw, bonusRateNote, yearPay, leaveTakenDays, leaveCost, leaveRuleNote, yearOverCap, bonusCalendar, minijobForecast, ruleProblems, specialGapText, unreliable, weekMinutes, weekStartOf, yearChange, youthNotice, midijobHint, termsLeaveDays, probationNoticeEnd, type PlanWish } from './shiftplan';
+import { euro } from './format';
+import { askResultText, breakHint, checkinText, checkinVia, coverDraft, coverDrafts, driverCardLines, partSuggestion, routesText, skipText, startRows, asksText, bonusExperience, callsText, coverCell, cellStatus, plannedFactor, previewText, rainText, weekAskText, confirmedExtra, hourCounts, needDiff, projectedPay, proposePlan, quietAnswers, reliabilityText, instructionCount, samePersonnelNo, childSickLimit, minijobCap, vacationDays, overWeekLaw, bonusRateNote, yearPay, leaveTakenDays, leaveCost, leaveRuleNote, yearOverCap, bonusCalendar, minijobForecast, ruleProblems, specialGapText, unreliable, weekMinutes, weekStartOf, yearChange, youthNotice, midijobHint, termsLeaveDays, probationNoticeEnd, workCertMonths, wageChangePages, nursingNote, uListsCsv, type PlanWish } from './shiftplan';
 
 const wish = (driver_id: string, from_min: number, to_min: number, more: Partial<PlanWish> = {}): PlanWish => ({
   day: '2026-12-10',
@@ -613,5 +614,27 @@ describe('the turn of the year for pay and the notice for drivers under 18 (D-61
     expect([termsLeaveDays(5, undefined, 2027), termsLeaveDays(6, '2011-05', 2027), termsLeaveDays(3, '2009-05', 2027), termsLeaveDays(5, '2000-01', 2027)]).toEqual([20, 30, 12.5, 20]);
     expect(probationNoticeEnd('2026-12-15', '2026-12-31')).toEqual({ end: '2026-12-29', late: false });
     expect(probationNoticeEnd('2027-01-02', '2026-12-31')).toEqual({ end: '2027-01-16', late: true });
+  });
+
+  it('picks the months for the Arbeitsbescheinigung, the letters for the new minimum wage, the nursing time and the refund lists (D-682, D-689, D-690, D-695)', () => {
+    const m = (month: string, pay: number) => ({ month, days: pay ? 4 : 0, hours: pay ? 20 : 0, work: 0, pay_cents: pay, tips_cents: 500, topup_cents: 100, sick_days: 0, child_days: 0, leave_days: 0 });
+    const months = ['2025-11', '2025-12', '2026-01', '2026-02', '2026-03', '2026-04', '2026-05', '2026-06', '2026-07', '2026-08', '2026-09', '2026-10', '2026-11', '2026-12'].map((x) => m(x, x === '2026-02' ? 0 : 30000));
+    expect(workCertMonths(months, '2026-12-15').map((x) => x.month)).toEqual(['2025-11', '2025-12', '2026-01', '2026-03', '2026-04', '2026-05', '2026-06', '2026-07', '2026-08', '2026-09', '2026-10', '2026-11']);
+    expect(workCertMonths(months, '2026-12-31').map((x) => x.month).slice(-2)).toEqual(['2026-11', '2026-12']);
+    expect(workCertMonths(months, '2026-12-31')[0]).toEqual({ month: '2025-12', days: 4, hours: 20, gross_cents: 29600 });
+    // the new minimum wage (D-682): those at the floor change, a higher guaranteed wage does not
+    const drivers = [
+      { id: 'a', name: 'Ali' },
+      { id: 'b', name: 'Bea' },
+    ];
+    expect(wageChangePages(drivers, [{ from: '2026-01', cents: 1600, driverId: 'b' }], 2027)).toEqual([{ name: 'Ali', from: '2027-01-01', items: [{ what: 'Stundenlohn brutto', before: euro(1390), after: euro(1460) }] }]);
+    expect([nursingNote('2027-05-31', '2026-12-09', 300), nursingNote('2027-05-31', '2026-12-09', 540), nursingNote(undefined, '2026-12-09', 300)]).toEqual(['Stillzeit 2× 30 min bezahlt', 'Stillzeit 2× 45 min bezahlt', null]);
+    const csv = uListsCsv({
+      month: '2026-11',
+      u1: [{ first_name: 'Can', last_name: 'K', personnel_no: '7', from: '2026-10-20', until: '2026-12-10', days: 30, paid_days: 30, paid_from: '2026-11-01', paid_to: '2026-11-30' }],
+      u2: [{ first_name: 'Ida', last_name: '', personnel_no: null, from: '2026-11-29', to: '2027-03-06', days: 2 }],
+      block: [{ first_name: 'Ida', last_name: '', personnel_no: null, min: 450 }],
+    });
+    expect(csv.split('\r\n').slice(1, 4)).toEqual(['U1 Krankheit;7;Can K;20.10.2026;10.12.2026;30;30;01.11.2026;30.11.2026;', 'U2 Schutzfrist;;Ida;29.11.2026;06.03.2027;2;;;;', 'U2 Mutterschutzlohn (Nachtverbot);;Ida;;;;;;;7,5']);
   });
 });

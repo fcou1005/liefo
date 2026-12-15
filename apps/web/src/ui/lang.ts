@@ -402,6 +402,26 @@ const TEXTS: Record<string, [string, string, string]> = {
   'Für dich gilt das Jugendarbeitsschutzgesetz.': ['The Youth Employment Protection Act applies to you.', 'Genç İşçileri Koruma Kanunu senin için geçerli.', 'ينطبق عليك قانون حماية الشباب العاملين.'],
   'Gesetz lesen': ['Read the law', 'Kanunu oku', 'اقرأ القانون'],
   'Aufsichtsbehörde: {a}': ['Supervisory authority: {a}', 'Denetim makamı: {a}', 'جهة الرقابة: {a}'],
+  // looking for work, free weeks and the protection in his month (D-683, D-693, D-694)
+  'Dein Vertrag endet am {end}. Melde dich bis {by} bei der Agentur für Arbeit arbeitsuchend, sonst kann es beim Arbeitslosengeld eine Sperrzeit geben.': [
+    'Your contract ends on {end}. Register as looking for work with the Agentur für Arbeit by {by}, or the unemployment benefit may be suspended for a while.',
+    'Sözleşmen {end} tarihinde bitiyor. {by} tarihine kadar Agentur für Arbeit’e iş arayan olarak kaydol, yoksa işsizlik parasında bekleme süresi olabilir.',
+    'ينتهي عقدك في {end}. سجّل كباحث عن عمل لدى Agentur für Arbeit حتى {by}، وإلا قد تُوقف إعانة البطالة لفترة.',
+  ],
+  'Dein Vertrag endet am {end}. Melde dich innerhalb von drei Tagen bei der Agentur für Arbeit arbeitsuchend, sonst kann es beim Arbeitslosengeld eine Sperrzeit geben.': [
+    'Your contract ends on {end}. Register as looking for work with the Agentur für Arbeit within three days, or the unemployment benefit may be suspended for a while.',
+    'Sözleşmen {end} tarihinde bitiyor. Üç gün içinde Agentur für Arbeit’e iş arayan olarak kaydol, yoksa işsizlik parasında bekleme süresi olabilir.',
+    'ينتهي عقدك في {end}. سجّل كباحث عن عمل لدى Agentur für Arbeit خلال ثلاثة أيام، وإلا قد تُوقف إعانة البطالة لفترة.',
+  ],
+  'Online melden': ['Register online', 'Çevrimiçi kaydol', 'التسجيل عبر الإنترنت'],
+  'Freizeitausgleich {from}–{to}': ['Time off in lieu {from}–{to}', 'Serbest zaman telafisi {from}–{to}', 'إجازة تعويضية {from}–{to}'],
+  'Mutterschutz {from}–{to}': ['Maternity protection {from}–{to}', 'Annelik koruması {from}–{to}', 'حماية الأمومة {from}–{to}'],
+  'Schutz (nicht 20–6 Uhr, sonntags nur auf deinen Wunsch) bis {d}': [
+    'Protection (not 8 pm–6 am, Sundays only if you wish) until {d}',
+    'Koruma (20–6 arası değil, pazar günleri sadece isteğinle) {d} tarihine kadar',
+    'الحماية (ليس من 8 مساءً إلى 6 صباحًا، والأحد فقط برغبتك) حتى {d}',
+  ],
+  'Stillzeit bis {d}: in jeder Schicht bezahlt frei zum Stillen': ['Nursing until {d}: paid time off to nurse in every shift', 'Emzirme {d} tarihine kadar: her vardiyada emzirmek için ücretli izin', 'الرضاعة حتى {d}: وقت مدفوع للإرضاع في كل نوبة'],
 };
 
 const COL: Record<Exclude<Lang, 'de'>, 0 | 1 | 2> = { en: 0, tr: 1, ar: 2 };

@@ -26,6 +26,7 @@ export function feedIcs(
   refresh = 'PT1H',
   leave: { from: string; to: string; half?: boolean | 'am' | 'pm' }[] = [],
   open: { id: number; day: string; fromMin: number; toMin: number; bonusCents?: number }[] = [],
+  settle: { from: string; to: string }[] = [],
 ): string {
   const lines = [
     'BEGIN:VCALENDAR',
@@ -72,6 +73,8 @@ export function feedIcs(
     );
   // his leave as whole days (D-591)
   for (const r of leave) lines.push(...allDay(`liefo-leave-${driverId}-${r.from}@liefo`, now, r.from, r.to, r.half ? `Urlaub (${r.half === 'am' ? 'vormittags' : r.half === 'pm' ? 'nachmittags' : 'halber Tag'})` : 'Urlaub'));
+  // his free weeks to settle the time account (D-693)
+  for (const r of settle) lines.push(...allDay(`liefo-settle-${driverId}-${r.from}@liefo`, now, r.from, r.to, 'Freizeitausgleich'));
   lines.push('END:VCALENDAR');
   return lines.join('\r\n') + '\r\n';
 }
