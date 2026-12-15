@@ -716,13 +716,33 @@ class LiveBridge {
     return r.status === 200 ? r.body : { error: errorText(r) };
   }
   /** The leave round on paper (D-628): what "Alle beantworten" would grant, nothing saved. */
-  async leaveRoundDraft(year?: number): Promise<{ draft: { driver_id: string; id: number; from: string; to: string; ok: boolean; why?: string }[] } | { error: string }> {
-    const r = await this.post<{ draft: { driver_id: string; id: number; from: string; to: string; ok: boolean; why?: string }[] }>('/console/leave-answer-all', { ...(year ? { year } : {}), dry: true });
+  async leaveRoundDraft(year?: number): Promise<{ draft: LeaveDraftItem[] } | { error: string }> {
+    const r = await this.post<{ draft: LeaveDraftItem[] }>('/console/leave-answer-all', { ...(year ? { year } : {}), dry: true });
     return r.status === 200 ? r.body : { error: errorText(r) };
   }
   /** Quiet weeks to settle plus hours before they are due (D-620), with the message for the driver. */
   async settleSuggest(driverId: string): Promise<{ hours_min: number; by: string; weeks: { from: string; to: string }[]; text: string } | { error: string }> {
     const r = await this.post<{ hours_min: number; by: string; weeks: { from: string; to: string }[]; text: string }>('/console/settle-suggest', { driver_id: driverId });
+    return r.status === 200 ? r.body : { error: errorText(r) };
+  }
+  /** The data for the Entgeltbescheinigung when the six weeks end (D-639). */
+  async sickCert(driverId: string, from: string): Promise<SickCert | { error: string }> {
+    const r = await this.post<SickCert>('/console/sick-cert', { driver_id: driverId, from });
+    return r.status === 200 ? r.body : { error: errorText(r) };
+  }
+  /** Ice counted like rain for the need and the bonus (D-648). */
+  async iceBoost(on: boolean): Promise<{ ice_boost: boolean } | { error: string }> {
+    const r = await this.post<{ ice_boost: boolean }>('/console/ice-boost', { on });
+    return r.status === 200 ? r.body : { error: errorText(r) };
+  }
+  /** The supervisory authority for the notice under 18 (D-655); empty removes it. */
+  async youthAuthority(text: string): Promise<{ youth_authority: string | null } | { error: string }> {
+    const r = await this.post<{ youth_authority: string | null }>('/console/youth-authority', { text });
+    return r.status === 200 ? r.body : { error: errorText(r) };
+  }
+  /** The guaranteed wages raised by the minimum wage's step at the turn of the year (D-654). */
+  async wageYear(year: number): Promise<{ raised: { driver_id: string | null; from_cents: number; to_cents: number }[]; step_cents: number } | { error: string }> {
+    const r = await this.post<{ raised: { driver_id: string | null; from_cents: number; to_cents: number }[]; step_cents: number }>('/console/wage-year', { year });
     return r.status === 200 ? r.body : { error: errorText(r) };
   }
   /** A sick call marked as the same sickness as the one before (D-618). */
@@ -784,7 +804,19 @@ class LiveBridge {
     driverId: string,
     entry: string | null | undefined,
     exit: string | null | undefined,
-    more: { probation?: string | null; contractEnd?: string | null; extensions?: number | null; born?: string | null; youthExam?: string | null; youthRecheck?: string | null; due?: string | null; protectUntil?: string | null } = {},
+    more: {
+      probation?: string | null;
+      contractEnd?: string | null;
+      extensions?: number | null;
+      born?: string | null;
+      youthExam?: string | null;
+      youthRecheck?: string | null;
+      due?: string | null;
+      protectUntil?: string | null;
+      motherReported?: string | null;
+      nachweisAt?: string | null;
+      fixedSignedAt?: string | null;
+    } = {},
   ): Promise<{ employment: Record<string, Employment>; after_exit?: { driver_id: string; day: string }[] } | { error: string }> {
     const r = await this.post<{ employment: Record<string, Employment>; after_exit?: { driver_id: string; day: string }[] }>('/console/employment', {
       driver_id: driverId,
@@ -799,6 +831,10 @@ class LiveBridge {
       ...(more.youthRecheck !== undefined ? { youth_recheck: more.youthRecheck } : {}),
       ...(more.due !== undefined ? { due_day: more.due } : {}),
       ...(more.protectUntil !== undefined ? { protect_until: more.protectUntil } : {}),
+      // the authority told (D-638), the written terms (D-642), the fixed term signed (D-643)
+      ...(more.motherReported !== undefined ? { mother_reported: more.motherReported } : {}),
+      ...(more.nachweisAt !== undefined ? { nachweis_at: more.nachweisAt } : {}),
+      ...(more.fixedSignedAt !== undefined ? { fixed_signed_at: more.fixedSignedAt } : {}),
     });
     return r.status === 200 ? r.body : { error: errorText(r) };
   }
@@ -903,11 +939,13 @@ class LiveBridge {
     text: string | null,
     dueMin?: number | null,
     reId?: number | null,
+    choices?: string[],
   ): Promise<{ message: DirectMessage | null; push?: { sent: number; failed: number } } | { error: string }> {
     // with a deadline for the answer (D-383), as the answer to his words (D-445)
     const r = await this.post<{ message: DirectMessage | null; push?: { sent: number; failed: number } }>(
       '/console/driver-message',
-      text === null ? { driver_id: driverId, clear: true } : { driver_id: driverId, text, ...(dueMin ? { due_min: dueMin } : {}), ...(reId ? { re_id: reId } : {}) },
+      // answers to tap (D-647)
+      text === null ? { driver_id: driverId, clear: true } : { driver_id: driverId, text, ...(dueMin ? { due_min: dueMin } : {}), ...(reId ? { re_id: reId } : {}), ...(choices?.length ? { choices } : {}) },
     );
     return r.status === 200 ? r.body : { error: errorText(r) };
   }
@@ -1891,8 +1929,12 @@ export interface ShiftPlan {
   leave_suggest?: { driver_id: string; left: number; weeks: { from: string; to: string; load: number }[] }[];
   shift_feed?: boolean;
   /** Six weeks of sick pay (D-618), ice possible today (D-626). */
-  sick_pay?: Record<string, { calls: { from: string; until: string; cont: boolean }[]; chains: SickChain[]; unpaid: { from: string; to: string }[] }>;
+  sick_pay?: Record<string, { calls: { from: string; until: string; cont: boolean; near?: number | null }[]; chains: SickChain[]; unpaid: { from: string; to: string }[] }>;
   ice_today?: number[] | null;
+  /** Ice counted like rain (D-648), the authority for the notice under 18 (D-655), the night ban in hours by month (D-651). */
+  ice_boost?: boolean;
+  youth_authority?: string | null;
+  mother_block?: Record<string, Record<string, number>>;
 }
 /** The probation at a glance (D-608). */
 export interface ProbationView {
@@ -1928,6 +1970,39 @@ export interface Employment {
   youthRecheck?: string;
   due?: string;
   protectUntil?: string;
+  motherReported?: string;
+  nachweisAt?: string;
+  fixedSignedAt?: string;
+}
+/** A wish of the leave round on paper (D-628), with the week that would fit instead (D-646). */
+export interface LeaveDraftItem {
+  driver_id: string;
+  id: number;
+  from: string;
+  to: string;
+  ok: boolean;
+  why?: string;
+  alt?: { from: string; to: string };
+}
+/** The data for the health insurance's certificate (D-639): the sickness and the month before it. */
+export interface SickCert {
+  driver_id: string;
+  first_name: string;
+  last_name: string;
+  personnel_no: string | null;
+  entry: string | null;
+  week_min: number | null;
+  sick_from: string;
+  sick_until: string;
+  days: number;
+  paid_until: string;
+  unpaid_from: string;
+  month: string;
+  work_min: number;
+  gross_cents: number;
+  tips_cents: number;
+  work_days: number;
+  topup_cents: number;
 }
 /** Sick calls as one sickness (D-618): days so far and the first day without sick pay. */
 export interface SickChain {
@@ -2169,6 +2244,8 @@ export interface DirectMessage {
   dueAlarmedAt?: number;
   /** His words the dispatcher answered (D-445). */
   re?: string;
+  /** Answers to tap (D-647). */
+  choices?: string[];
 }
 
 /** To whom a notice goes (D-322). */

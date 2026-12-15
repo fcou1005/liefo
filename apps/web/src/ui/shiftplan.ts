@@ -246,6 +246,36 @@ export function minijobCap(year: number): number {
 }
 
 /**
+ * Mini job drivers over the limit again and again (D-650): three or more of the last 12 months above it, from the
+ * months handed to the payroll and the plan's own months. Then it is no mini job: the transition area (Midijob) up
+ * to 2,000 € a month.
+ */
+export function midijobHint(
+  earnings: PayBasis['earnings'],
+  closed: Record<string, { totals?: Record<string, { pay_cents: number }> }> | undefined,
+  limits: Record<string, number> | undefined,
+  drivers: { id: string; name: string }[],
+  today: string,
+): { id: string; name: string; months: string[] }[] {
+  const months: string[] = [];
+  for (let y = Number(today.slice(0, 4)), m = Number(today.slice(5, 7)), i = 0; i < 12; i++, m--) {
+    if (m === 0) {
+      m = 12;
+      y--;
+    }
+    months.push(`${y}-${String(m).padStart(2, '0')}`);
+  }
+  return drivers
+    .filter((d) => limits?.[d.id] != null && (limits[d.id] as number) <= minijobCap(Number(today.slice(0, 4))))
+    .map((d) => ({
+      id: d.id,
+      name: d.name,
+      months: months.filter((m) => (closed?.[m]?.totals?.[d.id]?.pay_cents ?? earnings?.[d.id]?.months?.[m] ?? 0) > minijobCap(Number(m.slice(0, 4)))).sort(),
+    }))
+    .filter((x) => x.months.length >= 3);
+}
+
+/**
  * The turn of the year for pay (D-616): drivers with a pay per hour under next year's minimum wage, and for those
  * with a mini job limit the hours a month the new limit allows at their pay (at least the minimum wage).
  */

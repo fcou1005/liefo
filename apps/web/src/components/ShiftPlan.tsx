@@ -17,6 +17,7 @@ import {
   type ShiftPlan as Plan,
   type ShiftWishRow,
   type TemplateRowView,
+  type SickCert,
 } from '../live/bridge';
 import { useMirror } from '../state/mirror';
 import { berlinDay } from '../ui/day';
@@ -54,6 +55,7 @@ import {
   minijobCap,
   yearChange,
   youthNotice,
+  midijobHint,
   yearOverCap,
   minijobForecast,
   vacationDays,
@@ -75,6 +77,7 @@ import { Copy } from './Copy';
 import { CallDrivers } from './LiveAccess';
 import { WeekPlanPrint } from './WeekPlanPrint';
 import { InstructionPrint } from './InstructionPrint';
+import { SickCertPrint } from './SickCertPrint';
 
 const hhmm = (min: number) => `${String(Math.floor(min / 60)).padStart(2, '0')}:${String(min % 60).padStart(2, '0')}`;
 const dm = (day: string) => `${day.slice(8, 10)}.${day.slice(5, 7)}.`;
@@ -581,6 +584,7 @@ export function ShiftPlan() {
           </button>
         )}
       </p>
+      {plan && Object.values(plan.employment ?? {}).some((e) => e.born) && <YouthAuthority plan={plan} onChange={(youth_authority) => setPlan({ ...plan, youth_authority })} />}
       {plan && <ShiftStart plan={plan} reload={load} />}
       <CallDrivers />
       {plan && <NeedTable need={plan.need} wishes={plan.wishes} day={tomorrow} />}
@@ -675,6 +679,7 @@ export function ShiftPlan() {
         // ice possible today (D-626): the shift reminders say it to the drivers
         <p className="small warn" data-testid="ice-line">
           ❄ Heute Glätte möglich ab {plan.ice_today[0]} Uhr (Frost und Niederschlag); die Schicht-Erinnerung sagt es den Fahrern.
+          {plan.ice_boost ? ' Zählt wie Regen: mehr Bedarf und Regen-Zuschlag.' : ''}
         </p>
       )}
       {plan?.week && rainText(plan.week, plan.settings?.rain_boost_pct) && (
@@ -817,10 +822,45 @@ export function ShiftPlan() {
               Object.fromEntries(Object.entries(plan.employment ?? {}).map(([id, e]) => [id, e.born])),
               plan.week.map((w) => w.day),
             )}
+            authority={plan.youth_authority ?? null}
           />,
           document.body,
         )}
     </>
+  );
+}
+
+/**
+ * The notice for drivers under 18 (D-655), § 47 JArbSchG: the law and the supervisory authority's address where they
+ * can read it. The address goes on the printed week plan and into the check of every driver under 18.
+ */
+function YouthAuthority({ plan, onChange }: { plan: Plan; onChange: (text: string | null) => void }) {
+  const b = useBridge();
+  const [text, setText] = useState(plan.youth_authority ?? '');
+  const [msg, setMsg] = useState('');
+  // open while the address is missing, then as the dispatcher leaves it
+  const [open, setOpen] = useState(!plan.youth_authority);
+  return (
+    <details className="small" data-testid="youth-authority" open={open} onToggle={(e) => setOpen(e.currentTarget.open)}>
+      <summary>Aushang Jugendliche{plan.youth_authority ? '' : ' – Aufsichtsbehörde fehlt'}</summary>
+      Aufsichtsbehörde (Name, Anschrift){' '}
+      <input value={text} onChange={(e) => setText(e.target.value)} maxLength={300} placeholder="z. B. Regierungspräsidium …" style={{ width: '22rem' }} aria-label="Aufsichtsbehörde" data-testid="youth-authority-text" />{' '}
+      <button
+        className="btn small"
+        onClick={() =>
+          void b.youthAuthority(text).then((r) => {
+            if ('error' in r) return setMsg(r.error);
+            onChange(r.youth_authority);
+            setMsg(r.youth_authority ? 'Gespeichert; steht auf dem gedruckten Wochenplan.' : 'Entfernt.');
+          })
+        }
+        data-testid="youth-authority-save"
+      >
+        Speichern
+      </button>{' '}
+      <span className="muted">Wer Jugendliche beschäftigt, legt das Jugendarbeitsschutzgesetz aus und gibt die Anschrift der Aufsichtsbehörde bekannt (§ 47 JArbSchG).</span>
+      {msg && <span data-testid="youth-authority-msg"> {msg}</span>}
+    </details>
   );
 }
 
@@ -855,6 +895,10 @@ function Limits({ plan, onChange }: { plan: Plan; onChange: (limits: Record<stri
   const raise = async () => {
     for (const d of stale) await save(d.id, minijobCap(year));
   };
+  // the turn of the year for the guaranteed wages and the drivers under the new minimum wage (D-654)
+  const [yearMsg, setYearMsg] = useState('');
+  // a mini job over the limit again and again (D-650)
+  const midi = plan.today ? midijobHint(plan.earnings, plan.month_closed, plan.limits, sorted, plan.today) : [];
   return (
     <details className="limits" data-testid="limits">
       <summary>Verdienstgrenzen je Fahrer ({Object.keys(plan.limits ?? {}).length} eingetragen)</summary>
@@ -875,10 +919,50 @@ function Limits({ plan, onChange }: { plan: Plan; onChange: (limits: Record<stri
                   ].join(''),
                 )
                 .join(', ')}
-              .
+              .{' '}
+              {rows.some((x) => x.under) && (
+                <button
+                  className="btn small"
+                  onClick={() =>
+                    void b
+                      .driverMessageMany(
+                        rows.filter((x) => x.under).map((x) => x.id),
+                        `Ab 01.01.${year + 1} gilt der Mindestlohn ${euro(minWageCents(`${year + 1}-01`))} pro Stunde. Was du pro Stunde darunter verdienst, stocken wir im Lohn auf – du musst nichts tun.`,
+                      )
+                      .then((r) => setYearMsg('error' in r ? r.error : `${r.drivers} ${r.drivers === 1 ? 'Fahrer hat' : 'Fahrer haben'} eine Nachricht.`))
+                  }
+                  data-testid="limits-year-tell"
+                >
+                  Fahrer darunter informieren
+                </button>
+              )}{' '}
+              {(plan.wage_floor ?? []).some((f) => f.cents > minWageCents(month)) && (
+                <button
+                  className="btn small"
+                  onClick={() =>
+                    void b.wageYear(year + 1).then((r) =>
+                      setYearMsg(
+                        'error' in r
+                          ? r.error
+                          : `Garantielöhne ab 01.01.${year + 1} um ${euro(r.step_cents)} angehoben: ${r.raised.map((x) => `${x.driver_id ? (sorted.find((d) => d.id === x.driver_id)?.name ?? x.driver_id) : 'alle'} ${euro(x.from_cents)} → ${euro(x.to_cents)}`).join(', ')}.`,
+                      ),
+                    )
+                  }
+                  data-testid="limits-year-raise"
+                >
+                  Garantielöhne mitziehen
+                </button>
+              )}
+              {yearMsg && <span data-testid="limits-year-msg"> {yearMsg}</span>}
             </p>
           ) : null;
         })()}
+      {midi.length > 0 && (
+        <p className="small warn" data-testid="limits-midijob">
+          Regelmäßig über der Minijob-Grenze: {midi.map((x) => `${x.name} (${x.months.map((m) => `${m.slice(5)}/${m.slice(2, 4)}`).join(', ')})`).join('; ')}. Mehr als gelegentlich darüber ist kein Minijob
+          mehr – Übergangsbereich (Midijob) bis 2.000 € im Monat, Anmeldung beim Lohnbüro ändern.
+        </p>
+      )}
       {december && sorted.some((d) => plan.limits?.[d.id] === minijobCap(year)) && (
         <p className="small" data-testid="limits-minijob-next">
           Ab 01.01.{year + 1} gilt die Minijob-Grenze {euro(nextCap)} (sie folgt dem Mindestlohn). Für den Dezember bleibt {euro(minijobCap(year))}; im Januar erscheint hier ein Knopf zum Anheben.
@@ -1221,6 +1305,9 @@ const NOTICE_GROUPS: [NoticeTo, string][] = [
   ['car', 'Auto-Fahrer'],
 ];
 const NOTICE_TEMPLATES_KEY = 'liefo-notice-templates';
+/** The instruction "Fahren bei Glätte" (D-649), § 12 ArbSchG: sent as important, each driver confirms it. */
+const ICE_INSTRUCTION =
+  'Unterweisung Fahren bei Glätte: Bei Frost und Nässe langsam fahren, Abstand verdoppeln, sanft bremsen und nicht scharf lenken. Brücken, Schattenstellen und Gullydeckel sind zuerst glatt. Mit Fahrrad oder E-Bike bei Glatteis absteigen und schieben. Wer eine Strecke für zu gefährlich hält, meldet sich bei der Disposition – dann wird umgeplant.';
 function loadTemplates(): string[] {
   try {
     const v = JSON.parse(localStorage.getItem(NOTICE_TEMPLATES_KEY) ?? '[]') as unknown;
@@ -1475,7 +1562,19 @@ function NoticeBox({ plan, onDone }: { plan: Plan; onDone: (n: NoticeView | null
               </option>
             ))}
           </select>
-        )}
+        )}{' '}
+        <button
+          className="btn small"
+          onClick={() => {
+            // the instruction for ice as a ready text (D-649), to confirm
+            setText(ICE_INSTRUCTION);
+            setConfirm(true);
+          }}
+          title="Füllt den Text und setzt „Wichtig“; prüfen, dann senden"
+          data-testid="notice-ice-template"
+        >
+          Vorlage Glätte
+        </button>
       </p>
       <TemplateEditor
         id="notice-templates"
@@ -1803,6 +1902,7 @@ function OpenShifts({
   };
   const clock = (ms: number) => new Date(ms).toLocaleTimeString('de-DE', { timeZone: 'Europe/Berlin', hour: '2-digit', minute: '2-digit' });
   // shown at once, saved after (D-151, D-154); a refusal puts the box back
+  const [ice, setIce] = useState(!!plan.ice_boost);
   const [flags, setFlags] = useState({
     auto_open_cancel: !!plan.settings?.auto_open_cancel,
     auto_open_evening: !!plan.settings?.auto_open_evening,
@@ -2013,6 +2113,22 @@ function OpenShifts({
               </option>
             ))}
           </select>
+        </label>{' '}
+        <label className="toggle" title="Glätte aus derselben Vorhersage (Frost mit Niederschlag): mehr Bedarf und der Regen-Zuschlag wie bei Regen">
+          <input
+            type="checkbox"
+            checked={ice}
+            onChange={(e) => {
+              // ice counted like rain (D-648); ticked at once, back on an error
+              const on = e.target.checked;
+              setIce(on);
+              void b.iceBoost(on).then((r) => {
+                if ('error' in r) setIce(!on);
+              });
+            }}
+            data-testid="auto-ice"
+          />{' '}
+          Glätte wie Regen
         </label>{' '}
         <label className="toggle" title="Ab 3 Schichten in 30 Tagen; gilt für „nur zuverlässige“ und die Anzeige in den Monatsstunden">
           zuverlässig: höchstens{' '}
@@ -3373,6 +3489,15 @@ function DriverExtras({ plan, driverId, name, names }: { plan: Plan; driverId: s
   const [youthRecheck, setYouthRecheck] = useState(plan.employment?.[driverId]?.youthRecheck ?? '');
   const [dueDay, setDueDay] = useState(plan.employment?.[driverId]?.due ?? '');
   const [protectUntil, setProtectUntil] = useState(plan.employment?.[driverId]?.protectUntil ?? '');
+  // the authority told (D-638), the written terms (D-642), the fixed term signed (D-643)
+  const [motherReported, setMotherReported] = useState(plan.employment?.[driverId]?.motherReported ?? '');
+  const [nachweisAt, setNachweisAt] = useState(plan.employment?.[driverId]?.nachweisAt ?? '');
+  const [fixedSignedAt, setFixedSignedAt] = useState(plan.employment?.[driverId]?.fixedSignedAt ?? '');
+  // the data for the health insurance's certificate (D-639)
+  const [certPrint, setCertPrint] = useState<{ at: number; c: SickCert } | null>(null);
+  useEffect(() => {
+    if (certPrint) window.print();
+  }, [certPrint]);
   // six weeks of sick pay (D-618), and the plus hours settled (D-620)
   const [sickPay, setSickPay] = useState(plan.sick_pay?.[driverId] ?? null);
   const [settle, setSettle] = useState('');
@@ -3675,7 +3800,15 @@ function DriverExtras({ plan, driverId, name, names }: { plan: Plan; driverId: s
             <input type="date" value={exit} onChange={(e) => setExit(e.target.value)} aria-label="Austritt" data-testid="driver-exit" /> Probezeit bis{' '}
             <input type="date" value={probation} onChange={(e) => setProbation(e.target.value)} aria-label="Probezeit bis" data-testid="driver-probation" /> befristet bis{' '}
             <input type="date" value={contractEnd} onChange={(e) => setContractEnd(e.target.value)} aria-label="Befristet bis" data-testid="driver-contract-end" /> verlängert{' '}
-            <input value={extensions} onChange={(e) => setExtensions(e.target.value)} inputMode="numeric" placeholder="0" aria-label="Verlängerungen" style={{ width: '2.5rem' }} data-testid="driver-extensions" />× · geboren{' '}
+            <input value={extensions} onChange={(e) => setExtensions(e.target.value)} inputMode="numeric" placeholder="0" aria-label="Verlängerungen" style={{ width: '2.5rem' }} data-testid="driver-extensions" />×{' '}
+            {contractEnd && (
+              // § 14 (4) TzBfG (D-643)
+              <span title="Von beiden unterschrieben, vor dem ersten Arbeitstag – sonst gilt der Vertrag als unbefristet">
+                unterschrieben <input type="date" value={fixedSignedAt} onChange={(e) => setFixedSignedAt(e.target.value)} aria-label="Befristung unterschrieben am" data-testid="driver-fixed-signed" />
+              </span>
+            )}{' '}
+            · Bedingungen ausgehändigt{' '}
+            <input type="date" value={nachweisAt} onChange={(e) => setNachweisAt(e.target.value)} aria-label="Vertragsbedingungen ausgehändigt am" title="Nachweisgesetz: Entgelt, Arbeitszeit, Vertragsparteien spätestens am ersten Arbeitstag" data-testid="driver-nachweis-at" /> · geboren{' '}
             <input type="month" value={born} onChange={(e) => setBorn(e.target.value)} aria-label="Geburtsmonat" data-testid="driver-born" />{' '}
             {born && (
               // §§ 32, 33 JArbSchG (D-624)
@@ -3687,7 +3820,8 @@ function DriverExtras({ plan, driverId, name, names }: { plan: Plan; driverId: s
             <details className="inline" data-testid="driver-mother" {...(dueDay || protectUntil ? { open: true } : {})}>
               <summary>Mutterschutz</summary>
               Entbindung voraussichtlich <input type="date" value={dueDay} onChange={(e) => setDueDay(e.target.value)} aria-label="Entbindung voraussichtlich" data-testid="driver-due" /> Schutz (Nacht, Sonntag) bis{' '}
-              <input type="date" value={protectUntil} onChange={(e) => setProtectUntil(e.target.value)} aria-label="Schutz bis" data-testid="driver-protect-until" />{' '}
+              <input type="date" value={protectUntil} onChange={(e) => setProtectUntil(e.target.value)} aria-label="Schutz bis" data-testid="driver-protect-until" /> Aufsichtsbehörde benachrichtigt{' '}
+              <input type="date" value={motherReported} onChange={(e) => setMotherReported(e.target.value)} aria-label="Aufsichtsbehörde benachrichtigt am" data-testid="driver-mother-reported" />{' '}
               <span className="muted">Nachts 20–6 Uhr nie, 8 Wochen nach der Entbindung nie, 6 Wochen davor und sonntags nur auf ihren Wunsch (MuSchG). Nach dem Ende wieder leeren.</span>
             </details>{' '}
             <button
@@ -3702,6 +3836,9 @@ function DriverExtras({ plan, driverId, name, names }: { plan: Plan; driverId: s
                     ...(born || youthExam ? { youthExam: youthExam || null, youthRecheck: youthRecheck || null } : {}),
                     due: dueDay || null,
                     protectUntil: protectUntil || null,
+                    motherReported: motherReported || null,
+                    nachweisAt: nachweisAt || null,
+                    fixedSignedAt: fixedSignedAt || null,
                   })
                   .then((r) => {
                     setMsg('error' in r ? r.error : 'Ein- und Austritt gespeichert; der Urlaub im Jahr wird anteilig gerechnet (§ 5 BUrlG). Nach dem Austritt ist die App für ihn gesperrt.');
@@ -3766,8 +3903,10 @@ function DriverExtras({ plan, driverId, name, names }: { plan: Plan; driverId: s
                       onClick={() =>
                         void b.settleSuggest(driverId).then(async (r) => {
                           if ('error' in r) return setSettle(r.error);
-                          const m = await b.driverMessage(driverId, r.text);
-                          setSettle('error' in m ? m.error : `Geschickt: ${r.text}`);
+                          // the weeks to tap in his app (D-647)
+                          const weeks = r.weeks.map((w) => `${dm(w.from)}–${dm(w.to)}`);
+                          const m = await b.driverMessage(driverId, r.text, null, null, weeks);
+                          setSettle('error' in m ? m.error : `Geschickt: ${r.text}${weeks.length ? ` Er tippt eine Woche an: ${weeks.join(' / ')}.` : ''}`);
                         })
                       }
                       data-testid="driver-settle"
@@ -4014,6 +4153,21 @@ function DriverExtras({ plan, driverId, name, names }: { plan: Plan; driverId: s
           {sickPay.chains.map((c) => (
             <span key={c.from} className={c.unpaid_from ? 'warn' : c.days >= 36 ? 'warn' : undefined} data-testid="driver-sick-chain">
               Krank seit {dm(c.from)}: {c.days} von 42 Tagen Entgeltfortzahlung{c.unpaid_from ? `, ab ${dm(c.unpaid_from)} keine mehr (Krankengeld der Kasse)` : ''}.{' '}
+              {c.days >= 36 && (
+                // the data for the Entgeltbescheinigung (D-639)
+                <button
+                  className="btn small"
+                  onClick={() =>
+                    void b.sickCert(driverId, c.from).then((r) => {
+                      if ('error' in r) setMsg(r.error);
+                      else setCertPrint({ at: Date.now(), c: r });
+                    })
+                  }
+                  data-testid={`driver-sick-cert-${c.from}`}
+                >
+                  Daten für die Krankenkasse drucken
+                </button>
+              )}{' '}
             </span>
           ))}
           {sickPay.calls.slice(1).map((x) => (
@@ -4036,9 +4190,17 @@ function DriverExtras({ plan, driverId, name, names }: { plan: Plan; driverId: s
                 }}
                 data-testid={`driver-sick-cont-${x.from}`}
               />{' '}
-              ab {dm(x.from)} dieselbe Krankheit wie davor{' '}
+              ab {dm(x.from)} dieselbe Krankheit wie davor
+              {x.near && !x.cont ? (
+                // soon after the last (D-652)
+                <span className="warn" data-testid={`driver-sick-near-${x.from}`}>
+                  {' '}
+                  ({x.near} Tage nach der letzten – dieselbe Krankheit? Fragen und ankreuzen)
+                </span>
+              ) : null}{' '}
             </label>
           ))}
+          {certPrint && createPortal(<SickCertPrint key={certPrint.at} c={certPrint.c} generatedAt={certPrint.at} />, document.body)}
         </p>
       )}
       {next && (

@@ -1,6 +1,6 @@
 import { Store, type Shift } from '@liefo/engine';
 import { describe, expect, it } from 'vitest';
-import { askResultText, breakHint, checkinText, checkinVia, coverDraft, coverDrafts, driverCardLines, partSuggestion, routesText, skipText, startRows, asksText, bonusExperience, callsText, coverCell, cellStatus, plannedFactor, previewText, rainText, weekAskText, confirmedExtra, hourCounts, needDiff, projectedPay, proposePlan, quietAnswers, reliabilityText, instructionCount, samePersonnelNo, childSickLimit, minijobCap, vacationDays, overWeekLaw, bonusRateNote, yearPay, leaveTakenDays, leaveCost, leaveRuleNote, yearOverCap, bonusCalendar, minijobForecast, ruleProblems, specialGapText, unreliable, weekMinutes, weekStartOf, yearChange, youthNotice, type PlanWish } from './shiftplan';
+import { askResultText, breakHint, checkinText, checkinVia, coverDraft, coverDrafts, driverCardLines, partSuggestion, routesText, skipText, startRows, asksText, bonusExperience, callsText, coverCell, cellStatus, plannedFactor, previewText, rainText, weekAskText, confirmedExtra, hourCounts, needDiff, projectedPay, proposePlan, quietAnswers, reliabilityText, instructionCount, samePersonnelNo, childSickLimit, minijobCap, vacationDays, overWeekLaw, bonusRateNote, yearPay, leaveTakenDays, leaveCost, leaveRuleNote, yearOverCap, bonusCalendar, minijobForecast, ruleProblems, specialGapText, unreliable, weekMinutes, weekStartOf, yearChange, youthNotice, midijobHint, type PlanWish } from './shiftplan';
 
 const wish = (driver_id: string, from_min: number, to_min: number, more: Partial<PlanWish> = {}): PlanWish => ({
   day: '2026-12-10',
@@ -594,5 +594,17 @@ describe('the turn of the year for pay and the notice for drivers under 18 (D-61
         ['2026-12-08', '2026-12-09', '2026-12-10'],
       ),
     ).toEqual([{ name: 'Yui', shifts: ['Di 11:00–16:00, Pause 30 min', 'Mi 10:00–17:00, Pause 60 min', 'Do 10:00–14:00'] }]);
+  });
+
+  it('sees mini jobs over the limit again and again (D-650)', () => {
+    const closed = { '2026-09': { totals: { a: { pay_cents: 70000 }, b: { pay_cents: 50000 } } }, '2026-10': { totals: { a: { pay_cents: 61000 } } } };
+    const earnings = { a: { months: { '2026-11': 65000, '2026-12': 20000 }, rate_cents_per_h: 1400 }, b: { months: { '2026-11': 90000 }, rate_cents_per_h: 1400 } };
+    const drivers = [
+      { id: 'a', name: 'Ali' },
+      { id: 'b', name: 'Bea' },
+      { id: 'c', name: 'Cem' },
+    ];
+    expect(midijobHint(earnings, closed, { a: 60300, b: 60300 }, drivers, '2026-12-08')).toEqual([{ id: 'a', name: 'Ali', months: ['2026-09', '2026-10', '2026-11'] }]);
+    expect(midijobHint(earnings, closed, { a: 200000 }, drivers, '2026-12-08')).toEqual([]);
   });
 });

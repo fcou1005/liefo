@@ -2035,3 +2035,34 @@ test('driver app live: the welcome ticked, what is to settle on the time account
   await expect(month.getByTestId('month-contract')).toHaveText('Eintritt 20.12.2026 · Probezeit bis 19.06.2027 · 10 h pro Woche vereinbart');
   await month.getByTestId('month-contract').screenshot({ path: 'test-results/driver-contract-45.png' });
 });
+
+test('driver app live: a week to tap in a message (D-647)', async ({ page }) => {
+  const calls: { path: string; body: Record<string, unknown> }[] = [];
+  const message = { id: 77, at: Date.UTC(2026, 11, 22, 8), text: 'Du hast 28,3 Plusstunden auf dem Zeitkonto, auszugleichen bis 30.11.2027. Vorschlag: frei in der Woche 04.01.–09.01. oder 11.01.–16.01. – sag Bescheid, was dir passt.', read: false };
+  let plan: Record<string, unknown> = { wishes: [], offers: [], open_shifts: [], message: { ...message, choices: ['04.01.–09.01.', '11.01.–16.01.'] } };
+  await page.route('**/functions/v1/liefo/**', async (route) => {
+    const req = route.request();
+    const path = new URL(req.url()).pathname.replace(/.*\/liefo/, '');
+    if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': '*' } });
+    const json = (b: unknown) => route.fulfill({ status: 200, contentType: 'application/json', headers: { 'access-control-allow-origin': '*' }, body: JSON.stringify(b) });
+    const body = req.postData() ? (JSON.parse(req.postData() as string) as Record<string, unknown>) : {};
+    calls.push({ path, body });
+    if (path === '/driver/login') return json({ token: 'drv-token-e2e', driver_id: 'drv_lea', topic: 'drv-e2e' });
+    if (path === '/driver/state') return json({ now: 50_000, epoch_ms: Date.UTC(2026, 11, 22, 11), console_online: true, tables: { drivers: [driver], vehicles: [{ id: 'veh_lea', type: 'bike', speedFactor: 1, capacity: 2 }] } });
+    if (path === '/driver/cash') return json({ day: '2026-12-22', collected_cents: 0, shift_cents: 0, handed_cents: 0 });
+    if (path === '/driver/message-reply') {
+      plan = { wishes: [], offers: [], open_shifts: [], message: { ...message, read: true, reply: 'text' } };
+      return json(plan);
+    }
+    return json({ ...plan, running: false });
+  });
+  await page.clock.install({ time: new Date('2026-12-22T09:00:00Z') });
+  await page.goto('./#/driver?live=1');
+  for (const k of '1001') await page.getByRole('button', { name: k, exact: true }).click();
+  const m = page.getByTestId('driver-message');
+  await expect(m.getByTestId('message-choices').getByRole('button')).toHaveText(['04.01.–09.01.', '11.01.–16.01.']);
+  await m.screenshot({ path: 'test-results/driver-choices-46.png' });
+  await m.getByTestId('message-choice-1').click();
+  await expect.poll(() => calls.find((c) => c.path === '/driver/message-reply')?.body).toEqual({ id: 77, choice: 1 });
+  await expect(m.getByTestId('message-choices')).toHaveCount(0);
+});

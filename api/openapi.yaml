@@ -298,7 +298,7 @@ paths:
       tags: [Restaurant]
       operationId: setClosedDays
       summary: Betriebsferien eintragen oder entfernen
-      description: '`from` und `to` (ab heute, höchstens 60 Tage) tragen einen Zeitraum ein, `remove` mit dem ersten Tag entfernt ihn; höchstens 10 (D-592). Mit `close_min` (nur ein Tag, `from` = `to`) schließt das Restaurant an diesem Tag erst ab dieser Minute nach Mitternacht (D-606).'
+      description: '`from` und `to` (ab heute, höchstens 60 Tage) tragen einen Zeitraum ein, `remove` mit dem ersten Tag entfernt ihn; höchstens 10 (D-592). Mit `close_min` (nur ein Tag, `from` = `to`) schließt das Restaurant an diesem Tag erst ab dieser Minute nach Mitternacht (D-606); mit `last_order_min` endet die Bestellannahme so viele Minuten davor (D-644).'
       requestBody:
         required: true
         content:
@@ -309,6 +309,7 @@ paths:
                 from: { type: string, format: date }
                 to: { type: string, format: date }
                 close_min: { type: integer, minimum: 600, maximum: 1380, multipleOf: 15, description: 'Minuten nach Mitternacht, z. B. 840 für 14:00' }
+                last_order_min: { type: integer, minimum: 0, maximum: 120, multipleOf: 5, description: 'Letzte Bestellung so viele Minuten vor `close_min` (D-644)' }
                 remove: { type: string, format: date }
       responses:
         '200':
@@ -319,6 +320,31 @@ paths:
         '409':
           description: 'overlap: überschneidet sich mit einem eingetragenen Zeitraum; too_many: schon 10'
           content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+  /api/v1/opening-hours:
+    get:
+      tags: [Restaurant]
+      operationId: getOpeningHours
+      summary: Öffnungszeiten
+      description: Öffnungszeiten je Wochentag (D-645). Außerhalb bekommen Bestellungen 409 closed, an einem Ruhetag ebenso.
+      responses:
+        '200':
+          description: Öffnungszeiten oder null
+          content: { application/json: { schema: { $ref: '#/components/schemas/OpeningHours' } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+    post:
+      tags: [Restaurant]
+      operationId: setOpeningHours
+      summary: Öffnungszeiten setzen
+      description: '`hours` ersetzt alle Öffnungszeiten des Restaurants; null entfernt sie (D-645).'
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/OpeningHours' } } }
+      responses:
+        '200':
+          description: Gespeicherte Öffnungszeiten
+          content: { application/json: { schema: { $ref: '#/components/schemas/OpeningHours' } } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
   /api/v1/orders/{id}:
     parameters:
       - $ref: '#/components/parameters/OrderId'
@@ -603,6 +629,19 @@ components:
               from: { type: string, format: date }
               to: { type: string, format: date }
               close_min: { type: integer, description: 'Nur früher geschlossen, ab dieser Minute nach Mitternacht (D-606)' }
+              last_order_min: { type: integer, description: 'Letzte Bestellung so viele Minuten vor der Schließzeit (D-644)' }
+    OpeningHours:
+      type: object
+      required: [hours]
+      properties:
+        hours:
+          type: [object, 'null']
+          description: 'Wochentag 1 (Montag) bis 7 (Sonntag): [von, bis] in Minuten nach Mitternacht, Viertelstunden, oder null für Ruhetag; fehlende Tage ohne Einschränkung (D-645)'
+          additionalProperties:
+            type: [array, 'null']
+            items: { type: integer, minimum: 0, maximum: 1440, multipleOf: 15 }
+            minItems: 2
+            maxItems: 2
     RestaurantSettings:
       type: object
       properties:

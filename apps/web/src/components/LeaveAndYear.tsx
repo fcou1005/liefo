@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { useBridge, type Half, type LeaveRange, type ShiftPlan as Plan, type YearAccount } from '../live/bridge';
+import { useBridge, type Half, type LeaveRange, type ShiftPlan as Plan, type YearAccount, type LeaveDraftItem } from '../live/bridge';
 import { FUNCTION_URL } from '../live/config';
 import { Copy } from './Copy';
 import { useMirror } from '../state/mirror';
@@ -30,7 +30,7 @@ export function LeaveRequests({ plan, onChange }: { plan: Plan; onChange: (p: Pa
   // confirmed shifts in a leave just granted, to give to the others (D-579)
   const [cover, setCover] = useState<{ id: string; from: string; n: number } | null>(null);
   // the round on paper first (D-628); before the early return below
-  const [draft, setDraft] = useState<{ driver_id: string; id: number; from: string; to: string; ok: boolean; why?: string }[] | null>(null);
+  const [draft, setDraft] = useState<LeaveDraftItem[] | null>(null);
   const names = useNames(plan);
   const open = Object.entries(plan.leave_requests ?? {}).flatMap(([id, l]) => l.filter((r) => r.status === 'open').map((r) => ({ id, r })));
   // the round for next year (D-582): its wishes answered together
@@ -92,6 +92,10 @@ export function LeaveRequests({ plan, onChange }: { plan: Plan; onChange: (p: Pa
             <div key={x.id} className={x.ok ? undefined : 'warn'} data-testid="leave-round-draft-item">
               {x.ok ? '✓' : '✗'} {names.get(x.driver_id) ?? x.driver_id} {dm(x.from)}–{dm(x.to)}
               {x.why ? `: ${x.why}` : ''}
+              {x.alt && (
+                // the nearest week that would fit (D-646)
+                <span data-testid="leave-round-draft-alt"> → ginge {dm(x.alt.from)}–{dm(x.alt.to)}</span>
+              )}
             </div>
           ))}
           <span className="muted">So würde „Alle innerhalb der Regeln genehmigen“ entscheiden; noch ist nichts gespeichert.</span>

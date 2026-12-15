@@ -1347,3 +1347,43 @@ Die Spalten und die Tabelle kommen mit `20261210000001_bonus_free_swap.sql` (bis
 **D-634 Mein Vertrag.** „Mein Monat“ in der Fahrer-App zeigt Eintritt, Probezeit, Befristung, Austritt und die vereinbarten Wochenstunden.
 
 **D-635 Bedarf zurücknehmen.** Nach „Bedarf −x %“ für Betriebsferien setzt „Zurücknehmen“ den Bedarf dieser Tage wieder auf den von vorher (`closedNeedUndo`).
+
+**D-636 Ruhe und Tage unter 18.** Für Fahrer unter 18 lehnen Bestätigen und Übernehmen eine Schicht ab, wenn zur Schicht davor oder danach keine 12 Stunden Freizeit bleiben (§ 13 JArbSchG) oder es in der Woche (Montag bis Sonntag) der sechste Tag wäre (§ 15; `minorWeekBlockers`). Die 12 Stunden greifen erst, wenn Schichten vor 10 Uhr möglich werden; heute sichern sie das ab.
+
+**D-637 Urlaub unter 18.** Der Urlaub nach Gesetz richtet sich nach dem Alter zu Beginn des Jahres: 30, 27 oder 25 Werktage, umgerechnet auf die Arbeitstage pro Woche (§ 19 JArbSchG; `youthLeaveByLaw`). Aus dem Geburtsmonat; im Zweifel der höhere Anspruch.
+
+**D-638 Mutterschutz melden.** Ist ein Entbindungstag eingetragen, erinnert die 18-Uhr-Meldung einmal an die unverzügliche Benachrichtigung der Aufsichtsbehörde (§ 27 MuSchG, in Baden-Württemberg das Regierungspräsidium) und an die Gefährdungsbeurteilung (§ 10); „Aufsichtsbehörde benachrichtigt“ auf der Fahrerkarte beendet es.
+
+**D-639 Daten für die Entgeltbescheinigung.** Ab Tag 36 einer Krankheit druckt die Fahrerkarte Personalnummer, Eintritt, vereinbarte Stunden, Ende der Entgeltfortzahlung und Arbeitszeit und Brutto des Monats vor der Krankheit für das Lohnbüro (`/console/sick-cert`). Das Lohnbüro meldet per DTA; Liefo schickt nichts an die Kasse.
+
+**D-640 Zeitkonto rechtzeitig.** Zwei Monate bevor Plusstunden nach 12 Monaten ausgeglichen sein müssen, erinnert die 18-Uhr-Meldung (§ 2 Abs. 2 MiLoG).
+
+**D-641 Probezeit: letzter Zugang.** Die Meldung zwei Wochen vor Ende der Probezeit nennt den letzten Tag, an dem eine Kündigung mit zwei Wochen Frist zugehen muss, und das Ende danach (§ 622 Abs. 3 BGB; `probationNotice`).
+
+**D-642 Nachweisgesetz.** Die Eintrittsprüfung fragt „Vertragsbedingungen ausgehändigt“; ohne Datum erinnert die 18-Uhr-Meldung ab 7 Tagen vor dem Eintritt: Entgelt, Arbeitszeit und Vertragsparteien spätestens am ersten Arbeitstag.
+
+**D-643 Befristung vor Arbeitsbeginn.** Bei einer Befristung fragt die Prüfung „unterschrieben am“: nach dem ersten Arbeitstag unterschrieben gilt der Vertrag als unbefristet (§ 14 Abs. 4 TzBfG); zwei Wochen vor dem Eintritt erinnert die 18-Uhr-Meldung.
+
+**D-644 Letzte Bestellung.** Beim früheren Schluss stellt das Tablet „letzte Bestellung … min vorher“ ein; ab dann lehnt die API Bestellungen mit der Uhrzeit ab (`last_order_min`).
+
+**D-645 Öffnungszeiten.** Das Tablet trägt je Wochentag von–bis oder Ruhetag ein (`GET/POST /api/v1/opening-hours`); außerhalb lehnt die API Bestellungen mit 409 ab. Tage ohne Eintrag bleiben ohne Einschränkung, damit nichts unerwartet zugeht.
+
+**D-646 Ausweichwoche.** Der Vorschlag der Urlaubsrunde nennt für einen abgelehnten Wunsch die nächste Woche davor oder danach (bis 4 Wochen, gleiches Jahr), die die Regeln erfüllen würde.
+
+**D-647 Woche antippen.** „Ausgleich vorschlagen“ schickt die ruhigen Wochen als Antworten zum Antippen; der Fahrer wählt in der App, die Disposition sieht die Wahl als Antwort (`choices`).
+
+**D-648 Glätte wie Regen.** „Glätte wie Regen“ zählt die Glättestunden (11–22 Uhr) aus derselben Vorhersage zu den Regenstunden: mehr Bedarf und Regen-Zuschlag für Lücken (`iceBoost`).
+
+**D-649 Unterweisung Glätte.** „Vorlage Glätte“ füllt die Nachricht an alle mit einer Unterweisung zum Fahren bei Glätte und setzt „Wichtig“, damit jeder bestätigt (§ 12 ArbSchG).
+
+**D-650 Midijob-Hinweis.** Liegt ein Minijobber in drei der letzten 12 Monate über der Grenze, nennt die Karte „Verdienstgrenzen“ die Monate: dann ist es kein Minijob mehr, sondern Übergangsbereich bis 2.000 € (`midijobHint`).
+
+**D-651 Mutterschutz im Lohn-CSV.** Die Spalte „Mutterschutz gesperrt Std. (§ 18 MuSchG)“ nennt die Stunden ihrer Standardwoche, die das Nachtverbot im Monat sperrt, außerhalb der Schutzfristen (`motherBlockMin`); Grundlage für den Mutterschutzlohn, den das Lohnbüro rechnet.
+
+**D-652 Dieselbe Krankheit?** Kommt eine Krankmeldung 2 bis 15 Tage nach der letzten, fragt die Meldung ans Alarm-Handy und die Fahrerkarte, ob es dieselbe Krankheit ist; angekreuzt zählt sie zu den sechs Wochen (`sickNear`).
+
+**D-653 Offene Schichten im Fahrer-Kalender.** Das Kalender-Abo des Fahrers enthält offene Schichten der nächsten 14 Tage als „Offene Schicht“ (frei, nicht an seinen Schichttagen), bis jemand sie übernimmt.
+
+**D-654 Garantielöhne mitziehen.** Statt eines Knopfs „auf 14,60 € anheben“ (die Aufstockung auf den Mindestlohn rechnet Liefo ohnehin) hebt „Garantielöhne mitziehen“ Garantielöhne über dem Mindestlohn ab Januar um denselben Schritt an (2027: 0,70 €), und „Fahrer darunter informieren“ schreibt den Fahrern unter dem neuen Mindestlohn (`/console/wage-year`).
+
+**D-655 Aushang Jugendliche.** Mit Fahrern unter 18 fragt der Schichtplan nach der Aufsichtsbehörde; der gedruckte Wochenplan nennt das Gesetz und die Anschrift (§ 47 JArbSchG), die Eintrittsprüfung erinnert, solange sie fehlt.

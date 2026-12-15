@@ -806,3 +806,54 @@ test('the tablet shows that the restaurant closes early today (D-631)', async ({
   const box = await page.getByTestId('tablet-closes-today').boundingBox();
   await page.screenshot({ path: 'test-results/tablet-closes-45.png', clip: { x: 0, y: Math.max(0, (box?.y ?? 0) - 12), width: Math.min(900, (box?.x ?? 400) + (box?.width ?? 100) + 20), height: (box?.height ?? 24) + 24 } });
 });
+
+test('the tablet takes the last order before closing early and keeps opening hours (D-644, D-645)', async ({ page }) => {
+  const calls: { path: string; body: unknown }[] = [];
+  let closed: { from: string; to: string; close_min?: number; last_order_min?: number }[] = [];
+  let hours: Record<string, [number, number] | null> | null = { '7': null };
+  await page.route('**/functions/v1/liefo/**', async (route) => {
+    const req = route.request();
+    const path = new URL(req.url()).pathname.replace(/.*\/liefo/, '');
+    if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': '*' } });
+    const json = (body: unknown) => route.fulfill({ status: 200, contentType: 'application/json', headers: { 'access-control-allow-origin': '*', 'access-control-expose-headers': 'x-liefo-console', 'x-liefo-console': 'online' }, body: JSON.stringify(body) });
+    const body = req.postData() ? (JSON.parse(req.postData() as string) as Record<string, unknown>) : {};
+    calls.push({ path, body });
+    if (path === '/api/v1/restaurant') return json({ id: 'rst_burgerwerk', name: 'Burgerwerk Rotebühl', paused_until: null, extra_prep_min: 0 });
+    if (path === '/api/v1/orders') return json({ orders: [] });
+    if (path === '/api/v1/today') return json({ orders: 0, delivered: 0, drivers_today: [], drivers_missing: [] });
+    if (path === '/api/v1/closed' && req.method() === 'POST') {
+      closed = [...closed, { from: String(body.from), to: String(body.to), close_min: Number(body.close_min), ...(body.last_order_min ? { last_order_min: Number(body.last_order_min) } : {}) }];
+      return json({ closed });
+    }
+    if (path === '/api/v1/closed') return json({ closed });
+    if (path === '/api/v1/opening-hours' && req.method() === 'POST') {
+      hours = body.hours as typeof hours;
+      return json({ hours });
+    }
+    if (path === '/api/v1/opening-hours') return json({ hours });
+    return json({});
+  });
+  await page.clock.install({ time: new Date('2026-12-08T10:00:00Z') });
+  await page.goto('./#/tablet?key=lk_burgerwerk_fix_test');
+  // the last order 30 minutes before (D-644)
+  const box = page.getByTestId('tablet-closed');
+  await box.locator('summary').click();
+  await box.getByTestId('tablet-early-day').fill('2026-12-24');
+  await box.getByTestId('tablet-early-time').fill('14:00');
+  await box.getByTestId('tablet-early-last').selectOption('30');
+  await box.getByTestId('tablet-early-add').click();
+  await expect.poll(() => calls.find((c) => c.path === '/api/v1/closed' && (c.body as { close_min?: number }).close_min)?.body).toEqual({ from: '2026-12-24', to: '2026-12-24', close_min: 840, last_order_min: 30 });
+  await expect(box.getByTestId('tablet-closed-row')).toHaveText('24.12. ab 14:00 geschlossen, letzte Bestellung 13:30 ×');
+  await box.screenshot({ path: 'test-results/tablet-last-order-46.png' });
+  // opening hours by weekday (D-645): Sunday closed already
+  const oh = page.getByTestId('tablet-hours');
+  await oh.locator('summary').click();
+  await expect(oh.getByTestId('tablet-hours-off-7')).toBeChecked();
+  await oh.getByTestId('tablet-hours-from-2').fill('17:00');
+  await oh.getByTestId('tablet-hours-to-2').fill('23:00');
+  await oh.getByTestId('tablet-hours-off-1').check();
+  await oh.getByTestId('tablet-hours-save').click();
+  await expect.poll(() => calls.find((c) => c.path === '/api/v1/opening-hours' && (c.body as { hours?: unknown }).hours)?.body).toEqual({ hours: { '1': null, '2': [1020, 1380], '7': null } });
+  await expect(oh.getByTestId('tablet-hours-msg')).toHaveText('Gespeichert: außerhalb nimmt Liefo keine Bestellungen an.');
+  await oh.screenshot({ path: 'test-results/tablet-hours-46.png' });
+});

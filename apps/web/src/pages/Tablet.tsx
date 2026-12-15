@@ -354,6 +354,7 @@ export function TabletPage() {
       <Yesterday call={call} />
       <LastWeek call={call} onPrint={printWeek} />
       <Closed call={call} />
+      <OpeningHours call={call} />
       <details className="tablet-done">
         <summary>Abgeschlossen in den letzten 3 Stunden ({done.length})</summary>
         <ul>
@@ -622,15 +623,17 @@ function LastWeek({ call, onPrint }: { call: (m: 'GET', p: string) => Promise<{ 
 
 /** Days the restaurant is closed (D-592): no orders then, the dispatcher plans fewer drivers and sees it in the leave calendar. */
 function Closed({ call }: { call: (m: 'GET' | 'POST', p: string, body?: unknown) => Promise<{ status: number; body: unknown }> }) {
-  const [list, setList] = useState<{ from: string; to: string; close_min?: number }[] | null>(null);
+  const [list, setList] = useState<{ from: string; to: string; close_min?: number; last_order_min?: number }[] | null>(null);
   const [from, setFrom] = useState('');
   const [to, setTo] = useState('');
   // one day closing early (D-606)
   const [early, setEarly] = useState('');
+  // the last order before (D-644)
+  const [lastOrder, setLastOrder] = useState('0');
   const [err, setErr] = useState('');
   const done = (r: { status: number; body: unknown }) => {
     if (r.status === 200) {
-      setList((r.body as { closed: { from: string; to: string; close_min?: number }[] }).closed);
+      setList((r.body as { closed: { from: string; to: string; close_min?: number; last_order_min?: number }[] }).closed);
       setErr('');
       setFrom('');
       setTo('');
@@ -638,13 +641,14 @@ function Closed({ call }: { call: (m: 'GET' | 'POST', p: string, body?: unknown)
     } else setErr(errorText(r as Parameters<typeof errorText>[0]));
   };
   const dm = (d: string) => d.split('-').reverse().slice(0, 2).join('.') + '.';
+  const hm = (m: number) => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
   return (
     <details className="tablet-today" onToggle={(e) => (e.currentTarget.open && !list ? void call('GET', '/api/v1/closed').then(done) : undefined)} data-testid="tablet-closed">
       <summary>Betriebsferien{list?.length ? ` (${list.length})` : ''}</summary>
       {list && list.length === 0 && <p className="muted small">Keine eingetragen.</p>}
       {list?.map((x) => (
         <p key={x.from} className="small" data-testid="tablet-closed-row">
-          {x.close_min != null ? `${dm(x.from)} ab ${String(Math.floor(x.close_min / 60)).padStart(2, '0')}:${String(x.close_min % 60).padStart(2, '0')} geschlossen` : `Geschlossen ${dm(x.from)}–${dm(x.to)}`}{' '}
+          {x.close_min != null ? `${dm(x.from)} ab ${hm(x.close_min)} geschlossen${x.last_order_min ? `, letzte Bestellung ${hm(x.close_min - x.last_order_min)}` : ''}` : `Geschlossen ${dm(x.from)}–${dm(x.to)}`}{' '}
           <button className="btn small" onClick={() => void call('POST', '/api/v1/closed', { remove: x.from }).then(done)} aria-label={`Betriebsferien ab ${dm(x.from)} entfernen`}>
             ×
           </button>
@@ -659,11 +663,20 @@ function Closed({ call }: { call: (m: 'GET' | 'POST', p: string, body?: unknown)
       </p>
       <p className="small row-btns">
         Nur früher schließen: am <input type="date" value={from} onChange={(e) => setFrom(e.target.value)} aria-label="Früher schließen am" data-testid="tablet-early-day" /> ab{' '}
-        <input type="time" step={900} value={early} onChange={(e) => setEarly(e.target.value)} aria-label="Schließt um" data-testid="tablet-early-time" />{' '}
+        <input type="time" step={900} value={early} onChange={(e) => setEarly(e.target.value)} aria-label="Schließt um" data-testid="tablet-early-time" /> letzte Bestellung{' '}
+        <select value={lastOrder} onChange={(e) => setLastOrder(e.target.value)} aria-label="Letzte Bestellung vor Schluss" data-testid="tablet-early-last">
+          {[0, 15, 30, 45, 60].map((n) => (
+            <option key={n} value={n}>
+              {n ? `${n} min vorher` : 'bis Schluss'}
+            </option>
+          ))}
+        </select>{' '}
         <button
           className="btn small"
           disabled={!from || !early}
-          onClick={() => void call('POST', '/api/v1/closed', { from, to: from, close_min: Number(early.slice(0, 2)) * 60 + Number(early.slice(3, 5)) }).then(done)}
+          onClick={() =>
+            void call('POST', '/api/v1/closed', { from, to: from, close_min: Number(early.slice(0, 2)) * 60 + Number(early.slice(3, 5)), ...(Number(lastOrder) ? { last_order_min: Number(lastOrder) } : {}) }).then(done)
+          }
           data-testid="tablet-early-add"
         >
           Eintragen
@@ -671,6 +684,59 @@ function Closed({ call }: { call: (m: 'GET' | 'POST', p: string, body?: unknown)
       </p>
       <p className="muted small">In dieser Zeit nimmt Liefo keine Bestellungen an; die Disposition sieht es im Urlaubskalender.</p>
       {err && <p className="err small">{err}</p>}
+    </details>
+  );
+}
+
+const WEEKDAYS = ['Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa', 'So'];
+
+/** Opening hours by weekday (D-645): outside them Liefo takes no orders; an empty row keeps that day open as before. */
+function OpeningHours({ call }: { call: (m: 'GET' | 'POST', p: string, body?: unknown) => Promise<{ status: number; body: unknown }> }) {
+  const [rows, setRows] = useState<{ from: string; to: string; off: boolean }[] | null>(null);
+  const [msg, setMsg] = useState('');
+  const hm = (m: number) => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
+  const load = async () => {
+    const r = await call('GET', '/api/v1/opening-hours');
+    if (r.status !== 200) return setMsg(errorText(r as Parameters<typeof errorText>[0]));
+    const h = (r.body as { hours: Record<string, [number, number] | null> | null }).hours ?? {};
+    setRows(WEEKDAYS.map((_, i) => {
+      const v = h[String(i + 1)];
+      return v === null ? { from: '', to: '', off: true } : v ? { from: hm(v[0]), to: hm(v[1]), off: false } : { from: '', to: '', off: false };
+    }));
+  };
+  const min = (t: string) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3, 5));
+  const save = async () => {
+    if (!rows) return;
+    const hours: Record<string, [number, number] | null> = {};
+    rows.forEach((r, i) => {
+      if (r.off) hours[String(i + 1)] = null;
+      else if (r.from && r.to) hours[String(i + 1)] = [min(r.from), r.to === '00:00' ? 1440 : min(r.to)];
+    });
+    const r = await call('POST', '/api/v1/opening-hours', { hours: Object.keys(hours).length ? hours : null });
+    setMsg(r.status === 200 ? 'Gespeichert: außerhalb nimmt Liefo keine Bestellungen an.' : errorText(r as Parameters<typeof errorText>[0]));
+  };
+  return (
+    <details className="tablet-today" onToggle={(e) => (e.currentTarget.open && !rows ? void load() : undefined)} data-testid="tablet-hours">
+      <summary>Öffnungszeiten</summary>
+      {rows?.map((r, i) => (
+        <p key={WEEKDAYS[i]} className="small row-btns">
+          <b style={{ display: 'inline-block', width: '2rem' }}>{WEEKDAYS[i]}</b>
+          <input type="time" step={900} value={r.from} disabled={r.off} onChange={(e) => setRows(rows.map((x, j) => (j === i ? { ...x, from: e.target.value } : x)))} aria-label={`${WEEKDAYS[i]} von`} data-testid={`tablet-hours-from-${i + 1}`} />–
+          <input type="time" step={900} value={r.to} disabled={r.off} onChange={(e) => setRows(rows.map((x, j) => (j === i ? { ...x, to: e.target.value } : x)))} aria-label={`${WEEKDAYS[i]} bis`} data-testid={`tablet-hours-to-${i + 1}`} />{' '}
+          <label>
+            <input type="checkbox" checked={r.off} onChange={(e) => setRows(rows.map((x, j) => (j === i ? { ...x, off: e.target.checked } : x)))} data-testid={`tablet-hours-off-${i + 1}`} /> Ruhetag
+          </label>
+        </p>
+      ))}
+      {rows && (
+        <p className="small row-btns">
+          <button className="btn small" onClick={() => void save()} data-testid="tablet-hours-save">
+            Speichern
+          </button>{' '}
+          <span className="muted">Leere Tage bleiben ohne Einschränkung.</span>
+        </p>
+      )}
+      {msg && <p className="small" data-testid="tablet-hours-msg">{msg}</p>}
     </details>
   );
 }

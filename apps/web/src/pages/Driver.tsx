@@ -1103,6 +1103,16 @@ function PinnedNotes() {
             </p>
           )}
           {lang !== 'de' && <p className="muted small">{tr('Originaltext auf Deutsch.')}</p>}
+          {message.choices?.length ? (
+            // answers to tap (D-647), e.g. the week to settle the time account
+            <p className="row-btns" data-testid="message-choices">
+              {message.choices.map((c, i) => (
+                <button key={c} className="btn" onClick={() => void remote.messageChoice(message.id, i).then(apply)} data-testid={`message-choice-${i}`}>
+                  {c}
+                </button>
+              ))}
+            </p>
+          ) : null}
           <p className="row-btns">
             <button className="btn small" onClick={() => void remote.messageRead(message.id).then(apply)} data-testid="message-read">
               {tr('Gelesen')}

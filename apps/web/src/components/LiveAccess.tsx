@@ -61,6 +61,10 @@ import { QrCode, QrToggle } from './Qr';
 /** DATEV lines far off the month before ticked as checked, per month on this computer (D-465): name|pno|code|value. */
 const DATEV_CHECKED_KEY = 'liefo-datev-checked';
 /** The days a driver is sick past six weeks (D-618), from the plan, for the payroll columns. */
+/** Her standard week in the night ban, minutes of the month by driver (D-651), § 18 MuSchG. */
+function motherOf(plan: { mother_block?: Record<string, Record<string, number>> } | null | undefined, month: string): Record<string, number> {
+  return Object.fromEntries(Object.entries(plan?.mother_block ?? {}).flatMap(([id, m]) => (m[month] ? [[id, m[month]]] : [])));
+}
 function unpaidOf(plan: { sick_pay?: Record<string, { unpaid: { from: string; to: string }[] }> } | null | undefined): Record<string, { from: string; to: string }[]> {
   return Object.fromEntries(Object.entries(plan?.sick_pay ?? {}).map(([id, x]) => [id, x.unpaid]));
 }
@@ -944,6 +948,7 @@ export function DayReports() {
           holidayOff: holidayOffHours(list, month),
           payout: payoutFor(list, plan?.leave_year, month),
           ...('error' in acc ? {} : { accounts: acc.accounts }),
+          mother: motherOf(plan, month),
         }),
       },
       { name: `liefo-stundenzettel-${month}.csv`, data: timesheetCsv(rows) },
@@ -1003,6 +1008,7 @@ export function DayReports() {
             holidayOff: holidayOffHours(list, month),
             payout: payoutFor(list, plan?.leave_year, month),
             ...(acc && !('error' in acc) ? { accounts: acc.accounts } : {}),
+            mother: motherOf(plan, month),
           }),
         );
         setPayrollMsg('');

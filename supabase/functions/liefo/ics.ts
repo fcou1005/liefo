@@ -25,6 +25,7 @@ export function feedIcs(
   appUrl: string,
   refresh = 'PT1H',
   leave: { from: string; to: string; half?: boolean | 'am' | 'pm' }[] = [],
+  open: { id: number; day: string; fromMin: number; toMin: number; bonusCents?: number }[] = [],
 ): string {
   const lines = [
     'BEGIN:VCALENDAR',
@@ -55,6 +56,20 @@ export function feedIcs(
       'END:VEVENT',
     );
   }
+  // open shifts he could take (D-653): free time in the calendar, gone once someone takes them
+  for (const o of [...open].sort((a, b) => a.day.localeCompare(b.day) || a.fromMin - b.fromMin))
+    lines.push(
+      'BEGIN:VEVENT',
+      `UID:liefo-open-${o.id}@liefo`,
+      `DTSTAMP:${stamp(now)}`,
+      `DTSTART:${stamp(berlinToUtc(o.day, o.fromMin))}`,
+      `DTEND:${stamp(berlinToUtc(o.day, o.toMin))}`,
+      `SUMMARY:Offene Schicht${o.bonusCents ? ` (+${(o.bonusCents / 100).toFixed(2).replace('.', '\\,')} €)` : ''}`,
+      'DESCRIPTION:Noch frei – in der Liefo-App übernehmen.',
+      `URL:${appUrl}#/driver?live=1&wish=1`,
+      'TRANSP:TRANSPARENT',
+      'END:VEVENT',
+    );
   // his leave as whole days (D-591)
   for (const r of leave) lines.push(...allDay(`liefo-leave-${driverId}-${r.from}@liefo`, now, r.from, r.to, r.half ? `Urlaub (${r.half === 'am' ? 'vormittags' : r.half === 'pm' ? 'nachmittags' : 'halber Tag'})` : 'Urlaub'));
   lines.push('END:VCALENDAR');

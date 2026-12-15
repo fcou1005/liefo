@@ -120,6 +120,7 @@ export function WeekPlanPrint({
   link,
   rates,
   youth,
+  authority,
 }: {
   days: string[];
   wishes: BoardWish[];
@@ -132,6 +133,8 @@ export function WeekPlanPrint({
   rates?: { day: string; rate: string }[];
   /** Work times and breaks of drivers under 18 (D-630), § 48 JArbSchG. */
   youth?: { name: string; shifts: string[] }[];
+  /** The supervisory authority (D-655), § 47 JArbSchG. */
+  authority?: string | null;
 }) {
   const anyOpen = open.some((o) => days.includes(o.day));
   return (
@@ -148,6 +151,11 @@ export function WeekPlanPrint({
         {youth?.length ? (
           <p data-testid="weekplan-youth">
             Jugendliche (§ 48 JArbSchG), Arbeitszeit und Pausen: {youth.map((y) => `${y.name}: ${y.shifts.join('; ')}`).join(' · ')}
+            {/* the law and the authority (D-655), § 47 */}
+            <span data-testid="weekplan-youth-law">
+              {' '}
+              · Jugendarbeitsschutzgesetz: liegt in der Zentrale aus, online unter gesetze-im-internet.de/jarbschg.{authority ? ` Aufsichtsbehörde: ${authority}.` : ''}
+            </span>
           </p>
         ) : null}
         <footer>

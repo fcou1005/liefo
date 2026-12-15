@@ -559,6 +559,11 @@ class Remote {
     return this.planCall('/driver/message-reply', { id, reply });
   }
 
+  /** One of the answers to tap (D-647). */
+  async messageChoice(id: number, choice: number): Promise<DriverPlan | { error: string }> {
+    return this.planCall('/driver/message-reply', { id, choice });
+  }
+
   /** An answer in his own words (D-420), at most 140 characters. */
   async messageReplyText(id: number, text: string): Promise<DriverPlan | { error: string }> {
     return this.planCall('/driver/message-reply', { id, text });
@@ -911,7 +916,7 @@ export interface DriverPlan {
   /** The notice to all drivers (D-302). */
   notice?: { id: number; at: number; text: string; read: boolean; must_confirm?: boolean };
   /** A message to him alone (D-321), with his quick answer (D-339). */
-  message?: { id: number; at: number; text: string; read: boolean; reply?: 'ok' | 'no' | 'call' | 'text' | null; due_at?: number; re?: string };
+  message?: { id: number; at: number; text: string; read: boolean; reply?: 'ok' | 'no' | 'call' | 'text' | null; due_at?: number; re?: string; choices?: string[] };
   /** Important notices of a year he has not confirmed (D-439). */
   instructions?: { id: number; at: number; text: string }[];
   /** "Früher anfangen" (D-326): today's start and the minutes it may move. */
