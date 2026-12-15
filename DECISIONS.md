@@ -1267,3 +1267,43 @@ Die Spalten und die Tabelle kommen mit `20261210000001_bonus_free_swap.sql` (bis
 **D-594 Sondertage als Urlaubssperre.** Kommende Sondertage mit Bedarf von Hand ohne Sperre schlägt der Urlaubskalender als Sperren vor („Als Sperren übernehmen“).
 
 **D-595 Nachträge drucken.** „Nachträge drucken“ bei den Tagesberichten: jede von Hand nachgetragene Arbeitszeit des Monats mit wer, wann, vom Fahrer eingetragen, Einwand und Antwort, für eine Prüfung (`/console/record-log`, `RecordLogPrint`).
+
+**D-596 Zeitkonto nach MiLoG.** Die Fahrerkarte rechnet das Zeitkonto zusätzlich Monat für Monat: Plusstunden über 50 % der Vertragsstunden zeigt sie als über der Grenze, und jeden Plusmonat mit dem Monatsende 12 Monate später als „auszugleichen bis“ (§ 2 Abs. 2 MiLoG; `account.milog`). Die Fahrer-App zeigt in „Mein Monat“ „Ausgleich bis …“.
+
+**D-597 Wartezeit EFZG.** Krankheit in den ersten vier Wochen nach dem Eintritt zählt im Lohn-CSV als eigene Spalte „Krank in der Wartezeit Std. (EFZG)“ statt als bezahlte Krankheit, und der Krank-Alarm nennt die Wartezeit (§ 3 Abs. 3 EFZG; `efzgWaiting`).
+
+**D-598 Ersatzruhetag per Knopf.** Beim fehlenden Ersatzruhetag schlägt der Schichtplan einen Tag mit Schicht im Fenster vor; „{Tag} frei geben“ sagt die Schicht ab, trägt die Abwesenheit ein und schreibt die Schicht als „Neu ausgeschrieben: Ersatzruhetag“ aus (`/console/replacement-rest`).
+
+**D-599 Befristung prüfen.** Die Fahrerkarte nimmt die Zahl der Verlängerungen auf; die Prüfung beim Eintritt und die 18-Uhr-Erinnerung warnen bei mehr als 2 Jahren oder mehr als drei Verlängerungen ohne Sachgrund (§ 14 Abs. 2 TzBfG; `fixedTermCheck`).
+
+**D-600 Betriebsferien senken den Bedarf.** Der Urlaubskalender zeigt bei Schließtagen eines Restaurants dessen Anteil an den Bestellungen der letzten 8 Wochen und die bestätigten Schichten; „Bedarf −x %“ senkt den Bedarf an diesen Tagen, „Fahrer mit Schicht fragen“ schickt ihnen einen Push (`/console/closed-need`, `/console/closed-offer`).
+
+**D-601 Einwände im Alarm-Push.** Der Alarm zu einem Einwand gegen eine Arbeitszeit hat den Knopf „Bleibt so“; er beantwortet den Einwand wie die Konsole und schickt dem Fahrer eine Nachricht.
+
+**D-602 Urlaubsrunde erinnern.** Sieben Tage vor Ende einer Urlaubsrunde bekommen die Fahrer ohne Wunsch einmal einen Push „Liefo: Urlaubswünsche {Jahr}“.
+
+**D-603 Untersuchung für Nachtarbeitnehmer.** Ab 10 Nachtarbeitstagen unter der Grenze vermerkt die Fahrerkarte, wann die arbeitsmedizinische Untersuchung angeboten wurde; nach 3 Jahren erinnert die 18-Uhr-Meldung 28 Tage vorher (§ 6 Abs. 3 ArbZG; `/console/night-exam`).
+
+**D-604 Teil-Löschen per Alarm-Knopf.** Ist die Frist für die App-Daten eines ausgetretenen Fahrers erreicht, hat die Erinnerung den Knopf „App-Daten löschen“; Arbeitszeiten, Stundenzettel und Lohn bleiben.
+
+**D-605 Arbeitszeit gegen Plan.** Trägt ein Fahrer selbst eine Arbeitszeit nach, nennt der Alarm die geplante Schicht und warnt, wenn sie eine halbe Stunde oder mehr vor dem Plan oder dem „Bin dabei“ beginnt oder eine Stunde länger als geplant ist (`recordCheck`).
+
+**D-606 Früher schließen.** Restaurant und Tablet können einen einzelnen Tag ab einer Uhrzeit schließen (`close_min`); Bestellungen bekommen erst ab dann 409 „Heute ab HH:MM geschlossen“.
+
+**D-607 Halbtage am Alarm-Handy.** Das Alarm-Handy zeigt „Heute Urlaub: Name (nachmittags)“, der Wochenbericht nennt halbe Tage mit ihrer Hälfte.
+
+**D-608 Probezeit-Karte.** Läuft die Probezeit noch, zeigt die Prüfung auf der Fahrerkarte die Bilanz seit dem Eintritt: Schichten, verspätet, nicht erschienen, abgesagt, Krankheitstage, Unterweisungen.
+
+**D-609 Willkommen als Häkchenliste.** Die Willkommenskarte der Fahrer-App zeigt Push, Kalender und Sprache als Liste mit Häkchen und fragt „PIN gemerkt“; das Ergebnis steht in der Eintrittsprüfung.
+
+**D-610 Jugendliche Fahrer.** Mit dem Geburtsmonat erkennt Liefo Fahrer unter 18: Schichten nur 6–20 Uhr, höchstens 8 Stunden, nicht sonn- und feiertags, am 24. und 31.12. nicht nach 14 Uhr (JArbSchG §§ 8, 14, 17, 18). Zusagen und Übernahmen dagegen lehnt der Server ab, ohne „trotzdem“.
+
+**D-611 Zeitkonto im Lohn-CSV.** Das Monats-CSV hat die Spalte „Zeitkonto Saldo Std.“ (`/console/accounts`).
+
+**D-612 Resturlaub im Herbst.** Ab Oktober schlägt der Urlaubskalender Fahrern mit Resturlaub die zwei ruhigsten Wochen bis Jahresende vor und schickt ihnen den Vorschlag als Nachricht (`leave_suggest`).
+
+**D-613 Faire Urlaubsrunde.** Wer im Vorjahr in der Runde abgelehnt wurde, bekommt Vorrang: der Plan markiert ihn, „Alle beantworten“ nimmt ihn zuerst (`leave_prio`).
+
+**D-614 Schichtplan als Kalender-Abo.** Die Disposition kann den bestätigten Schichtplan aller Fahrer als Kalender abonnieren (`/console/shift-feed`, `GET /shifts/<token>.ics`, nur Vornamen).
+
+**D-615 Lohnbüro-Paket verschlüsselt.** Mit Passwort verschlüsselt das Lohnbüro-Paket die Dateien mit AES-256 (WinZip AE-2); „liesmich.txt“ bleibt lesbar und sagt, wie man öffnet. Das Passwort geht auf anderem Weg ans Lohnbüro.

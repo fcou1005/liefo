@@ -85,6 +85,7 @@ export function LeaveRequests({ plan, onChange }: { plan: Plan; onChange: (p: Pa
           {names.get(id) ?? id} {r.half ? `${dm(r.from)} (${halfText(r.half)})` : `${dm(r.from)}–${dm(r.to)}`}
           {r.note ? ` („${r.note}“)` : ''}, gestellt {dayAt(r.at)}
           {r.round ? ' · Runde' : ''}
+          {r.round && (plan.leave_prio ?? []).includes(id) ? ' · Vorrang (letztes Jahr abgelehnt)' : ''}
           {r.days != null && (
             // what it costs and leaves (D-561)
             <span data-testid={`leave-request-cost-${r.id}`}>
@@ -342,6 +343,7 @@ export { WorktimePrint } from './WorktimePrint';
  * on leave left by itself on 1 October and 1 December (D-542).
  */
 const LEAVE_FEED_KEY = 'liefo.leaveFeed';
+const SHIFT_FEED_KEY = 'liefo.shiftFeed';
 
 export function LeaveCalendar({ plan, onChange }: { plan: Plan; onChange: (p: Partial<Plan>) => void }) {
   const b = useBridge();
@@ -366,6 +368,13 @@ export function LeaveCalendar({ plan, onChange }: { plan: Plan; onChange: (p: Pa
   const [feed, setFeed] = useState<string | null>(() => {
     try {
       return localStorage.getItem(LEAVE_FEED_KEY);
+    } catch {
+      return null;
+    }
+  });
+  const [shiftToken, setShiftToken] = useState<string | null>(() => {
+    try {
+      return localStorage.getItem(SHIFT_FEED_KEY);
     } catch {
       return null;
     }
@@ -410,6 +419,19 @@ export function LeaveCalendar({ plan, onChange }: { plan: Plan; onChange: (p: Pa
     }
   };
   const feedUrl = feed && plan.leave_feed !== false ? `${FUNCTION_URL}/leave/${feed}.ics` : '';
+  // the shift calendar (D-614), kept the same way
+  const saveShiftFeed = async (revoke: boolean) => {
+    const r = await b.shiftFeed(revoke);
+    if ('error' in r) return setMsg(r.error);
+    setShiftToken(r.token);
+    try {
+      if (r.token) localStorage.setItem(SHIFT_FEED_KEY, r.token);
+      else localStorage.removeItem(SHIFT_FEED_KEY);
+    } catch {
+      // private mode: the link is only shown now
+    }
+  };
+  const shiftUrl = shiftToken && plan.shift_feed !== false ? `${FUNCTION_URL}/shifts/${shiftToken}.ics` : '';
   const startRound = async (close: boolean) => {
     const r = await b.leaveRound(close ? null : Number(today.slice(0, 4)) + 1, roundUntil);
     if ('error' in r) return setMsg(r.error);
@@ -489,7 +511,35 @@ export function LeaveCalendar({ plan, onChange }: { plan: Plan; onChange: (p: Pa
       {(plan.closed_days ?? []).length > 0 && (
         // days a restaurant is closed (D-592): fewer drivers needed, a good time for leave
         <p className="small" data-testid="leave-calendar-closed">
-          Geschlossen: {(plan.closed_days ?? []).map((x) => `${x.name} ${dm(x.from)}–${dm(x.to)}`).join(', ')}{' '}
+          Geschlossen:{' '}
+          {(plan.closed_days ?? []).map((x) => (
+            <span key={`${x.restaurant_id}|${x.from}`} data-testid="leave-calendar-closed-item">
+              {x.name} {x.close_min != null ? `${dm(x.from)} ab ${String(Math.floor(x.close_min / 60)).padStart(2, '0')}:${String(x.close_min % 60).padStart(2, '0')}` : `${dm(x.from)}–${dm(x.to)}`}
+              {x.share != null && ` (≈ ${Math.round(x.share * 100)} % der Bestellungen)`}
+              {x.shifts ? ` · ${x.shifts} ${x.shifts === 1 ? 'Schicht' : 'Schichten'}` : ''}{' '}
+              {x.share ? (
+                // the need lowered by its share, the drivers with shifts told (D-600)
+                <button
+                  className="btn small"
+                  onClick={() =>
+                    void b.closedNeed(x.restaurant_id, x.from).then((r) => {
+                      if ('error' in r) return setMsg(r.error);
+                      setMsg(r.message);
+                      onChange(r);
+                    })
+                  }
+                  data-testid="leave-calendar-closed-need"
+                >
+                  Bedarf −{Math.round(x.share * 100)} %
+                </button>
+              ) : null}{' '}
+              {x.shifts ? (
+                <button className="btn small" onClick={() => void b.closedOffer(x.restaurant_id, x.from).then((r) => setMsg('error' in r ? r.error : r.message))} data-testid="leave-calendar-closed-offer">
+                  Fahrer mit Schicht fragen
+                </button>
+              ) : null}{' '}
+            </span>
+          ))}
           <button
             className="btn small"
             onClick={() =>
@@ -568,6 +618,47 @@ export function LeaveCalendar({ plan, onChange }: { plan: Plan; onChange: (p: Pa
           </span>
         )}
       </div>
+      {(plan.leave_suggest ?? []).length > 0 && (
+        // leave left in autumn: the quietest weeks (D-612)
+        <p className="small" data-testid="leave-suggest">
+          Resturlaub, ruhige Wochen {(plan.leave_suggest ?? [])[0]!.weeks.map((w) => `${dm(w.from)}–${dm(w.to)}`).join(' und ')}:{' '}
+          {(plan.leave_suggest ?? []).map((x) => (
+            <span key={x.driver_id} data-testid="leave-suggest-item">
+              {names.get(x.driver_id) ?? x.driver_id} {String(x.left).replace('.', ',')} Tage{' '}
+              <button
+                className="btn small"
+                onClick={() =>
+                  void b
+                    .driverMessage(
+                      x.driver_id,
+                      `Du hast noch ${String(x.left).replace('.', ',')} Urlaubstage. Ruhige Wochen dafür: ${x.weeks.map((w) => `${dm(w.from)}–${dm(w.to)}`).join(' oder ')} – trag deinen Wunsch in „Mein Monat“ ein.`,
+                    )
+                    .then((r) => setMsg('error' in r ? r.error : `Vorschlag an ${names.get(x.driver_id) ?? x.driver_id} geschickt.`))
+                }
+                data-testid="leave-suggest-send"
+              >
+                vorschlagen
+              </button>{' '}
+            </span>
+          ))}
+        </p>
+      )}
+      <p className="small row-btns" data-testid="shift-feed">
+        Schichtplan als Kalender-Abo:{' '}
+        {shiftUrl ? (
+          <>
+            <code data-testid="shift-feed-url">{shiftUrl}</code> <Copy text={shiftUrl} />{' '}
+            <button className="btn small" onClick={() => void saveShiftFeed(true)} data-testid="shift-feed-revoke">
+              Link sperren
+            </button>
+          </>
+        ) : (
+          <button className="btn small" onClick={() => void saveShiftFeed(false)} data-testid="shift-feed-make">
+            Link erzeugen
+          </button>
+        )}{' '}
+        <span className="muted">alle bestätigten Schichten, eine Woche zurück und vier voraus, nur Vornamen</span>
+      </p>
       <p className="small row-btns" data-testid="leave-feed">
         Urlaub als Kalender-Abo:{' '}
         {feedUrl ? (

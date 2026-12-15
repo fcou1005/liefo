@@ -33,7 +33,7 @@ import type { CallResult, DriverAction } from '../sim/protocol';
 import { useMeta, useMirror } from '../state/mirror';
 import { clock, DRIVER_COLORS, DRIVER_LABELS, euro, VEHICLE_ICONS, VEHICLE_LABELS } from '../ui/format';
 import { DEMO_DRIVERS, DEMO_PINS } from '../ui/demo';
-import { dirOf, isLang, LANGS, setLang, tr, trf, useLang } from '../ui/lang';
+import { currentLang, dirOf, isLang, LANGS, setLang, tr, trf, useLang } from '../ui/lang';
 
 const KEY = 'liefo-driver';
 
@@ -1525,22 +1525,7 @@ function ShiftWishes() {
   };
   return (
     <>
-    {plan?.welcome && (
-      // the welcome after the entry, once (D-587): the first shift and the instructions still open
-      <div className="drv-special" data-testid="driver-welcome">
-        <b>{tr('Willkommen bei Liefo!')}</b>{' '}
-        {plan.welcome.next_shift && (
-          <span data-testid="driver-welcome-shift">
-            {trf('Deine erste Schicht: {day} {from}–{to}.', { day: dateLabel(plan.welcome.next_shift.day), from: hhmm(plan.welcome.next_shift.from_min), to: hhmm(plan.welcome.next_shift.to_min) })}{' '}
-          </span>
-        )}
-        {plan.welcome.instructions && <span className="warn">{plan.welcome.instructions}. </span>}
-        <span className="small">{tr('So geht es: Wünsche unter „Meine Wünsche“ eintragen, bestätigte Schichten stehen oben, krank melden mit dem roten Knopf. Fragen? Schreib der Disposition.')}</span>{' '}
-        <button className="btn small" onClick={() => void remote.welcomeDone().then(apply)} data-testid="driver-welcome-done">
-          {tr('Verstanden')}
-        </button>
-      </div>
-    )}
+    {plan?.welcome && <WelcomeCard welcome={plan.welcome} apply={apply} />}
     <SickButton apply={apply} away={!!plan?.away_today} auDue={plan?.au_due} inLeave={(plan?.leave_soon ?? []).some((r) => r.from <= berlinToday() && r.to >= berlinToday())} childSick={plan?.child_sick} />
     {coming.length > 0 && (
       <div className="drv-special" data-testid="driver-special">
@@ -1898,6 +1883,47 @@ function FreeToday({ plan, apply }: { plan: DriverPlan; apply: (r: DriverPlan | 
 const share = (x: { shifts: number; on_time: number } | undefined) => (x && x.shifts ? `${Math.round((x.on_time / x.shifts) * 100)} %` : '–');
 
 const CAL_KEY = 'liefo-calendar';
+
+/**
+ * The welcome after the entry, once (D-587): the first shift, the instructions still open, and what to tick (D-609):
+ * push on, the calendar, the PIN kept. The console sees what he ticked.
+ */
+function WelcomeCard({ welcome, apply }: { welcome: NonNullable<DriverPlan['welcome']>; apply: (r: DriverPlan | { error: string }) => void }) {
+  const [pin, setPin] = useState(false);
+  const dateLabel = (d: string) => new Date(`${d}T12:00:00Z`).toLocaleDateString('de-DE', { weekday: 'short', day: '2-digit', month: '2-digit', timeZone: 'Europe/Berlin' });
+  const calendar = (() => {
+    try {
+      return !!localStorage.getItem(CAL_KEY);
+    } catch {
+      return false;
+    }
+  })();
+  return (
+    <div className="drv-special" data-testid="driver-welcome">
+      <b>{tr('Willkommen bei Liefo!')}</b>{' '}
+      {welcome.next_shift && (
+        <span data-testid="driver-welcome-shift">
+          {trf('Deine erste Schicht: {day} {from}–{to}.', { day: dateLabel(welcome.next_shift.day), from: hhmm(welcome.next_shift.from_min), to: hhmm(welcome.next_shift.to_min) })}{' '}
+        </span>
+      )}
+      {welcome.instructions && <span className="warn">{welcome.instructions}. </span>}
+      <span className="small">{tr('So geht es: Wünsche unter „Meine Wünsche“ eintragen, bestätigte Schichten stehen oben, krank melden mit dem roten Knopf. Fragen? Schreib der Disposition.')}</span>
+      <span className="small" data-testid="driver-welcome-checks">
+        <br />
+        {welcome.push ? '✓' : '·'} {welcome.push ? tr('Push ist an') : tr('Push noch aus: unten „Benachrichtigungen aktivieren“')}
+        <br />
+        {calendar ? '✓' : '·'} {calendar ? tr('Kalender abonniert') : tr('Kalender: unter „Meine Woche“ abonnieren (freiwillig)')}
+        <br />
+        <label>
+          <input type="checkbox" checked={pin} onChange={(e) => setPin(e.target.checked)} data-testid="driver-welcome-pin" /> {tr('Meine PIN habe ich mir gemerkt')}
+        </label>
+      </span>{' '}
+      <button className="btn small" onClick={() => void remote.welcomeDone({ pin, calendar, lang: currentLang() }).then(apply)} data-testid="driver-welcome-done">
+        {tr('Verstanden')}
+      </button>
+    </div>
+  );
+}
 
 /**
  * Calendar subscription (D-153): a read-only link the phone's calendar fetches by itself, so changes and call-offs
@@ -2292,6 +2318,13 @@ function MyMonth() {
             diff: `${data.account.month.diff_min >= 0 ? '+' : '−'}${hoursOf(Math.abs(data.account.month.diff_min))}`,
             year: `${data.account.year.diff_min >= 0 ? '+' : '−'}${hoursOf(Math.abs(data.account.year.diff_min))}`,
           })}
+          {(data.account.milog?.open ?? []).length > 0 && (
+            // what is to be settled when (D-596), § 2 (2) MiLoG
+            <span data-testid="month-account-open">
+              {' '}
+              {trf('Ausgleich bis {by}: {h}.', { by: data.account.milog!.open[0]!.by.split('-').reverse().join('.'), h: hoursOf(data.account.milog!.open[0]!.min) })}
+            </span>
+          )}
         </p>
       )}
       {data?.child_sick && (

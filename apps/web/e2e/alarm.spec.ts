@@ -370,3 +370,23 @@ test('the alarm phone enters missing work time and grants leave against the rule
   await expect(today.getByTestId('alarm-today-note')).toHaveText('Urlaub eingetragen, der Fahrer hat eine Nachricht.');
   expect(sent[1]).toEqual({ path: '/alarm/today-leave', body: { endpoint: 'https://push.example.test/alarm-e2e', driver_id: 'drv_can', id: 78, ok: true, force: true } });
 });
+
+test('the alarm phone names who is on leave today, half days with their half (D-607)', async ({ page }) => {
+  await page.clock.install({ time: new Date('2026-12-08T15:00:00Z') });
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'serviceWorker', {
+      configurable: true,
+      value: { ready: Promise.resolve({ pushManager: { getSubscription: async () => ({ endpoint: 'https://push.example.test/alarm-e2e' }) } }), register: async () => ({}) },
+    });
+  });
+  await page.route('**/functions/v1/liefo/**', async (route) => {
+    const req = route.request();
+    const path = new URL(req.url()).pathname.replace(/.*\/liefo/, '');
+    if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': '*' } });
+    const body = path === '/alarm/today' ? { day: '2026-12-08', shifts: [{ first_name: 'Ida', from_min: 660, to_min: 900, state: 'unterwegs' }], open: [], leave_today: [{ name: 'Lea', half: 'pm' }, { name: 'Can' }] } : {};
+    return route.fulfill({ status: 200, contentType: 'application/json', headers: { 'access-control-allow-origin': '*' }, body: JSON.stringify(body) });
+  });
+  await page.goto('./#/alarm');
+  await expect(page.getByTestId('alarm-leave-today')).toHaveText('Heute Urlaub: Lea (nachmittags), Can');
+  await page.getByTestId('alarm-leave-today').screenshot({ path: 'test-results/alarm-leave-44.png' });
+});

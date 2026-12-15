@@ -1979,3 +1979,55 @@ test('driver app live: the welcome after the entry, the leave round, the morning
   await expect.poll(() => calls.find((c) => c.path === '/driver/leave-request')?.body).toEqual({ from_day: '2027-03-02', to_day: '2027-03-02', half: 'am' });
   await expect(lr).toContainText('02.03. (vormittags) (0,5 Tage): offen');
 });
+
+test('driver app live: the welcome ticked and what is to settle on the time account (D-596, D-609)', async ({ page }) => {
+  const calls: { path: string; body: Record<string, unknown> }[] = [];
+  let plan: Record<string, unknown> = { wishes: [], offers: [], open_shifts: [], welcome: { entry: '2026-12-20', push: false, instructions: null, next_shift: { day: '2026-12-23', from_min: 660, to_min: 900 } } };
+  await page.route('**/functions/v1/liefo/**', async (route) => {
+    const req = route.request();
+    const path = new URL(req.url()).pathname.replace(/.*\/liefo/, '');
+    if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': '*' } });
+    const json = (b: unknown) => route.fulfill({ status: 200, contentType: 'application/json', headers: { 'access-control-allow-origin': '*' }, body: JSON.stringify(b) });
+    const body = req.postData() ? (JSON.parse(req.postData() as string) as Record<string, unknown>) : {};
+    calls.push({ path, body });
+    if (path === '/driver/login') return json({ token: 'drv-token-e2e', driver_id: 'drv_lea', topic: 'drv-e2e' });
+    if (path === '/driver/state') return json({ now: 50_000, epoch_ms: Date.UTC(2026, 11, 22, 11), console_online: true, tables: { drivers: [driver], vehicles: [{ id: 'veh_lea', type: 'bike', speedFactor: 1, capacity: 2 }] } });
+    if (path === '/driver/cash') return json({ day: '2026-12-22', collected_cents: 0, shift_cents: 0, handed_cents: 0 });
+    if (path === '/driver/welcome-done') {
+      plan = { wishes: [], offers: [], open_shifts: [] };
+      return json(plan);
+    }
+    if (path === '/driver/month')
+      return json({
+        month: '2026-12',
+        months: ['2026-12'],
+        days: [],
+        ack: null,
+        cash: { collected_cents: 0, handed_cents: 0 },
+        cash_ack: null,
+        leave: null,
+        topup_cents: 0,
+        child_sick: null,
+        account: {
+          week_min: 600,
+          month: { due_min: 2000, done_min: 1880, diff_min: -120 },
+          year: { due_min: 26000, done_min: 27700, diff_min: 1700 },
+          milog: { over: [], open: [{ month: '2026-11', min: 1700, by: '2027-11-30' }], balance_min: 1700 },
+        },
+      });
+    return json({ ...plan, running: false });
+  });
+  await page.clock.install({ time: new Date('2026-12-22T09:00:00Z') });
+  await page.goto('./#/driver?live=1');
+  for (const k of '1001') await page.getByRole('button', { name: k, exact: true }).click();
+  const w = page.getByTestId('driver-welcome');
+  await expect(w.getByTestId('driver-welcome-checks')).toContainText('· Push noch aus: unten „Benachrichtigungen aktivieren“');
+  await w.getByTestId('driver-welcome-pin').check();
+  await w.screenshot({ path: 'test-results/driver-welcome-44.png' });
+  await w.getByTestId('driver-welcome-done').click();
+  await expect.poll(() => calls.find((c) => c.path === '/driver/welcome-done')?.body).toEqual({ pin: true, calendar: false, lang: 'de' });
+  await expect(page.getByTestId('driver-welcome')).toHaveCount(0);
+  const month = page.getByTestId('driver-month');
+  await month.locator('> summary').click();
+  await expect(month.getByTestId('month-account-open')).toHaveText(' Ausgleich bis 30.11.2027: 28,3 h.');
+});

@@ -9,7 +9,7 @@ import { berlinDay } from '../ui/day';
 import { dayReportCsv, driverTrend, LATE_START_MIN, planCheck, type DayDriver, type DayHour, type DayReport } from '../ui/dayReport';
 import { downloadCsv, monthSettlement, reportMonths, settlementCsv } from '../ui/settlement';
 import { euro } from '../ui/format';
-import { downloadZip, zipFiles } from '../ui/zip';
+import { downloadZip, zipFiles, zipFilesAes } from '../ui/zip';
 import { Copy } from './Copy';
 import { DayTrend } from './DayTrend';
 import { MonthStatement } from './MonthStatement';
@@ -905,6 +905,8 @@ export function DayReports() {
   // cash confirmed by the drivers for the receipts (D-444)
   const [cashAcks, setCashAcks] = useState<Record<string, Record<string, CashAck>> | undefined>(undefined);
   const [payrollMsg, setPayrollMsg] = useState('');
+  // a password for the package (D-615): only in this field, never kept
+  const [zipPass, setZipPass] = useState('');
   // the month handed to the payroll (D-379): its sums then, and what can be closed now
   const [closed, setClosed] = useState<{
     month: string;
@@ -919,7 +921,9 @@ export function DayReports() {
     if (!list) return;
     const p = await b.wishes();
     const plan = 'error' in p ? null : p;
-    const rows = timesheet(list, month, acks, { floors: plan?.wage_floor });
+    // sick in the waiting time (D-597), the time accounts (D-611)
+    const rows = timesheet(list, month, acks, { floors: plan?.wage_floor, entries: plan?.employment });
+    const acc = await b.accounts(month);
     const personnel = plan?.personnel_no ?? {};
     const last = new Date(Date.UTC(Number(month.slice(0, 4)), Number(month.slice(5, 7)), 0)).toISOString().slice(0, 10);
     const wt = await b.worktime({ from: `${month}-01`, to: last });
@@ -934,6 +938,7 @@ export function DayReports() {
           leave: leaveForMonth(list, plan?.leave, month, plan?.work_days),
           holidayOff: holidayOffHours(list, month),
           payout: payoutFor(list, plan?.leave_year, month),
+          ...('error' in acc ? {} : { accounts: acc.accounts }),
         }),
       },
       { name: `liefo-stundenzettel-${month}.csv`, data: timesheetCsv(rows) },
@@ -950,9 +955,11 @@ export function DayReports() {
     // what is in it (D-589), and the package noted in the privacy log
     const at = Date.now();
     const names = files.map((f) => f.name);
-    downloadZip(`liefo-lohnbuero-${month}.zip`, zipFiles([{ name: 'liesmich.txt', data: payrollReadme(month, names, at, browserLabel()) }, ...files]));
-    const noted = await b.payrollHandover(month, names);
-    setPayrollMsg(`Lohnbüro-Paket ${month}: liesmich.txt, ${names.join(', ')}.${'error' in noted ? '' : ' Im Datenschutz-Protokoll vermerkt.'}`);
+    const readme = { name: 'liesmich.txt', data: payrollReadme(month, names, at, browserLabel(), !!zipPass) };
+    // with a password: AES-256 as WinZip has it, the note stays readable (D-615)
+    downloadZip(`liefo-lohnbuero-${month}.zip`, zipPass ? await zipFilesAes([{ ...readme, plain: true }, ...files], zipPass) : zipFiles([readme, ...files]));
+    const noted = await b.payrollHandover(month, zipPass ? [...names, '(mit Passwort)'] : names);
+    setPayrollMsg(`Lohnbüro-Paket ${month}${zipPass ? ' mit Passwort (AES-256)' : ''}: liesmich.txt, ${names.join(', ')}.${'error' in noted ? '' : ' Im Datenschutz-Protokoll vermerkt.'}${zipPass ? ' Das Passwort auf anderem Weg weitergeben, z. B. am Telefon.' : ''}`);
   };
   // the year of all drivers (D-588) and every entry by hand of the month to print (D-595)
   const yearAccounts = async () => {
@@ -970,10 +977,12 @@ export function DayReports() {
     // the break rule from the shift plan's settings (D-246), the personnel numbers (D-336) and the eAU (D-359)
     const p = await b.wishes();
     const plan = 'error' in p ? null : p;
-    // up to a guaranteed wage (D-522)
-    const rows = timesheet(list, month, acks, { floors: plan?.wage_floor });
+    // up to a guaranteed wage (D-522), sick in the waiting time (D-597)
+    const rows = timesheet(list, month, acks, { floors: plan?.wage_floor, entries: plan?.employment });
     const personnel = plan?.personnel_no ?? {};
     const eauMissing = eauMissingDays(plan?.eau);
+    // the time accounts (D-611)
+    const acc = kind === 'csv' && opts.perMonth ? await b.accounts(month) : null;
     const run = () => {
       setCheck(null);
       if (kind === 'csv') {
@@ -988,6 +997,7 @@ export function DayReports() {
             leave: leaveForMonth(list, plan?.leave, month, plan?.work_days),
             holidayOff: holidayOffHours(list, month),
             payout: payoutFor(list, plan?.leave_year, month),
+            ...(acc && !('error' in acc) ? { accounts: acc.accounts } : {}),
           }),
         );
         setPayrollMsg('');
@@ -1155,6 +1165,16 @@ export function DayReports() {
           <button className="btn small" title="Lohn-CSV, Stundenzettel, Arbeitszeiten und (mit Berater- und Mandanten-Nr.) DATEV des Monats in einer ZIP-Datei" onClick={() => void payrollZip()} data-testid="payroll-zip">
             Lohnbüro-Paket (ZIP)
           </button>{' '}
+          <input
+            type="password"
+            value={zipPass}
+            onChange={(e) => setZipPass(e.target.value)}
+            placeholder="Passwort (optional)"
+            autoComplete="new-password"
+            aria-label="Passwort fürs Lohnbüro-Paket"
+            style={{ width: '9rem' }}
+            data-testid="payroll-zip-pass"
+          />{' '}
           <button className="btn small" title="Je Fahrer und Monat Tage, Stunden, Verdienst, Krank- und Urlaubstage des Jahres, für den Jahresabschluss im Lohnbüro" onClick={() => void yearAccounts()} data-testid="year-accounts-csv">
             Jahreskonten {month.slice(0, 4)} (CSV)
           </button>{' '}

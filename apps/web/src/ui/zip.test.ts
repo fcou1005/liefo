@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { crc32, zipFiles } from './zip';
+import { crc32, zipFiles, zipFilesAes } from './zip';
 
 describe('the payroll office package (D-574)', () => {
   it('computes CRC-32 as ZIP does', () => {
@@ -33,5 +33,30 @@ describe('the payroll office package (D-574)', () => {
       p += 46 + nameLen;
     }
     expect(found).toEqual({ 'liefo-lohn-2026-11.csv': 'Monat;Fahrer\r\n11.2026;"Lea"\r\n', 'ä.txt': 'Grüße' });
+  });
+});
+
+describe('the package with a password (D-615)', () => {
+  it('encrypts as WinZip AES-256 (AE-2), with the verifier, the cipher and the code of an independent reference', async () => {
+    const data = 'Hallo Welt – Lohn 12/2026, 40 Bytes lang!';
+    const zip = await zipFilesAes([{ name: 'liesmich.txt', data: 'Hallo', plain: true }, { name: 'lohn.csv', data }], 'geheim', new Date(2026, 11, 15, 10, 0), [Uint8Array.from({ length: 16 }, (_, i) => i + 1)]);
+    const v = new DataView(zip.buffer);
+    // the plain note first, stored
+    expect(v.getUint16(8, true)).toBe(0);
+    const second = 30 + 'liesmich.txt'.length + 5;
+    expect(v.getUint32(second, true)).toBe(0x04034b50);
+    expect(v.getUint16(second + 6, true)).toBe(0x0801);
+    expect(v.getUint16(second + 8, true)).toBe(99);
+    expect(v.getUint32(second + 14, true)).toBe(0);
+    const bytes = new TextEncoder().encode(data);
+    expect(v.getUint32(second + 18, true)).toBe(16 + 2 + bytes.length + 10);
+    expect(v.getUint32(second + 22, true)).toBe(bytes.length);
+    const at = second + 30 + 'lohn.csv'.length;
+    const hex = (a: Uint8Array) => [...a].map((x) => x.toString(16).padStart(2, '0')).join('');
+    expect(hex(zip.slice(at, at + 11))).toBe('0199070002004145030000');
+    const body = zip.slice(at + 11, at + 11 + 16 + 2 + bytes.length + 10);
+    expect(hex(body.slice(16, 18))).toBe('b66b');
+    expect(hex(body.slice(18, 18 + bytes.length))).toBe('fb37eec15986b9bc0bfbc860f61dc937da14cf6f5e14143a44d44567992118af5313f4610ff161e4341e8c');
+    expect(hex(body.slice(18 + bytes.length))).toBe('944c74b824998e3a0756');
   });
 });

@@ -124,6 +124,8 @@ interface TodayAlarm {
   leave_open?: { driver_id: string; name: string; id: number; from: string; to: string; note?: string; half?: boolean | 'am' | 'pm'; rule?: string }[];
   /** Shifts of 7 days without work time, entered here (D-570). */
   record_gaps?: { day: string; driver_id: string; name: string; due: string }[];
+  /** On leave today, half days with their half (D-607). */
+  leave_today?: { name: string; half?: boolean | 'am' | 'pm' }[];
 }
 
 const hm = (m: number) => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
@@ -268,6 +270,12 @@ export function TodayShifts() {
         <p className="small warn" data-testid="alarm-today-due">
           Antwort überfällig:{' '}
           {view.due_late.map((x) => `${x.name} (bis ${new Date(x.due_at).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Berlin' })})`).join(', ')}
+        </p>
+      )}
+      {(view?.leave_today ?? []).length > 0 && (
+        // who is on leave today (D-607): a half day with its half
+        <p className="small" data-testid="alarm-leave-today">
+          Heute Urlaub: {view!.leave_today!.map((x) => `${x.name}${x.half ? ` (${x.half === 'am' ? 'vormittags' : x.half === 'pm' ? 'nachmittags' : 'halber Tag'})` : ''}`).join(', ')}
         </p>
       )}
       {view?.todo && view.todo.length > 0 && (

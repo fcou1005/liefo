@@ -383,6 +383,12 @@ const TEXTS: Record<string, [string, string, string]> = {
     'طريقة العمل: أدخل رغباتك في „رغباتي“، الورديات المؤكدة في الأعلى، أبلغ عن المرض بالزر الأحمر. أسئلة؟ اكتب للإرسال.',
   ],
   'Verstanden': ['Got it', 'Anladım', 'فهمت'],
+  'Push ist an': ['Push is on', 'Bildirimler açık', 'الإشعارات مفعلة'],
+  'Push noch aus: unten „Benachrichtigungen aktivieren“': ['Push still off: "Turn on notifications" below', 'Bildirimler kapalı: aşağıda „Bildirimleri etkinleştir“', 'الإشعارات متوقفة: „تفعيل الإشعارات“ في الأسفل'],
+  'Kalender abonniert': ['Calendar subscribed', 'Takvim abone', 'التقويم مشترك'],
+  'Kalender: unter „Meine Woche“ abonnieren (freiwillig)': ['Calendar: subscribe under "My week" (optional)', 'Takvim: „Haftam“ altında abone ol (isteğe bağlı)', 'التقويم: اشترك في „أسبوعي“ (اختياري)'],
+  'Meine PIN habe ich mir gemerkt': ['I have memorised my PIN', 'PIN kodumu ezberledim', 'حفظت رمز PIN الخاص بي'],
+  'Ausgleich bis {by}: {h}.': ['To settle by {by}: {h}.', '{by} tarihine kadar denkleştirilecek: {h}.', 'للتسوية حتى {by}: {h}.'],
 };
 
 const COL: Record<Exclude<Lang, 'de'>, 0 | 1 | 2> = { en: 0, tr: 1, ar: 2 };

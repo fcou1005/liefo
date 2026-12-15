@@ -755,3 +755,36 @@ test('the restaurant enters its closed days on the tablet (D-592)', async ({ pag
   await box.getByRole('button', { name: 'Betriebsferien ab 24.12. entfernen' }).click();
   await expect(box.getByTestId('tablet-closed-row')).toHaveCount(0);
 });
+
+test('the restaurant closes one day early on the tablet (D-606)', async ({ page }) => {
+  const calls: { path: string; body: unknown }[] = [];
+  let closed: { from: string; to: string; close_min?: number }[] = [];
+  await page.route('**/functions/v1/liefo/**', async (route) => {
+    const req = route.request();
+    const path = new URL(req.url()).pathname.replace(/.*\/liefo/, '');
+    if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': '*' } });
+    const json = (body: unknown) => route.fulfill({ status: 200, contentType: 'application/json', headers: { 'access-control-allow-origin': '*', 'access-control-expose-headers': 'x-liefo-console', 'x-liefo-console': 'online' }, body: JSON.stringify(body) });
+    const body = req.postData() ? (JSON.parse(req.postData() as string) as Record<string, unknown>) : {};
+    calls.push({ path, body });
+    if (path === '/api/v1/restaurant') return json({ id: 'rst_burgerwerk', name: 'Burgerwerk Rotebühl', paused_until: null, extra_prep_min: 0 });
+    if (path === '/api/v1/orders') return json({ orders: [] });
+    if (path === '/api/v1/today') return json({ orders: 0, delivered: 0, drivers_today: [], drivers_missing: [] });
+    if (path === '/api/v1/closed' && req.method() === 'POST') {
+      closed = [...closed, { from: String(body.from), to: String(body.to), ...(body.close_min != null ? { close_min: Number(body.close_min) } : {}) }];
+      return json({ closed });
+    }
+    if (path === '/api/v1/closed') return json({ closed });
+    return json({});
+  });
+  await page.clock.install({ time: new Date('2026-12-08T10:00:00Z') });
+  await page.goto('./#/tablet?key=lk_burgerwerk_fix_test');
+  const box = page.getByTestId('tablet-closed');
+  await box.locator('summary').click();
+  await expect(box).toContainText('Keine eingetragen.');
+  await box.getByTestId('tablet-early-day').fill('2026-12-24');
+  await box.getByTestId('tablet-early-time').fill('14:00');
+  await box.getByTestId('tablet-early-add').click();
+  await expect.poll(() => calls.find((c) => c.path === '/api/v1/closed' && (c.body as { close_min?: number }).close_min)?.body).toEqual({ from: '2026-12-24', to: '2026-12-24', close_min: 840 });
+  await expect(box.getByTestId('tablet-closed-row')).toHaveText('24.12. ab 14:00 geschlossen ×');
+  await box.screenshot({ path: 'test-results/tablet-early-44.png' });
+});

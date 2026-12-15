@@ -695,8 +695,38 @@ class LiveBridge {
     return r.status === 200 ? r.body : { error: errorText(r) };
   }
   /** What is still to do at the entry and the exit of a driver (D-564, D-565). */
-  async driverCheck(driverId: string): Promise<{ entry: CheckItem[]; exit: CheckItem[] } | { error: string }> {
-    const r = await this.post<{ entry: CheckItem[]; exit: CheckItem[] }>('/console/driver-check', { driver_id: driverId });
+  async driverCheck(driverId: string): Promise<{ entry: CheckItem[]; exit: CheckItem[]; probation?: ProbationView } | { error: string }> {
+    const r = await this.post<{ entry: CheckItem[]; exit: CheckItem[]; probation?: ProbationView }>('/console/driver-check', { driver_id: driverId });
+    return r.status === 200 ? r.body : { error: errorText(r) };
+  }
+  /** A planned working day as the replacement day off (D-598): the shift goes to the others. */
+  async replacementRest(driverId: string, day: string): Promise<(ShiftPlan & { message: string }) | { error: string }> {
+    const r = await this.post<ShiftPlan & { message: string }>('/console/replacement-rest', { driver_id: driverId, day });
+    return r.status === 200 ? r.body : { error: errorText(r) };
+  }
+  /** The need on closed days lowered by the restaurant's share (D-600). */
+  async closedNeed(restaurantId: string, from: string): Promise<(ShiftPlan & { message: string }) | { error: string }> {
+    const r = await this.post<ShiftPlan & { message: string }>('/console/closed-need', { restaurant_id: restaurantId, from });
+    return r.status === 200 ? r.body : { error: errorText(r) };
+  }
+  /** The drivers with shifts on closed days told (D-600). */
+  async closedOffer(restaurantId: string, from: string): Promise<{ asked: number; message: string } | { error: string }> {
+    const r = await this.post<{ asked: number; message: string }>('/console/closed-offer', { restaurant_id: restaurantId, from });
+    return r.status === 200 ? r.body : { error: errorText(r) };
+  }
+  /** The night worker's medical check offered (D-603); null removes it. */
+  async nightExam(driverId: string, day: string | null): Promise<{ night_exam: { day: string; due: string } | null } | { error: string }> {
+    const r = await this.post<{ night_exam: { day: string; due: string } | null }>('/console/night-exam', { driver_id: driverId, day });
+    return r.status === 200 ? r.body : { error: errorText(r) };
+  }
+  /** The time accounts of a month for the payroll (D-611), minutes. */
+  async accounts(month: string): Promise<{ month: string; accounts: Record<string, { week_min: number; month_min: number; year_min: number; balance_min: number }> } | { error: string }> {
+    const r = await this.post<{ month: string; accounts: Record<string, { week_min: number; month_min: number; year_min: number; balance_min: number }> }>('/console/accounts', { month });
+    return r.status === 200 ? r.body : { error: errorText(r) };
+  }
+  /** All confirmed shifts as a calendar link (D-614); a new one stops the old. */
+  async shiftFeed(revoke = false): Promise<{ token: string | null } | { error: string }> {
+    const r = await this.post<{ token: string | null }>('/console/shift-feed', revoke ? { revoke: true } : {});
     return r.status === 200 ? r.body : { error: errorText(r) };
   }
   /** A driver's year per month (D-569). */
@@ -738,7 +768,7 @@ class LiveBridge {
     driverId: string,
     entry: string | null | undefined,
     exit: string | null | undefined,
-    more: { probation?: string | null; contractEnd?: string | null } = {},
+    more: { probation?: string | null; contractEnd?: string | null; extensions?: number | null; born?: string | null } = {},
   ): Promise<{ employment: Record<string, Employment>; after_exit?: { driver_id: string; day: string }[] } | { error: string }> {
     const r = await this.post<{ employment: Record<string, Employment>; after_exit?: { driver_id: string; day: string }[] }>('/console/employment', {
       driver_id: driverId,
@@ -746,6 +776,8 @@ class LiveBridge {
       ...(exit !== undefined ? { exit_day: exit } : {}),
       ...(more.probation !== undefined ? { probation_day: more.probation } : {}),
       ...(more.contractEnd !== undefined ? { contract_end_day: more.contractEnd } : {}),
+      ...(more.extensions !== undefined ? { extensions: more.extensions } : {}),
+      ...(more.born !== undefined ? { born: more.born } : {}),
     });
     return r.status === 200 ? r.body : { error: errorText(r) };
   }
@@ -1828,11 +1860,26 @@ export interface ShiftPlan {
   record_disputes?: RecordDispute[];
   carry_notice_year?: number | null;
   /** Sundays and holidays worked without a replacement day off (D-580), agreed hours (D-581), the leave round (D-582), closed restaurants (D-592), the leave calendar on (D-591). */
-  replacement_rest?: { driver_id: string; day: string; until: string; kind: 'sunday' | 'holiday' }[];
+  replacement_rest?: { driver_id: string; day: string; until: string; kind: 'sunday' | 'holiday'; suggest?: string | null }[];
   contract_hours?: Record<string, { from: string; weekMin: number }>;
   leave_round?: LeaveRound | null;
-  closed_days?: { restaurant_id: string; name: string; from: string; to: string }[];
+  closed_days?: { restaurant_id: string; name: string; from: string; to: string; close_min?: number; share?: number | null; shifts?: number }[];
   leave_feed?: boolean;
+  /** Refused last year, first in the round (D-613); quiet weeks for leave left in autumn (D-612); the shift calendar on (D-614). */
+  leave_prio?: string[];
+  leave_suggest?: { driver_id: string; left: number; weeks: { from: string; to: string; load: number }[] }[];
+  shift_feed?: boolean;
+}
+/** The probation at a glance (D-608). */
+export interface ProbationView {
+  until: string;
+  days_left: number;
+  shifts: number;
+  late: number;
+  missed: number;
+  cancelled: number;
+  sick: number;
+  instructions: string | null;
 }
 
 /** Half a day (D-571): in the morning or afternoon (D-583); true is either. */
@@ -1849,6 +1896,9 @@ export interface Employment {
   exit?: string;
   probation?: string;
   contractEnd?: string;
+  /** Extensions of the fixed term (D-599), month of birth (D-610). */
+  extensions?: number;
+  born?: string;
 }
 /** The round for next year's leave (D-582). */
 export interface LeaveRound {
@@ -1866,6 +1916,8 @@ export interface TimeAccountView {
   week_min: number;
   month: TimeAccount;
   year: TimeAccount;
+  /** § 2 (2) MiLoG (D-596): months over half the agreed time, hours to settle by when. */
+  milog?: { over: { month: string; plus_min: number; cap_min: number }[]; open: { month: string; min: number; by: string }[]; balance_min: number };
 }
 /** An entry by hand (D-595). */
 export interface RecordLogRow {
@@ -2100,6 +2152,8 @@ export interface DriverYear {
   /** Days with night work this year, and from how many a night worker (D-584). */
   night_days?: number;
   night_worker_from?: number;
+  /** The medical check offered and when again (D-603). */
+  night_exam?: { day: string; due: string } | null;
 }
 
 export interface NoticeView {

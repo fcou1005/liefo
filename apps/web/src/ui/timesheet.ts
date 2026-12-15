@@ -21,6 +21,8 @@ export interface TimesheetDay {
   sick?: boolean;
   /** … for a sick child (D-419): apart from his own sickness. */
   childSick?: boolean;
+  /** Sick in the first four weeks (D-597), § 3 (3) EFZG: no sick pay from the employer. */
+  waiting?: boolean;
   /** A guaranteed hourly wage above the minimum wage in this month (D-522), in cents; the topup goes up to it. */
   floorCents?: number;
 }
@@ -68,7 +70,12 @@ const round1 = (v: number) => Math.round(v * 10) / 10;
  * Month timesheet per driver from the day reports (D-138): planned against driven hours, starts, deliveries, pay,
  * tips and cash. Drivers by first name (reports before 09.12.2026 carry no id). A basis for the payroll, not one.
  */
-export function timesheet(reports: { day: string; data: DayReport }[], month: string, acks: TimesheetAckView[] = [], opts: { floors?: { from: string; cents: number; driverId?: string }[] } = {}): TimesheetRow[] {
+export function timesheet(
+  reports: { day: string; data: DayReport }[],
+  month: string,
+  acks: TimesheetAckView[] = [],
+  opts: { floors?: { from: string; cents: number; driverId?: string }[]; entries?: Record<string, { entry?: string }> } = {},
+): TimesheetRow[] {
   const by = new Map<string, TimesheetDay[]>();
   const ids = new Map<string, string>();
   for (const { day, data } of [...reports].filter((r) => r.day.startsWith(month)).sort((a, b) => a.day.localeCompare(b.day))) {
@@ -94,6 +101,8 @@ export function timesheet(reports: { day: string; data: DayReport }[], month: st
         startMin: typeof row?.firstStartMin === 'number' ? row.firstStartMin : (c?.startMin ?? null),
         ...(planned?.sick ? { sick: true } : {}),
         ...(planned?.childSick ? { childSick: true } : {}),
+        // in the waiting time of the sick pay (D-597)
+        ...(planned?.sick && !planned.childSick && id && efzgWaiting(opts.entries?.[id]?.entry, day) ? { waiting: true } : {}),
         // a guaranteed wage above the minimum wage (D-522), for all or for this driver (D-547)
         ...(wageFloor(month, opts.floors, id) > minWageCents(month) ? { floorCents: wageFloor(month, opts.floors, id) } : {}),
       };
@@ -248,10 +257,13 @@ export const PAYROLL_COLUMNS = [
   // hours lost to a public holiday (D-541), § 2 EFZG; leave paid out at the exit (D-540), § 7 (4) BUrlG: only in the month CSV
   { key: 'holiday_off', head: 'Feiertag frei Std. (EFZG)' },
   { key: 'payout', head: 'Urlaubsabgeltung EUR' },
+  // sick in the first four weeks (D-597), § 3 (3) EFZG; the time account's balance (D-611): only in the month CSV
+  { key: 'sick_wait', head: 'Krank in der Wartezeit Std. (EFZG)' },
+  { key: 'account', head: 'Zeitkonto Saldo Std.' },
 ] as const;
 
 /** The columns that can carry a wage type number of the payroll program (D-329): amounts and hours, not who and when. */
-export const WAGE_TYPE_COLUMNS: readonly PayrollColumn[] = ['hours', 'break', 'work', 'pay', 'tips', 'bonus', 'night', 'sunday', 'holiday', 'high', 'sick', 'child', 'topup', 'child_days', 'leave', 'leave_pay', 'holiday_off', 'payout'];
+export const WAGE_TYPE_COLUMNS: readonly PayrollColumn[] = ['hours', 'break', 'work', 'pay', 'tips', 'bonus', 'night', 'sunday', 'holiday', 'high', 'sick', 'child', 'topup', 'child_days', 'leave', 'leave_pay', 'holiday_off', 'payout', 'sick_wait', 'account'];
 /** A wage type number as the payroll program knows it: letters and digits, at most 10. */
 export function cleanWageType(v: string): string {
   return v.replace(/[^0-9A-Za-z]/g, '').slice(0, 10);
@@ -279,8 +291,18 @@ export function sfnHours(d: Pick<TimesheetDay, 'day' | 'hours' | 'startMin' | 'p
 }
 
 /** Planned hours of a shift called off sick (D-313). */
-export function sickHours(d: Pick<TimesheetDay, 'sick' | 'plan' | 'childSick'>): number {
-  return d.sick && !d.childSick && d.plan ? round1((d.plan.to - d.plan.from) / 60) : 0;
+export function sickHours(d: Pick<TimesheetDay, 'sick' | 'plan' | 'childSick' | 'waiting'>): number {
+  return d.sick && !d.childSick && !d.waiting && d.plan ? round1((d.plan.to - d.plan.from) / 60) : 0;
+}
+/** Planned hours called off sick in the first four weeks (D-597): no sick pay from the employer, sick pay of the health insurance. */
+export function waitingHours(d: Pick<TimesheetDay, 'sick' | 'plan' | 'childSick' | 'waiting'>): number {
+  return d.sick && !d.childSick && d.waiting && d.plan ? round1((d.plan.to - d.plan.from) / 60) : 0;
+}
+/** In the four weeks from the entry (D-597), § 3 (3) EFZG. */
+export function efzgWaiting(entry: string | undefined, day: string): boolean {
+  if (!entry) return false;
+  const end = new Date(Date.parse(`${entry}T12:00:00Z`) + 28 * 86_400_000).toISOString().slice(0, 10);
+  return day >= entry && day < end;
 }
 /** Planned hours of a shift called off for a sick child (D-419), § 45 SGB V: unpaid by the employer as a rule. */
 export function childHours(d: Pick<TimesheetDay, 'childSick' | 'plan'>): number {
@@ -311,10 +333,12 @@ export function payrollCsv(
     /** Hours lost to holidays (D-541) and leave paid out at the exit (D-540), by driver. */
     holidayOff?: Record<string, number>;
     payout?: Record<string, { days: number; payCents: number; exit: string }>;
+    /** The time account's balance by driver, minutes (D-611). */
+    accounts?: Record<string, { balance_min: number }>;
   },
 ): string {
   const sep = opts?.sep ?? ';';
-  if (opts?.perMonth) return payrollMonthCsv(rows, rule, sep, opts.columns, opts.codes, opts.personnel, opts.eauMissing, opts.leave, opts.holidayOff, opts.payout);
+  if (opts?.perMonth) return payrollMonthCsv(rows, rule, sep, opts.columns, opts.codes, opts.personnel, opts.eauMissing, opts.leave, opts.holidayOff, opts.payout, opts.accounts);
   const pick = PAYROLL_COLUMNS.filter((c) => !opts?.columns || opts.columns.includes(c.key));
   const n = (x: number) => (sep === ',' ? String(x) : num(x));
   const money = (c: number) => (sep === ',' ? eur(c).replace(',', '.') : eur(c));
@@ -352,6 +376,8 @@ export function payrollCsv(
       leave_pay: '',
       holiday_off: '',
       payout: '',
+      sick_wait: n(waitingHours(d)),
+      account: '',
     };
     return pick.map((c) => cell[c.key]).join(sep);
   });
@@ -375,6 +401,7 @@ function payrollMonthCsv(
   leave?: Record<string, { days: number; payCents: number }>,
   holidayOff?: Record<string, number>,
   payout?: Record<string, { days: number; payCents: number; exit: string }>,
+  accounts?: Record<string, { balance_min: number }>,
 ): string {
   const pick = PAYROLL_COLUMNS.filter((c) => c.key !== 'from' && c.key !== 'to' && (!columns || columns.includes(c.key)));
   const n = (x: number) => (sep === ',' ? String(x) : num(x));
@@ -419,6 +446,8 @@ function payrollMonthCsv(
         leave_pay: money(leave?.[r.driverId ?? '']?.payCents ?? 0),
         holiday_off: n(holidayOff?.[r.driverId ?? ''] ?? 0),
         payout: money(payout?.[r.driverId ?? '']?.payCents ?? 0),
+        sick_wait: n(round1(sum((d) => waitingHours(d)))),
+        account: accounts?.[r.driverId ?? ''] ? n(round1(accounts[r.driverId ?? '']!.balance_min / 60)) : '',
       };
       const vals = pick.map((c) => cell[c.key]);
       return [...vals.slice(0, at), String(days.length), ...vals.slice(at)].join(sep);
@@ -952,7 +981,7 @@ export function yearAccountsCsv(r: {
 }
 
 /** The note in the payroll office's package (D-589): what is in it, for which month, made when and by whom. */
-export function payrollReadme(month: string, files: string[], at: number, by: string): string {
+export function payrollReadme(month: string, files: string[], at: number, by: string, locked = false): string {
   const dmy = new Intl.DateTimeFormat('de-DE', { timeZone: 'Europe/Berlin', day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' }).format(at);
   const what: Record<string, string> = {
     lohn: 'Lohnarten je Fahrer (Stunden, Zuschläge, Krank, Urlaub, Abgeltung), Semikolon, UTF-8',
@@ -966,6 +995,8 @@ export function payrollReadme(month: string, files: string[], at: number, by: st
     '',
     ...files.map((f) => `${f}: ${Object.entries(what).find(([k]) => f.startsWith(`liefo-${k}`))?.[1] ?? ''}`),
     '',
+    // with a password (D-615): how to open it
+    ...(locked ? ['Die Dateien sind mit AES-256 verschlüsselt (WinZip-Verfahren): mit 7-Zip, WinZip oder WinRAR und dem Passwort öffnen, das getrennt kommt.', ''] : []),
     'Die Dateien enthalten Personaldaten. Nach der Abrechnung im Lohnbüro aufbewahren und hier löschen.',
     '',
   ].join('\r\n');

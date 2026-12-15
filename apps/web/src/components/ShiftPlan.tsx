@@ -9,6 +9,7 @@ import {
   type CheckItem,
   type YearAccount,
   type TimeAccountView,
+  type ProbationView,
   type NeedProfileView,
   type NeedView,
   type NoticeTo,
@@ -526,6 +527,8 @@ function WishRow({ w, plan, onDone }: { w: ShiftWishRow; plan: Plan; onDone: (r:
 export function ShiftPlan() {
   const b = useBridge();
   const [plan, setPlan] = useState<Plan | null>(null);
+  // a replacement day off given (D-598)
+  const [restMsg, setRestMsg] = useState('');
   const [msg, setMsg] = useState('');
   const [note, setNote] = useState('');
   const [driverQ, setDriverQ] = useState('');
@@ -586,12 +589,36 @@ export function ShiftPlan() {
       {plan && <LeaveRequests plan={plan} onChange={(p) => setPlan({ ...plan, ...p })} />}
       {plan && <CashDisputes plan={plan} onChange={(p) => setPlan({ ...plan, ...p })} />}
       {plan && <RecordGaps plan={plan} onChange={(p) => setPlan({ ...plan, ...p })} />}
-      {plan && (plan.replacement_rest?.length ?? 0) > 0 && (
+      {plan && ((plan.replacement_rest?.length ?? 0) > 0 || restMsg) && (
         // a Sunday or holiday worked needs a replacement day off (D-580), § 11 (3) ArbZG: Sunday within 2 weeks, holiday within 8
         <p className="small warn" data-testid="replacement-rest">
-          Ersatzruhetag fehlt:{' '}
-          {plan.replacement_rest!.map((x) => `${plan.wishes.find((w) => w.driver_id === x.driver_id)?.first_name ?? x.driver_id} (${x.kind === 'sunday' ? 'Sonntag' : 'Feiertag'} ${dm(x.day)}, frei bis ${dm(x.until)})`).join(', ')}
-          <span className="muted"> · einen Werktag ohne Schicht einplanen (§ 11 Abs. 3 ArbZG)</span>
+          {(plan.replacement_rest?.length ?? 0) > 0 ? 'Ersatzruhetag fehlt: ' : ''}
+          {(plan.replacement_rest ?? []).map((x) => (
+            <span key={`${x.driver_id}|${x.day}`} data-testid="replacement-rest-item">
+              {plan.wishes.find((w) => w.driver_id === x.driver_id)?.first_name ?? x.driver_id} ({x.kind === 'sunday' ? 'Sonntag' : 'Feiertag'} {dm(x.day)}, frei bis {dm(x.until)})
+              {x.suggest && (
+                // a planned working day becomes the day off (D-598)
+                <>
+                  {' '}
+                  <button
+                    className="btn small"
+                    onClick={() =>
+                      void b.replacementRest(x.driver_id, x.suggest!).then((r) => {
+                        if ('error' in r) return setRestMsg(r.error);
+                        setRestMsg(r.message);
+                        setPlan(r);
+                      })
+                    }
+                    data-testid="replacement-rest-give"
+                  >
+                    {dm(x.suggest)} frei geben
+                  </button>
+                </>
+              )}{' '}
+            </span>
+          ))}
+          {(plan.replacement_rest?.length ?? 0) > 0 && <span className="muted"> · einen Werktag ohne Schicht einplanen (§ 11 Abs. 3 ArbZG)</span>}
+          {restMsg && <span data-testid="replacement-rest-msg"> {restMsg}</span>}
         </p>
       )}
       {plan && (plan.free_today?.length ?? 0) > 0 && (
@@ -3301,7 +3328,11 @@ function DriverExtras({ plan, driverId, name, names }: { plan: Plan; driverId: s
   const [weekFrom, setWeekFrom] = useState(plan.contract_hours?.[driverId]?.from ?? `${(plan.today ?? '2026').slice(0, 4)}-01-01`);
   const [account, setAccount] = useState<TimeAccountView | null>(null);
   // what is open at entry and exit (D-564, D-565), the year per month (D-569)
-  const [check, setCheck] = useState<{ entry: CheckItem[]; exit: CheckItem[] } | null>(null);
+  const [check, setCheck] = useState<{ entry: CheckItem[]; exit: CheckItem[]; probation?: ProbationView } | null>(null);
+  // extensions of a fixed term (D-599), month of birth (D-610), the night check offered (D-603)
+  const [extensions, setExtensions] = useState(plan.employment?.[driverId]?.extensions != null ? String(plan.employment[driverId]!.extensions) : '');
+  const [born, setBorn] = useState(plan.employment?.[driverId]?.born ?? '');
+  const [examDay, setExamDay] = useState('');
   const [yaYear, setYaYear] = useState(Number((plan.today ?? '2026').slice(0, 4)));
   const [yaPrint, setYaPrint] = useState<{ at: number; account: YearAccount } | null>(null);
   useEffect(() => {
@@ -3476,6 +3507,27 @@ function DriverExtras({ plan, driverId, name, names }: { plan: Plan; driverId: s
                     : ''}
               </span>
             )}
+            {year.night_days != null && (year.night_days >= (year.night_worker_from ?? 48) - 10 || year.night_exam) && (
+              // the medical check offered, again after three years (D-603)
+              <span data-testid="driver-night-exam">
+                {' '}
+                · Untersuchung {year.night_exam ? `angeboten ${dm(year.night_exam.day)}, wieder bis ${year.night_exam.due.split('-').reverse().join('.')}` : 'noch nicht angeboten'}{' '}
+                <input type="date" value={examDay} onChange={(e) => setExamDay(e.target.value)} aria-label="Untersuchung angeboten am" data-testid="driver-night-exam-day" />{' '}
+                <button
+                  className="btn small"
+                  disabled={!examDay}
+                  onClick={() =>
+                    void b.nightExam(driverId, examDay).then((r) => {
+                      if ('error' in r) return setMsg(r.error);
+                      setYear({ ...year, night_exam: r.night_exam });
+                    })
+                  }
+                  data-testid="driver-night-exam-save"
+                >
+                  Vermerken
+                </button>
+              </span>
+            )}
           </span>
         )}
       </p>
@@ -3579,14 +3631,23 @@ function DriverExtras({ plan, driverId, name, names }: { plan: Plan; driverId: s
             Eintritt <input type="date" value={entry} onChange={(e) => setEntry(e.target.value)} aria-label="Eintritt" data-testid="driver-entry" /> Austritt{' '}
             <input type="date" value={exit} onChange={(e) => setExit(e.target.value)} aria-label="Austritt" data-testid="driver-exit" /> Probezeit bis{' '}
             <input type="date" value={probation} onChange={(e) => setProbation(e.target.value)} aria-label="Probezeit bis" data-testid="driver-probation" /> befristet bis{' '}
-            <input type="date" value={contractEnd} onChange={(e) => setContractEnd(e.target.value)} aria-label="Befristet bis" data-testid="driver-contract-end" />{' '}
+            <input type="date" value={contractEnd} onChange={(e) => setContractEnd(e.target.value)} aria-label="Befristet bis" data-testid="driver-contract-end" /> verlängert{' '}
+            <input value={extensions} onChange={(e) => setExtensions(e.target.value)} inputMode="numeric" placeholder="0" aria-label="Verlängerungen" style={{ width: '2.5rem' }} data-testid="driver-extensions" />× · geboren{' '}
+            <input type="month" value={born} onChange={(e) => setBorn(e.target.value)} aria-label="Geburtsmonat" data-testid="driver-born" />{' '}
             <button
               className="btn small"
               onClick={() =>
-                void b.employment(driverId, entry || null, exit || null, { probation: probation || null, contractEnd: contractEnd || null }).then((r) => {
-                  setMsg('error' in r ? r.error : 'Ein- und Austritt gespeichert; der Urlaub im Jahr wird anteilig gerechnet (§ 5 BUrlG). Nach dem Austritt ist die App für ihn gesperrt.');
-                  if (!('error' in r)) setAfterExit((r.after_exit ?? []).filter((x) => x.driver_id === driverId).map((x) => x.day));
-                })
+                void b
+                  .employment(driverId, entry || null, exit || null, {
+                    probation: probation || null,
+                    contractEnd: contractEnd || null,
+                    extensions: extensions.trim() ? Number(extensions) : null,
+                    born: born || null,
+                  })
+                  .then((r) => {
+                    setMsg('error' in r ? r.error : 'Ein- und Austritt gespeichert; der Urlaub im Jahr wird anteilig gerechnet (§ 5 BUrlG). Nach dem Austritt ist die App für ihn gesperrt.');
+                    if (!('error' in r)) setAfterExit((r.after_exit ?? []).filter((x) => x.driver_id === driverId).map((x) => x.day));
+                  })
               }
               data-testid="driver-employment-save"
             >
@@ -3630,6 +3691,13 @@ function DriverExtras({ plan, driverId, name, names }: { plan: Plan; driverId: s
                 · Zeitkonto {account.month.diff_min >= 0 ? '+' : '−'}
                 {h(Math.abs(account.month.diff_min))} im Monat, {account.year.diff_min >= 0 ? '+' : '−'}
                 {h(Math.abs(account.year.diff_min))} im Jahr
+                {account.milog && (account.milog.over.length > 0 || account.milog.open.length > 0) && (
+                  // § 2 (2) MiLoG (D-596): at most half the agreed time a month, settled within 12 months
+                  <span data-testid="driver-milog" className={account.milog.over.length ? 'warn' : 'muted'}>
+                    {account.milog.over.map((o) => ` · ${o.month.slice(5)}/${o.month.slice(0, 4)}: +${h(o.plus_min)} über der Grenze von ${h(o.cap_min)} (§ 2 Abs. 2 MiLoG)`).join('')}
+                    {account.milog.open.length > 0 && ` · auszugleichen: ${account.milog.open.map((o) => `${h(o.min)} bis ${o.by.split('-').reverse().join('.')}`).join(', ')}`}
+                  </span>
+                )}
               </span>
             )}
           </span>
@@ -3638,6 +3706,14 @@ function DriverExtras({ plan, driverId, name, names }: { plan: Plan; driverId: s
             <span className="err" data-testid="driver-after-exit">
               <br />
               Nach dem Austritt noch bestätigt: {afterExit.map(dm).join(', ')} – absagen oder umbesetzen.
+            </span>
+          )}
+          {check?.probation && (
+            // the probation at a glance (D-608)
+            <span data-testid="driver-probation-card" className={check.probation.days_left <= 14 ? 'warn' : undefined}>
+              <br />
+              <b>Probezeit bis {dm(check.probation.until)}</b> (noch {check.probation.days_left} Tage): {check.probation.shifts} Schichten, {check.probation.late} verspätet, {check.probation.missed} nicht erschienen,{' '}
+              {check.probation.cancelled} abgesagt, {check.probation.sick} Tage krank{check.probation.instructions ? ` · ${check.probation.instructions}` : ' · Unterweisungen bestätigt'}
             </span>
           )}
           {check && (

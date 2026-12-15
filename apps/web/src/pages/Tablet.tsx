@@ -615,16 +615,19 @@ function LastWeek({ call, onPrint }: { call: (m: 'GET', p: string) => Promise<{ 
 
 /** Days the restaurant is closed (D-592): no orders then, the dispatcher plans fewer drivers and sees it in the leave calendar. */
 function Closed({ call }: { call: (m: 'GET' | 'POST', p: string, body?: unknown) => Promise<{ status: number; body: unknown }> }) {
-  const [list, setList] = useState<{ from: string; to: string }[] | null>(null);
+  const [list, setList] = useState<{ from: string; to: string; close_min?: number }[] | null>(null);
   const [from, setFrom] = useState('');
   const [to, setTo] = useState('');
+  // one day closing early (D-606)
+  const [early, setEarly] = useState('');
   const [err, setErr] = useState('');
   const done = (r: { status: number; body: unknown }) => {
     if (r.status === 200) {
-      setList((r.body as { closed: { from: string; to: string }[] }).closed);
+      setList((r.body as { closed: { from: string; to: string; close_min?: number }[] }).closed);
       setErr('');
       setFrom('');
       setTo('');
+      setEarly('');
     } else setErr(errorText(r as Parameters<typeof errorText>[0]));
   };
   const dm = (d: string) => d.split('-').reverse().slice(0, 2).join('.') + '.';
@@ -634,7 +637,7 @@ function Closed({ call }: { call: (m: 'GET' | 'POST', p: string, body?: unknown)
       {list && list.length === 0 && <p className="muted small">Keine eingetragen.</p>}
       {list?.map((x) => (
         <p key={x.from} className="small" data-testid="tablet-closed-row">
-          Geschlossen {dm(x.from)}–{dm(x.to)}{' '}
+          {x.close_min != null ? `${dm(x.from)} ab ${String(Math.floor(x.close_min / 60)).padStart(2, '0')}:${String(x.close_min % 60).padStart(2, '0')} geschlossen` : `Geschlossen ${dm(x.from)}–${dm(x.to)}`}{' '}
           <button className="btn small" onClick={() => void call('POST', '/api/v1/closed', { remove: x.from }).then(done)} aria-label={`Betriebsferien ab ${dm(x.from)} entfernen`}>
             ×
           </button>
@@ -644,6 +647,18 @@ function Closed({ call }: { call: (m: 'GET' | 'POST', p: string, body?: unknown)
         <input type="date" value={from} onChange={(e) => setFrom(e.target.value)} aria-label="Geschlossen von" data-testid="tablet-closed-from" />–
         <input type="date" value={to} onChange={(e) => setTo(e.target.value)} aria-label="Geschlossen bis" data-testid="tablet-closed-to" />{' '}
         <button className="btn small" disabled={!from || !to} onClick={() => void call('POST', '/api/v1/closed', { from, to }).then(done)} data-testid="tablet-closed-add">
+          Eintragen
+        </button>
+      </p>
+      <p className="small row-btns">
+        Nur früher schließen: am <input type="date" value={from} onChange={(e) => setFrom(e.target.value)} aria-label="Früher schließen am" data-testid="tablet-early-day" /> ab{' '}
+        <input type="time" step={900} value={early} onChange={(e) => setEarly(e.target.value)} aria-label="Schließt um" data-testid="tablet-early-time" />{' '}
+        <button
+          className="btn small"
+          disabled={!from || !early}
+          onClick={() => void call('POST', '/api/v1/closed', { from, to: from, close_min: Number(early.slice(0, 2)) * 60 + Number(early.slice(3, 5)) }).then(done)}
+          data-testid="tablet-early-add"
+        >
           Eintragen
         </button>
       </p>
