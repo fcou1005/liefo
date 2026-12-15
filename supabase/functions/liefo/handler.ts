@@ -108,7 +108,9 @@ export interface OpsState {
   /** What Liefo did by itself in the last 24 hours (D-218), oldest first; some can be taken back (D-239). */
   autoLog?: { at: number; text: string; undo?: AutoUndo; undone?: number }[];
   /** Rain by day from Open-Meteo (D-235): the hours 11–22 with rain, and when it was fetched. */
-  weather?: Record<string, { at: number; hours: number[] }>;
+  weather?: Record<string, { at: number; hours: number[]; ice?: number[] }>;
+  /** A closed restaurant's need lowered (D-600): each day's own need before, null for none, to take it back (D-635). */
+  closedNeedUndo?: Record<string, Record<string, number[] | null>>;
   /** Alarms that waited for the day (D-212), oldest first. */
   calmQueue?: { title: string; body: string; tag: string; at: number; except?: string; buttons?: { title: string; kind: AlarmKind; payload?: Record<string, unknown> }[] }[];
   /** Drivers whose last phone the push service turned away (D-300), and since when. */
@@ -137,7 +139,7 @@ export interface OpsState {
   /** Long waits at the counter already told (D-345), by stop. */
   counterAlarm?: Record<string, number>;
   /** Sick calls by driver, kept 400 days (D-359): first and last day, and when the dispatcher fetched the eAU. */
-  sickLog?: Record<string, { from: string; until: string; eauAt?: number | null; eauWarnedAt?: number; child?: boolean }[]>;
+  sickLog?: Record<string, { from: string; until: string; eauAt?: number | null; eauWarnedAt?: number; child?: boolean; cont?: boolean }[]>;
   /** The weekly backup into the private bucket (D-358): when the last went in; off only by hand. */
   backupAt?: number;
   backupOff?: boolean;
@@ -202,7 +204,22 @@ export interface OpsState {
   /** A guaranteed hourly wage from a month on (D-522), above the minimum wage; the payroll tops up to it; for one driver (D-547). */
   wageFloor?: { from: string; cents: number; driverId?: string }[];
   /** Entry and exit day per driver (D-539, D-540): leave in part in those years, leave paid out at the exit. */
-  employment?: Record<string, { entry?: string; exit?: string; probation?: string; contractEnd?: string; extensions?: number; born?: string }>;
+  employment?: Record<
+    string,
+    {
+      entry?: string;
+      exit?: string;
+      probation?: string;
+      contractEnd?: string;
+      extensions?: number;
+      born?: string;
+      /** The doctor's certificates under 18 (D-624), the expected birth and the protection's end (D-622). */
+      youthExam?: string;
+      youthRecheck?: string;
+      due?: string;
+      protectUntil?: string;
+    }
+  >;
   /** The note on leave left on 1 October and 1 December by itself (D-542), and the months it went. */
   leaveNoticeAuto?: boolean;
   leaveNoticeAutoDone?: string[];
@@ -1229,7 +1246,7 @@ export function logSick(
 ): NonNullable<OpsState['sickLog']> {
   const keep = (log?.[driverId] ?? []).filter((e) => e.from !== x.from && e.until >= addDays(today, -SICK_LOG_DAYS));
   const was = (log?.[driverId] ?? []).find((e) => e.from === x.from);
-  return { ...(log ?? {}), [driverId]: [...keep, { ...x, ...(was?.eauAt ? { eauAt: was.eauAt } : {}) }].sort((a, b) => a.from.localeCompare(b.from)) };
+  return { ...(log ?? {}), [driverId]: [...keep, { ...x, ...(was?.eauAt ? { eauAt: was.eauAt } : {}), ...(was?.cont ? { cont: true } : {}) }].sort((a, b) => a.from.localeCompare(b.from)) };
 }
 
 /** How fast the messages to single drivers were read (D-374): sent since then, read, and the median in minutes. */
@@ -1332,6 +1349,13 @@ export function instructionRepeats(log: NoticeLogEntry[] | undefined, now: numbe
     .sort((a, b) => b.at - a.at)
     .slice(0, 3)
     .map((e) => ({ id: e.id, at: e.at, text: e.text }));
+}
+
+/** When a driver last confirmed an instruction (D-629), or null. */
+export function lastInstructionAck(log: NoticeLogEntry[] | undefined, driverId: string): number | null {
+  const at = (log ?? []).filter((e) => e.mustConfirm).map((e) => Number(e.readAt?.[driverId] ?? 0));
+  const m = Math.max(0, ...at);
+  return m > 0 ? m : null;
 }
 
 /** What the law leaves in the week of a day (D-437, D-454): 60 h in the week and 48 h on average over 24 weeks, from minutes per week (Monday). */
@@ -1859,8 +1883,10 @@ export function quietWeeks(
   leave: Record<string, { from: string; to: string }[]> | undefined,
   blocked: { from: string; to: string }[] | undefined,
   n = 2,
+  until?: string,
 ): { from: string; to: string; load: number }[] {
-  const end = `${today.slice(0, 4)}-12-31`;
+  // to the year's end, or to a day of its own (D-620)
+  const end = until ?? `${today.slice(0, 4)}-12-31`;
   const out: { from: string; to: string; load: number }[] = [];
   for (let mon = addDays(today, 8 - isoWeekday(today)); mon <= end; mon = addDays(mon, 7)) {
     const to = addDays(mon, 5) > end ? end : addDays(mon, 5);
@@ -1896,6 +1922,125 @@ export function orderShare(reports: { day: string; data: unknown }[], restaurant
 /** In the four weeks without sick pay from the employer (D-597), § 3 (3) EFZG: from the entry on. */
 export function efzgWaiting(entry: string | undefined, day: string): boolean {
   return !!entry && day >= entry && day < addDays(entry, 28);
+}
+
+/** Sick pay from the employer for six weeks (D-618), § 3 (1) EFZG: so many days of a sickness at most. */
+export const EFZG_DAYS = 42;
+/** The note on the six weeks this many days into them (D-618). */
+export const EFZG_WARN_DAY = 36;
+
+/**
+ * The sicknesses of a driver as chains (D-618): a call right after the last one, or one marked as the same sickness
+ * (`cont`), adds to it; per chain the days so far and the first day without sick pay (the 43rd), or null. A sick
+ * child (D-419) does not count.
+ */
+export function efzgChains(
+  spells: { from: string; until: string; child?: boolean; cont?: boolean }[] | undefined,
+): { from: string; until: string; days: number; unpaid_from: string | null }[] {
+  const out: { from: string; until: string; days: number; unpaid_from: string | null }[] = [];
+  for (const x of [...(spells ?? [])].filter((e) => !e.child).sort((a, b) => a.from.localeCompare(b.from))) {
+    const last = out[out.length - 1];
+    const len = dayDiff(x.from, x.until) + 1;
+    if (last && (x.cont || x.from <= addDays(last.until, 1))) {
+      const add = x.from <= last.until ? Math.max(0, dayDiff(last.until, x.until)) : len;
+      const start = x.from <= last.until ? addDays(last.until, 1) : x.from;
+      if (!last.unpaid_from && last.days + add > EFZG_DAYS) last.unpaid_from = addDays(start, EFZG_DAYS - last.days);
+      last.days += add;
+      if (x.until > last.until) last.until = x.until;
+    } else out.push({ from: x.from, until: x.until, days: len, unpaid_from: len > EFZG_DAYS ? addDays(x.from, EFZG_DAYS) : null });
+  }
+  return out;
+}
+
+/** The days a driver is sick without sick pay (D-618), as ranges from the 43rd day of a chain to its end. */
+export function efzgUnpaid(spells: { from: string; until: string; child?: boolean; cont?: boolean }[] | undefined): { from: string; to: string }[] {
+  return efzgChains(spells).flatMap((c) => (c.unpaid_from ? [{ from: c.unpaid_from, to: c.until }] : []));
+}
+
+/**
+ * The doctor's certificates of a driver under 18 (D-624): employed only with the first examination of the last
+ * 14 months (§ 32 JArbSchG), and after 14 months of work no longer without the first re-examination (§ 33 (3)).
+ */
+export function youthExamBlockers(emp: { born?: string; entry?: string; youthExam?: string; youthRecheck?: string } | undefined, day: string): string[] {
+  if (!isMinor(emp?.born, day)) return [];
+  if (!emp?.youthExam) return ['unter 18: die Bescheinigung über die Erstuntersuchung fehlt (§ 32 JArbSchG)'];
+  const start = emp.entry ?? emp.youthExam;
+  if (emp.entry && emp.youthExam < addMonthsDay(emp.entry, -14)) return ['unter 18: die Erstuntersuchung war mehr als 14 Monate vor dem Eintritt (§ 32 JArbSchG)'];
+  if (day > addMonthsDay(start, 14) && !emp.youthRecheck) return ['unter 18: die Bescheinigung über die erste Nachuntersuchung fehlt (§ 33 Abs. 3 JArbSchG)'];
+  return [];
+}
+
+/** The months after a day (D-624), clipped to the end of the month: 31.01. + 1 = 28.02. */
+export function addMonthsDay(d: string, n: number): string {
+  const m = Number(d.slice(5, 7)) - 1 + n;
+  const y = Number(d.slice(0, 4)) + Math.floor(m / 12);
+  const mm = String((((m % 12) + 12) % 12) + 1).padStart(2, '0');
+  const last = monthEndAfter(`${y}-${mm}`, 0);
+  const want = `${y}-${mm}-${d.slice(8, 10)}`;
+  return want > last ? last : want;
+}
+
+/**
+ * The protection of a pregnant or nursing driver (D-622), MuSchG: no work 20 to 6 h while protected (§ 5, the
+ * exceptions to 22 h left out: stricter), none in the 8 weeks after the expected birth (§ 3 (2), absolute). In the
+ * 6 weeks before (§ 3 (1)) and on Sundays and holidays (§ 6) only when she says so herself: there the dispatcher
+ * confirms with "trotzdem".
+ */
+export function motherRules(emp: { due?: string; protectUntil?: string } | undefined, day: string, from: number, to: number): { block: string[]; ask: string[] } {
+  const out = { block: [] as string[], ask: [] as string[] };
+  if (!emp?.due && !emp?.protectUntil) return out;
+  const until = [emp.protectUntil, emp.due ? addDays(emp.due, 55) : undefined].filter(Boolean).sort().pop()!;
+  if (day > until) return out;
+  if (emp.due && day >= emp.due && day <= addDays(emp.due, 55)) out.block.push('Schutzfrist nach der Entbindung (§ 3 Abs. 2 MuSchG)');
+  else if (emp.due && day >= addDays(emp.due, -42) && day < emp.due) out.ask.push('Schutzfrist vor der Entbindung: nur wenn sie es selbst ausdrücklich will (§ 3 Abs. 1 MuSchG)');
+  if (from < 360 || to > 1200) out.block.push('Mutterschutz: nicht zwischen 20 und 6 Uhr (§ 5 MuSchG)');
+  if (isoWeekday(day) === 7 || publicHoliday(day)) out.ask.push('Mutterschutz: sonn- und feiertags nur mit ihrem Einverständnis (§ 6 MuSchG)');
+  return out;
+}
+
+/** The break of a driver under 18 (D-623), § 11 JArbSchG: after 4.5 hours at the latest, 30 minutes, 60 over 6 hours; null for a shorter shift. */
+export function minorBreak(lenMin: number): { after_min: number; min: number } | null {
+  return lenMin > 270 ? { after_min: 270, min: lenMin > 360 ? 60 : 30 } : null;
+}
+
+/** A month's agreed time from the hours per week (D-619): the week times the month's days over 7. */
+export function monthDueMin(weekMin: number, month: string): number {
+  return Math.round((weekMin * Number(monthEndAfter(month, 0).slice(8, 10))) / 7);
+}
+
+/** Ice possible (D-626): frost (at most 1 °C) with snow or rain in the hour or the two before, hours 6 to 23. */
+export const ICE_TEMP_C = 1;
+/** The months the shift reminder looks for ice (D-626). */
+export const ICE_MONTHS = [11, 12, 1, 2, 3];
+export function iceHours(times: string[], temps: number[], mm: number[], day: string): number[] {
+  return times.flatMap((t, i) => {
+    const h = Number(t.slice(11, 13));
+    const wet = [i, i - 1, i - 2].some((j) => j >= 0 && (mm[j] ?? 0) >= 0.1);
+    return t.startsWith(day) && h >= 6 && h <= 23 && typeof temps[i] === 'number' && Number.isFinite(temps[i]) && (temps[i] as number) <= ICE_TEMP_C && wet ? [h] : [];
+  });
+}
+
+/**
+ * The leave round answered on paper first (D-628): the open requests in the order "Alle beantworten" takes them,
+ * each against the leave granted so far and the ones before it; what would be granted and why not.
+ */
+export function leaveRoundDraft(
+  ops: Pick<OpsState, 'leave' | 'leaveRequests' | 'leaveRules'>,
+  year: number | null,
+  prio: Set<string>,
+): { driver_id: string; id: number; from: string; to: string; ok: boolean; why?: string }[] {
+  let leave = { ...(ops.leave ?? {}) };
+  const open = Object.entries(ops.leaveRequests ?? {})
+    .flatMap(([id, l]) => l.filter((r) => r.status === 'open' && (year == null || r.from.startsWith(String(year)))).map((r) => ({ id, r })))
+    .sort((a, b) => Number(prio.has(b.id)) - Number(prio.has(a.id)) || a.r.at - b.r.at);
+  return open.map(({ id, r }) => {
+    const list = leave[id] ?? [];
+    if (list.some((x) => x.from <= r.to && x.to >= r.from)) return { driver_id: id, id: r.id, from: r.from, to: r.to, ok: false, why: 'Überschneidet sich mit eingetragenem Urlaub' };
+    const rule = leaveRuleText(leaveRuleHits(leave, ops.leaveRules, id, r.from, r.to), ops.leaveRules?.max);
+    if (rule) return { driver_id: id, id: r.id, from: r.from, to: r.to, ok: false, why: rule.replace(/\.$/, '') };
+    leave = { ...leave, [id]: [...list, { from: r.from, to: r.to, ...(r.half ? { half: r.half } : {}) }] };
+    return { driver_id: id, id: r.id, from: r.from, to: r.to, ok: true };
+  });
 }
 
 /**
@@ -3141,6 +3286,8 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
           extra_prep_min: restaurant.extraPrepMin ?? 0,
           webhook_url: restaurant.webhookUrl,
           delivery_radius_m: restaurant.deliveryRadiusM ?? DEFAULT_DELIVERY_RADIUS_M,
+          // closing early today (D-631): minutes after midnight, or null
+          closes_today_min: (await db.opsState().catch(() => null))?.restaurantClosed?.[restaurantId]?.find((r) => r.from === berlinDate(deps.now()) && r.to === r.from && r.close_min != null)?.close_min ?? null,
         },
         headers,
       );
@@ -3365,8 +3512,14 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
         if (lv) law.push(lv.half ? `Urlaub eingetragen (${dayLabel(lv.from)} ${halfLabel(lv.half)})` : `Urlaub eingetragen (${dayLabel(lv.from)}–${dayLabel(lv.to)})`);
         const first = await firstShiftInstructions(driverId, opsC);
         if (first) law.push(first);
-        const minor = minorBlockers(opsC?.employment?.[driverId]?.born, day, from, to);
+        // the doctor's certificates under 18 (D-624)
+        const empC = opsC?.employment?.[driverId];
+        const minor = [...minorBlockers(empC?.born, day, from, to), ...youthExamBlockers(empC, day)];
         if (minor.length) return problem(409, 'minor', `${minor.join(', ')}.`);
+        // pregnant or nursing (D-622): some never, some only when she says so
+        const mother = motherRules(empC, day, from, to);
+        if (mother.block.length) return problem(409, 'mother', `${mother.block.join(', ')}.`);
+        law.push(...mother.ask);
         if (law.length && body.force !== true) return problem(409, 'law', `${law.join(', ')}. Trotzdem bestätigen?`);
       } else if (wish.confirmedFrom == null) return problem(409, 'not_confirmed', 'Diese Schicht ist nicht bestätigt');
       await db.confirmWish(driverId, day, window);
@@ -4291,6 +4444,8 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
       const year = body.year == null ? null : Number(body.year);
       // who was refused last year first (D-613)
       const prio = new Set(roundPriority(ops.leaveRequests, year ?? Number(berlinDate(deps.now()).slice(0, 4)) + 1));
+      // first on paper (D-628): what it would grant and why not, nothing saved
+      if (body.dry === true) return json(200, { draft: leaveRoundDraft(ops, year, prio), prio: [...prio] });
       const open = Object.entries(ops.leaveRequests ?? {})
         .flatMap(([id, l]) => l.filter((r) => r.status === 'open' && (year == null || r.from.startsWith(String(year)))).map((r) => ({ id, r })))
         .sort((a, b) => Number(prio.has(b.id)) - Number(prio.has(a.id)) || a.r.at - b.r.at);
@@ -4364,21 +4519,43 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
       const restaurantId = String(body.restaurant_id ?? '');
       const c = ops?.restaurantClosed?.[restaurantId]?.find((r) => r.from === String(body.from ?? ''));
       if (!c) return problem(404, 'not_found', 'Diese Betriebsferien gibt es nicht');
+      const cur = await db.planSettings();
+      const profile: NeedProfile = { ...(cur.needProfile ?? {}) };
+      const key = `${restaurantId}|${c.from}`;
+      // back to what was before (D-635): the days' own need, or none
+      if (body.undo === true) {
+        const before = ops?.closedNeedUndo?.[key];
+        if (!before) return problem(404, 'not_found', 'Hier gibt es nichts zurückzunehmen.');
+        for (const [d, v] of Object.entries(before)) {
+          if (v === null) delete profile[d];
+          else profile[d] = v;
+        }
+        await db.setPlanSettings({ ...cur, needProfile: profile });
+        const o2 = (await db.opsState()) ?? { alerted: false, at: 0 };
+        const rest = { ...(o2.closedNeedUndo ?? {}) };
+        delete rest[key];
+        await db.putOpsState({ ...o2, closedNeedUndo: rest });
+        return json(200, { ...(await consoleWishes()), message: `Bedarf an ${Object.keys(before).length} ${Object.keys(before).length === 1 ? 'Tag' : 'Tagen'} wie vorher.` });
+      }
       const today = berlinDate(deps.now());
       const reports = await db.reports(62);
       const share = orderShare(reports, restaurantId, today);
       if (!share) return problem(409, 'no_share', 'Für dieses Restaurant gibt es in 28 Tagen keine Bestellungen.');
-      const cur = await db.planSettings();
-      const profile: NeedProfile = { ...(cur.needProfile ?? {}) };
+      const before: Record<string, number[] | null> = {};
       let n = 0;
       for (let d = c.from < today ? today : c.from; d <= c.to; d = addDays(d, 1)) {
         const need = needFor(reports, d, cur.needProfile);
         if (!need || need.hours.length !== PROFILE_HOURS) continue;
+        const own = cur.needProfile?.[d];
+        before[d] = Array.isArray(own) ? (own as number[]) : null;
         profile[d] = need.hours.map((h) => Math.max(0, Math.round(h.drivers * (1 - share))));
         n++;
       }
       if (!n) return problem(409, 'no_need', 'Für diese Tage gibt es noch keinen Bedarf.');
       await db.setPlanSettings({ ...cur, needProfile: profile });
+      const o1 = (await db.opsState()) ?? { alerted: false, at: 0 };
+      // what was there first stays once, a second lowering does not overwrite it
+      await db.putOpsState({ ...o1, closedNeedUndo: { ...(o1.closedNeedUndo ?? {}), [key]: o1.closedNeedUndo?.[key] ?? before } });
       return json(200, { ...(await consoleWishes()), message: `Bedarf an ${n} ${n === 1 ? 'Tag' : 'Tagen'} um ${Math.round(share * 100)} % gesenkt.` });
     }
     if (path === '/console/closed-offer') {
@@ -4389,8 +4566,27 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
       if (!c) return problem(404, 'not_found', 'Diese Betriebsferien gibt es nicht');
       const [r] = await db.rows('restaurants', 'id', [restaurantId]);
       const name = String(r?.name ?? restaurantId);
-      const ws = (await db.wishes(c.from)).filter((w) => w.day >= c.from && w.day <= c.to && activeShift(w));
+      // closing early (D-621): only the shifts that go on after it, with the hour
+      const ws = (await db.wishes(c.from)).filter((w) => w.day >= c.from && w.day <= c.to && activeShift(w) && (c.close_min == null || (w.confirmedTo as number) > c.close_min));
       const ids = [...new Set(ws.map((w) => w.driverId))];
+      if (c.close_min != null) {
+        const at = hhmm(c.close_min);
+        for (const w of ws)
+          await pushDrivers(
+            await db.subscriptionsFor([w.driverId]),
+            (lang) => ({
+              title: { de: `Liefo: ${name} schließt um ${at}`, en: `Liefo: ${name} closes at ${at}`, tr: `Liefo: ${name} ${at}'de kapanıyor`, ar: `Liefo: ${name} يغلق الساعة ${at}` }[lang],
+              body:
+                lang === 'de'
+                  ? `${dayLabel(w.day)}: deine Schicht geht bis ${hhmm(w.confirmedTo as number)}. Gegen Ende wird es ruhiger; früher Schluss ist möglich – antworte der Disposition oder tippe „Geht nicht“, wenn du den Rest abgeben willst.`
+                  : { en: `${dayIn(lang, w.day)}: your shift runs to ${hhmm(w.confirmedTo as number)}. It gets quieter towards the end; an earlier finish is possible – tell the dispatcher.`, tr: `${dayIn(lang, w.day)}: vardiyan ${hhmm(w.confirmedTo as number)}'e kadar. Sona doğru sakinleşir; erken bitirmek mümkün – sevk ekibine yaz.`, ar: `${dayIn(lang, w.day)}: ورديتك حتى ${hhmm(w.confirmedTo as number)}. يصبح الأمر أهدأ قرب النهاية؛ يمكن الإنهاء مبكرًا – أخبر قسم التوزيع.` }[lang],
+              tag: `liefo-closed-${restaurantId}-${c.from}`,
+              url: `${deps.env.appUrl}#/driver?live=1&wish=1`,
+            }),
+            12 * 3600,
+          ).catch(() => undefined);
+        return json(200, { asked: ids.length, message: ids.length ? `${ids.length} ${ids.length === 1 ? 'Fahrer hat' : 'Fahrer haben'} eine Nachricht: früher Schluss möglich.` : `Niemand arbeitet an dem Tag über ${at} hinaus.` });
+      }
       for (const id of ids) {
         const days = ws.filter((w) => w.driverId === id).map((w) => w.day);
         await pushDrivers(
@@ -4408,6 +4604,42 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
         ).catch(() => undefined);
       }
       return json(200, { asked: ids.length, message: ids.length ? `${ids.length} ${ids.length === 1 ? 'Fahrer hat' : 'Fahrer haben'} eine Nachricht.` : 'An diesen Tagen hat niemand eine bestätigte Schicht.' });
+    }
+    if (path === '/console/settle-suggest') {
+      // the plus hours settled with time off (D-620): the quietest weeks before they are due
+      const driverId = String(body.driver_id ?? '');
+      const a = await accountOf(driverId);
+      if (!a) return problem(404, 'not_found', 'Für ihn sind keine Stunden vereinbart');
+      if (a.milog.balance_min <= 0 || !a.milog.open.length) return problem(409, 'nothing', 'Keine Plusstunden auf dem Zeitkonto.');
+      const today = berlinDate(deps.now());
+      const by = a.milog.open[0]!.by;
+      const ops = await db.opsState().catch(() => null);
+      const shiftDays = (await db.wishes(today)).filter((w) => activeShift(w)).map((w) => w.day);
+      const weeks = quietWeeks(today, shiftDays, ops?.leave, ops?.leaveRules?.blocked, 2, by);
+      if (!weeks.length) return problem(409, 'no_week', `Bis ${dayLabel(by)} gibt es keine freie Woche ohne Sperre.`);
+      const h = hoursDe(a.milog.balance_min).replace(' h', '');
+      const range = (w: { from: string; to: string }) => `${w.from.slice(8, 10)}.${w.from.slice(5, 7)}.–${w.to.slice(8, 10)}.${w.to.slice(5, 7)}.`;
+      return json(200, {
+        hours_min: a.milog.balance_min,
+        by,
+        weeks,
+        text: `Du hast ${h} Plusstunden auf dem Zeitkonto, auszugleichen bis ${by.split('-').reverse().join('.')}. Vorschlag: frei in der Woche ${weeks.map(range).join(' oder ')} – sag Bescheid, was dir passt.`,
+      });
+    }
+    if (path === '/console/sick-cont') {
+      // the same sickness again (D-618): its days add to the six weeks of the call before
+      const driverId = String(body.driver_id ?? '');
+      const from = String(body.from ?? '');
+      const ops = (await db.opsState()) ?? { alerted: false, at: 0 };
+      const list = ops.sickLog?.[driverId] ?? [];
+      if (!list.some((x) => x.from === from && !x.child)) return problem(404, 'not_found', 'Diese Krankmeldung gibt es nicht');
+      const next = list.map((x) => {
+        if (x.from !== from) return x;
+        const { cont: _c, ...rest } = x;
+        return body.cont === true ? { ...rest, cont: true } : rest;
+      });
+      await db.putOpsState({ ...ops, sickLog: { ...(ops.sickLog ?? {}), [driverId]: next } });
+      return json(200, { driver_id: driverId, chains: efzgChains(next), sick_unpaid: efzgUnpaid(next) });
     }
     if (path === '/console/night-exam') {
       // the medical check offered to a night worker (D-603), § 6 (3) ArbZG: again after three years
@@ -4615,6 +4847,20 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
         else if (/^\d{4}-(0[1-9]|1[0-2])$/.test(v) && v >= '1940-01' && v <= berlinDate(deps.now()).slice(0, 7)) cur.born = v;
         else return problem(400, 'validation_failed', 'born als JJJJ-MM oder null');
       }
+      // the doctor's certificates under 18 (D-624): days until today; the expected birth and the end of the protection (D-622)
+      const todayE = berlinDate(deps.now());
+      for (const [k, key, past] of [
+        ['youth_exam', 'youthExam', true],
+        ['youth_recheck', 'youthRecheck', true],
+        ['due_day', 'due', false],
+        ['protect_until', 'protectUntil', false],
+      ] as const) {
+        if (!(k in body)) continue;
+        const v = body[k];
+        if (v === null || v === '') delete cur[key];
+        else if (isDay(String(v)) && (!past || String(v) <= todayE) && String(v) >= addDays(todayE, -800) && String(v) <= addDays(todayE, 800)) cur[key] = String(v);
+        else return problem(400, 'validation_failed', `${k} als JJJJ-MM-TT${past ? ' bis heute' : ''} oder null`);
+      }
       const employment = { ...(ops.employment ?? {}) };
       if (Object.keys(cur).length) employment[driverId] = cur;
       else delete employment[driverId];
@@ -4661,16 +4907,33 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
       // a fixed-term contract (D-599), under 18 (D-610)
       const ft = fixedTermCheck(emp?.entry, emp?.contractEnd, emp?.extensions ?? 0);
       if (ft) entry.push({ key: 'fixed_term', ok: ft.ok, text: ft.text });
-      if (isMinor(emp?.born, today))
+      if (isMinor(emp?.born, today)) {
         entry.push({ key: 'minor', ok: null, text: `Unter 18 bis ${dayLabel(monthEndAfter(`${Number(emp!.born!.slice(0, 4)) + 18}${emp!.born!.slice(4)}`, 0))}: Schichten nur 6–20 Uhr, höchstens 8 h Arbeit, nicht sonn- und feiertags (JArbSchG)` });
-      // the probation at a glance (D-608): from the entry, how he worked
-      let probation: { until: string; days_left: number; shifts: number; late: number; missed: number; cancelled: number; sick: number; instructions: string | null } | null = null;
-      if (emp?.probation && emp.probation >= today) {
-        const since = emp.entry ?? addDays(today, -180);
-        const rel = reliability(await db.reports(Math.min(400, dayDiff(since, today) + 2)), today, since)[driverId];
-        const sick = (ops?.sickLog?.[driverId] ?? []).filter((x) => !x.child && x.until >= since).reduce((a, x) => a + dayDiff(x.from < since ? since : x.from, x.until > today ? today : x.until) + 1, 0);
-        probation = { until: emp.probation, days_left: dayDiff(today, emp.probation), shifts: rel?.shifts ?? 0, late: rel?.late ?? 0, missed: rel?.missed ?? 0, cancelled: rel?.cancelled ?? 0, sick, instructions: instr };
+        // the doctor's certificates (D-624)
+        const ex = youthExamBlockers(emp, today);
+        const by = addMonthsDay(emp!.entry ?? emp!.youthExam ?? today, 12);
+        entry.push({
+          key: 'youth_exam',
+          ok: !ex.length,
+          text: ex[0] ?? `Erstuntersuchung ${dayLabel(emp!.youthExam!)}${emp!.youthRecheck ? `, Nachuntersuchung ${dayLabel(emp!.youthRecheck)}` : `; Nachuntersuchung bis ${dayLabel(by)} vorlegen lassen (§ 33 JArbSchG)`}`,
+        });
       }
+      // pregnant or nursing (D-622)
+      if (emp?.due || emp?.protectUntil) {
+        const until = [emp.protectUntil, emp.due ? addDays(emp.due, 55) : undefined].filter(Boolean).sort().pop()!;
+        if (until >= today)
+          entry.push({
+            key: 'mother',
+            ok: null,
+            text: `Mutterschutz bis ${dayLabel(until)}: nicht 20–6 Uhr, sonn- und feiertags nur mit ihrem Einverständnis${emp.due ? `; Schutzfrist ${dayLabel(addDays(emp.due, -42))}–${dayLabel(addDays(emp.due, 55))}` : ''} (MuSchG)`,
+          });
+      }
+      // the last instruction he confirmed (D-629), § 12 ArbSchG: at least once a year
+      const lastAck = lastInstructionAck(ops?.noticeLog, driverId);
+      if (lastAck && lastAck < deps.now() - INSTRUCTION_NEW_DAYS * 86_400_000)
+        entry.push({ key: 'instruction_year', ok: false, text: `Letzte Unterweisung bestätigt ${dayLabel(berlinDate(lastAck))}: älter als ein Jahr (§ 12 ArbSchG)` });
+      // the probation at a glance (D-608): from the entry, how he worked
+      const probation = emp?.probation && emp.probation >= today ? { ...(await probationStats(driverId, emp, ops, today)), instructions: instr } : null;
       let exit: Item[] = [];
       if (emp?.exit) {
         const month = emp.exit.slice(0, 7);
@@ -5805,6 +6068,17 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
           .map(([id, l]) => [id, l.filter((x) => eauNeeded(x) && x.until >= addDays(today, -62)).map((x) => ({ from: x.from, until: x.until, eau_at: x.eauAt ?? null }))] as const)
           .filter(([, l]) => l.length),
       ),
+      // six weeks of sick pay (D-618): the calls of 100 days, as chains, and the days without pay
+      sick_pay: Object.fromEntries(
+        Object.entries(opsNow?.sickLog ?? {})
+          .map(([id, l]) => {
+            const calls = l.filter((x) => !x.child && x.until >= addDays(today, -100)).map((x) => ({ from: x.from, until: x.until, cont: !!x.cont }));
+            return [id, { calls, chains: efzgChains(l).filter((c) => c.until >= addDays(today, -100)), unpaid: efzgUnpaid(l) }] as const;
+          })
+          .filter(([, x]) => x.calls.length),
+      ),
+      // ice possible today (D-626), as far as the shift reminders fetched the weather
+      ice_today: opsNow?.weather?.[today]?.ice ?? null,
       // the wait at the counter per restaurant over 7 and 30 days (D-368)
       counter_waits: counterWaits(reports, today),
       // sick days in 12 months (D-382), answers in 30 days (D-392), months handed to the payroll (D-379)
@@ -6451,6 +6725,35 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
             // and what a further extension may be (D-599)
             text: (n) => `${what} von ${n} endet am ${dayLabel(day)} (in ${dayDiff(today, day)} Tagen).${kind === 'contract' ? ` ${fixedTermCheck(e.entry, e.contractEnd, e.extensions ?? 0)?.text ?? ''}.`.replace(/ \.$/, '') : ''}`,
           });
+      // the probation's end with how he worked, two weeks before (D-627)
+      if (e.probation && addDays(e.probation, -14) <= today && e.probation >= today && !heard.has(`${id}|probation14|${e.probation}`)) {
+        const p = await probationStats(id, e, ops, today).catch(() => null);
+        if (p)
+          due.push({
+            key: `${id}|probation14|${e.probation}`,
+            id,
+            text: (n) =>
+              `Probezeit von ${n} endet am ${dayLabel(e.probation!)}: ${p.shifts} Schichten, ${p.late} verspätet, ${p.missed} nicht erschienen, ${p.cancelled} abgesagt, ${p.sick} ${p.sick === 1 ? 'Tag' : 'Tage'} krank. Kündigung in der Probezeit mit zwei Wochen Frist.`,
+          });
+      }
+      // the first re-examination under 18 (D-624): nine months after the entry, § 33 JArbSchG
+      if (e.entry && isMinor(e.born, today) && !e.youthRecheck && addMonthsDay(e.entry, 9) <= today && addMonthsDay(e.entry, 14) >= today && !heard.has(`${id}|youth|${e.entry}`))
+        due.push({
+          key: `${id}|youth|${e.entry}`,
+          id,
+          text: (n) => `${n} (unter 18): Bescheinigung über die erste Nachuntersuchung bis ${dayLabel(addMonthsDay(e.entry!, 12))} vorlegen lassen; ohne sie ab ${dayLabel(addDays(addMonthsDay(e.entry!, 14), 1))} keine Schichten (§ 33 JArbSchG).`,
+        });
+      // the time account at the exit (D-617), § 2 (2) MiLoG: settled in the month after it
+      if (e.exit && e.exit <= addDays(today, 14) && ops?.contractHours?.[id] && !heard.has(`${id}|exitacct|${e.exit}`)) {
+        const a = await accountOf(id).catch(() => null);
+        const by = monthEndAfter(e.exit.slice(0, 7), 1);
+        if (a && a.milog.balance_min > 0 && by >= today)
+          due.push({
+            key: `${id}|exitacct|${e.exit}`,
+            id,
+            text: (n) => `${n} tritt am ${dayLabel(e.exit!)} aus: Zeitkonto ${hoursDe(a.milog.balance_min).replace(' h', '')} h bis ${dayLabel(by)} ausgleichen, mit Freizeit vorher oder im Lohn (§ 2 Abs. 2 MiLoG).`,
+          });
+      }
       if (e.exit) {
         const r = exitRetention(e.exit);
         if (r.app_data <= today && !heard.has(`${id}|data|${e.exit}`))
@@ -6460,6 +6763,22 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
             text: (n) => `${n} ist seit ${dayLabel(e.exit!)} ausgetreten: App-Daten unter „Daten des Fahrers (DSGVO)“ löschen; Arbeitszeiten bis ${r.worktime.split('-').reverse().join('.')}, Lohnunterlagen bis ${r.payroll.split('-').reverse().join('.')} aufbewahren.`,
           });
       }
+    }
+    // six weeks of sick pay running out (D-618), § 3 (1) EFZG
+    for (const [id, spells] of Object.entries(ops?.sickLog ?? {}))
+      for (const c of efzgChains(spells))
+        if (c.days >= EFZG_WARN_DAY && c.until >= addDays(today, -1) && !heard.has(`${id}|efzg|${c.from}`))
+          due.push({
+            key: `${id}|efzg|${c.from}`,
+            id,
+            text: (n) => `${n} ist seit ${dayLabel(c.from)} ${c.days} Tage krank: Entgeltfortzahlung längstens ${EFZG_DAYS} Tage${c.unpaid_from ? `, ab ${dayLabel(c.unpaid_from)} keine mehr` : `, wenn er weiter krank ist bis ${dayLabel(addDays(c.until, EFZG_DAYS - c.days))}`} (§ 3 EFZG, danach Krankengeld der Kasse).`,
+          });
+    // no instruction confirmed for a year (D-629), § 12 ArbSchG
+    for (const id of new Set(Object.values(ops?.noticeLog ?? []).flatMap((e) => Object.keys(e.readAt ?? {})))) {
+      if (ops?.employment?.[id]?.exit && ops.employment[id]!.exit! < today) continue;
+      const last = lastInstructionAck(ops?.noticeLog, id);
+      if (last && last < deps.now() - INSTRUCTION_NEW_DAYS * 86_400_000 && !heard.has(`${id}|instr|${last}`))
+        due.push({ key: `${id}|instr|${last}`, id, text: (n) => `${n} hat seit ${dayLabel(berlinDate(last))} keine Unterweisung bestätigt: einmal im Jahr wiederholen (§ 12 ArbSchG).` });
     }
     // the night worker's medical check again after three years (D-603)
     for (const [id, day] of Object.entries(ops?.nightExam ?? {})) {
@@ -7394,8 +7713,8 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
       ...(await driverAsks(driverId)),
       // where he waits for a taken shift (D-240); left out without the column
       ...(await driverWaitlist(driverId, today)),
-      // the dispatcher's break rule (D-268), for the hint when the shift ends
-      ...(await breakRule()),
+      // the dispatcher's break rule (D-268), for the hint when the shift ends; under 18 the law's (D-623)
+      ...(isMinor((await db.opsState().catch(() => null))?.employment?.[driverId]?.born, today) ? { break_rule: { after_min: 270, min: 30 }, break_minor: true } : await breakRule()),
       // his own record (D-288) and the rain in his next shifts (D-293)
       ...(await myStats(driverId)),
       ...(await myRain(mine, today)),
@@ -7688,6 +8007,15 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
       }
     }
     const liked = new Set(prefer);
+    // under their agreed hours in the month (D-619): driven and planned below the month's share of the week
+    const short = new Set<string>();
+    const hours = (await db.opsState().catch(() => null))?.contractHours ?? {};
+    // the month the minutes are of
+    const m = today.slice(0, 7);
+    for (const id of ids) {
+      const c = hours[id];
+      if (c && c.weekMin > 0 && (month[id]?.driven_min ?? 0) + (month[id]?.planned_min ?? 0) < monthDueMin(c.weekMin, m)) short.add(id);
+    }
     // wants more hours that week (D-303): right after those free today
     const more = new Set(
       (await db.prefs().catch(() => [] as DriverPrefs[])).filter((p) => p.moreUntil != null && p.moreUntil >= (day ?? today) && ids.includes(p.driverId)).map((p) => p.driverId),
@@ -7708,6 +8036,7 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
         Number(more.has(b)) - Number(more.has(a)) ||
         Number(liked.has(b)) - Number(liked.has(a)) ||
         Number(under.has(b)) - Number(under.has(a)) ||
+        Number(short.has(b)) - Number(short.has(a)) ||
         Number(quiet.has(a)) - Number(quiet.has(b)) ||
         total(a) - total(b) ||
         missed(a) - missed(b) ||
@@ -8497,6 +8826,19 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
    * The time account of a driver with agreed hours (D-581): this month and the year so far, to yesterday; null
    * without agreed hours.
    */
+  /** How a driver worked in his probation so far (D-608, D-627): from the entry on. */
+  async function probationStats(
+    driverId: string,
+    emp: { entry?: string; probation?: string },
+    ops: OpsState | null,
+    today: string,
+  ): Promise<{ until: string; days_left: number; shifts: number; late: number; missed: number; cancelled: number; sick: number }> {
+    const since = emp.entry ?? addDays(today, -180);
+    const rel = reliability(await db.reports(Math.min(400, dayDiff(since, today) + 2)), today, since)[driverId];
+    const sick = (ops?.sickLog?.[driverId] ?? []).filter((x) => !x.child && x.until >= since).reduce((a, x) => a + dayDiff(x.from < since ? since : x.from, x.until > today ? today : x.until) + 1, 0);
+    return { until: emp.probation!, days_left: dayDiff(today, emp.probation!), shifts: rel?.shifts ?? 0, late: rel?.late ?? 0, missed: rel?.missed ?? 0, cancelled: rel?.cancelled ?? 0, sick };
+  }
+
   async function accountOf(
     driverId: string,
     month?: string,
@@ -9051,9 +9393,10 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
   async function rainHours(day: string): Promise<number[] | null> {
     const ops = await db.opsState().catch(() => null);
     const hit = ops?.weather?.[day];
-    if (hit && deps.now() - hit.at < 3 * 3600_000) return hit.hours;
+    if (hit && deps.now() - hit.at < 3 * 3600_000 && hit.ice) return hit.hours;
     try {
-      const url = `https://api.open-meteo.com/v1/forecast?latitude=${WEATHER_POINT.lat}&longitude=${WEATHER_POINT.lon}&hourly=precipitation&timezone=Europe%2FBerlin&start_date=${day}&end_date=${day}`;
+      // with the temperature for ice (D-626): one call for both
+      const url = `https://api.open-meteo.com/v1/forecast?latitude=${WEATHER_POINT.lat}&longitude=${WEATHER_POINT.lon}&hourly=precipitation,temperature_2m&timezone=Europe%2FBerlin&start_date=${day}&end_date=${day}`;
       const r = await deps.fetch(url);
       if (!r.ok) return null;
       const j = obj(await r.json());
@@ -9064,14 +9407,23 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
         const h = Number(t.slice(11, 13));
         return t.startsWith(day) && h >= 11 && h <= 22 && (mm[i] ?? 0) >= RAIN_MM ? [h] : [];
       });
+      const temps = Array.isArray(hourly.temperature_2m) ? hourly.temperature_2m.map((x: unknown) => (x === null ? NaN : Number(x))) : [];
+      const ice = iceHours(times, temps, mm, day);
       const fresh = (await db.opsState()) ?? { alerted: false, at: 0 };
       const today = berlinDate(deps.now());
-      const weather = Object.fromEntries(Object.entries({ ...(fresh.weather ?? {}), [day]: { at: deps.now(), hours } }).filter(([d]) => d >= today));
+      const weather = Object.fromEntries(Object.entries({ ...(fresh.weather ?? {}), [day]: { at: deps.now(), hours, ice } }).filter(([d]) => d >= today));
       await db.putOpsState({ ...fresh, weather });
       return hours;
     } catch {
       return null;
     }
+  }
+
+  /** The hours with ice possible today (D-626), from the cached forecast or a fresh one; null without a forecast. */
+  async function iceToday(day: string): Promise<number[] | null> {
+    const hit = (await db.opsState().catch(() => null))?.weather?.[day];
+    if (hit?.ice && deps.now() - hit.at < 3 * 3600_000) return hit.ice;
+    return (await rainHours(day)) === null ? null : ((await db.opsState().catch(() => null))?.weather?.[day]?.ice ?? null);
   }
 
   /** The need with more drivers in the hours with rain (D-235). */
@@ -9320,10 +9672,20 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
     const today = berlinDate(deps.now());
     const ws = (await db.wishes(addDays(today, -7))).filter((w) => w.day <= addDays(today, 28) && activeShift(w));
     const first = new Map((ws.length ? await db.rows('drivers', 'id', [...new Set(ws.map((w) => w.driverId))]) : []).map((d) => [String(d.id), String(d.firstName ?? '')]));
-    return new Response(teamShiftsIcs(ws.map((w) => ({ id: w.driverId, name: first.get(w.driverId) || w.driverId, day: w.day, fromMin: w.confirmedFrom!, toMin: w.confirmedTo! })), deps.now()), {
+    // the open shifts as well (D-632), until someone takes them
+    const open = (await db.openShifts(today).catch(() => [] as OpenShift[])).filter((o) => !o.takenBy && o.day <= addDays(today, 28));
+    return new Response(
+      teamShiftsIcs(
+        ws.map((w) => ({ id: w.driverId, name: first.get(w.driverId) || w.driverId, day: w.day, fromMin: w.confirmedFrom!, toMin: w.confirmedTo! })),
+        deps.now(),
+        'PT1H',
+        open.map((o) => ({ id: o.id, day: o.day, fromMin: o.fromMin, toMin: o.toMin })),
+      ),
+      {
       status: 200,
-      headers: { ...CORS_HEADERS, 'Content-Type': 'text/calendar; charset=utf-8', 'Cache-Control': 'private, max-age=900' },
-    });
+        headers: { ...CORS_HEADERS, 'Content-Type': 'text/calendar; charset=utf-8', 'Cache-Control': 'private, max-age=900' },
+      },
+    );
   }
 
   async function leaveFeed(token: string): Promise<Response> {
@@ -10071,13 +10433,21 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
     const st = await db.planSettings().catch(() => NO_SETTINGS);
     const shifts = all.filter((w) => w.day === today && activeShift(w) && w.breakRemindedAt !== undefined);
     const start = (w: ShiftWish) => (w.confirmedFrom as number) + (w.lateMin ?? 0);
-    const breakDue = (w: ShiftWish) =>
-      st.breakAfterMin != null &&
-      st.breakMin != null &&
-      w.breakRemindedAt === null &&
-      (w.confirmedTo as number) - (w.confirmedFrom as number) >= st.breakAfterMin &&
-      minute >= start(w) + Math.max(st.breakAfterMin - BREAK_REMIND_AHEAD_MIN, BREAK_REMIND_AHEAD_MIN) &&
-      minute < (w.confirmedTo as number) - 30;
+    // under 18 the law's break (D-623), § 11 JArbSchG: half an hour before 4.5 hours, whatever the dispatcher's rule
+    const emps = shifts.length ? ((await db.opsState().catch(() => null))?.employment ?? {}) : {};
+    const youth = (w: ShiftWish) => (isMinor(emps[w.driverId]?.born, today) ? minorBreak((w.confirmedTo as number) - (w.confirmedFrom as number)) : null);
+    const breakDue = (w: ShiftWish) => {
+      if (w.breakRemindedAt !== null) return false;
+      const y = youth(w);
+      if (y) return minute >= start(w) + y.after_min - 30 && minute < (w.confirmedTo as number) - 30;
+      return (
+        st.breakAfterMin != null &&
+        st.breakMin != null &&
+        (w.confirmedTo as number) - (w.confirmedFrom as number) >= st.breakAfterMin &&
+        minute >= start(w) + Math.max(st.breakAfterMin - BREAK_REMIND_AHEAD_MIN, BREAK_REMIND_AHEAD_MIN) &&
+        minute < (w.confirmedTo as number) - 30
+      );
+    };
     const endDue = (w: ShiftWish) => w.endRemindedAt === null && minute >= (w.confirmedTo as number) + END_REMIND_MIN && minute < (w.confirmedTo as number) + 180;
     const todo = shifts.filter((w) => breakDue(w) || endDue(w));
     if (!todo.length) return {};
@@ -10093,9 +10463,24 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
       const own = b.shiftId != null && b.shiftId === d?.currentShiftId;
       const takenMin = own ? Math.floor(Number(b.takenSec ?? 0) / 60) : 0;
       const onBreak = own && b.startedAt != null;
-      if (breakDue(w) && !onBreak && takenMin < (st.breakMin as number)) {
+      const y = youth(w);
+      if (breakDue(w) && !onBreak && takenMin < (y?.min ?? (st.breakMin as number))) {
         await db.markBreakReminded(w.driverId, w.day);
         breaks++;
+        if (y) {
+          await pushDrivers(
+            await db.subscriptionsFor([w.driverId]),
+            (lang) => ({
+              ...(lang === 'de'
+                ? { title: 'Liefo: Zeit für deine Pause', body: `Du bist seit ${hhmm(start(w))} im Dienst. Unter 18 brauchst du nach spätestens 4,5 Stunden eine Pause, heute insgesamt ${y.min} Minuten; tippe in der App auf „Pause“.` }
+                : breakNowText(lang, { since: start(w), afterMin: y.after_min, min: y.min })),
+              tag: `liefo-break-${w.day}`,
+              url: `${deps.env.appUrl}#/driver?live=1`,
+            }),
+            1800,
+          ).catch(() => undefined);
+          continue;
+        }
         const after = st.breakAfterMin as number;
         const h = after % 60 === 0 ? String(after / 60) : (after / 60).toFixed(1).replace('.', ',');
         await pushDrivers(
@@ -10292,6 +10677,8 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
     // rain in his hours when the rain boost is on (D-255), and the break rule (D-246)
     const st = await db.planSettings().catch(() => NO_SETTINGS);
     const rain = st.rainBoostPct ? await rainHours(today) : null;
+    // ice from November to March (D-626): the same forecast, fetched for it
+    const ice = ICE_MONTHS.includes(Number(today.slice(5, 7))) ? await iceToday(today) : null;
     const langs = await db.driverLangs(due.map((w) => w.driverId)).catch(() => new Map<string, Lang>());
     for (const w of due) {
       // marked first, so a slow push service does not bring a second reminder next minute
@@ -10303,7 +10690,8 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
       const len = (w.confirmedTo ?? 0) - (w.confirmedFrom ?? 0);
       // in the driver's language (D-264, D-282)
       const lang = langs.get(w.driverId) ?? 'de';
-      const notes = [wet.length ? `Regen erwartet ab ${wet[0]} Uhr – Regenjacke mitnehmen.` : '', breakNote(st, len)].filter(Boolean);
+      const icy = (ice ?? []).filter((h) => h * 60 < (w.confirmedTo ?? 0) && (h + 1) * 60 > (w.confirmedFrom ?? 0));
+      const notes = [icy.length ? `Glätte möglich ab ${icy[0]} Uhr – langsam fahren, Abstand halten.` : '', wet.length ? `Regen erwartet ab ${wet[0]} Uhr – Regenjacke mitnehmen.` : '', breakNote(st, len)].filter(Boolean);
       const t =
         lang === 'de'
           ? {
@@ -10317,6 +10705,7 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
               to: w.confirmedTo ?? 0,
               rainFrom: wet.length ? (wet[0] as number) : null,
               breakNote: breakNoteIn(lang, st.breakAfterMin, st.breakMin, len),
+              iceFrom: icy.length ? (icy[0] as number) : null,
             });
       const r = await pushDrivers(
         await db.subscriptionsFor([w.driverId]),
@@ -11078,8 +11467,12 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
         const lawNow = [...lawBlockers(mineAll, o.day, o.fromMin, o.toMin, await lawRest()), ...(sunNow ? [sunNow] : [])];
         if (lawNow.length) return problem(409, 'law', `${lawNow.join(', ')}: diese Schicht geht für dich nicht.`);
         // under 18 (D-610)
-        const minorNow = minorBlockers((await db.opsState().catch(() => null))?.employment?.[session.driverId]?.born, o.day, o.fromMin, o.toMin);
+        const empNow = (await db.opsState().catch(() => null))?.employment?.[session.driverId];
+        const minorNow = [...minorBlockers(empNow?.born, o.day, o.fromMin, o.toMin), ...youthExamBlockers(empNow, o.day)];
         if (minorNow.length) return problem(409, 'minor', `${minorNow.join(', ')}: diese Schicht geht für dich nicht.`);
+        // pregnant or nursing (D-622): what needs her word goes through the dispatcher
+        const motherNow = motherRules(empNow, o.day, o.fromMin, o.toMin);
+        if (motherNow.block.length || motherNow.ask.length) return problem(409, 'mother', `${[...motherNow.block, ...motherNow.ask].join(', ')}: diese Schicht bitte mit der Disposition absprechen.`);
         // for reliable drivers only (D-252)
         if (o.reliableOnly && (await unreliable()).has(session.driverId))
           return problem(409, 'reliable_only', 'Diese Schicht ist nur für Fahrer, die selten fehlen oder absagen.');
@@ -11293,6 +11686,14 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
           records: await driverRecords(session.driverId, reports),
           // his time account with agreed hours (D-581)
           account: await accountOf(session.driverId, month).catch(() => null),
+          // his contract in short (D-634): entry, probation, fixed term, hours per week
+          contract: await (async () => {
+            const o = await db.opsState().catch(() => null);
+            const e = o?.employment?.[session.driverId];
+            const c = o?.contractHours?.[session.driverId];
+            if (!e?.entry && !e?.probation && !e?.contractEnd && !c) return null;
+            return { entry: e?.entry ?? null, probation: e?.probation ?? null, contract_end: e?.contractEnd ?? null, exit: e?.exit ?? null, week_min: c?.weekMin ?? null };
+          })(),
           proof: !!(await db.opsState().catch(() => null))?.monthClosed?.[month],
           // his days with a sick child this year against the days of the health insurance (D-551)
           child_sick: await (async () => {
@@ -11771,10 +12172,16 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
         // in the first four weeks: no sick pay from the employer (D-597), § 3 (3) EFZG
         const entrySick = opsSick.employment?.[session.driverId]?.entry;
         const waiting = !child && efzgWaiting(entrySick, sickFrom) ? ` Wartezeit (Eintritt ${dayLabel(entrySick!)}): keine Entgeltfortzahlung bis ${dayLabel(addDays(entrySick!, 27))}, Krankengeld über die Krankenkasse (§ 3 Abs. 3 EFZG).` : '';
+        // six weeks of sick pay (D-618): from day 36 of the chain
+        const chainNow = child ? undefined : efzgChains(sickLog[session.driverId]).find((c) => c.from <= sickFrom && c.until >= sickFrom);
+        const sixWeeks =
+          chainNow && chainNow.days >= EFZG_WARN_DAY
+            ? ` Seit ${dayLabel(chainNow.from)} ${chainNow.days} Tage krank: Entgeltfortzahlung längstens ${EFZG_DAYS} Tage${chainNow.unpaid_from ? `, ab ${dayLabel(chainNow.unpaid_from)} keine mehr` : ''} (§ 3 EFZG).`
+            : '';
         await alarm(
           {
             title: `${longer ? 'Liefo: Krankmeldung verlängert' : 'Liefo: Krankmeldung'}${child ? ' (Kind krank)' : ''}${inLeave ? ' im Urlaub' : ''}`,
-            body: `${name} ${child ? 'bleibt wegen eines kranken Kindes zu Hause' : 'ist'} ${longer ? `${child ? '' : 'weiter krank, '}${days === 1 ? 'heute' : `voraussichtlich bis ${dayLabel(last)}`}` : `${when}${child ? '' : ' krank'}`}.${parts.length ? ` Schichten: ${parts.join(', ')}.` : ' Keine Schicht betroffen.'}${running ? ' Die laufende Schicht beendet er in der App.' : ''}${au}${waiting}${childOver ? ` Kinderkrankentage ${childUsed} von ${childLimit}: über den Tagen der Krankenkasse.` : ''}`,
+            body: `${name} ${child ? 'bleibt wegen eines kranken Kindes zu Hause' : 'ist'} ${longer ? `${child ? '' : 'weiter krank, '}${days === 1 ? 'heute' : `voraussichtlich bis ${dayLabel(last)}`}` : `${when}${child ? '' : ' krank'}`}.${parts.length ? ` Schichten: ${parts.join(', ')}.` : ' Keine Schicht betroffen.'}${running ? ' Die laufende Schicht beendet er in der App.' : ''}${au}${waiting}${sixWeeks}${childOver ? ` Kinderkrankentage ${childUsed} von ${childLimit}: über den Tagen der Krankenkasse.` : ''}`,
             tag: `liefo-sick-${session.driverId}-${today}`,
           },
           short ? [{ title: `Zuschlag +${euroText(BONUS_TAP_CENTS).replace(',00', '')}`, kind: 'bonus', payload: { id: short.id } }] : [],

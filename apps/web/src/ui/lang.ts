@@ -389,6 +389,12 @@ const TEXTS: Record<string, [string, string, string]> = {
   'Kalender: unter „Meine Woche“ abonnieren (freiwillig)': ['Calendar: subscribe under "My week" (optional)', 'Takvim: „Haftam“ altında abone ol (isteğe bağlı)', 'التقويم: اشترك في „أسبوعي“ (اختياري)'],
   'Meine PIN habe ich mir gemerkt': ['I have memorised my PIN', 'PIN kodumu ezberledim', 'حفظت رمز PIN الخاص بي'],
   'Ausgleich bis {by}: {h}.': ['To settle by {by}: {h}.', '{by} tarihine kadar denkleştirilecek: {h}.', 'للتسوية حتى {by}: {h}.'],
+  // his contract in short (D-634)
+  'Eintritt {d}': ['Started {d}', 'Giriş {d}', 'بدء العمل {d}'],
+  'Probezeit bis {d}': ['Probation until {d}', 'Deneme süresi {d} tarihine kadar', 'فترة التجربة حتى {d}'],
+  'befristet bis {d}': ['fixed term until {d}', '{d} tarihine kadar süreli', 'محدد المدة حتى {d}'],
+  'Austritt {d}': ['Leaving {d}', 'Ayrılış {d}', 'المغادرة {d}'],
+  '{h} pro Woche vereinbart': ['{h} a week agreed', 'haftada {h} kararlaştırıldı', '{h} أسبوعيًا متفق عليها'],
 };
 
 const COL: Record<Exclude<Lang, 'de'>, 0 | 1 | 2> = { en: 0, tr: 1, ar: 2 };

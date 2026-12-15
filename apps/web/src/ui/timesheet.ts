@@ -23,6 +23,8 @@ export interface TimesheetDay {
   childSick?: boolean;
   /** Sick in the first four weeks (D-597), § 3 (3) EFZG: no sick pay from the employer. */
   waiting?: boolean;
+  /** Sick past the six weeks of the same sickness (D-618), § 3 (1) EFZG: no sick pay from the employer. */
+  unpaid?: boolean;
   /** A guaranteed hourly wage above the minimum wage in this month (D-522), in cents; the topup goes up to it. */
   floorCents?: number;
 }
@@ -74,7 +76,7 @@ export function timesheet(
   reports: { day: string; data: DayReport }[],
   month: string,
   acks: TimesheetAckView[] = [],
-  opts: { floors?: { from: string; cents: number; driverId?: string }[]; entries?: Record<string, { entry?: string }> } = {},
+  opts: { floors?: { from: string; cents: number; driverId?: string }[]; entries?: Record<string, { entry?: string }>; unpaid?: Record<string, { from: string; to: string }[]> } = {},
 ): TimesheetRow[] {
   const by = new Map<string, TimesheetDay[]>();
   const ids = new Map<string, string>();
@@ -103,6 +105,8 @@ export function timesheet(
         ...(planned?.childSick ? { childSick: true } : {}),
         // in the waiting time of the sick pay (D-597)
         ...(planned?.sick && !planned.childSick && id && efzgWaiting(opts.entries?.[id]?.entry, day) ? { waiting: true } : {}),
+        // past the six weeks (D-618)
+        ...(planned?.sick && !planned.childSick && id && (opts.unpaid?.[id] ?? []).some((u) => u.from <= day && u.to >= day) ? { unpaid: true } : {}),
         // a guaranteed wage above the minimum wage (D-522), for all or for this driver (D-547)
         ...(wageFloor(month, opts.floors, id) > minWageCents(month) ? { floorCents: wageFloor(month, opts.floors, id) } : {}),
       };
@@ -260,10 +264,12 @@ export const PAYROLL_COLUMNS = [
   // sick in the first four weeks (D-597), § 3 (3) EFZG; the time account's balance (D-611): only in the month CSV
   { key: 'sick_wait', head: 'Krank in der Wartezeit Std. (EFZG)' },
   { key: 'account', head: 'Zeitkonto Saldo Std.' },
+  // past six weeks of the same sickness (D-618), § 3 (1) EFZG
+  { key: 'sick_over', head: 'Krank nach 6 Wochen Std. (EFZG)' },
 ] as const;
 
 /** The columns that can carry a wage type number of the payroll program (D-329): amounts and hours, not who and when. */
-export const WAGE_TYPE_COLUMNS: readonly PayrollColumn[] = ['hours', 'break', 'work', 'pay', 'tips', 'bonus', 'night', 'sunday', 'holiday', 'high', 'sick', 'child', 'topup', 'child_days', 'leave', 'leave_pay', 'holiday_off', 'payout', 'sick_wait', 'account'];
+export const WAGE_TYPE_COLUMNS: readonly PayrollColumn[] = ['hours', 'break', 'work', 'pay', 'tips', 'bonus', 'night', 'sunday', 'holiday', 'high', 'sick', 'child', 'topup', 'child_days', 'leave', 'leave_pay', 'holiday_off', 'payout', 'sick_wait', 'account', 'sick_over'];
 /** A wage type number as the payroll program knows it: letters and digits, at most 10. */
 export function cleanWageType(v: string): string {
   return v.replace(/[^0-9A-Za-z]/g, '').slice(0, 10);
@@ -291,8 +297,12 @@ export function sfnHours(d: Pick<TimesheetDay, 'day' | 'hours' | 'startMin' | 'p
 }
 
 /** Planned hours of a shift called off sick (D-313). */
-export function sickHours(d: Pick<TimesheetDay, 'sick' | 'plan' | 'childSick' | 'waiting'>): number {
-  return d.sick && !d.childSick && !d.waiting && d.plan ? round1((d.plan.to - d.plan.from) / 60) : 0;
+export function sickHours(d: Pick<TimesheetDay, 'sick' | 'plan' | 'childSick' | 'waiting' | 'unpaid'>): number {
+  return d.sick && !d.childSick && !d.waiting && !d.unpaid && d.plan ? round1((d.plan.to - d.plan.from) / 60) : 0;
+}
+/** Planned hours called off sick past six weeks of the same sickness (D-618): sick pay of the health insurance. */
+export function sickOverHours(d: Pick<TimesheetDay, 'sick' | 'plan' | 'childSick' | 'unpaid'>): number {
+  return d.sick && !d.childSick && d.unpaid && d.plan ? round1((d.plan.to - d.plan.from) / 60) : 0;
 }
 /** Planned hours called off sick in the first four weeks (D-597): no sick pay from the employer, sick pay of the health insurance. */
 export function waitingHours(d: Pick<TimesheetDay, 'sick' | 'plan' | 'childSick' | 'waiting'>): number {
@@ -378,6 +388,7 @@ export function payrollCsv(
       payout: '',
       sick_wait: n(waitingHours(d)),
       account: '',
+      sick_over: n(sickOverHours(d)),
     };
     return pick.map((c) => cell[c.key]).join(sep);
   });
@@ -448,6 +459,7 @@ function payrollMonthCsv(
         payout: money(payout?.[r.driverId ?? '']?.payCents ?? 0),
         sick_wait: n(round1(sum((d) => waitingHours(d)))),
         account: accounts?.[r.driverId ?? ''] ? n(round1(accounts[r.driverId ?? '']!.balance_min / 60)) : '',
+        sick_over: n(round1(sum((d) => sickOverHours(d)))),
       };
       const vals = pick.map((c) => cell[c.key]);
       return [...vals.slice(0, at), String(days.length), ...vals.slice(at)].join(sep);
@@ -515,9 +527,19 @@ export function monthCheck(
     recordGaps?: { day: string; driver_id: string; name: string; due: string }[];
     /** Leave paid out at an exit (D-540). */
     payout?: Record<string, { days: number; payCents: number; exit: string }>;
+    /** Whether the payroll CSV has the night hours column (D-625). */
+    nightColumn?: boolean;
   },
 ): string[] {
   const out: string[] = [];
+  // night hours without their column (D-625): a night worker gets a bonus or days off for them, § 6 (5) ArbZG
+  if (opts.nightColumn === false) {
+    const night = rows.map((r) => ({ r, h: round1(r.perDay.reduce((a, d) => a + sfnHours(d).night, 0)) })).filter((x) => x.h > 0);
+    if (night.length)
+      out.push(
+        `Nachtstunden ab 20 Uhr ohne Spalte „Nacht“ im Lohn-CSV: ${night.map((x) => `${x.r.name} ${String(x.h).replace('.', ',')} h`).join(', ')} – für Nachtarbeitnehmer verlangt § 6 Abs. 5 ArbZG einen Zuschlag oder freie Tage`,
+      );
+  }
   // the same personnel number at two drivers of the month (D-458): DATEV would add them up
   const byNo = new Map<string, string[]>();
   for (const r of rows) {

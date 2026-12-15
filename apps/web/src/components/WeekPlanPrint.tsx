@@ -119,6 +119,7 @@ export function WeekPlanPrint({
   rain,
   link,
   rates,
+  youth,
 }: {
   days: string[];
   wishes: BoardWish[];
@@ -129,6 +130,8 @@ export function WeekPlanPrint({
   link?: string;
   /** The § 3b rates of the week's holidays, when the dispatcher pays them (D-550). */
   rates?: { day: string; rate: string }[];
+  /** Work times and breaks of drivers under 18 (D-630), § 48 JArbSchG. */
+  youth?: { name: string; shifts: string[] }[];
 }) {
   const anyOpen = open.some((o) => days.includes(o.day));
   return (
@@ -141,6 +144,11 @@ export function WeekPlanPrint({
         <WeekBoardTable days={days} wishes={wishes} open={open} rain={rain} />
         {rates?.length ? (
           <p data-testid="weekplan-rates">Zuschläge: {rates.map((x) => `${dayHead(x.day)} ${x.rate}`).join(' · ')}</p>
+        ) : null}
+        {youth?.length ? (
+          <p data-testid="weekplan-youth">
+            Jugendliche (§ 48 JArbSchG), Arbeitszeit und Pausen: {youth.map((y) => `${y.name}: ${y.shifts.join('; ')}`).join(' · ')}
+          </p>
         ) : null}
         <footer>
           Stand {new Date(generatedAt).toLocaleString('de-DE', { timeZone: 'Europe/Berlin', dateStyle: 'short', timeStyle: 'short' })}. Gilt, was in der Fahrer-App steht; Tausch und Absage nur über

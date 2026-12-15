@@ -81,12 +81,13 @@ export function breakNoteIn(lang: Foreign, afterMin: number | null | undefined, 
 }
 
 /** The reminder 30 minutes before a confirmed shift (D-122, D-236, D-255, D-259). */
-export function reminderText(lang: Foreign, r: { from: number; to: number; rainFrom: number | null; breakNote: string }) {
+export function reminderText(lang: Foreign, r: { from: number; to: number; rainFrom: number | null; breakNote: string; iceFrom?: number | null }) {
   const t = {
     en: {
       title: `Liefo: Your shift starts at ${hm(r.from)}`,
       body: `Confirmed until ${hm(r.to)}. Please tap “Start shift” in the app in time.`,
       rain: (h: number) => `Rain expected from ${h}:00 – take a rain jacket.`,
+      ice: (h: number) => `Ice possible from ${h}:00 – ride slowly, keep your distance.`,
       checkin: "I'm in",
       late: '15 min late',
     },
@@ -94,6 +95,7 @@ export function reminderText(lang: Foreign, r: { from: number; to: number; rainF
       title: `Liefo: Vardiyan ${hm(r.from)} saatinde başlıyor`,
       body: `Onaylı, bitiş ${hm(r.to)}. Lütfen uygulamada zamanında „Vardiyayı başlat“a dokun.`,
       rain: (h: number) => `Saat ${h}:00 itibarıyla yağmur bekleniyor – yağmurluk al.`,
+      ice: (h: number) => `Saat ${h}:00 itibarıyla buzlanma olabilir – yavaş sür, mesafe bırak.`,
       checkin: 'Geliyorum',
       late: '15 dk gecikeceğim',
     },
@@ -101,11 +103,12 @@ export function reminderText(lang: Foreign, r: { from: number; to: number; rainF
       title: `Liefo: تبدأ ورديتك الساعة ${hm(r.from)}`,
       body: `مؤكدة حتى ${hm(r.to)}. يرجى الضغط على „بدء الوردية“ في التطبيق في الوقت المناسب.`,
       rain: (h: number) => `يُتوقع مطر من الساعة ${h}:00 – خذ معك سترة مطر.`,
+      ice: (h: number) => `احتمال جليد من الساعة ${h}:00 – قُد ببطء وحافظ على المسافة.`,
       checkin: 'أنا قادم',
       late: 'سأتأخر 15 دقيقة',
     },
   }[lang];
-  const notes = [r.rainFrom != null ? t.rain(r.rainFrom) : '', r.breakNote].filter(Boolean);
+  const notes = [r.iceFrom != null ? t.ice(r.iceFrom) : '', r.rainFrom != null ? t.rain(r.rainFrom) : '', r.breakNote].filter(Boolean);
   return { title: t.title, body: `${t.body}${notes.length ? ` ${notes.join(' ')}` : ''}`, checkin: t.checkin, late: t.late };
 }
 

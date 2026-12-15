@@ -664,7 +664,7 @@ test('driver app live: the coming special days with their bonus, one tap to ente
   await expect(page.getByTestId('driver-wishes')).toHaveAttribute('open', '');
   await expect(page.getByTestId('wish-day')).toHaveValue('2026-12-24');
   await page.getByTestId('wish-save').click();
-  expect(sent).toMatchObject([{ day: '2026-12-24' }]);
+  await expect.poll(() => sent).toMatchObject([{ day: '2026-12-24' }]);
   // entered: off the card
   await expect(card.locator('li')).toHaveCount(2);
 });
@@ -1980,7 +1980,7 @@ test('driver app live: the welcome after the entry, the leave round, the morning
   await expect(lr).toContainText('02.03. (vormittags) (0,5 Tage): offen');
 });
 
-test('driver app live: the welcome ticked and what is to settle on the time account (D-596, D-609)', async ({ page }) => {
+test('driver app live: the welcome ticked, what is to settle on the time account and the contract (D-596, D-609, D-634)', async ({ page }) => {
   const calls: { path: string; body: Record<string, unknown> }[] = [];
   let plan: Record<string, unknown> = { wishes: [], offers: [], open_shifts: [], welcome: { entry: '2026-12-20', push: false, instructions: null, next_shift: { day: '2026-12-23', from_min: 660, to_min: 900 } } };
   await page.route('**/functions/v1/liefo/**', async (route) => {
@@ -2014,6 +2014,8 @@ test('driver app live: the welcome ticked and what is to settle on the time acco
           year: { due_min: 26000, done_min: 27700, diff_min: 1700 },
           milog: { over: [], open: [{ month: '2026-11', min: 1700, by: '2027-11-30' }], balance_min: 1700 },
         },
+        // his contract in short (D-634)
+        contract: { entry: '2026-12-20', probation: '2027-06-19', contract_end: null, exit: null, week_min: 600 },
       });
     return json({ ...plan, running: false });
   });
@@ -2030,4 +2032,6 @@ test('driver app live: the welcome ticked and what is to settle on the time acco
   const month = page.getByTestId('driver-month');
   await month.locator('> summary').click();
   await expect(month.getByTestId('month-account-open')).toHaveText(' Ausgleich bis 30.11.2027: 28,3 h.');
+  await expect(month.getByTestId('month-contract')).toHaveText('Eintritt 20.12.2026 · Probezeit bis 19.06.2027 · 10 h pro Woche vereinbart');
+  await month.getByTestId('month-contract').screenshot({ path: 'test-results/driver-contract-45.png' });
 });

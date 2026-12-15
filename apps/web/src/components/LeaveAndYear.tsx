@@ -29,6 +29,8 @@ export function LeaveRequests({ plan, onChange }: { plan: Plan; onChange: (p: Pa
   const [rule, setRule] = useState<number | null>(null);
   // confirmed shifts in a leave just granted, to give to the others (D-579)
   const [cover, setCover] = useState<{ id: string; from: string; n: number } | null>(null);
+  // the round on paper first (D-628); before the early return below
+  const [draft, setDraft] = useState<{ driver_id: string; id: number; from: string; to: string; ok: boolean; why?: string }[] | null>(null);
   const names = useNames(plan);
   const open = Object.entries(plan.leave_requests ?? {}).flatMap(([id, l]) => l.filter((r) => r.status === 'open').map((r) => ({ id, r })));
   // the round for next year (D-582): its wishes answered together
@@ -61,6 +63,7 @@ export function LeaveRequests({ plan, onChange }: { plan: Plan; onChange: (p: Pa
     onChange(r);
   };
   const all = async () => {
+    setDraft(null);
     const r = await b.leaveAnswerAll(round?.year);
     if ('error' in r) return setMsg(r.error);
     setMsg(
@@ -74,10 +77,24 @@ export function LeaveRequests({ plan, onChange }: { plan: Plan; onChange: (p: Pa
       {round && inRound.length > 0 && (
         <div className="row-btns" data-testid="leave-round-head">
           Urlaubsrunde {round.year}, Wünsche bis {dm(round.until)}: {inRound.length} {inRound.length === 1 ? 'Antrag' : 'Anträge'}{' '}
+          <button className="btn small" onClick={() => void b.leaveRoundDraft(round.year).then((r) => ('error' in r ? setMsg(r.error) : setDraft(r.draft)))} data-testid="leave-round-draft-go">
+            Vorschlag ansehen
+          </button>{' '}
           <button className="btn small" onClick={() => void all()} data-testid="leave-answer-all">
             Alle innerhalb der Regeln genehmigen
           </button>{' '}
           <span className="muted">der früher gestellte zuerst; was gegen die Urlaubsregeln geht, bleibt offen</span>
+        </div>
+      )}
+      {draft && (
+        <div data-testid="leave-round-draft">
+          {draft.map((x) => (
+            <div key={x.id} className={x.ok ? undefined : 'warn'} data-testid="leave-round-draft-item">
+              {x.ok ? '✓' : '✗'} {names.get(x.driver_id) ?? x.driver_id} {dm(x.from)}–{dm(x.to)}
+              {x.why ? `: ${x.why}` : ''}
+            </div>
+          ))}
+          <span className="muted">So würde „Alle innerhalb der Regeln genehmigen“ entscheiden; noch ist nichts gespeichert.</span>
         </div>
       )}
       {open.map(({ id, r }) => (
@@ -351,6 +368,8 @@ export function LeaveCalendar({ plan, onChange }: { plan: Plan; onChange: (p: Pa
   const today = plan.today ?? '';
   const [month, setMonth] = useState(today.slice(0, 7));
   const [msg, setMsg] = useState('');
+  // closed days with the need lowered here (D-635)
+  const [lowered, setLowered] = useState<string[]>([]);
   // as a notice to print (D-572)
   const [printAt, setPrintAt] = useState<number | null>(null);
   useEffect(() => {
@@ -525,6 +544,7 @@ export function LeaveCalendar({ plan, onChange }: { plan: Plan; onChange: (p: Pa
                     void b.closedNeed(x.restaurant_id, x.from).then((r) => {
                       if ('error' in r) return setMsg(r.error);
                       setMsg(r.message);
+                      setLowered((l) => [...l, `${x.restaurant_id}|${x.from}`]);
                       onChange(r);
                     })
                   }
@@ -533,6 +553,23 @@ export function LeaveCalendar({ plan, onChange }: { plan: Plan; onChange: (p: Pa
                   Bedarf −{Math.round(x.share * 100)} %
                 </button>
               ) : null}{' '}
+              {lowered.includes(`${x.restaurant_id}|${x.from}`) && (
+                // back to the need before (D-635)
+                <button
+                  className="btn small"
+                  onClick={() =>
+                    void b.closedNeed(x.restaurant_id, x.from, true).then((r) => {
+                      if ('error' in r) return setMsg(r.error);
+                      setMsg(r.message);
+                      setLowered((l) => l.filter((k) => k !== `${x.restaurant_id}|${x.from}`));
+                      onChange(r);
+                    })
+                  }
+                  data-testid="leave-calendar-closed-undo"
+                >
+                  Zurücknehmen
+                </button>
+              )}{' '}
               {x.shifts ? (
                 <button className="btn small" onClick={() => void b.closedOffer(x.restaurant_id, x.from).then((r) => setMsg('error' in r ? r.error : r.message))} data-testid="leave-calendar-closed-offer">
                   Fahrer mit Schicht fragen

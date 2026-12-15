@@ -50,6 +50,8 @@ interface RestaurantInfo {
   name: string;
   paused_until: string | null;
   extra_prep_min: number;
+  /** Closing early today (D-631), minutes after midnight. */
+  closes_today_min?: number | null;
 }
 
 const read = (k: string) => {
@@ -239,6 +241,11 @@ export function TabletPage() {
         <b>{rest.name}</b>
         <span className="clock">{new Date(now).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Berlin' })}</span>
         <span className={`pill ${paused ? 'warn' : 'ok'}`}>{paused ? `pausiert bis ${hhmm(rest.paused_until)}` : 'nimmt an'}</span>
+        {rest.closes_today_min != null && (
+          <span className="pill warn" data-testid="tablet-closes-today">
+            heute bis {String(Math.floor(rest.closes_today_min / 60)).padStart(2, '0')}:{String(rest.closes_today_min % 60).padStart(2, '0')}
+          </span>
+        )}
         <span className="tablet-tools">
           {paused ? (
             <button className="btn" onClick={() => void act('POST', '/api/v1/restaurant/pause', { minutes: 0 }, 'Nimmt wieder an.')}>

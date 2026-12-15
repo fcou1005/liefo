@@ -612,6 +612,7 @@ components:
         extra_prep_min: { type: integer }
         webhook_url: { type: string }
         delivery_radius_m: { type: integer }
+        closes_today_min: { type: [integer, 'null'], description: 'Heute früher geschlossen ab dieser Minute nach Mitternacht (D-606, D-631)' }
     WebhookEvent:
       type: object
       properties:

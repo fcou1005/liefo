@@ -705,13 +705,29 @@ class LiveBridge {
     return r.status === 200 ? r.body : { error: errorText(r) };
   }
   /** The need on closed days lowered by the restaurant's share (D-600). */
-  async closedNeed(restaurantId: string, from: string): Promise<(ShiftPlan & { message: string }) | { error: string }> {
-    const r = await this.post<ShiftPlan & { message: string }>('/console/closed-need', { restaurant_id: restaurantId, from });
+  async closedNeed(restaurantId: string, from: string, undo = false): Promise<(ShiftPlan & { message: string }) | { error: string }> {
+    // back to the need before (D-635)
+    const r = await this.post<ShiftPlan & { message: string }>('/console/closed-need', { restaurant_id: restaurantId, from, ...(undo ? { undo: true } : {}) });
     return r.status === 200 ? r.body : { error: errorText(r) };
   }
   /** The drivers with shifts on closed days told (D-600). */
   async closedOffer(restaurantId: string, from: string): Promise<{ asked: number; message: string } | { error: string }> {
     const r = await this.post<{ asked: number; message: string }>('/console/closed-offer', { restaurant_id: restaurantId, from });
+    return r.status === 200 ? r.body : { error: errorText(r) };
+  }
+  /** The leave round on paper (D-628): what "Alle beantworten" would grant, nothing saved. */
+  async leaveRoundDraft(year?: number): Promise<{ draft: { driver_id: string; id: number; from: string; to: string; ok: boolean; why?: string }[] } | { error: string }> {
+    const r = await this.post<{ draft: { driver_id: string; id: number; from: string; to: string; ok: boolean; why?: string }[] }>('/console/leave-answer-all', { ...(year ? { year } : {}), dry: true });
+    return r.status === 200 ? r.body : { error: errorText(r) };
+  }
+  /** Quiet weeks to settle plus hours before they are due (D-620), with the message for the driver. */
+  async settleSuggest(driverId: string): Promise<{ hours_min: number; by: string; weeks: { from: string; to: string }[]; text: string } | { error: string }> {
+    const r = await this.post<{ hours_min: number; by: string; weeks: { from: string; to: string }[]; text: string }>('/console/settle-suggest', { driver_id: driverId });
+    return r.status === 200 ? r.body : { error: errorText(r) };
+  }
+  /** A sick call marked as the same sickness as the one before (D-618). */
+  async sickCont(driverId: string, from: string, cont: boolean): Promise<{ chains: SickChain[]; sick_unpaid: { from: string; to: string }[] } | { error: string }> {
+    const r = await this.post<{ chains: SickChain[]; sick_unpaid: { from: string; to: string }[] }>('/console/sick-cont', { driver_id: driverId, from, cont });
     return r.status === 200 ? r.body : { error: errorText(r) };
   }
   /** The night worker's medical check offered (D-603); null removes it. */
@@ -768,7 +784,7 @@ class LiveBridge {
     driverId: string,
     entry: string | null | undefined,
     exit: string | null | undefined,
-    more: { probation?: string | null; contractEnd?: string | null; extensions?: number | null; born?: string | null } = {},
+    more: { probation?: string | null; contractEnd?: string | null; extensions?: number | null; born?: string | null; youthExam?: string | null; youthRecheck?: string | null; due?: string | null; protectUntil?: string | null } = {},
   ): Promise<{ employment: Record<string, Employment>; after_exit?: { driver_id: string; day: string }[] } | { error: string }> {
     const r = await this.post<{ employment: Record<string, Employment>; after_exit?: { driver_id: string; day: string }[] }>('/console/employment', {
       driver_id: driverId,
@@ -778,6 +794,11 @@ class LiveBridge {
       ...(more.contractEnd !== undefined ? { contract_end_day: more.contractEnd } : {}),
       ...(more.extensions !== undefined ? { extensions: more.extensions } : {}),
       ...(more.born !== undefined ? { born: more.born } : {}),
+      // the certificates under 18 (D-624), the expected birth and the protection (D-622)
+      ...(more.youthExam !== undefined ? { youth_exam: more.youthExam } : {}),
+      ...(more.youthRecheck !== undefined ? { youth_recheck: more.youthRecheck } : {}),
+      ...(more.due !== undefined ? { due_day: more.due } : {}),
+      ...(more.protectUntil !== undefined ? { protect_until: more.protectUntil } : {}),
     });
     return r.status === 200 ? r.body : { error: errorText(r) };
   }
@@ -1869,6 +1890,9 @@ export interface ShiftPlan {
   leave_prio?: string[];
   leave_suggest?: { driver_id: string; left: number; weeks: { from: string; to: string; load: number }[] }[];
   shift_feed?: boolean;
+  /** Six weeks of sick pay (D-618), ice possible today (D-626). */
+  sick_pay?: Record<string, { calls: { from: string; until: string; cont: boolean }[]; chains: SickChain[]; unpaid: { from: string; to: string }[] }>;
+  ice_today?: number[] | null;
 }
 /** The probation at a glance (D-608). */
 export interface ProbationView {
@@ -1899,6 +1923,18 @@ export interface Employment {
   /** Extensions of the fixed term (D-599), month of birth (D-610). */
   extensions?: number;
   born?: string;
+  /** The certificates under 18 (D-624), the expected birth and the end of the protection (D-622). */
+  youthExam?: string;
+  youthRecheck?: string;
+  due?: string;
+  protectUntil?: string;
+}
+/** Sick calls as one sickness (D-618): days so far and the first day without sick pay. */
+export interface SickChain {
+  from: string;
+  until: string;
+  days: number;
+  unpaid_from: string | null;
 }
 /** The round for next year's leave (D-582). */
 export interface LeaveRound {

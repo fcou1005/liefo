@@ -2327,6 +2327,20 @@ function MyMonth() {
           )}
         </p>
       )}
+      {data?.contract && (
+        // his contract in short (D-634)
+        <p className="small muted" data-testid="month-contract">
+          {[
+            data.contract.entry ? trf('Eintritt {d}', { d: data.contract.entry.split('-').reverse().join('.') }) : '',
+            data.contract.probation ? trf('Probezeit bis {d}', { d: data.contract.probation.split('-').reverse().join('.') }) : '',
+            data.contract.contract_end ? trf('befristet bis {d}', { d: data.contract.contract_end.split('-').reverse().join('.') }) : '',
+            data.contract.exit ? trf('Austritt {d}', { d: data.contract.exit.split('-').reverse().join('.') }) : '',
+            data.contract.week_min ? trf('{h} pro Woche vereinbart', { h: hoursOf(data.contract.week_min) }) : '',
+          ]
+            .filter(Boolean)
+            .join(' · ')}
+        </p>
+      )}
       {data?.child_sick && (
         // days with a sick child against the health insurance's (D-551)
         <p className="small" data-testid="month-child-sick">

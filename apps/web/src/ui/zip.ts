@@ -217,3 +217,20 @@ export async function zipFilesAes(files: { name: string; data: string | Uint8Arr
   }
   return out;
 }
+
+/**
+ * A password for the payroll package (D-633): 20 characters in groups of four from 31 that cannot be mixed up
+ * (no i, l, o, 0, 1), about 99 bits from the browser's random source, without bias. Words would be easier to say,
+ * but the ZIP can be tried offline, so it must be long.
+ */
+const PASS_CHARS = 'abcdefghjkmnpqrstuvwxyz23456789';
+export function suggestPassword(random: () => number = () => crypto.getRandomValues(new Uint32Array(1))[0]!): string {
+  const limit = Math.floor(0x1_0000_0000 / PASS_CHARS.length) * PASS_CHARS.length;
+  const pick = () => {
+    for (;;) {
+      const v = random();
+      if (v < limit) return PASS_CHARS[v % PASS_CHARS.length]!;
+    }
+  };
+  return Array.from({ length: 5 }, () => Array.from({ length: 4 }, pick).join('')).join('-');
+}

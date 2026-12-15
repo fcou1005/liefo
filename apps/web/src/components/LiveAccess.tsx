@@ -9,7 +9,7 @@ import { berlinDay } from '../ui/day';
 import { dayReportCsv, driverTrend, LATE_START_MIN, planCheck, type DayDriver, type DayHour, type DayReport } from '../ui/dayReport';
 import { downloadCsv, monthSettlement, reportMonths, settlementCsv } from '../ui/settlement';
 import { euro } from '../ui/format';
-import { downloadZip, zipFiles, zipFilesAes } from '../ui/zip';
+import { downloadZip, suggestPassword, zipFiles, zipFilesAes } from '../ui/zip';
 import { Copy } from './Copy';
 import { DayTrend } from './DayTrend';
 import { MonthStatement } from './MonthStatement';
@@ -60,6 +60,11 @@ import { QrCode, QrToggle } from './Qr';
 /** This browser has no working token yet: redeem a code from a registered console (D-70). */
 /** DATEV lines far off the month before ticked as checked, per month on this computer (D-465): name|pno|code|value. */
 const DATEV_CHECKED_KEY = 'liefo-datev-checked';
+/** The days a driver is sick past six weeks (D-618), from the plan, for the payroll columns. */
+function unpaidOf(plan: { sick_pay?: Record<string, { unpaid: { from: string; to: string }[] }> } | null | undefined): Record<string, { from: string; to: string }[]> {
+  return Object.fromEntries(Object.entries(plan?.sick_pay ?? {}).map(([id, x]) => [id, x.unpaid]));
+}
+
 function loadDatevChecked(month: string): string[] {
   try {
     const v = JSON.parse(localStorage.getItem(DATEV_CHECKED_KEY) ?? '{}') as Record<string, unknown>;
@@ -922,7 +927,7 @@ export function DayReports() {
     const p = await b.wishes();
     const plan = 'error' in p ? null : p;
     // sick in the waiting time (D-597), the time accounts (D-611)
-    const rows = timesheet(list, month, acks, { floors: plan?.wage_floor, entries: plan?.employment });
+    const rows = timesheet(list, month, acks, { floors: plan?.wage_floor, entries: plan?.employment, unpaid: unpaidOf(plan) });
     const acc = await b.accounts(month);
     const personnel = plan?.personnel_no ?? {};
     const last = new Date(Date.UTC(Number(month.slice(0, 4)), Number(month.slice(5, 7)), 0)).toISOString().slice(0, 10);
@@ -978,7 +983,7 @@ export function DayReports() {
     const p = await b.wishes();
     const plan = 'error' in p ? null : p;
     // up to a guaranteed wage (D-522), sick in the waiting time (D-597)
-    const rows = timesheet(list, month, acks, { floors: plan?.wage_floor, entries: plan?.employment });
+    const rows = timesheet(list, month, acks, { floors: plan?.wage_floor, entries: plan?.employment, unpaid: unpaidOf(plan) });
     const personnel = plan?.personnel_no ?? {};
     const eauMissing = eauMissingDays(plan?.eau);
     // the time accounts (D-611)
@@ -1014,7 +1019,7 @@ export function DayReports() {
     const info = plan?.month_closed?.[month] ?? null;
     setClosed({ month, info, rows, personnel, all: plan?.month_closed ?? {} });
     // with the shifts without recorded work time (D-521)
-    const issues = monthCheck(rows, { personnel, eauMissing, rests: monthRests(list, month), month, ...(info ? { closed: info } : {}), ...(plan?.cash_acks ? { cashAcks: plan.cash_acks } : {}), ...(plan?.record_gaps ? { recordGaps: plan.record_gaps } : {}), payout: payoutFor(list, plan?.leave_year, month) });
+    const issues = monthCheck(rows, { personnel, eauMissing, rests: monthRests(list, month), month, ...(info ? { closed: info } : {}), ...(plan?.cash_acks ? { cashAcks: plan.cash_acks } : {}), ...(plan?.record_gaps ? { recordGaps: plan.record_gaps } : {}), payout: payoutFor(list, plan?.leave_year, month), nightColumn: opts.columns.includes('night') });
     // DATEV always with a preview of its lines (D-393)
     const preview = kind === 'datev' ? datevLodas(rows, month, { codes: opts.codes, personnel, berater: opts.berater, mandant: opts.mandant }) : undefined;
     // the month before for the comparison (D-406), from the reports at hand
@@ -1175,6 +1180,18 @@ export function DayReports() {
             style={{ width: '9rem' }}
             data-testid="payroll-zip-pass"
           />{' '}
+          <button
+            className="btn small"
+            title="20 zufällige Zeichen ohne leicht verwechselbare (kein i, l, o, 0, 1); das Passwort steht nur hier und geht auf anderem Weg ans Lohnbüro"
+            onClick={() => {
+              const p = suggestPassword();
+              setZipPass(p);
+              setPayrollMsg(`Passwort-Vorschlag: ${p} – notieren und dem Lohnbüro telefonisch oder per SMS sagen, nicht in derselben Mail.`);
+            }}
+            data-testid="payroll-zip-suggest"
+          >
+            Vorschlagen
+          </button>{' '}
           <button className="btn small" title="Je Fahrer und Monat Tage, Stunden, Verdienst, Krank- und Urlaubstage des Jahres, für den Jahresabschluss im Lohnbüro" onClick={() => void yearAccounts()} data-testid="year-accounts-csv">
             Jahreskonten {month.slice(0, 4)} (CSV)
           </button>{' '}

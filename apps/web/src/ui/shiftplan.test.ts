@@ -1,6 +1,6 @@
 import { Store, type Shift } from '@liefo/engine';
 import { describe, expect, it } from 'vitest';
-import { askResultText, breakHint, checkinText, checkinVia, coverDraft, coverDrafts, driverCardLines, partSuggestion, routesText, skipText, startRows, asksText, bonusExperience, callsText, coverCell, cellStatus, plannedFactor, previewText, rainText, weekAskText, confirmedExtra, hourCounts, needDiff, projectedPay, proposePlan, quietAnswers, reliabilityText, instructionCount, samePersonnelNo, childSickLimit, minijobCap, vacationDays, overWeekLaw, bonusRateNote, yearPay, leaveTakenDays, leaveCost, leaveRuleNote, yearOverCap, bonusCalendar, minijobForecast, ruleProblems, specialGapText, unreliable, weekMinutes, weekStartOf, type PlanWish } from './shiftplan';
+import { askResultText, breakHint, checkinText, checkinVia, coverDraft, coverDrafts, driverCardLines, partSuggestion, routesText, skipText, startRows, asksText, bonusExperience, callsText, coverCell, cellStatus, plannedFactor, previewText, rainText, weekAskText, confirmedExtra, hourCounts, needDiff, projectedPay, proposePlan, quietAnswers, reliabilityText, instructionCount, samePersonnelNo, childSickLimit, minijobCap, vacationDays, overWeekLaw, bonusRateNote, yearPay, leaveTakenDays, leaveCost, leaveRuleNote, yearOverCap, bonusCalendar, minijobForecast, ruleProblems, specialGapText, unreliable, weekMinutes, weekStartOf, yearChange, youthNotice, type PlanWish } from './shiftplan';
 
 const wish = (driver_id: string, from_min: number, to_min: number, more: Partial<PlanWish> = {}): PlanWish => ({
   day: '2026-12-10',
@@ -568,5 +568,31 @@ describe('half days, the cost of a request and the leave rules in the console an
     expect(leaveRuleNote(leave, rules, 'b', '2026-12-23', '2026-12-31')).toBe('Urlaubssperre 31.12.–01.01. (Silvester); schon 1 im Urlaub am 23.12.');
     expect(leaveRuleNote(leave, rules, 'a', '2026-12-22', '2026-12-22')).toBeNull();
     expect(leaveRuleNote(leave, undefined, 'b', '2026-12-22', '2026-12-22')).toBeNull();
+  });
+});
+
+describe('the turn of the year for pay and the notice for drivers under 18 (D-616, D-630)', () => {
+  it('names drivers under next year\'s minimum wage and the hours a mini job allows then', () => {
+    const earnings = { a: { months: {}, rate_cents_per_h: 1400 }, b: { months: {}, rate_cents_per_h: 1600 }, c: { months: {}, rate_cents_per_h: 1700 }, d: { months: {}, rate_cents_per_h: null } };
+    const drivers = [
+      { id: 'a', name: 'Ali' },
+      { id: 'b', name: 'Bea' },
+      { id: 'c', name: 'Cem' },
+      { id: 'd', name: 'Dan' },
+    ];
+    expect(yearChange(earnings, { b: 60300, c: 120000, a: 60300 }, drivers, 2026, 1460)).toEqual([
+      { id: 'a', name: 'Ali', rate: 1400, under: true, hours: 43.3 },
+      { id: 'b', name: 'Bea', rate: 1600, under: false, hours: 39.5 },
+    ]);
+  });
+  it('lists the confirmed shifts of the days with the break of § 11 JArbSchG, under 18 only', () => {
+    const w = (driver_id: string, day: string, from: number, to: number, first_name: string) => ({ driver_id, day, from_min: from, to_min: to, confirmed_from: from, confirmed_to: to, first_name });
+    expect(
+      youthNotice(
+        [w('y', '2026-12-08', 660, 960, 'Yui'), w('y', '2026-12-09', 600, 1020, 'Yui'), w('y', '2026-12-10', 600, 840, 'Yui'), w('o', '2026-12-08', 600, 900, 'Olaf'), w('y', '2026-12-20', 600, 900, 'Yui')],
+        { y: '2010-03', o: '2000-01' },
+        ['2026-12-08', '2026-12-09', '2026-12-10'],
+      ),
+    ).toEqual([{ name: 'Yui', shifts: ['Di 11:00–16:00, Pause 30 min', 'Mi 10:00–17:00, Pause 60 min', 'Do 10:00–14:00'] }]);
   });
 });

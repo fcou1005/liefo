@@ -80,7 +80,12 @@ export function leaveIcs(entries: { id: string; name: string; from: string; to: 
 }
 
 /** All confirmed shifts for the dispatcher's calendar (D-614): one event per driver and day, first names. */
-export function teamShiftsIcs(shifts: { id: string; name: string; day: string; fromMin: number; toMin: number }[], now: number, refresh = 'PT1H'): string {
+export function teamShiftsIcs(
+  shifts: { id: string; name: string; day: string; fromMin: number; toMin: number }[],
+  now: number,
+  refresh = 'PT1H',
+  open: { id: number; day: string; fromMin: number; toMin: number }[] = [],
+): string {
   const lines = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Liefo//Schichtplan//DE', 'CALSCALE:GREGORIAN', 'METHOD:PUBLISH', 'X-WR-CALNAME:Liefo-Schichtplan', `REFRESH-INTERVAL;VALUE=DURATION:${refresh}`, `X-PUBLISHED-TTL:${refresh}`];
   for (const s of [...shifts].sort((a, b) => a.day.localeCompare(b.day) || a.fromMin - b.fromMin))
     lines.push(
@@ -92,6 +97,9 @@ export function teamShiftsIcs(shifts: { id: string; name: string; day: string; f
       `SUMMARY:Schicht: ${s.name.replace(/[\\;,]/g, (c) => `\\${c}`)}`,
       'END:VEVENT',
     );
+  // open shifts (D-632): as long as nobody took them
+  for (const o of [...open].sort((a, b) => a.day.localeCompare(b.day) || a.fromMin - b.fromMin))
+    lines.push('BEGIN:VEVENT', `UID:liefo-open-${o.id}@liefo`, `DTSTAMP:${stamp(now)}`, `DTSTART:${stamp(berlinToUtc(o.day, o.fromMin))}`, `DTEND:${stamp(berlinToUtc(o.day, o.toMin))}`, 'SUMMARY:Offen (noch niemand)', 'END:VEVENT');
   lines.push('END:VCALENDAR');
   return lines.join('\r\n') + '\r\n';
 }

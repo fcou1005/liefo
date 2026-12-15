@@ -788,3 +788,21 @@ test('the restaurant closes one day early on the tablet (D-606)', async ({ page 
   await expect(box.getByTestId('tablet-closed-row')).toHaveText('24.12. ab 14:00 geschlossen ×');
   await box.screenshot({ path: 'test-results/tablet-early-44.png' });
 });
+
+test('the tablet shows that the restaurant closes early today (D-631)', async ({ page }) => {
+  await page.route('**/functions/v1/liefo/**', async (route) => {
+    const req = route.request();
+    const path = new URL(req.url()).pathname.replace(/.*\/liefo/, '');
+    if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': '*' } });
+    const json = (body: unknown) => route.fulfill({ status: 200, contentType: 'application/json', headers: { 'access-control-allow-origin': '*', 'access-control-expose-headers': 'x-liefo-console', 'x-liefo-console': 'online' }, body: JSON.stringify(body) });
+    if (path === '/api/v1/restaurant') return json({ id: 'rst_burgerwerk', name: 'Burgerwerk Rotebühl', paused_until: null, extra_prep_min: 0, closes_today_min: 840 });
+    if (path === '/api/v1/orders') return json({ orders: [] });
+    if (path === '/api/v1/today') return json({ orders: 0, delivered: 0, drivers_today: [], drivers_missing: [] });
+    return json({});
+  });
+  await page.clock.install({ time: new Date('2026-12-08T10:00:00Z') });
+  await page.goto('./#/tablet?key=lk_burgerwerk_fix_test');
+  await expect(page.getByTestId('tablet-closes-today')).toHaveText('heute bis 14:00');
+  const box = await page.getByTestId('tablet-closes-today').boundingBox();
+  await page.screenshot({ path: 'test-results/tablet-closes-45.png', clip: { x: 0, y: Math.max(0, (box?.y ?? 0) - 12), width: Math.min(900, (box?.x ?? 400) + (box?.width ?? 100) + 20), height: (box?.height ?? 24) + 24 } });
+});

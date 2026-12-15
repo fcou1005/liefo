@@ -23,6 +23,7 @@ import { berlinDay } from '../ui/day';
 import { downloadCsv } from '../ui/settlement';
 import { berlinMinutes } from '../live/sync';
 import { euro, parseEuro } from '../ui/format';
+import { minWageCents } from '../ui/timesheet';
 import { BonusCalendar, CashDisputes, LeaveCalendar, LeaveRequests, RecordGaps, WorktimePrint, YearAccountPrint, YearEnd } from './LeaveAndYear';
 import { appUrl } from '../live/config';
 import {
@@ -51,6 +52,8 @@ import {
   samePersonnelNo,
   childSickLimit,
   minijobCap,
+  yearChange,
+  youthNotice,
   yearOverCap,
   minijobForecast,
   vacationDays,
@@ -668,6 +671,12 @@ export function ShiftPlan() {
           }}
         />
       )}
+      {plan?.ice_today && plan.ice_today.length > 0 && (
+        // ice possible today (D-626): the shift reminders say it to the drivers
+        <p className="small warn" data-testid="ice-line">
+          ❄ Heute Glätte möglich ab {plan.ice_today[0]} Uhr (Frost und Niederschlag); die Schicht-Erinnerung sagt es den Fahrern.
+        </p>
+      )}
       {plan?.week && rainText(plan.week, plan.settings?.rain_boost_pct) && (
         <p className="small" data-testid="rain-line">
           🌧 {rainText(plan.week, plan.settings?.rain_boost_pct)}
@@ -803,6 +812,11 @@ export function ShiftPlan() {
             rain={Object.fromEntries(plan.week.filter((w) => w.rain?.length).map((w) => [w.day, w.rain as number[]]))}
             link={planLinkUrl()}
             rates={plan.show_rates ? plan.week.map((w) => ({ day: w.day, rate: bonusRateNote(w.day) })).filter((x): x is { day: string; rate: string } => !!x.rate) : undefined}
+            youth={youthNotice(
+              plan.wishes,
+              Object.fromEntries(Object.entries(plan.employment ?? {}).map(([id, e]) => [id, e.born])),
+              plan.week.map((w) => w.day),
+            )}
           />,
           document.body,
         )}
@@ -844,6 +858,27 @@ function Limits({ plan, onChange }: { plan: Plan; onChange: (limits: Record<stri
   return (
     <details className="limits" data-testid="limits">
       <summary>Verdienstgrenzen je Fahrer ({Object.keys(plan.limits ?? {}).length} eingetragen)</summary>
+      {december &&
+        (() => {
+          // the turn of the year (D-616): under next year's minimum wage, and the hours a mini job allows then
+          const rows = yearChange(plan.earnings, plan.limits, sorted, year, minWageCents(`${year + 1}-01`));
+          return rows.length > 0 ? (
+            <p className="small" data-testid="limits-year-change">
+              Ab 01.01.{year + 1} Mindestlohn {euro(minWageCents(`${year + 1}-01`))}/h:{' '}
+              {rows
+                .map((x) =>
+                  [
+                    `${x.name} (${euro(x.rate)}/h`,
+                    x.under ? ' – darunter, Aufstockung im Lohn-CSV' : '',
+                    x.hours !== null ? `${x.under ? '; ' : ' – '}Minijob: höchstens ${String(x.hours).replace('.', ',')} h im Monat` : '',
+                    ')',
+                  ].join(''),
+                )
+                .join(', ')}
+              .
+            </p>
+          ) : null;
+        })()}
       {december && sorted.some((d) => plan.limits?.[d.id] === minijobCap(year)) && (
         <p className="small" data-testid="limits-minijob-next">
           Ab 01.01.{year + 1} gilt die Minijob-Grenze {euro(nextCap)} (sie folgt dem Mindestlohn). Für den Dezember bleibt {euro(minijobCap(year))}; im Januar erscheint hier ein Knopf zum Anheben.
@@ -3333,6 +3368,14 @@ function DriverExtras({ plan, driverId, name, names }: { plan: Plan; driverId: s
   const [extensions, setExtensions] = useState(plan.employment?.[driverId]?.extensions != null ? String(plan.employment[driverId]!.extensions) : '');
   const [born, setBorn] = useState(plan.employment?.[driverId]?.born ?? '');
   const [examDay, setExamDay] = useState('');
+  // the certificates under 18 (D-624), the expected birth and the protection (D-622)
+  const [youthExam, setYouthExam] = useState(plan.employment?.[driverId]?.youthExam ?? '');
+  const [youthRecheck, setYouthRecheck] = useState(plan.employment?.[driverId]?.youthRecheck ?? '');
+  const [dueDay, setDueDay] = useState(plan.employment?.[driverId]?.due ?? '');
+  const [protectUntil, setProtectUntil] = useState(plan.employment?.[driverId]?.protectUntil ?? '');
+  // six weeks of sick pay (D-618), and the plus hours settled (D-620)
+  const [sickPay, setSickPay] = useState(plan.sick_pay?.[driverId] ?? null);
+  const [settle, setSettle] = useState('');
   const [yaYear, setYaYear] = useState(Number((plan.today ?? '2026').slice(0, 4)));
   const [yaPrint, setYaPrint] = useState<{ at: number; account: YearAccount } | null>(null);
   useEffect(() => {
@@ -3634,6 +3677,19 @@ function DriverExtras({ plan, driverId, name, names }: { plan: Plan; driverId: s
             <input type="date" value={contractEnd} onChange={(e) => setContractEnd(e.target.value)} aria-label="Befristet bis" data-testid="driver-contract-end" /> verlängert{' '}
             <input value={extensions} onChange={(e) => setExtensions(e.target.value)} inputMode="numeric" placeholder="0" aria-label="Verlängerungen" style={{ width: '2.5rem' }} data-testid="driver-extensions" />× · geboren{' '}
             <input type="month" value={born} onChange={(e) => setBorn(e.target.value)} aria-label="Geburtsmonat" data-testid="driver-born" />{' '}
+            {born && (
+              // §§ 32, 33 JArbSchG (D-624)
+              <span data-testid="driver-youth-exam">
+                Erstuntersuchung <input type="date" value={youthExam} onChange={(e) => setYouthExam(e.target.value)} aria-label="Erstuntersuchung" data-testid="driver-youth-exam-day" /> Nachuntersuchung{' '}
+                <input type="date" value={youthRecheck} onChange={(e) => setYouthRecheck(e.target.value)} aria-label="Nachuntersuchung" data-testid="driver-youth-recheck-day" />{' '}
+              </span>
+            )}
+            <details className="inline" data-testid="driver-mother" {...(dueDay || protectUntil ? { open: true } : {})}>
+              <summary>Mutterschutz</summary>
+              Entbindung voraussichtlich <input type="date" value={dueDay} onChange={(e) => setDueDay(e.target.value)} aria-label="Entbindung voraussichtlich" data-testid="driver-due" /> Schutz (Nacht, Sonntag) bis{' '}
+              <input type="date" value={protectUntil} onChange={(e) => setProtectUntil(e.target.value)} aria-label="Schutz bis" data-testid="driver-protect-until" />{' '}
+              <span className="muted">Nachts 20–6 Uhr nie, 8 Wochen nach der Entbindung nie, 6 Wochen davor und sonntags nur auf ihren Wunsch (MuSchG). Nach dem Ende wieder leeren.</span>
+            </details>{' '}
             <button
               className="btn small"
               onClick={() =>
@@ -3643,6 +3699,9 @@ function DriverExtras({ plan, driverId, name, names }: { plan: Plan; driverId: s
                     contractEnd: contractEnd || null,
                     extensions: extensions.trim() ? Number(extensions) : null,
                     born: born || null,
+                    ...(born || youthExam ? { youthExam: youthExam || null, youthRecheck: youthRecheck || null } : {}),
+                    due: dueDay || null,
+                    protectUntil: protectUntil || null,
                   })
                   .then((r) => {
                     setMsg('error' in r ? r.error : 'Ein- und Austritt gespeichert; der Urlaub im Jahr wird anteilig gerechnet (§ 5 BUrlG). Nach dem Austritt ist die App für ihn gesperrt.');
@@ -3697,6 +3756,31 @@ function DriverExtras({ plan, driverId, name, names }: { plan: Plan; driverId: s
                     {account.milog.over.map((o) => ` · ${o.month.slice(5)}/${o.month.slice(0, 4)}: +${h(o.plus_min)} über der Grenze von ${h(o.cap_min)} (§ 2 Abs. 2 MiLoG)`).join('')}
                     {account.milog.open.length > 0 && ` · auszugleichen: ${account.milog.open.map((o) => `${h(o.min)} bis ${o.by.split('-').reverse().join('.')}`).join(', ')}`}
                   </span>
+                )}
+                {account.milog && account.milog.balance_min > 0 && account.milog.open.length > 0 && (
+                  // quiet weeks to settle them, as a message to the driver (D-620)
+                  <>
+                    {' '}
+                    <button
+                      className="btn small"
+                      onClick={() =>
+                        void b.settleSuggest(driverId).then(async (r) => {
+                          if ('error' in r) return setSettle(r.error);
+                          const m = await b.driverMessage(driverId, r.text);
+                          setSettle('error' in m ? m.error : `Geschickt: ${r.text}`);
+                        })
+                      }
+                      data-testid="driver-settle"
+                    >
+                      Ausgleich vorschlagen
+                    </button>
+                    {settle && (
+                      <span className="small" data-testid="driver-settle-msg">
+                        {' '}
+                        {settle}
+                      </span>
+                    )}
+                  </>
                 )}
               </span>
             )}
@@ -3920,6 +4004,39 @@ function DriverExtras({ plan, driverId, name, names }: { plan: Plan; driverId: s
                   (überfällig)
                 </span>
               )}
+            </label>
+          ))}
+        </p>
+      )}
+      {sickPay && sickPay.calls.length > 0 && (
+        // six weeks of sick pay (D-618), § 3 EFZG: calls of the same sickness add up
+        <p className="small" data-testid="driver-sick-pay">
+          {sickPay.chains.map((c) => (
+            <span key={c.from} className={c.unpaid_from ? 'warn' : c.days >= 36 ? 'warn' : undefined} data-testid="driver-sick-chain">
+              Krank seit {dm(c.from)}: {c.days} von 42 Tagen Entgeltfortzahlung{c.unpaid_from ? `, ab ${dm(c.unpaid_from)} keine mehr (Krankengeld der Kasse)` : ''}.{' '}
+            </span>
+          ))}
+          {sickPay.calls.slice(1).map((x) => (
+            <label key={x.from}>
+              <input
+                type="checkbox"
+                checked={x.cont}
+                onChange={(e) => {
+                  // ticked at once, the chains when the answer comes; back on an error
+                  const on = e.target.checked;
+                  const calls = sickPay.calls.map((y) => (y.from === x.from ? { ...y, cont: on } : y));
+                  setSickPay({ ...sickPay, calls });
+                  void b.sickCont(driverId, x.from, on).then((r) => {
+                    if ('error' in r) {
+                      setMsg(r.error);
+                      return setSickPay((p) => (p ? { ...p, calls: p.calls.map((y) => (y.from === x.from ? { ...y, cont: !on } : y)) } : p));
+                    }
+                    setSickPay((p) => (p ? { ...p, chains: r.chains.filter((c) => calls.some((y) => y.until >= c.from && y.from <= c.until)), unpaid: r.sick_unpaid } : p));
+                  });
+                }}
+                data-testid={`driver-sick-cont-${x.from}`}
+              />{' '}
+              ab {dm(x.from)} dieselbe Krankheit wie davor{' '}
             </label>
           ))}
         </p>

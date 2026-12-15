@@ -1307,3 +1307,43 @@ Die Spalten und die Tabelle kommen mit `20261210000001_bonus_free_swap.sql` (bis
 **D-614 Schichtplan als Kalender-Abo.** Die Disposition kann den bestätigten Schichtplan aller Fahrer als Kalender abonnieren (`/console/shift-feed`, `GET /shifts/<token>.ics`, nur Vornamen).
 
 **D-615 Lohnbüro-Paket verschlüsselt.** Mit Passwort verschlüsselt das Lohnbüro-Paket die Dateien mit AES-256 (WinZip AE-2); „liesmich.txt“ bleibt lesbar und sagt, wie man öffnet. Das Passwort geht auf anderem Weg ans Lohnbüro.
+
+**D-616 Jahreswechsel beim Lohn.** Im Dezember nennt die Karte „Verdienstgrenzen“ die Fahrer, deren Stundenverdienst unter dem Mindestlohn des neuen Jahres liegt (14,60 € ab 01.01.2027, Aufstockung im Lohn-CSV), und für Minijobber die Stunden im Monat, die die neue Grenze von 633 € bei ihrem Verdienst erlaubt (`yearChange`).
+
+**D-617 Zeitkonto beim Austritt.** Tritt ein Fahrer mit Plusstunden innerhalb von 14 Tagen aus, erinnert die 18-Uhr-Meldung: bis zum Ende des Folgemonats ausgleichen, mit Freizeit vorher oder im Lohn (§ 2 Abs. 2 MiLoG).
+
+**D-618 Sechs Wochen Entgeltfortzahlung.** Krankmeldungen direkt hintereinander und solche, die die Disposition als dieselbe Krankheit markiert, zählen zusammen (`efzgChains`). Ab dem 36. Tag nennen der Krank-Alarm und die 18-Uhr-Meldung das Ende; Tage danach stehen im Lohn-CSV in „Krank nach 6 Wochen Std. (EFZG)“ statt in „Krank“ (§ 3 Abs. 1 EFZG; `/console/sick-cont`, `sick_pay` im Plan).
+
+**D-619 Wenig Stunden zuerst.** Beim Fragen nach offenen Schichten kommen Fahrer, die im Monat (gefahren und geplant) unter ihren vereinbarten Stunden liegen, direkt nach denen unter ihrer Mindeststundenzahl der Woche (`monthDueMin`).
+
+**D-620 Ausgleich vorschlagen.** Auf der Fahrerkarte schickt „Ausgleich vorschlagen“ dem Fahrer die zwei ruhigsten Wochen vor der Frist seiner ältesten Plusstunden (`/console/settle-suggest`, `quietWeeks(…, until)`).
+
+**D-621 Früher Schluss anbieten.** Schließt ein Restaurant einen Tag früher, fragt „Fahrer mit Schicht fragen“ nur die, deren Schicht über die Schließzeit hinausgeht, und bietet früheren Schluss an.
+
+**D-622 Mutterschutz.** Mit voraussichtlichem Entbindungstag und „Schutz bis“ lehnt Liefo Schichten zwischen 20 und 6 Uhr und in den 8 Wochen nach der Entbindung ab, auch mit „trotzdem“; die 6 Wochen davor sowie Sonn- und Feiertage gehen nur mit „trotzdem“, also wenn sie es selbst will (MuSchG §§ 3, 5, 6; `motherRules`, 409 `mother`). Offene Schichten nimmt sie in diesen Fällen nicht selbst.
+
+**D-623 Pausen unter 18.** Für Jugendliche gilt die Pause des Gesetzes statt der Regel der Disposition: Erinnerung eine halbe Stunde vor 4,5 Stunden, 30 Minuten, über 6 Stunden 60 (§ 11 JArbSchG; `minorBreak`).
+
+**D-624 Untersuchungen unter 18.** Ohne Bescheinigung über die Erstuntersuchung der letzten 14 Monate keine Schicht (§ 32 JArbSchG); 9 Monate nach dem Eintritt erinnert Liefo an die Nachuntersuchung, nach 14 Monaten ohne sie keine Schicht mehr (§ 33 Abs. 3; `youthExamBlockers`).
+
+**D-625 Nachtstunden prüfen.** Der Monats-Check meldet Nachtstunden, wenn die Spalte „Nacht“ im Lohn-CSV abgewählt ist: Nachtarbeitnehmer bekommen einen Zuschlag oder freie Tage (§ 6 Abs. 5 ArbZG).
+
+**D-626 Glätte.** Von November bis März holt die Schicht-Erinnerung die Vorhersage mit Temperatur; bei Frost mit Niederschlag (in der Stunde oder den zwei davor) steht „Glätte möglich ab … Uhr – langsam fahren, Abstand halten“ darin, der Schichtplan zeigt es auch (`iceHours`, `ice_today`).
+
+**D-627 Probezeit mit Bilanz.** Zwei Wochen vor dem Ende der Probezeit nennt die 18-Uhr-Meldung Schichten, Verspätungen, Fehlen, Absagen und Krankheitstage.
+
+**D-628 Urlaubsrunde als Vorschlag.** „Vorschlag ansehen“ zeigt, was „Alle innerhalb der Regeln genehmigen“ entscheiden würde, mit Grund, ohne zu speichern (`leaveRoundDraft`, `dry`).
+
+**D-629 Unterweisung je Fahrer.** Hat ein Fahrer seit über einem Jahr keine Unterweisung bestätigt, nennen ihn die Prüfung auf der Fahrerkarte und die 18-Uhr-Meldung (§ 12 ArbSchG; `lastInstructionAck`).
+
+**D-630 Aushang für Jugendliche.** Der Wochenplan zum Drucken listet Arbeitszeit und Pausen der Fahrer unter 18 (§ 48 JArbSchG; `youthNotice`).
+
+**D-631 „Heute bis 14:00“ am Tablet.** `GET /api/v1/restaurant` liefert `closes_today_min`; das Tablet zeigt die frühe Schließzeit im Kopf.
+
+**D-632 Offene Schichten im Kalender.** Das Kalender-Abo der Disposition enthält offene Schichten als „Offen (noch niemand)“, bis jemand sie übernimmt.
+
+**D-633 Passwort vorschlagen.** Für das Lohnbüro-Paket schlägt Liefo 20 zufällige Zeichen in Vierergruppen vor (etwa 99 Bit, ohne i, l, o, 0, 1); Wörter wären leichter zu diktieren, aber zu schwach gegen Ausprobieren.
+
+**D-634 Mein Vertrag.** „Mein Monat“ in der Fahrer-App zeigt Eintritt, Probezeit, Befristung, Austritt und die vereinbarten Wochenstunden.
+
+**D-635 Bedarf zurücknehmen.** Nach „Bedarf −x %“ für Betriebsferien setzt „Zurücknehmen“ den Bedarf dieser Tage wieder auf den von vorher (`closedNeedUndo`).

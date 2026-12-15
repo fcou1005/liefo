@@ -798,6 +798,8 @@ export interface DriverMonth {
     year: { due_min: number; done_min: number; diff_min: number };
     milog?: { over: { month: string; plus_min: number; cap_min: number }[]; open: { month: string; min: number; by: string }[]; balance_min: number };
   } | null;
+  /** His contract in short (D-634). */
+  contract?: { entry: string | null; probation: string | null; contract_end: string | null; exit: string | null; week_min: number | null } | null;
 }
 /** Shifts without hours, what he entered, what was entered for him (D-559, D-560). */
 export interface DriverRecords {

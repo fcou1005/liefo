@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { crc32, zipFiles, zipFilesAes } from './zip';
+import { crc32, suggestPassword, zipFiles, zipFilesAes } from './zip';
 
 describe('the payroll office package (D-574)', () => {
   it('computes CRC-32 as ZIP does', () => {
@@ -58,5 +58,17 @@ describe('the package with a password (D-615)', () => {
     expect(hex(body.slice(16, 18))).toBe('b66b');
     expect(hex(body.slice(18, 18 + bytes.length))).toBe('fb37eec15986b9bc0bfbc860f61dc937da14cf6f5e14143a44d44567992118af5313f4610ff161e4341e8c');
     expect(hex(body.slice(18 + bytes.length))).toBe('944c74b824998e3a0756');
+  });
+});
+
+describe('the password suggestion (D-633)', () => {
+  it('gives 20 characters in groups of four without the ones mixed up, and leaves out values that would bias it', () => {
+    const p = suggestPassword();
+    expect(p).toMatch(/^[a-hjkmnp-z2-9]{4}(-[a-hjkmnp-z2-9]{4}){4}$/);
+    expect(suggestPassword()).not.toBe(p);
+    // the top values of the 32 bits are thrown away and drawn again
+    const seq = [0xffffffff, ...Array.from({ length: 20 }, (_, i) => i)];
+    let k = 0;
+    expect(suggestPassword(() => seq[k++]!)).toBe('abcd-efgh-jkmn-pqrs-tuvw');
   });
 });

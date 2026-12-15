@@ -2045,9 +2045,9 @@ test('live tab: late and check-in markers, cover click, rain bonus, reliable thr
   const pc = page.getByTestId('payroll-columns');
   await pc.locator('> summary').click();
   // the columns for night, Sunday, holiday and sick (D-306, D-313) are off here too
-  for (const k of ['id', 'pno', 'from', 'to', 'tips', 'bonus', 'night', 'sunday', 'holiday', 'high', 'sick', 'topup', 'eau', 'child', 'child_days', 'leave', 'leave_pay', 'holiday_off', 'payout', 'sick_wait', 'account']) await pc.getByTestId(`payroll-col-${k}`).uncheck();
+  for (const k of ['id', 'pno', 'from', 'to', 'tips', 'bonus', 'night', 'sunday', 'holiday', 'high', 'sick', 'topup', 'eau', 'child', 'child_days', 'leave', 'leave_pay', 'holiday_off', 'payout', 'sick_wait', 'account', 'sick_over']) await pc.getByTestId(`payroll-col-${k}`).uncheck();
   await pc.getByTestId('payroll-sep').selectOption(',');
-  await expect(pc.locator('> summary')).toHaveText('Spalten (7/28, Komma)');
+  await expect(pc.locator('> summary')).toHaveText('Spalten (7/29, Komma)');
   await page.getByTestId('timesheet').screenshot({ path: 'test-results/payroll-columns.png' });
   const dl = page.waitForEvent('download');
   await page.getByTestId('payroll-csv').click();
@@ -2247,7 +2247,7 @@ test('live tab: shift start bar, late start offered, holidays, all red cells, dr
   await page.getByTestId('payroll-check-go').click();
   const csv = await (await (await dl).createReadStream()).toArray().then((b) => Buffer.concat(b).toString('utf8'));
   expect(csv.split('\r\n')[0]).toBe(
-    'Monat;Fahrer;Fahrer-ID;Personalnummer;Tage;Std. gefahren;Pause Min. gesamt;Arbeitszeit Std.;Verdienst EUR (inkl. Trinkgeld);davon Trinkgeld EUR;Zuschlag EUR;Pausenregel zu kurz (Tage);Std. ab 20 Uhr;Std. Sonntag;Std. Feiertag;Std. 150 % Weihnachten/1. Mai;Krank (Std. laut Plan);eAU fehlt (Tage);Kind krank (Std. laut Plan);Aufstockung Mindestlohn EUR;Kind krank Tage;Urlaubstage;Urlaubsentgelt EUR;Feiertag frei Std. (EFZG);Urlaubsabgeltung EUR;Krank in der Wartezeit Std. (EFZG);Zeitkonto Saldo Std.',
+    'Monat;Fahrer;Fahrer-ID;Personalnummer;Tage;Std. gefahren;Pause Min. gesamt;Arbeitszeit Std.;Verdienst EUR (inkl. Trinkgeld);davon Trinkgeld EUR;Zuschlag EUR;Pausenregel zu kurz (Tage);Std. ab 20 Uhr;Std. Sonntag;Std. Feiertag;Std. 150 % Weihnachten/1. Mai;Krank (Std. laut Plan);eAU fehlt (Tage);Kind krank (Std. laut Plan);Aufstockung Mindestlohn EUR;Kind krank Tage;Urlaubstage;Urlaubsentgelt EUR;Feiertag frei Std. (EFZG);Urlaubsabgeltung EUR;Krank in der Wartezeit Std. (EFZG);Zeitkonto Saldo Std.;Krank nach 6 Wochen Std. (EFZG)',
   );
   // 06.12. was a Sunday (D-306)
   expect(csv).toContain('12.2026;"Lea";drv_01;;2;13;40;12,3;182,00;12,00;0,00;2;0;6,5;0;0');
@@ -4921,4 +4921,183 @@ test('live tab: the payroll package with a password and the accounts of the mont
   await expect.poll(() => calls.find((c) => c.path === '/console/payroll-handover')?.body).toMatchObject({ files: expect.arrayContaining(['(mit Passwort)']) });
   await expect(page.getByTestId('payroll-msg')).toContainText('mit Passwort (AES-256)');
   await expect(page.getByTestId('payroll-msg')).toContainText('Das Passwort auf anderem Weg weitergeben');
+});
+
+test('live tab: the turn of the year, certificates under 18, a mother, six weeks of sick pay, settling plus hours, ice (D-616, D-618, D-620, D-622, D-624, D-626)', async ({ page }) => {
+  const plan = () => ({
+    today: '2026-12-21',
+    wishes: [{ day: '2026-12-22', driver_id: 'drv_02', first_name: 'Can', from_min: 660, to_min: 900, confirmed_from: null, confirmed_to: null, cancelled: false }],
+    week: Array.from({ length: 7 }, (_, i) => ({ day: `2026-12-${String(21 + i).padStart(2, '0')}`, need: null })),
+    month_minutes: { drv_02: { driven_min: 1880, planned_min: 0 } },
+    leave: {},
+    limits: { drv_01: 60300 },
+    earnings: { drv_01: { months: { '2026-12': 30000 }, rate_cents_per_h: 1400 } },
+    employment: { drv_02: { entry: '2026-10-01', born: '2010-03' } },
+    work_days: { drv_02: 3 },
+    sick_pay: {
+      drv_02: {
+        calls: [
+          { from: '2026-11-01', until: '2026-11-20', cont: false },
+          { from: '2026-12-01', until: '2026-12-21', cont: false },
+        ],
+        chains: [
+          { from: '2026-11-01', until: '2026-11-20', days: 20, unpaid_from: null },
+          { from: '2026-12-01', until: '2026-12-21', days: 21, unpaid_from: null },
+        ],
+        unpaid: [],
+      },
+    },
+    ice_today: [17, 18],
+    settings: { max_shift_min: null, min_rest_min: null, law_rest_min: 660 },
+  });
+  const calls = await mockFunction(page, (path, body) => {
+    if (path === '/console/wishes') return plan();
+    if (path === '/console/employment') return { employment: { drv_02: { entry: '2026-10-01', born: '2010-03', youthExam: body.youth_exam, due: body.due_day, protectUntil: body.protect_until } }, after_exit: [] };
+    if (path === '/console/driver-check')
+      return {
+        entry: [
+          { key: 'youth_exam', ok: true, text: 'Erstuntersuchung Di., 15.09.; Nachuntersuchung bis Fr., 01.10. vorlegen lassen (§ 33 JArbSchG)' },
+          { key: 'mother', ok: null, text: 'Mutterschutz bis Do., 30.09.: nicht 20–6 Uhr, sonn- und feiertags nur mit ihrem Einverständnis; Schutzfrist Sa., 20.03.–Sa., 26.06. (MuSchG)' },
+        ],
+        exit: [],
+      };
+    if (path === '/console/sick-cont') return { chains: [{ from: '2026-11-01', until: '2026-12-21', days: 41, unpaid_from: null }], sick_unpaid: [] };
+    if (path === '/console/contract-hours')
+      return {
+        contract_hours: { drv_02: { from: body.from_day, weekMin: body.week_min } },
+        account: {
+          week_min: 600,
+          month: { due_min: 2000, done_min: 1880, diff_min: -120 },
+          year: { due_min: 26000, done_min: 27700, diff_min: 1700 },
+          milog: { over: [], open: [{ month: '2026-11', min: 1700, by: '2027-11-30' }], balance_min: 1700 },
+        },
+      };
+    if (path === '/console/settle-suggest') return { hours_min: 1700, by: '2027-11-30', weeks: [], text: 'Du hast 28,3 Plusstunden auf dem Zeitkonto, auszugleichen bis 30.11.2027. Vorschlag: frei in der Woche 04.01.–09.01. – sag Bescheid, was dir passt.' };
+    if (path === '/console/driver-message') return { message: null, push: { sent: 1, failed: 0 } };
+    return undefined;
+  });
+  await page.clock.install({ time: new Date('2026-12-21T15:00:00Z') });
+  await startLive(page);
+  await expect(page.getByTestId('live-status')).toHaveText('live');
+  await page.getByTestId('wishes-load').click();
+  // ice possible today (D-626)
+  await expect(page.getByTestId('ice-line')).toHaveText('❄ Heute Glätte möglich ab 17 Uhr (Frost und Niederschlag); die Schicht-Erinnerung sagt es den Fahrern.');
+  // the turn of the year (D-616)
+  const lim = page.getByTestId('limits');
+  await lim.locator('> summary').click();
+  await expect(lim.getByTestId('limits-year-change')).toHaveText(/^Ab 01\.01\.2027 Mindestlohn 14,60\s€\/h: Lena \(14,00\s€\/h – darunter, Aufstockung im Lohn-CSV; Minijob: höchstens 43,3 h im Monat\)\.$/);
+  await lim.getByTestId('limits-year-change').screenshot({ path: 'test-results/limits-45.png' });
+  await lim.locator('> summary').click();
+  await page.getByTestId('driver-search').fill('Can');
+  const card = page.getByTestId('month-hours');
+  // the certificates under 18 (D-624) and a mother (D-622)
+  await card.getByTestId('driver-youth-exam-day').fill('2026-09-15');
+  await card.getByTestId('driver-mother').locator('summary').click();
+  await card.getByTestId('driver-due').fill('2027-05-01');
+  await card.getByTestId('driver-protect-until').fill('2027-09-30');
+  await card.getByTestId('driver-employment-save').click();
+  await expect.poll(() => calls.find((c) => c.path === '/console/employment')?.body).toMatchObject({ driver_id: 'drv_02', youth_exam: '2026-09-15', youth_recheck: null, due_day: '2027-05-01', protect_until: '2027-09-30' });
+  await card.getByTestId('driver-check-go').click();
+  await expect(card.getByTestId('driver-check-youth_exam')).toContainText('Nachuntersuchung bis Fr., 01.10. vorlegen lassen (§ 33 JArbSchG)');
+  await expect(card.getByTestId('driver-check-mother')).toContainText('Mutterschutz bis Do., 30.09.: nicht 20–6 Uhr');
+  // six weeks of sick pay over the same sickness (D-618)
+  await expect(card.getByTestId('driver-sick-chain')).toHaveCount(2);
+  await card.getByTestId('driver-sick-cont-2026-12-01').check();
+  await expect.poll(() => calls.find((c) => c.path === '/console/sick-cont')?.body).toMatchObject({ driver_id: 'drv_02', from: '2026-12-01', cont: true });
+  await expect(card.getByTestId('driver-sick-chain')).toHaveText(['Krank seit So., 01.11.: 41 von 42 Tagen Entgeltfortzahlung. ']);
+  await expect(card.getByTestId('driver-sick-chain')).toHaveClass(/warn/);
+  // plus hours settled with quiet weeks (D-620)
+  await card.getByTestId('driver-contract-hours-h').fill('10');
+  await card.getByTestId('driver-contract-hours-save').click();
+  await card.getByTestId('driver-settle').click();
+  await expect.poll(() => calls.find((c) => c.path === '/console/driver-message')?.body).toMatchObject({ driver_id: 'drv_02', text: expect.stringContaining('Du hast 28,3 Plusstunden') });
+  await expect(card.getByTestId('driver-settle-msg')).toContainText('Geschickt: Du hast 28,3 Plusstunden');
+  await card.screenshot({ path: 'test-results/driver-card-45.png' });
+});
+
+test('live tab: the leave round on paper, the lowered need taken back and drivers under 18 on the weekly notice (D-628, D-630, D-635)', async ({ page }) => {
+  await page.addInitScript(() => {
+    window.print = () => undefined;
+  });
+  const plan = () => ({
+    today: '2026-12-21',
+    wishes: [
+      { day: '2026-12-22', driver_id: 'drv_02', first_name: 'Can', from_min: 660, to_min: 960, confirmed_from: 660, confirmed_to: 960, cancelled: false },
+      { day: '2026-12-23', driver_id: 'drv_01', first_name: 'Lea', from_min: 660, to_min: 900, confirmed_from: 660, confirmed_to: 900, cancelled: false },
+    ],
+    week: Array.from({ length: 7 }, (_, i) => ({ day: `2026-12-${String(21 + i).padStart(2, '0')}`, need: null })),
+    leave: {},
+    leave_rules: { max: 1, blocked: [] },
+    leave_round: { year: 2027, until: '2027-01-15', at: 1 },
+    leave_requests: {
+      drv_01: [{ id: 901, from: '2027-04-06', to: '2027-04-08', at: Date.UTC(2026, 11, 16, 9), status: 'open', round: 2027, days: 3 }],
+      drv_02: [{ id: 902, from: '2027-04-07', to: '2027-04-09', at: Date.UTC(2026, 11, 17, 9), status: 'open', round: 2027, days: 3 }],
+    },
+    employment: { drv_02: { born: '2010-03' } },
+    closed_days: [{ restaurant_id: 'rst_burgerwerk', name: 'Burgerwerk', from: '2026-12-28', to: '2026-12-29', share: 0.4, shifts: 0 }],
+    settings: { max_shift_min: null, min_rest_min: null, law_rest_min: 660 },
+  });
+  const calls = await mockFunction(page, (path, body) => {
+    if (path === '/console/wishes') return plan();
+    if (path === '/console/leave-answer-all' && body.dry)
+      return {
+        draft: [
+          { driver_id: 'drv_01', id: 901, from: '2027-04-06', to: '2027-04-08', ok: true },
+          { driver_id: 'drv_02', id: 902, from: '2027-04-07', to: '2027-04-09', ok: false, why: 'Am 07.04. und 08.04. ist schon 1 Fahrer im Urlaub (höchstens 1)' },
+        ],
+        prio: [],
+      };
+    if (path === '/console/closed-need') return { ...plan(), message: body.undo ? 'Bedarf an 2 Tagen wie vorher.' : 'Bedarf an 2 Tagen um 40 % gesenkt.' };
+    return undefined;
+  });
+  await page.clock.install({ time: new Date('2026-12-21T15:00:00Z') });
+  await startLive(page);
+  await expect(page.getByTestId('live-status')).toHaveText('live');
+  await page.getByTestId('wishes-load').click();
+  // the round on paper (D-628)
+  await page.getByTestId('leave-round-draft-go').click();
+  await expect.poll(() => calls.find((c) => c.path === '/console/leave-answer-all')?.body).toMatchObject({ year: 2027, dry: true });
+  const draft = page.getByTestId('leave-round-draft');
+  await expect(draft.getByTestId('leave-round-draft-item')).toHaveText(['✓ Lea 06.04.–08.04.', '✗ Can 07.04.–09.04.: Am 07.04. und 08.04. ist schon 1 Fahrer im Urlaub (höchstens 1)']);
+  await page.getByTestId('leave-requests').screenshot({ path: 'test-results/leave-round-45.png' });
+  // the need lowered and taken back (D-635)
+  const cal = page.getByTestId('leave-calendar');
+  await cal.locator('> summary').click();
+  await expect(cal.getByTestId('leave-calendar-closed-undo')).toHaveCount(0);
+  await cal.getByTestId('leave-calendar-closed-need').click();
+  await expect(cal.getByTestId('leave-calendar-closed-undo')).toBeVisible();
+  await cal.getByTestId('leave-calendar-closed').screenshot({ path: 'test-results/closed-undo-45.png' });
+  await cal.getByTestId('leave-calendar-closed-undo').click();
+  await expect.poll(() => calls.filter((c) => c.path === '/console/closed-need').map((c) => c.body)).toEqual([
+    expect.objectContaining({ restaurant_id: 'rst_burgerwerk', from: '2026-12-28' }),
+    expect.objectContaining({ restaurant_id: 'rst_burgerwerk', from: '2026-12-28', undo: true }),
+  ]);
+  await expect(cal.getByTestId('leave-calendar-closed-undo')).toHaveCount(0);
+  // drivers under 18 on the weekly notice (D-630)
+  await page.getByTestId('weekplan-btn').click();
+  await expect(page.getByTestId('weekplan-youth')).toHaveText('Jugendliche (§ 48 JArbSchG), Arbeitszeit und Pausen: Can: Di 11:00–16:00, Pause 30 min');
+  await page.setViewportSize({ width: 640, height: 900 });
+  await page.emulateMedia({ media: 'print' });
+  await page.getByTestId('weekplan-youth').screenshot({ path: 'test-results/weekplan-youth-45.png' });
+});
+
+test('live tab: a strong password suggested for the payroll package (D-633)', async ({ page }) => {
+  const plan = () => ({ today: '2026-12-08', wishes: [], week: [], personnel_no: { drv_01: '17' }, cash_acks: {}, month_closed: {}, settings: { max_shift_min: null, min_rest_min: null, law_rest_min: 660 } });
+  await mockFunction(page, (path) => {
+    if (path === '/console/wishes') return plan();
+    if (path === '/console/reports')
+      return {
+        reports: [{ day: '2026-12-07', data: { day: '2026-12-07', orders: 8, delivered: 8, driverRows: [{ driverId: 'drv_01', name: 'Lea', hours: 4, delivered: 8, perHour: 2, km: 20, emptyKmShare: 0.3, avgDeliveryMin: 30, onTimeShare: 1, complaints: 0, tipsCents: 0, payCents: 6000, breakMin: 0, firstStartMin: 660, cashCents: null, handedCents: null }], shiftPlan: [] } }],
+        acks: [],
+      };
+    return undefined;
+  });
+  await page.clock.install({ time: new Date('2026-12-08T15:00:00Z') });
+  await startLive(page);
+  await expect(page.getByTestId('live-status')).toHaveText('live');
+  await page.getByTestId('reports-load').click();
+  await page.getByTestId('payroll-zip-suggest').click();
+  await expect(page.getByTestId('payroll-zip-pass')).toHaveValue(/^[a-hjkmnp-z2-9]{4}(-[a-hjkmnp-z2-9]{4}){4}$/);
+  await expect(page.getByTestId('payroll-msg')).toContainText(/^Passwort-Vorschlag: [a-z2-9-]{24} – notieren und dem Lohnbüro telefonisch oder per SMS sagen, nicht in derselben Mail\.$/);
+  await page.getByTestId('payroll-msg').screenshot({ path: 'test-results/payroll-pass-45.png' });
 });

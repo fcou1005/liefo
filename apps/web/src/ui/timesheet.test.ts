@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { DayDriver, DayReport } from './dayReport';
-import { wageFloorLow, holidayOffHours, payoutFor, duplicateCodes, payPerDay, leaveForMonth, wageFloor, ackText, breakCheck, correctionReasons, minWageCents, topupCents, datevUncoded, tariffCheck, cleanWageType, correctionCsv, correctionHistoryCsv, repeatCorrections, datevCorrections, datevLodas, datevSums, eauMissingDays, monthCashOpen, monthCheck, monthCorrections, monthRests, monthTotals, parsePersonnelCsv, payrollCsv, personnelCsv, sfnHours, sickHours, timesheet, timesheetCsv, yearAccountsCsv, payrollReadme, waitingHours, efzgWaiting } from './timesheet';
+import { wageFloorLow, holidayOffHours, payoutFor, duplicateCodes, payPerDay, leaveForMonth, wageFloor, ackText, breakCheck, correctionReasons, minWageCents, topupCents, datevUncoded, tariffCheck, cleanWageType, correctionCsv, correctionHistoryCsv, repeatCorrections, datevCorrections, datevLodas, datevSums, eauMissingDays, monthCashOpen, monthCheck, monthCorrections, monthRests, monthTotals, parsePersonnelCsv, payrollCsv, personnelCsv, sfnHours, sickHours, timesheet, timesheetCsv, yearAccountsCsv, payrollReadme, waitingHours, efzgWaiting, sickOverHours } from './timesheet';
 
 const row = (name: string, hours: number, more: Partial<DayDriver> = {}): DayDriver => ({
   driverId: `drv_${name.toLowerCase()}`,
@@ -78,7 +78,7 @@ describe('timesheet per driver and month (D-138)', () => {
   it('writes one payroll line per driver and day with the break rule (D-245, D-246)', () => {
     const csv = payrollCsv(timesheet(reports, '2026-12'), { break_after_min: 240, break_min: 30 }).split('\r\n');
     expect(csv[0]).toBe(
-      'Datum;Fahrer;Fahrer-ID;Personalnummer;geplant von;geplant bis;Std. gefahren;Pause Min.;Arbeitszeit Std.;Verdienst EUR (inkl. Trinkgeld);davon Trinkgeld EUR;Zuschlag EUR;Pausenregel;Std. ab 20 Uhr;Std. Sonntag;Std. Feiertag;Std. 150 % Weihnachten/1. Mai;Krank (Std. laut Plan);eAU fehlt;Kind krank (Std. laut Plan);Aufstockung Mindestlohn EUR;Kind krank Tage;Urlaubstage;Urlaubsentgelt EUR;Feiertag frei Std. (EFZG);Urlaubsabgeltung EUR;Krank in der Wartezeit Std. (EFZG);Zeitkonto Saldo Std.',
+      'Datum;Fahrer;Fahrer-ID;Personalnummer;geplant von;geplant bis;Std. gefahren;Pause Min.;Arbeitszeit Std.;Verdienst EUR (inkl. Trinkgeld);davon Trinkgeld EUR;Zuschlag EUR;Pausenregel;Std. ab 20 Uhr;Std. Sonntag;Std. Feiertag;Std. 150 % Weihnachten/1. Mai;Krank (Std. laut Plan);eAU fehlt;Kind krank (Std. laut Plan);Aufstockung Mindestlohn EUR;Kind krank Tage;Urlaubstage;Urlaubsentgelt EUR;Feiertag frei Std. (EFZG);Urlaubsabgeltung EUR;Krank in der Wartezeit Std. (EFZG);Zeitkonto Saldo Std.;Krank nach 6 Wochen Std. (EFZG)',
     );
     const line = (start: string) => csv.find((l) => l.startsWith(start));
     expect(line('08.12.2026;"Lea";drv_lea;;11:00;15:00;4;30;3,5;56,00;2,00;0,00;erfüllt;')).toBeDefined();
@@ -103,7 +103,7 @@ describe('timesheet per driver and month (D-138)', () => {
     expect(tab[0]).toBe('Fahrer-ID\tStd. gefahren');
     expect(tab).toContain('drv_lea\t2,5');
     // without options: as before
-    expect(payrollCsv(t).split('\r\n')[0]?.split(';')).toHaveLength(28);
+    expect(payrollCsv(t).split('\r\n')[0]?.split(';')).toHaveLength(29);
   });
 
   it('writes the personnel number per driver (D-336)', () => {
@@ -378,9 +378,9 @@ describe('the top-up to the minimum wage, columns without a wage type, the tarif
     expect(topupCents(t[0]!.perDay)).toBe(170);
     expect(topupCents([])).toBe(0);
     const csv = payrollCsv(t, undefined, { perMonth: true }).split('\r\n');
-    expect(csv[0]?.endsWith(';Aufstockung Mindestlohn EUR;Kind krank Tage;Urlaubstage;Urlaubsentgelt EUR;Feiertag frei Std. (EFZG);Urlaubsabgeltung EUR;Krank in der Wartezeit Std. (EFZG);Zeitkonto Saldo Std.')).toBe(true);
-    expect(csv[1]?.endsWith(';1,70;0;0;0,00;0;0,00;0;')).toBe(true);
-    expect(payrollCsv(t).split('\r\n')[1]?.endsWith(';0;')).toBe(true);
+    expect(csv[0]?.endsWith(';Aufstockung Mindestlohn EUR;Kind krank Tage;Urlaubstage;Urlaubsentgelt EUR;Feiertag frei Std. (EFZG);Urlaubsabgeltung EUR;Krank in der Wartezeit Std. (EFZG);Zeitkonto Saldo Std.;Krank nach 6 Wochen Std. (EFZG)')).toBe(true);
+    expect(csv[1]?.endsWith(';1,70;0;0;0,00;0;0,00;0;;0')).toBe(true);
+    expect(payrollCsv(t).split('\r\n')[1]?.endsWith(';0;;0')).toBe(true);
   });
   it('names columns with values but no wage type (D-500)', () => {
     const t = timesheet([day('2026-12-24', { driverRows: [row('Lea', 6.5, { firstStartMin: 720, payCents: 9100 })] })], '2026-12');
@@ -526,5 +526,22 @@ describe('sick in the waiting time and the time account in the month CSV (D-597,
     const csv = payrollCsv(t, undefined, { perMonth: true, columns: ['name', 'sick', 'sick_wait', 'account'], accounts: { drv_lea: { balance_min: 90 } } }).split('\r\n');
     expect(csv[0]).toBe('Fahrer;Tage;Krank (Std. laut Plan);Krank in der Wartezeit Std. (EFZG);Zeitkonto Saldo Std.');
     expect(csv[1]).toBe('"Lea";2;4;4;1,5');
+  });
+});
+
+describe('sick past six weeks and night hours without their column (D-618, D-625)', () => {
+  it('takes sick hours past the six weeks apart and names night hours the CSV would leave out', () => {
+    const plan = [{ driverId: 'drv_lea', name: 'Lea', from: 660, to: 900, sick: true, cancelled: true, noShow: false }];
+    const t = timesheet([day('2026-12-08', { shiftPlan: plan }), day('2026-12-02', { shiftPlan: plan })], '2026-12', [], { unpaid: { drv_lea: [{ from: '2026-12-05', to: '2026-12-10' }] } });
+    expect(t[0]!.perDay.map((d) => [d.day, sickHours(d), sickOverHours(d)])).toEqual([
+      ['2026-12-02', 4, 0],
+      ['2026-12-08', 0, 4],
+    ]);
+    const csv = payrollCsv(t, undefined, { perMonth: true, columns: ['name', 'sick', 'sick_over'] }).split('\r\n');
+    expect(csv[0]).toBe('Fahrer;Tage;Krank (Std. laut Plan);Krank nach 6 Wochen Std. (EFZG)');
+    expect(csv[1]).toBe('"Lea";2;4;4');
+    const late = timesheet([day('2026-12-08', { driverRows: [row('Can', 3, { firstStartMin: 1200 })] })], '2026-12');
+    expect(monthCheck(late, { month: '2026-12', nightColumn: false })).toContainEqual('Nachtstunden ab 20 Uhr ohne Spalte „Nacht“ im Lohn-CSV: Can 3 h – für Nachtarbeitnehmer verlangt § 6 Abs. 5 ArbZG einen Zuschlag oder freie Tage');
+    expect(monthCheck(late, { month: '2026-12', nightColumn: true }).some((x) => x.startsWith('Nachtstunden'))).toBe(false);
   });
 });

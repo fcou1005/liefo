@@ -245,6 +245,55 @@ export function minijobCap(year: number): number {
   return year >= 2027 ? 63300 : year === 2026 ? 60300 : year === 2025 ? 55600 : 53800;
 }
 
+/**
+ * The turn of the year for pay (D-616): drivers with a pay per hour under next year's minimum wage, and for those
+ * with a mini job limit the hours a month the new limit allows at their pay (at least the minimum wage).
+ */
+export function yearChange(
+  earnings: PayBasis['earnings'],
+  limits: Record<string, number> | undefined,
+  drivers: { id: string; name: string }[],
+  year: number,
+  minWageNext: number,
+): { id: string; name: string; rate: number; under: boolean; hours: number | null }[] {
+  return drivers
+    .map((d) => {
+      const rate = earnings?.[d.id]?.rate_cents_per_h ?? null;
+      if (rate === null) return null;
+      const mini = limits?.[d.id] != null && (limits[d.id] as number) <= minijobCap(year);
+      const under = rate < minWageNext;
+      if (!under && !mini) return null;
+      return { id: d.id, name: d.name, rate, under, hours: mini ? Math.floor((minijobCap(year + 1) / Math.max(rate, minWageNext)) * 10) / 10 : null };
+    })
+    .filter((x): x is { id: string; name: string; rate: number; under: boolean; hours: number | null } => x !== null);
+}
+
+/**
+ * The notice of work times and breaks of drivers under 18 (D-630), § 48 JArbSchG: their confirmed shifts of the
+ * days with the break the law asks (§ 11: 30 minutes over 4.5 hours, 60 over 6). Under 18 to the end of the month
+ * of the 18th birthday, as on the server.
+ */
+export function youthNotice(wishes: (PlanWish & { first_name?: string })[], born: Record<string, string | undefined>, days: string[]): { name: string; shifts: string[] }[] {
+  const minor = (b: string | undefined, day: string) => {
+    if (!b || !/^\d{4}-(0[1-9]|1[0-2])$/.test(b)) return false;
+    const y = Number(b.slice(0, 4)) + 18;
+    const m = Number(b.slice(5, 7));
+    const end = new Date(Date.UTC(y, m, 0)).toISOString().slice(0, 10);
+    return day <= end;
+  };
+  const hm = (v: number) => `${String(Math.floor(v / 60)).padStart(2, '0')}:${String(v % 60).padStart(2, '0')}`;
+  const wd = (d: string) => ['So', 'Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa'][new Date(`${d}T12:00:00Z`).getUTCDay()];
+  const by = new Map<string, string[]>();
+  for (const w of [...wishes].sort((a, b) => a.day.localeCompare(b.day))) {
+    if (!days.includes(w.day) || !standing(w) || !minor(born[w.driver_id], w.day)) continue;
+    const len = w.confirmed_to - w.confirmed_from;
+    const brk = len > 360 ? 60 : len > 270 ? 30 : 0;
+    const name = (w as { first_name?: string }).first_name ?? w.driver_id;
+    by.set(name, [...(by.get(name) ?? []), `${wd(w.day)} ${hm(w.confirmed_from)}–${hm(w.confirmed_to)}${brk ? `, Pause ${brk} min` : ''}`]);
+  }
+  return [...by].map(([name, shifts]) => ({ name, shifts }));
+}
+
 /** Leave by law per year for days worked per week (D-490), § 3 BUrlG: 24 working days in a 6-day week, to the half day. */
 export function vacationDays(daysPerWeek: number): number {
   return Math.round(((24 * Math.min(6, Math.max(0, daysPerWeek))) / 6) * 2) / 2;
