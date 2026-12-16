@@ -43,7 +43,7 @@ export function DismissalRequestPrint({ name, laws, why, exitDay, generatedAt }:
           Ort, Datum {line} &nbsp; Unterschrift Arbeitgeber {line}
         </p>
         <footer>
-          Vor der Kündigung stellen; gekündigt wird erst nach der Zulässigkeitserklärung, schriftlich und mit Angabe des Grundes (§ 17 Abs. 2 MuSchG). Die Bearbeitung ist gebührenpflichtig ({o.fee}
+          Vor der Kündigung stellen; gekündigt wird erst nach der Zulässigkeitserklärung, schriftlich und mit Angabe des Grundes (§ 17 Abs. 2 MuSchG). Die Bearbeitung ist gebührenpflichtig ({o.fee}{' '}
           nach Aufwand). Alle Unterlagen gehen auch an die beschäftigte Person. Erstellt{' '}
           {new Date(generatedAt).toLocaleString('de-DE', { timeZone: 'Europe/Berlin', dateStyle: 'short', timeStyle: 'short' })} aus Liefo. Kein Ersatz für eine Rechtsberatung.
         </footer>

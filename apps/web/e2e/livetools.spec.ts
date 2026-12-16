@@ -6468,7 +6468,7 @@ test('live tab: both declarations and the request, part-time refused without a c
   await expect(dr.getByTestId('dismissal-request-office')).toHaveText('An: Regierungspräsidium (regional zuständig, Referat Mutterschutz)');
   await expect(dr.getByTestId('dismissal-request-law')).toHaveText('nach § 17 Abs. 2 MuSchG und § 18 Abs. 1 BEEG');
   await expect(dr).toContainText('zum 30.04.2027');
-  await expect(dr).toContainText('gebührenpflichtig (200 bis 2.000 €');
+  await expect(dr).toContainText('gebührenpflichtig (200 bis 2.000 € nach Aufwand)');
   await page.setViewportSize({ width: 800, height: 1100 });
   await page.emulateMedia({ media: 'print' });
   await dr.screenshot({ path: 'test-results/dismissal-request-54.png' });
