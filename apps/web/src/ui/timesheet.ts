@@ -274,10 +274,12 @@ export const PAYROLL_COLUMNS = [
   { key: 'nursing', head: 'Stillzeit bezahlt Std. (§ 23 MuSchG)' },
   // the days of a ban on work in the month (D-720), § 18 MuSchG: Mutterschutzlohn, refunded by U2
   { key: 'ban', head: 'Beschäftigungsverbot Tage (§ 18 MuSchG)' },
+  // the supplement to the maternity pay of the month (D-782), § 20 MuSchG: days of the protective periods times the daily supplement
+  { key: 'supplement', head: 'Zuschuss Mutterschaftsgeld EUR (§ 20 MuSchG)' },
 ] as const;
 
 /** The columns that can carry a wage type number of the payroll program (D-329): amounts and hours, not who and when. */
-export const WAGE_TYPE_COLUMNS: readonly PayrollColumn[] = ['hours', 'break', 'work', 'pay', 'tips', 'bonus', 'night', 'sunday', 'holiday', 'high', 'sick', 'child', 'topup', 'child_days', 'leave', 'leave_pay', 'holiday_off', 'payout', 'sick_wait', 'account', 'sick_over', 'mother', 'midijob', 'nursing', 'ban'];
+export const WAGE_TYPE_COLUMNS: readonly PayrollColumn[] = ['hours', 'break', 'work', 'pay', 'tips', 'bonus', 'night', 'sunday', 'holiday', 'high', 'sick', 'child', 'topup', 'child_days', 'leave', 'leave_pay', 'holiday_off', 'payout', 'sick_wait', 'account', 'sick_over', 'mother', 'midijob', 'nursing', 'ban', 'supplement'];
 /** A wage type number as the payroll program knows it: letters and digits, at most 10. */
 export function cleanWageType(v: string): string {
   return v.replace(/[^0-9A-Za-z]/g, '').slice(0, 10);
@@ -381,10 +383,12 @@ export function payrollCsv(
     nursing?: Record<string, { from?: string; until: string; log?: Record<string, number> }>;
     /** A ban on work by driver (D-720). */
     ban?: Record<string, { from: string; to: string }>;
+    /** The supplement to the maternity pay by driver (D-782): per day and the protective periods. */
+    supplement?: Record<string, { day_cents: number; spans: { from: string; to: string }[] }>;
   },
 ): string {
   const sep = opts?.sep ?? ';';
-  if (opts?.perMonth) return payrollMonthCsv(rows, rule, sep, opts.columns, opts.codes, opts.personnel, opts.eauMissing, opts.leave, opts.holidayOff, opts.payout, opts.accounts, opts.mother, opts.midijob, opts.nursing, opts.ban);
+  if (opts?.perMonth) return payrollMonthCsv(rows, rule, sep, opts.columns, opts.codes, opts.personnel, opts.eauMissing, opts.leave, opts.holidayOff, opts.payout, opts.accounts, opts.mother, opts.midijob, opts.nursing, opts.ban, opts.supplement);
   const pick = PAYROLL_COLUMNS.filter((c) => !opts?.columns || opts.columns.includes(c.key));
   const n = (x: number) => (sep === ',' ? String(x) : num(x));
   const money = (c: number) => (sep === ',' ? eur(c).replace(',', '.') : eur(c));
@@ -429,6 +433,7 @@ export function payrollCsv(
       midijob: '',
       nursing: n(nursingHours(d, opts?.nursing?.[r.driverId ?? ''])),
       ban: '',
+      supplement: '',
     };
     return pick.map((c) => cell[c.key]).join(sep);
   });
@@ -457,6 +462,7 @@ function payrollMonthCsv(
   midijob?: string[],
   nursing?: Record<string, { from?: string; until: string; log?: Record<string, number> }>,
   ban?: Record<string, { from: string; to: string }>,
+  supplement?: Record<string, { day_cents: number; spans: { from: string; to: string }[] }>,
 ): string {
   const pick = PAYROLL_COLUMNS.filter((c) => c.key !== 'from' && c.key !== 'to' && (!columns || columns.includes(c.key)));
   const n = (x: number) => (sep === ',' ? String(x) : num(x));
@@ -511,6 +517,12 @@ function payrollMonthCsv(
           const b = ban?.[r.driverId ?? ''];
           const m = (days[0]?.day ?? '').slice(0, 7);
           return b && m ? String(banDaysInMonth(b, m)) : '';
+        })(),
+        supplement: (() => {
+          const x = supplement?.[r.driverId ?? ''];
+          const m = (days[0]?.day ?? '').slice(0, 7);
+          const n = x && m ? x.spans.reduce((a, sp) => a + banDaysInMonth(sp, m), 0) : 0;
+          return n ? money(n * x!.day_cents) : '';
         })(),
       };
       const vals = pick.map((c) => cell[c.key]);
@@ -1043,15 +1055,16 @@ export function wageFloorLow(floor: { from: string; cents: number; driverId?: st
 /** The year of all drivers per month as CSV for the payroll office's year-end (D-588): one line per driver and month. */
 export function yearAccountsCsv(r: {
   year: number;
-  drivers: { driver_id: string; name: string; personnel_no: string | null; months: { month: string; days: number; hours: number; work: number; pay_cents: number; tips_cents: number; topup_cents: number; sick_days: number; child_days: number; leave_days: number }[] }[];
+  drivers: { driver_id: string; name: string; personnel_no: string | null; months: { month: string; days: number; hours: number; work: number; pay_cents: number; tips_cents: number; topup_cents: number; sick_days: number; child_days: number; leave_days: number; supplement_cents?: number }[] }[];
 }): string {
   const n = (v: number) => String(Math.round(v * 100) / 100).replace('.', ',');
   const lines = r.drivers.flatMap((d) =>
     d.months
-      .filter((m) => m.days || m.hours || m.pay_cents || m.sick_days || m.child_days || m.leave_days)
-      .map((m) => [`"${d.name.replace(/"/g, '""')}"`, d.personnel_no ?? '', d.driver_id, `${m.month.slice(5, 7)}/${m.month.slice(0, 4)}`, String(m.days), n(m.hours), n(m.work), n(m.pay_cents / 100), n(m.tips_cents / 100), n(m.topup_cents / 100), n(m.sick_days), n(m.child_days), n(m.leave_days)].join(';')),
+      .filter((m) => m.days || m.hours || m.pay_cents || m.sick_days || m.child_days || m.leave_days || m.supplement_cents)
+      // the supplement to the maternity pay of the month (D-793)
+      .map((m) => [`"${d.name.replace(/"/g, '""')}"`, d.personnel_no ?? '', d.driver_id, `${m.month.slice(5, 7)}/${m.month.slice(0, 4)}`, String(m.days), n(m.hours), n(m.work), n(m.pay_cents / 100), n(m.tips_cents / 100), n(m.topup_cents / 100), n(m.sick_days), n(m.child_days), n(m.leave_days), n((m.supplement_cents ?? 0) / 100)].join(';')),
   );
-  return `﻿${['Fahrer;Personalnr.;Fahrer-ID;Monat;Tage;Stunden;Arbeitszeit Std.;Verdienst EUR;Trinkgeld EUR;Aufstockung EUR;Krank Tage;Kind krank Tage;Urlaub Tage', ...lines].join('\r\n')}\r\n`;
+  return `﻿${['Fahrer;Personalnr.;Fahrer-ID;Monat;Tage;Stunden;Arbeitszeit Std.;Verdienst EUR;Trinkgeld EUR;Aufstockung EUR;Krank Tage;Kind krank Tage;Urlaub Tage;Zuschuss Mutterschaftsgeld EUR', ...lines].join('\r\n')}\r\n`;
 }
 
 /** The note in the payroll office's package (D-589): what is in it, for which month, made when and by whom. */

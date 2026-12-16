@@ -17,6 +17,8 @@ import { bagCode } from '../ui/receipt';
 
 const KEY = 'liefo-tablet-key';
 const AUTO_PRINT = 'liefo-tablet-autoprint';
+// orders kept for the opening already printed (D-784)
+const PRE_PRINTED = 'liefo-tablet-preprinted';
 /** A tone when a driver arrives at the counter (D-369); on unless switched off. */
 const ARRIVE_TONE = 'liefo-tablet-arrive-tone';
 const POLL_MS = 20_000;
@@ -111,7 +113,7 @@ export function TabletPage() {
   const [offline, setOffline] = useState(false);
   const [fleet, setFleet] = useState<FleetLoad | null>(null);
   // kitchen receipt (D-107) or day close (D-116): what is on the receipt, printed once per request
-  const [receipt, setReceipt] = useState<{ order?: TabletOrder; day?: TodayView; week?: WeekView; n: number } | null>(null);
+  const [receipt, setReceipt] = useState<{ order?: TabletOrder; day?: TodayView; week?: WeekView; pre?: PreorderView[]; n: number } | null>(null);
   // a driver at the counter (D-369): a tone of its own, for drivers new since the last poll
   const [arriveTone, setArriveTone] = useState(() => read(ARRIVE_TONE) !== '0');
   const arriveOn = useRef(arriveTone);
@@ -137,6 +139,7 @@ export function TabletPage() {
   const print = (order: TabletOrder) => setReceipt((r) => ({ order, n: (r?.n ?? 0) + 1 }));
   const printDay = (day: TodayView) => setReceipt((r) => ({ day, n: (r?.n ?? 0) + 1 }));
   const printWeek = (week: WeekView) => setReceipt((r) => ({ week, n: (r?.n ?? 0) + 1 }));
+  const printPre = useCallback((pre: PreorderView[]) => setReceipt((r) => ({ pre, n: (r?.n ?? 0) + 1 })), []);
 
   const call = useCallback(
     (method: 'GET' | 'POST' | 'PATCH', path: string, body?: unknown) => callFn<unknown>(path, { method, ...(body !== undefined ? { body } : {}), headers: { 'X-Api-Key': key }, timeoutMs: 15_000 }),
@@ -356,6 +359,7 @@ export function TabletPage() {
       <MissingDrivers call={call} />
       <WaitingDrivers orders={orders} now={now} />
       <WaitHint call={call} now={now} />
+      <Preorders call={call} now={now} autoPrint={autoPrint} onPrint={printPre} />
       <div className="tablet-cols">
         {groups.map(([title, list]) => (
           <section key={title}>
@@ -372,6 +376,7 @@ export function TabletPage() {
       {receipt?.order && createPortal(<Receipt key={receipt.n} o={receipt.order} restaurant={rest.name} />, document.body)}
       {receipt?.day && createPortal(<DayClose key={receipt.n} v={receipt.day} restaurant={rest.name} />, document.body)}
       {receipt?.week && createPortal(<WeekReceipt key={receipt.n} v={receipt.week} restaurant={rest.name} />, document.body)}
+      {receipt?.pre && createPortal(<PreorderReceipt key={receipt.n} list={receipt.pre} restaurant={rest.name} />, document.body)}
       <Today call={call} onTestPrint={() => print(TEST_ORDER())} onDayClose={printDay} />
       <Yesterday call={call} />
       <LastWeek call={call} onPrint={printWeek} />
@@ -1151,6 +1156,103 @@ function WeekReceipt({ v, restaurant }: { v: WeekView; restaurant: string }) {
 }
 
 /** Kitchen receipt for an 80 mm printer (D-107); only visible when printing. The bag code goes on the bag. */
+/** An order kept for the opening (D-783), as GET /api/v1/preorders gives it. */
+interface PreorderView {
+  id: string;
+  send_at: string;
+  external_id: string | null;
+  customer: string | null;
+  items: { name: string; qty: number }[];
+  label: string;
+}
+
+/**
+ * The restaurant's orders kept for the opening (D-783): what is in them, one tap takes one back. With "Bon beim
+ * Annehmen" they are printed together 5 minutes before the opening, once each (D-784).
+ */
+function Preorders({ call, now, autoPrint, onPrint }: { call: (m: 'GET' | 'POST', p: string, b?: unknown) => Promise<{ status: number; body: unknown }>; now: number; autoPrint: boolean; onPrint: (l: PreorderView[]) => void }) {
+  const [list, setList] = useState<PreorderView[] | null>(null);
+  const [msg, setMsg] = useState('');
+  const load = useCallback(async () => {
+    const r = await call('GET', '/api/v1/preorders').catch(() => null);
+    if (r?.status === 200) setList((r.body as { preorders: PreorderView[] }).preorders);
+  }, [call]);
+  useEffect(() => {
+    void load();
+    const t = window.setInterval(() => void load(), 5 * 60_000);
+    return () => window.clearInterval(t);
+  }, [load]);
+  useEffect(() => {
+    if (!autoPrint || !list?.length) return;
+    const done = new Set((read(PRE_PRINTED) ?? '').split(',').filter(Boolean));
+    const due = list.filter((x) => Date.parse(x.send_at) - 5 * 60_000 <= now && !done.has(x.id));
+    if (!due.length) return;
+    for (const x of due) done.add(x.id);
+    write(PRE_PRINTED, [...done].slice(-100).join(','));
+    onPrint(due);
+  }, [autoPrint, list, now, onPrint]);
+  if (!list?.length) return null;
+  return (
+    <details className="tablet-today" open data-testid="tablet-preorders">
+      <summary>
+        Vorbestellungen <span className="pill light">{list.length}</span>
+      </summary>
+      <ul>
+        {list.map((x) => (
+          <li key={x.id} data-testid="tablet-preorder">
+            <b>{hhmm(x.send_at)}</b> {x.customer ? `${x.customer} · ` : ''}
+            {x.label}{' '}
+            <button
+              className="btn small"
+              onClick={() =>
+                void call('POST', '/api/v1/preorders/cancel', { id: x.id }).then((r) => {
+                  setMsg(r.status === 200 ? 'Zurückgenommen.' : 'Ging nicht – vielleicht schon gesendet.');
+                  void load();
+                })
+              }
+              aria-label={`Vorbestellung ${x.label} zurücknehmen`}
+              data-testid="tablet-preorder-cancel"
+            >
+              zurücknehmen
+            </button>
+          </li>
+        ))}
+      </ul>
+      <button className="btn small" onClick={() => onPrint(list)} data-testid="tablet-preorders-print">
+        Bon drucken
+      </button>{' '}
+      {msg && <span data-testid="tablet-preorders-msg">{msg}</span>}
+    </details>
+  );
+}
+
+function PreorderReceipt({ list, restaurant }: { list: PreorderView[]; restaurant: string }) {
+  return (
+    <div className="receipt" data-testid="tablet-preorder-receipt">
+      <div className="r-name">{restaurant}</div>
+      <div>
+        <b>Vorbestellungen ({list.length})</b>
+      </div>
+      {list.map((x) => (
+        <div key={x.id}>
+          <div>
+            {hhmm(x.send_at)} · {x.external_id ?? x.id}
+            {x.customer ? ` · ${x.customer}` : ''}
+          </div>
+          <ul>
+            {x.items.map((i) => (
+              <li key={i.name}>
+                <b>{i.qty}×</b> {i.name}
+              </li>
+            ))}
+          </ul>
+        </div>
+      ))}
+      <div className="r-small">Gedruckt {new Date().toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Berlin' })}</div>
+    </div>
+  );
+}
+
 function Receipt({ o, restaurant }: { o: TabletOrder; restaurant: string }) {
   return (
     <div className="receipt" data-testid="tablet-receipt">

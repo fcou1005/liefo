@@ -1628,3 +1628,43 @@ Die Spalten und die Tabelle kommen mit `20261210000001_bonus_free_swap.sql` (bis
 **D-774 Notrufe im Jahreskonto.** Das Jahreskonto nennt Notrufe, quittierte, Minuten bis zur Quittung und Proben (`sosYear`, `year-account.sos`).
 
 **D-775 Austrittspapiere an den Fahrer.** Wird eine Unterlage zum Austritt als übergeben vermerkt, bekommt der Fahrer eine Nachricht mit Push (`exitDocs`).
+
+**D-776 Austritt im Kündigungsschutz.** Ein neuer Austrittstag bei Schwangerschaft, nach Entbindung oder Fehlgeburt oder in der Elternzeit gibt 409 `protected`; gespeichert wird er nur mit Grund: sie kündigt selbst bzw. Aufhebungsvertrag (`own`) oder Zulässigkeitserklärung der Behörde (`authority`) (`exit_ok`, § 17 Abs. 2 MuSchG, § 18 Abs. 1 BEEG).
+
+**D-777 Unfallanzeige vorbereiten.** Die Prüfung nennt die Frist (sechs Tage nach Beginn der Krankmeldung, `accidentReportBy`), druckt die Angaben (Notruf mit Zeit und Ort, AU, Angabe des Fahrers, `AccidentPrint`) und vermerkt die erstattete Anzeige (`/console/accident-filed`, `accidentFiled`); danach keine Erinnerung mehr (§ 193 Abs. 4 SGB VII).
+
+**D-778 Arbeitsunfall? in der Fahrer-App.** Nach einem echten Notruf fragt die App einmal; „Ja“ zeigt den Weg zum Durchgangsarzt mit Link zur DGUV-Suche und meldet es der Disposition, „Nein“ beendet die Unfall-Erinnerung (`/driver/accident`, `accident_ask`, `accidentAnswer`).
+
+**D-779 Teilzeit in Elternzeit im Monatsschnitt.** Die Bestätigung rechnet den Monat (Tagesberichte bis gestern, Schichten ab heute) auf die Woche um; über 32 h fragt sie mit „trotzdem“ (`monthWeekAvgMin`, § 15 Abs. 4 BEEG).
+
+**D-780 Später Antrag beim Speichern.** Fehlen beim Antrag auf Elternzeit die 7 bzw. 13 Wochen, sagt es schon das Speichern mit dem frühesten Beginn (`parentalLate`, `warnings`, § 16 Abs. 1 BEEG); die Prüfung (D-738) nutzt dieselbe Funktion.
+
+**D-781 Antwortfrist für Teilzeit in Elternzeit.** Tag des Teilzeitantrags in der Fahrerkarte; Frist 4 bzw. 8 Wochen, Erinnerung eine Woche vorher, Punkt in der Prüfung (`partTimeAsked`, `partTimeAnswerBy`, `|parttime|`, § 15 Abs. 7 BEEG).
+
+**D-782 Zuschuss in der Lohn-CSV.** Spalte „Zuschuss Mutterschaftsgeld EUR“ der Monats-CSV: Kalendertage der Schutzfristen im Monat mal Tageszuschuss (`supplement` im Plan, Spalte `supplement`, § 20 MuSchG).
+
+**D-783 Vorbestellungen ansehen und zurücknehmen.** In der Konsole mit Inhalt, am Tablet mit Kunde; zurücknehmen dort oder per API (`label`, `/console/preorder-cancel`, `GET /api/v1/preorders`, `POST /api/v1/preorders/cancel`).
+
+**D-784 Bon zur Öffnung.** Mit „Bon beim Annehmen“ druckt das Tablet die Vorbestellungen 5 Minuten vor ihrer Zeit zusammen, je Bestellung einmal (localStorage `liefo-tablet-preprinted`).
+
+**D-785 Webhooks zur Vorbestellung.** `order.preordered` beim Speichern, `order.preorder_cancelled` beim Zurücknehmen, signiert wie die Bestell-Ereignisse (`restaurantEvent`).
+
+**D-786 Ersatzruhetag im Voraus.** „frei geben“ geht auch für einen Werktag ohne Schicht: Abwesenheit, damit niemand ihn einplant oder fragt (`restDays`).
+
+**D-787 Offene Ersatzruhetage.** Liste je Fahrer: Sonntag oder Feiertag ohne freien Werktag, mit letztem Tag und „frei geben“ (`restOpen`, `rest_open`, § 11 Abs. 3 ArbZG).
+
+**D-788 Kopie der Unfallanzeige.** Beim Vermerk auf Wunsch eine Nachricht an den Fahrer, dass seine Kopie bereitliegt; sie steht in „Meine Unterlagen“.
+
+**D-789 Pausen-Push unter 18.** 5 Minuten bevor die Pause spätestens fällig ist, ein Push „Pause“, einmal am Tag (`youthBreakPushed`, § 11 JArbSchG).
+
+**D-790 Andere BEM-Termine.** „Anderer Termin“ öffnet in der App zwei Termin-Felder; die Fahrerkarte zeigt die Vorschläge zum Übernehmen, ein neuer Termin räumt sie ab (`proposals`, `bemProposals`, `bem_proposals`).
+
+**D-791 Zwischenzeugnis jederzeit.** Der Knopf steht bei jedem Fahrer ohne Austritt, nicht nur vor der Elternzeit.
+
+**D-792 Notruf-Proben überfällig.** Liste der Fahrer mit Schicht in 7 Tagen ohne Probe seit 30 Tagen, „alle erinnern“ per Push, je Fahrer höchstens einmal am Tag (`probe_overdue`, `/console/probe-remind`).
+
+**D-793 Zuschuss im Jahreskonto.** Die Jahreskonten (D-588) gab es schon als CSV; neu ist der Zuschuss zum Mutterschaftsgeld je Monat (`supplement_cents`, `supplementMonth`).
+
+**D-794 Netto aus der Lohnbüro-CSV.** Eine CSV mit Monat und Netto füllt die drei Monate für den Zuschuss (`parseNetCsv`).
+
+**D-795 Meine Unterlagen.** Die Fahrer-App listet übergebene Papiere (D-723) und gedruckte Bescheinigungen, Zwischenzeugnisse und die Kopie der Unfallanzeige mit Datum (`/console/paper-handed`, `papers`, `PAPER_NAMES`).

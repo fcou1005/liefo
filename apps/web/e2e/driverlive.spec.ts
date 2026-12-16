@@ -2324,3 +2324,73 @@ test('driver app live: a probe of the emergency call suggested after 30 days (D-
   await expect(p).toHaveText('Probe-Alarm gesendet – wartet auf Quittung der Disposition. ');
   expect(sos).toEqual([{ test: true }]);
 });
+
+test('driver app live: a work accident after a call, other BEM dates and his papers (D-778, D-790, D-795)', async ({ page }) => {
+  const posts: { path: string; body: Record<string, unknown> }[] = [];
+  let answered = false;
+  let replied = false;
+  const wishes = () => ({
+    wishes: [],
+    offers: [],
+    open_shifts: [],
+    running: false,
+    ...(answered ? {} : { accident_ask: { day: '2026-12-22' } }),
+    ...(replied ? {} : { message: { id: 7, at: Date.UTC(2026, 11, 22, 8), text: 'Hallo Lea, BEM-Gespräch am Di., 05.01. um 10:00 Uhr.', read: false, choices: ['Termin passt', 'Anderer Termin', 'Kein BEM'], kind: 'bem' } }),
+    papers: [
+      { kind: 'interim', day: '2026-12-21', name: 'Zwischenzeugnis' },
+      { kind: 'parentalcert', day: '2026-12-18', name: 'Bescheinigung über die Elternzeit' },
+    ],
+  });
+  await page.route('**/functions/v1/liefo/**', async (route) => {
+    const req = route.request();
+    const path = new URL(req.url()).pathname.replace(/.*\/liefo/, '');
+    if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': '*' } });
+    const json = (b: unknown) => route.fulfill({ status: 200, contentType: 'application/json', headers: { 'access-control-allow-origin': '*' }, body: JSON.stringify(b) });
+    const body = req.postData() ? (JSON.parse(req.postData() as string) as Record<string, unknown>) : {};
+    posts.push({ path, body });
+    if (path === '/driver/login') return json({ token: 'drv-token-e2e', driver_id: 'drv_lea', topic: 'drv-e2e' });
+    if (path === '/driver/state') return json({ now: 50_000, epoch_ms: Date.UTC(2026, 11, 22, 11), console_online: true, tables: { drivers: [driver], vehicles: [{ id: 'veh_lea', type: 'bike', speedFactor: 1, capacity: 2 }] } });
+    if (path === '/driver/cash') return json({ day: '2026-12-22', collected_cents: 0, shift_cents: 0, handed_cents: 0 });
+    if (path === '/driver/accident') {
+      answered = true;
+      return json(wishes());
+    }
+    if (path === '/driver/message-reply') {
+      replied = true;
+      return json(wishes());
+    }
+    return json(wishes());
+  });
+  await page.clock.install({ time: new Date('2026-12-22T09:00:00Z') });
+  await page.goto('./#/driver?live=1');
+  for (const k of '1001') await page.getByRole('button', { name: k, exact: true }).click();
+  // a work accident (D-778): yes points to the Durchgangsarzt
+  const ask = page.getByTestId('driver-accident-ask');
+  await expect(ask).toContainText('Dein Notruf am 22.12.');
+  await ask.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: 'test-results/driver-accident-ask-53.png' });
+  await ask.getByTestId('driver-accident-yes').click();
+  const hint = page.getByTestId('driver-accident-hint');
+  await expect(hint).toContainText('geh zum Durchgangsarzt (D-Arzt), nicht zum Hausarzt');
+  await expect(hint.getByTestId('driver-accident-darzt')).toHaveAttribute('href', 'https://www.dguv.de/landesverbaende/de/med_reha/d-arzt-verfahren/index.jsp');
+  expect(posts.find((p) => p.path === '/driver/accident')?.body).toEqual({ day: '2026-12-22', answer: 'yes' });
+  await hint.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: 'test-results/driver-accident-hint-53.png' });
+  await hint.getByTestId('driver-accident-done').click();
+  await expect(page.getByTestId('driver-accident-hint')).toHaveCount(0);
+  // his papers (D-795)
+  const papers = page.getByTestId('driver-papers');
+  await papers.locator('summary').click();
+  await expect(papers.getByTestId('driver-paper')).toHaveText(['Zwischenzeugnis – 21.12.2026', 'Bescheinigung über die Elternzeit – 18.12.2026']);
+  await papers.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: 'test-results/driver-papers-53.png' });
+  // other BEM dates (D-790)
+  const msg = page.getByTestId('driver-message');
+  await msg.getByTestId('message-choice-1').click();
+  await msg.getByTestId('driver-bem-prop-0').fill('2027-01-07T09:00');
+  await msg.getByTestId('driver-bem-prop-1').fill('2027-01-08T14:30');
+  await msg.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: 'test-results/driver-bem-dates-53.png' });
+  await msg.getByTestId('driver-bem-prop-send').click();
+  await expect.poll(() => posts.find((p) => p.path === '/driver/message-reply')?.body).toEqual({ id: 7, choice: 1, proposals: [Date.UTC(2027, 0, 7, 9), Date.UTC(2027, 0, 8, 14, 30)] });
+});

@@ -968,6 +968,25 @@ export function noDismissal(
 }
 
 /** The three months of net pay before the protective period (D-762), § 20 MuSchG: before the month six weeks before the birth. */
+/**
+ * The net pay of the months asked for from the payroll office's CSV (D-794): per line a month (MM/JJJJ, MM.JJJJ or
+ * JJJJ-MM) and the last amount in it (2.100,00 or 2100.00). Values as typed in the fields; months not found are listed.
+ */
+export function parseNetCsv(text: string, months: string[]): { values: string[]; missing: string[] } {
+  const found = new Map<string, string>();
+  for (const raw of text.replace(/^\uFEFF/, '').split(/\r?\n/)) {
+    const m = raw.match(/\b(0[1-9]|1[0-2])[./](\d{4})\b/) ?? raw.match(/\b(\d{4})-(0[1-9]|1[0-2])\b/);
+    if (!m) continue;
+    const month = m[0].includes('-') ? `${m[1]}-${m[2]}` : `${m[2]}-${m[1]}`;
+    const amounts = [...raw.slice((m.index ?? 0) + m[0].length).matchAll(/-?\d{1,3}(?:\.\d{3})*,\d{2}|-?\d+(?:[.,]\d{1,2})?/g)].map((x) => x[0]);
+    const last = amounts.at(-1);
+    if (!last) continue;
+    const cents = Math.round(Number(/,\d{2}$/.test(last) ? last.replace(/\./g, '').replace(',', '.') : last.replace(',', '.')) * 100);
+    if (Number.isFinite(cents) && cents >= 0) found.set(month, (cents / 100).toFixed(2).replace('.', ','));
+  }
+  return { values: months.map((m) => found.get(m) ?? ''), missing: months.filter((m) => !found.has(m)) };
+}
+
 export function netBaseMonths(due: string): string[] {
   const begin = addDay(due, -42).slice(0, 7);
   return [3, 2, 1].map((k) => plusMonths(`${begin}-01`, -k).slice(0, 7));

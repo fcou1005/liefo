@@ -1,7 +1,7 @@
 import { Store, type Shift } from '@liefo/engine';
 import { describe, expect, it } from 'vitest';
 import { euro } from './format';
-import { askResultText, breakHint, checkinText, checkinVia, coverDraft, coverDrafts, driverCardLines, partSuggestion, routesText, skipText, startRows, asksText, bonusExperience, callsText, coverCell, cellStatus, plannedFactor, previewText, rainText, weekAskText, confirmedExtra, hourCounts, needDiff, projectedPay, proposePlan, quietAnswers, reliabilityText, instructionCount, samePersonnelNo, childSickLimit, minijobCap, vacationDays, overWeekLaw, bonusRateNote, yearPay, leaveTakenDays, leaveCost, leaveRuleNote, yearOverCap, bonusCalendar, minijobForecast, ruleProblems, specialGapText, unreliable, weekMinutes, weekStartOf, yearChange, youthNotice, midijobHint, termsLeaveDays, probationNoticeEnd, workCertMonths, wageChangePages, nursingNote, uListsCsv, maternityMonths, noDismissal, parentalMonths, specialDays, payBaseMonths, netBaseMonths, icsBlocks, type PlanWish } from './shiftplan';
+import { askResultText, breakHint, checkinText, checkinVia, coverDraft, coverDrafts, driverCardLines, partSuggestion, routesText, skipText, startRows, asksText, bonusExperience, callsText, coverCell, cellStatus, plannedFactor, previewText, rainText, weekAskText, confirmedExtra, hourCounts, needDiff, projectedPay, proposePlan, quietAnswers, reliabilityText, instructionCount, samePersonnelNo, childSickLimit, minijobCap, vacationDays, overWeekLaw, bonusRateNote, yearPay, leaveTakenDays, leaveCost, leaveRuleNote, yearOverCap, bonusCalendar, minijobForecast, ruleProblems, specialGapText, unreliable, weekMinutes, weekStartOf, yearChange, youthNotice, midijobHint, termsLeaveDays, probationNoticeEnd, workCertMonths, wageChangePages, nursingNote, uListsCsv, maternityMonths, noDismissal, parentalMonths, specialDays, payBaseMonths, netBaseMonths, parseNetCsv, icsBlocks, type PlanWish } from './shiftplan';
 
 const wish = (driver_id: string, from_min: number, to_min: number, more: Partial<PlanWish> = {}): PlanWish => ({
   day: '2026-12-10',
@@ -721,5 +721,11 @@ describe('the turn of the year for pay and the notice for drivers under 18 (D-61
     expect(netBaseMonths('2027-03-01')).toEqual(['2026-10', '2026-11', '2026-12']);
     const csv = uListsCsv({ month: '2026-12', u1: [], u2: [{ first_name: 'Ida', last_name: '', personnel_no: null, from: '2026-12-01', to: '2027-01-12', days: 31, kind: 'miscarriage' }], block: [] });
     expect(csv.split('\r\n')[1]?.startsWith('U2 Schutzfrist (Fehlgeburt);;Ida;01.12.2026;12.01.2027;31')).toBe(true);
+  });
+
+  it('reads the net pay from the payroll office CSV (D-794)', () => {
+    const csv = '\uFEFFMonat;Personalnr.;Brutto;Netto\r\n10/2026;1001;2.900,00;2.100,00\r\n11.2026;1001;3.000,00;2.170,50\r\nfoo\r\n';
+    expect(parseNetCsv(csv, ['2026-10', '2026-11', '2026-12'])).toEqual({ values: ['2100,00', '2170,50', ''], missing: ['2026-12'] });
+    expect(parseNetCsv('2026-12;1980.4', ['2026-12']).values).toEqual(['1980,40']);
   });
 });

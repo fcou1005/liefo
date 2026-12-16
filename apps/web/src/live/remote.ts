@@ -564,6 +564,16 @@ class Remote {
     return this.planCall('/driver/message-reply', { id, choice });
   }
 
+  /** "Anderer Termin" for a BEM talk with up to two dates of his own (D-790). */
+  async messageChoiceDates(id: number, choice: number, proposals: number[]): Promise<DriverPlan | { error: string }> {
+    return this.planCall('/driver/message-reply', { id, choice, proposals });
+  }
+
+  /** After a real emergency call: a work accident or not (D-778). */
+  async accident(day: string, answer: 'yes' | 'no'): Promise<DriverPlan | { error: string }> {
+    return this.planCall('/driver/accident', { day, answer });
+  }
+
   /** An answer in his own words (D-420), at most 140 characters. */
   async messageReplyText(id: number, text: string): Promise<DriverPlan | { error: string }> {
     return this.planCall('/driver/message-reply', { id, text });
@@ -896,6 +906,10 @@ export interface DriverPlan {
   dispatch_phone?: string;
   /** No probe of the emergency call for 30 days (D-769). */
   sos_probe_due?: boolean;
+  /** A real emergency call not answered yet: a work accident? (D-778) */
+  accident_ask?: { day: string };
+  /** His papers (D-795): handed over at the exit and made for him. */
+  papers?: { kind: string; day: string; name: string }[];
   offers?: SwapOffer[];
   /** Shifts the dispatcher offers to all (D-146); `mine` waits for approval. */
   open_shifts?: {
@@ -964,7 +978,7 @@ export interface DriverPlan {
   /** The notice to all drivers (D-302). */
   notice?: { id: number; at: number; text: string; read: boolean; must_confirm?: boolean };
   /** A message to him alone (D-321), with his quick answer (D-339). */
-  message?: { id: number; at: number; text: string; read: boolean; reply?: 'ok' | 'no' | 'call' | 'text' | null; due_at?: number; re?: string; choices?: string[] };
+  message?: { id: number; at: number; text: string; read: boolean; reply?: 'ok' | 'no' | 'call' | 'text' | null; due_at?: number; re?: string; choices?: string[]; kind?: 'bem' };
   /** Important notices of a year he has not confirmed (D-439). */
   instructions?: { id: number; at: number; text: string }[];
   /** "Früher anfangen" (D-326): today's start and the minutes it may move. */

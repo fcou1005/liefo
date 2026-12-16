@@ -968,3 +968,57 @@ test('the tablet suggests Christmas Eve and New Year\'s Eve as special days (D-7
   await expect.poll(() => calls.filter((c) => c.path === '/api/v1/opening-hours' && (c.body as { hours?: unknown }).hours).at(-1)?.body).toEqual({ hours: { '4': [690, 1320], '2026-12-24': [690, 840], '2026-12-31': [690, 1080] } });
   await oh.screenshot({ path: 'test-results/tablet-suggest-49.png' });
 });
+
+test('the tablet lists orders kept for the opening, takes one back and prints them before the opening (D-783, D-784)', async ({ page }) => {
+  const calls: { path: string; body: unknown }[] = [];
+  let pre = [
+    { id: 'k-a', send_at: '2026-12-08T11:00:00.000Z', external_id: 'P-2', customer: 'Mia', items: [{ name: 'Burger', qty: 2 }, { name: 'Pommes', qty: 1 }], label: 'P-2: 2× Burger, 1× Pommes' },
+    { id: 'k-b', send_at: '2026-12-08T11:00:00.000Z', external_id: 'P-3', customer: null, items: [{ name: 'Salat', qty: 1 }], label: 'P-3: 1× Salat' },
+  ];
+  await page.addInitScript(() => {
+    localStorage.setItem('liefo-tablet-autoprint', '1');
+    (window as unknown as { printed: number }).printed = 0;
+    window.print = () => {
+      (window as unknown as { printed: number }).printed++;
+    };
+  });
+  await page.route('**/functions/v1/liefo/**', async (route) => {
+    const req = route.request();
+    const path = new URL(req.url()).pathname.replace(/.*\/liefo/, '');
+    if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': '*' } });
+    const json = (body: unknown) => route.fulfill({ status: 200, contentType: 'application/json', headers: { 'access-control-allow-origin': '*', 'access-control-expose-headers': 'x-liefo-console', 'x-liefo-console': 'online' }, body: JSON.stringify(body) });
+    const body = req.postData() ? (JSON.parse(req.postData() as string) as Record<string, unknown>) : {};
+    calls.push({ path, body });
+    if (path === '/api/v1/restaurant') return json({ id: 'rst_burgerwerk', name: 'Burgerwerk Rotebühl', paused_until: null, extra_prep_min: 0, closes_today_min: null, last_order_today_min: null, open_now: false, next_open: { day: '2026-12-08', min: 720 } });
+    if (path === '/api/v1/orders') return json({ orders: [] });
+    if (path === '/api/v1/today') return json({ orders: 0, delivered: 0, drivers_today: [], drivers_missing: [] });
+    if (path === '/api/v1/preorders/cancel') {
+      pre = pre.filter((x) => x.id !== body.id);
+      return json({ cancelled: body.id });
+    }
+    if (path === '/api/v1/preorders') return json({ preorders: pre });
+    return json({});
+  });
+  // 11:45 Berlin, the opening at 12:00
+  await page.clock.install({ time: new Date('2026-12-08T10:45:00Z') });
+  await page.goto('./#/tablet?key=lk_burgerwerk_fix_test');
+  const box = page.getByTestId('tablet-preorders');
+  await expect(box.getByTestId('tablet-preorder')).toHaveText(['12:00 Mia · P-2: 2× Burger, 1× Pommes zurücknehmen', '12:00 P-3: 1× Salat zurücknehmen']);
+  await box.screenshot({ path: 'test-results/tablet-preorders-53.png' });
+  await box.getByTestId('tablet-preorder-cancel').nth(1).click();
+  await expect(box.getByTestId('tablet-preorders-msg')).toHaveText('Zurückgenommen.');
+  await expect(box.getByTestId('tablet-preorder')).toHaveCount(1);
+  expect(calls.find((c) => c.path === '/api/v1/preorders/cancel')?.body).toEqual({ id: 'k-b' });
+  expect(await page.evaluate(() => (window as unknown as { printed: number }).printed)).toBe(0);
+  // 5 minutes before the opening: printed by itself, once
+  await page.clock.fastForward('11:00');
+  await expect.poll(() => page.evaluate(() => (window as unknown as { printed: number }).printed)).toBe(1);
+  const rc = page.getByTestId('tablet-preorder-receipt');
+  await expect(rc).toContainText('Vorbestellungen (1)');
+  await expect(rc).toContainText('12:00 · P-2 · Mia');
+  await page.clock.fastForward('01:00');
+  expect(await page.evaluate(() => (window as unknown as { printed: number }).printed)).toBe(1);
+  await page.emulateMedia({ media: 'print' });
+  await rc.screenshot({ path: 'test-results/tablet-preorder-receipt-53.png' });
+  await page.emulateMedia({ media: 'screen' });
+});

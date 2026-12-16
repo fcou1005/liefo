@@ -975,6 +975,8 @@ export function DayReports() {
           midijob: midiOf(plan),
           nursing: nursingOf(plan),
           ban: banOf(plan),
+          // the supplement to the maternity pay (D-782)
+          supplement: plan?.supplement,
         }),
       },
       { name: `liefo-stundenzettel-${month}.csv`, data: timesheetCsv(rows) },
@@ -1043,6 +1045,8 @@ export function DayReports() {
             midijob: midiOf(plan),
             nursing: nursingOf(plan),
           ban: banOf(plan),
+          // the supplement to the maternity pay (D-782)
+          supplement: plan?.supplement,
           }),
         );
         setPayrollMsg('');

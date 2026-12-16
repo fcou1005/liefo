@@ -1204,6 +1204,66 @@ function SosButton() {
 }
 
 /** Nursing breaks from the app (D-724): start and end, today's minutes; paid, not made up (§ 7, § 23 MuSchG). */
+/** After a real emergency call (D-778): a work accident or not; yes points to the Durchgangsarzt. */
+function AccidentAsk({ day, apply }: { day: string; apply: (r: DriverPlan | { error: string }) => void }) {
+  const [said, setSaid] = useState<'yes' | 'no' | null>(null);
+  const [plan, setPlan] = useState<DriverPlan | { error: string } | null>(null);
+  const answer = (a: 'yes' | 'no') =>
+    void remote.accident(day, a).then((r) => {
+      setSaid(a);
+      if (a === 'no' || 'error' in r) apply(r);
+      else setPlan(r);
+    });
+  if (said === 'yes')
+    return (
+      <div className="drv-notice" data-testid="driver-accident-hint">
+        <b>{tr('Arbeitsunfall')}</b>
+        <p>{tr('Musst du deshalb zum Arzt oder kannst nicht arbeiten: geh zum Durchgangsarzt (D-Arzt), nicht zum Hausarzt, und sag dort, dass es ein Arbeitsunfall war. Die Kosten trägt die Berufsgenossenschaft.')}</p>
+        <p className="row-btns">
+          <a className="btn small" href="https://www.dguv.de/landesverbaende/de/med_reha/d-arzt-verfahren/index.jsp" target="_blank" rel="noreferrer" data-testid="driver-accident-darzt">
+            {tr('D-Arzt in der Nähe suchen')}
+          </a>{' '}
+          <button className="btn small" onClick={() => plan && apply(plan)} data-testid="driver-accident-done">
+            {tr('Verstanden')}
+          </button>
+        </p>
+      </div>
+    );
+  return (
+    <div className="drv-notice" data-testid="driver-accident-ask">
+      <b>{trf('Dein Notruf am {day}', { day: `${day.split('-').reverse().slice(0, 2).join('.')}.` })}</b>
+      <p>{tr('War es ein Arbeits- oder Wegeunfall? Dann meldet die Disposition ihn der Berufsgenossenschaft.')}</p>
+      <p className="row-btns">
+        <button className="btn" onClick={() => answer('yes')} data-testid="driver-accident-yes">
+          {tr('Ja, Arbeitsunfall')}
+        </button>{' '}
+        <button className="btn" onClick={() => answer('no')} data-testid="driver-accident-no">
+          {tr('Nein')}
+        </button>
+      </p>
+    </div>
+  );
+}
+
+/** His papers (D-795): handed over at the exit and made for him, newest first. */
+function MyPapers({ papers }: { papers: { kind: string; day: string; name: string }[] }) {
+  return (
+    <details className="drv-special" data-testid="driver-papers">
+      <summary>
+        <b>{tr('Meine Unterlagen')}</b> <span className="muted small">({papers.length})</span>
+      </summary>
+      <ul className="small">
+        {papers.map((x) => (
+          <li key={`${x.kind}-${x.day}`} data-testid="driver-paper">
+            {tr(x.name)} – {x.day.split('-').reverse().join('.')}
+          </li>
+        ))}
+      </ul>
+      <p className="muted small">{tr('Fehlt etwas oder brauchst du eine Kopie, frag die Disposition.')}</p>
+    </details>
+  );
+}
+
 /** No probe of the emergency call for 30 days (D-769): one tap tests it, the dispatch only acknowledges. */
 function SosProbeDue() {
   const [msg, setMsg] = useState('');
@@ -1271,6 +1331,8 @@ function PinnedNotes() {
   const [plan, setPlan] = useState<DriverPlan | null>(lastPlan);
   const [note, setNote] = useState('');
   const [own, setOwn] = useState('');
+  // "Anderer Termin" for a BEM talk: two dates of his own (D-790)
+  const [bemDates, setBemDates] = useState<string[] | null>(null);
   useEffect(() => {
     const on = (e: Event) => setPlan((e as CustomEvent<DriverPlan | null>).detail);
     window.addEventListener('liefo-plan', on);
@@ -1362,12 +1424,38 @@ function PinnedNotes() {
             // answers to tap (D-647), e.g. the week to settle the time account
             <p className="row-btns" data-testid="message-choices">
               {message.choices.map((c, i) => (
-                <button key={c} className="btn" onClick={() => void remote.messageChoice(message.id, i).then(apply)} data-testid={`message-choice-${i}`}>
+                <button
+                  key={c}
+                  className="btn"
+                  onClick={() => (message.kind === 'bem' && i === 1 ? setBemDates(['', '']) : void remote.messageChoice(message.id, i).then(apply))}
+                  data-testid={`message-choice-${i}`}
+                >
                   {c}
                 </button>
               ))}
             </p>
           ) : null}
+          {message.kind === 'bem' && bemDates && (
+            <p className="small" data-testid="driver-bem-dates">
+              {tr('Wann passt es dir? Bis zu zwei Termine:')}{' '}
+              {bemDates.map((v, i) => (
+                <input key={i} type="datetime-local" value={v} onChange={(e) => setBemDates(Object.assign([...bemDates], { [i]: e.target.value }))} aria-label={trf('Termin {n}', { n: String(i + 1) })} data-testid={`driver-bem-prop-${i}`} />
+              ))}{' '}
+              <button
+                className="btn small"
+                onClick={() => {
+                  const times = bemDates.filter((v) => v).map((v) => Date.parse(v));
+                  void remote.messageChoiceDates(message.id, 1, times).then((r) => {
+                    setBemDates(null);
+                    apply(r);
+                  });
+                }}
+                data-testid="driver-bem-prop-send"
+              >
+                {tr('Senden')}
+              </button>
+            </p>
+          )}
           <p className="row-btns">
             <button className="btn small" onClick={() => void remote.messageRead(message.id).then(apply)} data-testid="message-read">
               {tr('Gelesen')}
@@ -1794,6 +1882,10 @@ function ShiftWishes() {
     {/* nursing breaks, where she sees them at once (D-724) */}
     {plan?.nursing && <NursingBreak n={plan.nursing} />}
     {plan?.sos_probe_due && <SosProbeDue />}
+    {/* after a real emergency call: a work accident? (D-778) */}
+    {plan?.accident_ask && <AccidentAsk day={plan.accident_ask.day} apply={apply} />}
+    {/* his papers (D-795) */}
+    {plan?.papers?.length ? <MyPapers papers={plan.papers} /> : null}
     <SickButton apply={apply} away={!!plan?.away_today} auDue={plan?.au_due} inLeave={(plan?.leave_soon ?? []).some((r) => r.from <= berlinToday() && r.to >= berlinToday())} childSick={plan?.child_sick} />
     {coming.length > 0 && (
       <div className="drv-special" data-testid="driver-special">

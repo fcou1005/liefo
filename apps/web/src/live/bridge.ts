@@ -695,8 +695,28 @@ class LiveBridge {
     return r.status === 200 ? r.body : { error: errorText(r) };
   }
   /** What is still to do at the entry and the exit of a driver (D-564, D-565). */
-  async driverCheck(driverId: string): Promise<{ entry: CheckItem[]; exit: CheckItem[]; probation?: ProbationView } | { error: string }> {
-    const r = await this.post<{ entry: CheckItem[]; exit: CheckItem[]; probation?: ProbationView }>('/console/driver-check', { driver_id: driverId });
+  async driverCheck(driverId: string): Promise<{ entry: CheckItem[]; exit: CheckItem[]; probation?: ProbationView; accident?: AccidentView } | { error: string }> {
+    const r = await this.post<{ entry: CheckItem[]; exit: CheckItem[]; probation?: ProbationView; accident?: AccidentView }>('/console/driver-check', { driver_id: driverId });
+    return r.status === 200 ? r.body : { error: errorText(r) };
+  }
+  /** The accident report made (D-777), a copy to the driver (D-788). */
+  async accidentFiled(driverId: string, sosDay: string, filedDay: string, copy: boolean): Promise<{ filed: string; copy: boolean } | { error: string }> {
+    const r = await this.post<{ filed: string; copy: boolean }>('/console/accident-filed', { driver_id: driverId, sos_day: sosDay, filed_day: filedDay, copy });
+    return r.status === 200 ? r.body : { error: errorText(r) };
+  }
+  /** A paper made for the driver, in his app (D-795). */
+  async paperHanded(driverId: string, kind: 'parentalcert' | 'interim'): Promise<{ papers: { kind: string; day: string }[] } | { error: string }> {
+    const r = await this.post<{ papers: { kind: string; day: string }[] }>('/console/paper-handed', { driver_id: driverId, kind });
+    return r.status === 200 ? r.body : { error: errorText(r) };
+  }
+  /** An order kept for the opening taken back (D-783). */
+  async preorderCancel(id: string): Promise<ShiftPlan | { error: string }> {
+    const r = await this.post<ShiftPlan>('/console/preorder-cancel', { id });
+    return r.status === 200 ? r.body : { error: errorText(r) };
+  }
+  /** A push to probe the emergency call to those overdue (D-792). */
+  async probeRemind(): Promise<{ reminded: number; sent: number; failed: number } | { error: string }> {
+    const r = await this.post<{ reminded: number; sent: number; failed: number }>('/console/probe-remind', {});
     return r.status === 200 ? r.body : { error: errorText(r) };
   }
   /** A planned working day as the replacement day off (D-598): the shift goes to the others. */
@@ -894,9 +914,11 @@ class LiveBridge {
       parentalWeekMin?: number | null;
       stillbirth?: boolean;
       motherNetBase?: { month: string; cents: number }[] | null;
+      exitOk?: 'own' | 'authority' | null;
+      partTimeAsked?: string | null;
     } = {},
-  ): Promise<{ employment: Record<string, Employment>; after_exit?: { driver_id: string; day: string }[] } | { error: string }> {
-    const r = await this.post<{ employment: Record<string, Employment>; after_exit?: { driver_id: string; day: string }[] }>('/console/employment', {
+  ): Promise<{ employment: Record<string, Employment>; after_exit?: { driver_id: string; day: string }[]; warnings?: string[] } | { error: string; protected?: boolean }> {
+    const r = await this.post<{ employment: Record<string, Employment>; after_exit?: { driver_id: string; day: string }[]; warnings?: string[] }>('/console/employment', {
       driver_id: driverId,
       ...(entry !== undefined ? { entry_day: entry } : {}),
       ...(exit !== undefined ? { exit_day: exit } : {}),
@@ -945,8 +967,13 @@ class LiveBridge {
       ...(more.parentalWeekMin !== undefined ? { parental_week_min: more.parentalWeekMin } : {}),
       ...(more.stillbirth !== undefined ? { stillbirth: more.stillbirth } : {}),
       ...(more.motherNetBase !== undefined ? { mother_net_base: more.motherNetBase } : {}),
+      // an exit in the protection on purpose (D-776), part-time asked for (D-781)
+      ...(more.exitOk !== undefined ? { exit_ok: more.exitOk } : {}),
+      ...(more.partTimeAsked !== undefined ? { parental_part_asked: more.partTimeAsked } : {}),
     });
-    return r.status === 200 ? r.body : { error: errorText(r) };
+    if (r.status === 200) return r.body;
+    const e = (r.body as unknown as { error?: { code?: string; message?: string } } | null)?.error;
+    return r.status === 409 && e?.code === 'protected' ? { error: e.message ?? 'Kündigungsschutz', protected: true } : { error: errorText(r) };
   }
   /** The note on leave left by itself on 1 October and 1 December (D-542). */
   async leaveNoticeAuto(on: boolean): Promise<{ leave_notice_auto: boolean } | { error: string }> {
@@ -2056,7 +2083,15 @@ export interface ShiftPlan {
   /** The employer's shares refunded with U1 (D-772), who may not be dismissed (D-767), orders kept (D-773). */
   u_sv?: Record<string, number>;
   protected?: { driver_id: string; until: string; why: string[] }[];
-  preorders?: { id: string; restaurant_id: string; send_at: number }[];
+  preorders?: { id: string; restaurant_id: string; send_at: number; label?: string }[];
+  /** The supplement to the maternity pay (D-782): per day and its protective periods. */
+  supplement?: Record<string, { day_cents: number; spans: { from: string; to: string }[] }>;
+  /** Sundays and holidays without their rest day yet (D-787). */
+  rest_open?: { driver_id: string; day: string; kind: 'sunday' | 'holiday'; by: string }[];
+  /** Other BEM dates the driver offered (D-790). */
+  bem_proposals?: Record<string, number[]>;
+  /** No probe of the emergency call for 30 days (D-792). */
+  probe_overdue?: { driver_id: string; last: number | null; reminded: number | null }[];
   nursing_log?: Record<string, Record<string, number>>;
   /** Days at the vocational school, two weeks (D-735). */
   vocational_week?: Record<string, { day: string; end: number | null }[]>;
@@ -2142,6 +2177,21 @@ export interface Employment {
   parentalWeekMin?: number;
   stillbirth?: boolean;
   motherNetBase?: { month: string; cents: number }[];
+  /** An exit in the protection on purpose (D-776), part-time asked for (D-781). */
+  exitOk?: 'own' | 'authority';
+  partTimeAsked?: string;
+}
+/** What the accident report needs (D-777). */
+export interface AccidentView {
+  sos_day: string;
+  sos_at: number | null;
+  lat?: number;
+  lng?: number;
+  sick_from: string;
+  days: number;
+  by: string;
+  said: 'yes' | 'no' | null;
+  filed: string | null;
 }
 /** One round of the integration management (D-678), with its talks (D-700). */
 export interface BemStep {
@@ -2308,7 +2358,7 @@ export interface YearAccount {
   year: number;
   name: string;
   personnel_no: string | null;
-  months: { month: string; days: number; hours: number; work: number; pay_cents: number; tips_cents: number; topup_cents: number; sick_days: number; child_days: number; leave_days: number }[];
+  months: { month: string; days: number; hours: number; work: number; pay_cents: number; tips_cents: number; topup_cents: number; sick_days: number; child_days: number; leave_days: number; supplement_cents?: number }[];
   /** Emergency calls and probes of the year (D-774). */
   sos?: { calls: number; probes: number; acked: number; ack_avg_min: number | null };
 }
