@@ -2381,7 +2381,7 @@ test('driver app live: a work accident after a call, other BEM dates and his pap
   // his papers (D-795)
   const papers = page.getByTestId('driver-papers');
   await papers.locator('summary').click();
-  await expect(papers.getByTestId('driver-paper')).toHaveText(['Zwischenzeugnis – 21.12.2026', 'Bescheinigung über die Elternzeit – 18.12.2026']);
+  await expect(papers.getByTestId('driver-paper')).toHaveText(['Zwischenzeugnis – 21.12.2026 Erhalten', 'Bescheinigung über die Elternzeit – 18.12.2026 Erhalten']);
   await papers.scrollIntoViewIfNeeded();
   await page.screenshot({ path: 'test-results/driver-papers-53.png' });
   // other BEM dates (D-790)
@@ -2393,4 +2393,110 @@ test('driver app live: a work accident after a call, other BEM dates and his pap
   await page.screenshot({ path: 'test-results/driver-bem-dates-53.png' });
   await msg.getByTestId('driver-bem-prop-send').click();
   await expect.poll(() => posts.find((p) => p.path === '/driver/message-reply')?.body).toEqual({ id: 7, choice: 1, proposals: [Date.UTC(2027, 0, 7, 9), Date.UTC(2027, 0, 8, 14, 30)] });
+});
+
+test('driver app live: a copy of the accident report, papers confirmed, replacement rest days and the break push (D-801, D-806, D-810, D-811)', async ({ page }) => {
+  const posts: { path: string; body: Record<string, unknown> }[] = [];
+  let got = false;
+  const onShift = { ...driver, status: 'idle', manual: true, currentShiftId: 'sh_lea' };
+  const wishes = () => ({
+    wishes: [],
+    offers: [],
+    open_shifts: [],
+    running: false,
+    accident_ask: { day: '2026-12-22' },
+    youth: true,
+    rest_days: { given: ['2026-12-23'], open: [{ day: '2026-12-20', kind: 'sunday', by: '2026-12-27' }] },
+    papers: [{ kind: 'accident', day: '2026-12-21', name: 'Kopie der Unfallanzeige', received_at: got ? Date.UTC(2026, 11, 22, 9) : null }],
+  });
+  await page.route('**/functions/v1/liefo/**', async (route) => {
+    const req = route.request();
+    const path = new URL(req.url()).pathname.replace(/.*\/liefo/, '');
+    if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': '*' } });
+    const json = (b: unknown) => route.fulfill({ status: 200, contentType: 'application/json', headers: { 'access-control-allow-origin': '*' }, body: JSON.stringify(b) });
+    const body = req.postData() ? (JSON.parse(req.postData() as string) as Record<string, unknown>) : {};
+    posts.push({ path, body });
+    if (path === '/driver/login') return json({ token: 'drv-token-e2e', driver_id: 'drv_lea', topic: 'drv-e2e' });
+    if (path === '/driver/state')
+      return json({
+        now: 50_000,
+        epoch_ms: Date.UTC(2026, 11, 22, 11),
+        console_online: true,
+        tables: { drivers: [onShift], vehicles: [{ id: 'veh_lea', type: 'bike', speedFactor: 1, capacity: 2 }], shifts: [{ id: 'sh_lea', driverId: 'drv_lea', plannedStart: 36_000, plannedEnd: 64_800, startedAt: 36_000, endedAt: null }] },
+      });
+    if (path === '/driver/cash') return json({ day: '2026-12-22', collected_cents: 0, shift_cents: 0, handed_cents: 0 });
+    if (path === '/driver/act') return json({ ok: true });
+    if (path === '/driver/paper-received') got = true;
+    return json(wishes());
+  });
+  await page.clock.install({ time: new Date('2026-12-22T09:00:00Z') });
+  // "Pause beginnen" on the push under 18 (D-806)
+  await page.goto('./#/driver?live=1&break=30');
+  for (const k of '1001') await page.getByRole('button', { name: k, exact: true }).click();
+  await expect(page.getByTestId('break-push-note')).toHaveText('Pause 30 min begonnen.');
+  expect(posts.find((p) => p.path === '/driver/act' && p.body.action === 'start_break')?.body).toEqual({ action: 'start_break', minutes: 30 });
+  await expect(page).not.toHaveURL(/break=/);
+  await page.getByTestId('break-push-note').scrollIntoViewIfNeeded();
+  await page.screenshot({ path: 'test-results/driver-break-push-54.png' });
+  // a copy of the report (D-801)
+  await page.getByTestId('driver-accident-yes').click();
+  const hint = page.getByTestId('driver-accident-hint');
+  await expect(hint).toContainText('Du kannst eine Kopie der Unfallanzeige verlangen (§ 193 Abs. 4 SGB VII).');
+  await hint.getByTestId('driver-accident-copy').click();
+  await expect(hint.getByTestId('driver-accident-copy-note')).toHaveText('Angefordert: du findest die Kopie unter „Meine Unterlagen“, sobald die Anzeige raus ist.');
+  expect(posts.filter((p) => p.path === '/driver/accident').map((p) => p.body)).toEqual([{ day: '2026-12-22', answer: 'yes' }, { day: '2026-12-22', answer: 'yes', copy: true }]);
+  await hint.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: 'test-results/driver-accident-copy-54.png' });
+  await hint.getByTestId('driver-accident-done').click();
+  // replacement rest days (D-811)
+  const rd = page.getByTestId('driver-rest-days');
+  await expect(rd.getByTestId('driver-rest-given')).toHaveText('Frei als Ersatz: 23.12.');
+  await expect(rd.getByTestId('driver-rest-open')).toHaveText('Für den Sonntag 20.12. steht dir noch ein freier Tag zu, spätestens bis 27.12..');
+  // papers confirmed (D-810)
+  const papers = page.getByTestId('driver-papers');
+  await papers.locator('summary').click();
+  await papers.getByTestId('driver-paper-received').click();
+  await expect(papers.getByTestId('driver-paper-got')).toHaveText('✓ erhalten');
+  expect(posts.find((p) => p.path === '/driver/paper-received')?.body).toEqual({ kind: 'accident', day: '2026-12-21' });
+  await rd.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: 'test-results/driver-rest-papers-54.png' });
+});
+
+test('driver app live: under 18 a break under 15 minutes does not count (D-805)', async ({ page }) => {
+  const acts: Record<string, unknown>[] = [];
+  const onBreak = { ...driver, status: 'idle', manual: true, currentShiftId: 'sh_lea', breaks: { shiftId: 'sh_lea', takenSec: 0, startedAt: 49_700, until: 51_500, lastEndAt: null } };
+  await page.route('**/functions/v1/liefo/**', async (route) => {
+    const req = route.request();
+    const path = new URL(req.url()).pathname.replace(/.*\/liefo/, '');
+    if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': '*' } });
+    const json = (b: unknown) => route.fulfill({ status: 200, contentType: 'application/json', headers: { 'access-control-allow-origin': '*' }, body: JSON.stringify(b) });
+    const body = req.postData() ? (JSON.parse(req.postData() as string) as Record<string, unknown>) : {};
+    if (path === '/driver/login') return json({ token: 'drv-token-e2e', driver_id: 'drv_lea', topic: 'drv-e2e' });
+    if (path === '/driver/state')
+      return json({
+        now: 50_000,
+        epoch_ms: Date.UTC(2026, 11, 22, 11),
+        console_online: true,
+        tables: { drivers: [onBreak], vehicles: [{ id: 'veh_lea', type: 'bike', speedFactor: 1, capacity: 2 }], shifts: [{ id: 'sh_lea', driverId: 'drv_lea', plannedStart: 36_000, plannedEnd: 64_800, startedAt: 36_000, endedAt: null }] },
+      });
+    if (path === '/driver/cash') return json({ day: '2026-12-22', collected_cents: 0, shift_cents: 0, handed_cents: 0 });
+    if (path === '/driver/act') {
+      acts.push(body);
+      return json({ ok: true });
+    }
+    return json({ wishes: [], offers: [], open_shifts: [], running: false, youth: true });
+  });
+  await page.clock.install({ time: new Date('2026-12-22T11:00:00Z') });
+  await page.goto('./#/driver?live=1');
+  for (const k of '1001') await page.getByRole('button', { name: k, exact: true }).click();
+  const ob = page.getByTestId('on-break');
+  await expect(ob).toBeVisible();
+  // the plan with "youth" comes with the wishes
+  await expect.poll(() => page.evaluate(() => document.querySelectorAll('[data-testid="driver-wishes"]').length)).toBeGreaterThan(0);
+  await ob.getByTestId('end-break').click();
+  await expect(ob.getByTestId('break-youth-short')).toContainText('Unter 18 zählt eine Pause erst ab 15 Minuten (§ 11 JArbSchG) – noch 10 min.');
+  expect(acts).toEqual([]);
+  await ob.screenshot({ path: 'test-results/driver-break-youth-54.png' });
+  await ob.getByTestId('break-end-anyway').click();
+  await expect.poll(() => acts).toEqual([{ action: 'end_break' }]);
 });

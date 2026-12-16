@@ -8,6 +8,7 @@ import {
   type DriverYear,
   type CheckItem,
   type AccidentView,
+  type PaperView,
   type YearAccount,
   type TimeAccountView,
   type ProbationView,
@@ -97,7 +98,9 @@ import { WorkCertPrint, type WorkCertMonth } from './WorkCertPrint';
 import { BemLogPrint } from './BemLogPrint';
 import { MotherReportPrint } from './MotherReportPrint';
 import { LeaveCertPrint } from './LeaveCertPrint';
-import { ReferencePrint, referenceTexts } from './ReferencePrint';
+import { ReferencePrint, referenceTexts, INTERIM_REASONS, type InterimReason } from './ReferencePrint';
+import { DismissalRequestPrint } from './DismissalRequestPrint';
+import { PartTimeRefusalPrint } from './PartTimeRefusalPrint';
 import { ParentalCutPrint } from './ParentalCutPrint';
 import { ParentalCertPrint } from './ParentalCertPrint';
 import { AccidentPrint } from './AccidentPrint';
@@ -136,7 +139,7 @@ const STATUS: Record<CellStatus, { glyph: string; label: string }> = {
  * Week grid (D-128): today and six days, hours 11–22. Each cell: confirmed drivers / need, marked by what
  * covers it. Status by glyph and tint, never colour alone; numbers in the cell, details on hover.
  */
-function WeekGrid({ week, wishes }: { week: { day: string; need: NeedView | null }[]; wishes: ShiftWishRow[] }) {
+function WeekGrid({ week, wishes }: { week: { day: string; need: NeedView | null; preorders?: number }[]; wishes: ShiftWishRow[] }) {
   const profile = useProfileNeed();
   const today = week[0]?.day;
   const usesProfile = week.some((d) => !d.need);
@@ -158,10 +161,17 @@ function WeekGrid({ week, wishes }: { week: { day: string; need: NeedView | null
             </tr>
           </thead>
           <tbody>
-            {week.map(({ day, need }) => (
+            {week.map(({ day, need, preorders }) => (
               <tr key={day}>
                 <th scope="row">
                   {day === today ? 'heute' : dayLabel(day)}
+                  {(preorders ?? 0) > 0 && (
+                    // kept orders count to the need (D-809)
+                    <span className="muted" title="Vorbestellungen an diesem Tag, im Bedarf mitgezählt (je 3 eine Fahrerin)" data-testid="week-preorders">
+                      {' '}
+                      · {preorders} Vorb.
+                    </span>
+                  )}
                   {!need && <span title="Standardprofil der Simulation (zu wenige Tagesberichte)">°</span>}
                   {need?.basis === 'manual' && <span title="Bedarf von Hand"> ✎</span>}
                   {need?.basis === 'special' && <span title="Sondertag (Bedarf für diesen Tag)"> ★</span>}
@@ -3854,7 +3864,10 @@ function DriverExtras({ plan, driverId, name, names }: { plan: Plan; driverId: s
   const [weekFrom, setWeekFrom] = useState(plan.contract_hours?.[driverId]?.from ?? `${(plan.today ?? '2026').slice(0, 4)}-01-01`);
   const [account, setAccount] = useState<TimeAccountView | null>(null);
   // what is open at entry and exit (D-564, D-565), the year per month (D-569)
-  const [check, setCheck] = useState<{ entry: CheckItem[]; exit: CheckItem[]; probation?: ProbationView; accident?: AccidentView } | null>(null);
+  const [check, setCheck] = useState<{ entry: CheckItem[]; exit: CheckItem[]; probation?: ProbationView; accident?: AccidentView; papers?: PaperView[] } | null>(null);
+  // the works council and the copy to the labour inspection on the report (D-799, D-800)
+  const [accCouncil, setAccCouncil] = useState('');
+  const [accAuthority, setAccAuthority] = useState(false);
   // the accident report made (D-777) with a copy for him (D-788)
   const [accFiled, setAccFiled] = useState(plan.today ?? '');
   const [accCopy, setAccCopy] = useState(true);
@@ -3935,6 +3948,12 @@ function DriverExtras({ plan, driverId, name, names }: { plan: Plan; driverId: s
   const saveRef = useRef<HTMLButtonElement>(null);
   const [protectedMsg, setProtectedMsg] = useState('');
   const [partAsked, setPartAsked] = useState(emp0?.partTimeAsked ?? '');
+  // both declarations (D-797), the request to print (D-798), part-time refused (D-802) and its claim (D-803), the interim's reason (D-814)
+  const [protectedInfo, setProtectedInfo] = useState<{ laws: ('MuSchG' | 'BEEG')[]; why: string[] }>({ laws: [], why: [] });
+  const exitLawsRef = useRef<('MuSchG' | 'BEEG')[] | null>(emp0?.exitOkLaws ?? null);
+  const [partRefused, setPartRefused] = useState(emp0?.partTimeRefused ?? '');
+  const [ptGaps, setPtGaps] = useState<string[]>([]);
+  const [interimReason, setInterimReason] = useState<InterimReason>('parental');
   // block lessons (D-726), the young people's risk assessment (D-727), the papers at the exit (D-723), the reference's grade (D-734)
   const [blocks, setBlocks] = useState<{ from: string; to: string }[]>(plan.employment?.[driverId]?.vocationalBlocks ?? []);
   const [blockFrom, setBlockFrom] = useState('');
@@ -3954,7 +3973,7 @@ function DriverExtras({ plan, driverId, name, names }: { plan: Plan; driverId: s
   const [changeFrom, setChangeFrom] = useState(plan.today ?? '');
   const [print2, setPrint2] = useState<{
     at: number;
-    kind: 'bem' | 'change' | 'risk' | 'cert' | 'bemlog' | 'report' | 'leave' | 'reference' | 'maternity' | 'youthrisk' | 'parentalcut' | 'parentalcert' | 'interim' | 'accident';
+    kind: 'bem' | 'change' | 'risk' | 'cert' | 'bemlog' | 'report' | 'leave' | 'reference' | 'maternity' | 'youthrisk' | 'parentalcut' | 'parentalcert' | 'interim' | 'accident' | 'dismissal' | 'ptrefusal';
     months?: WorkCertMonth[];
   } | null>(null);
   // the change notice prepared after new agreed hours (D-709)
@@ -4202,12 +4221,17 @@ function DriverExtras({ plan, driverId, name, names }: { plan: Plan; driverId: s
             entry={entry || null}
             exit={null}
             interim
+            interimReason={interimReason}
             vehicle={({ bike: 'dem Fahrrad', ebike: 'dem E-Bike', cargo: 'dem Lastenrad', scooter: 'dem Roller', car: 'dem Auto' } as Record<string, string>)[vehicleType ?? ''] ?? null}
             grade={Number(interimGrade) as 1 | 2 | 3 | 4}
             generatedAt={print2.at}
           />,
           document.body,
         )}
+      {print2?.kind === 'dismissal' &&
+        createPortal(<DismissalRequestPrint key={print2.at} name={name} laws={protectedInfo.laws} why={protectedInfo.why} exitDay={exit || null} generatedAt={print2.at} />, document.body)}
+      {print2?.kind === 'ptrefusal' && partAsked &&
+        createPortal(<PartTimeRefusalPrint key={print2.at} name={name} asked={partAsked} due={addDaysIso(partAsked, 28)} gaps={ptGaps} generatedAt={print2.at} />, document.body)}
       {print2?.kind === 'parentalcut' && parentalCut &&
         createPortal(
           <ParentalCutPrint
@@ -4732,6 +4756,15 @@ function DriverExtras({ plan, driverId, name, names }: { plan: Plan; driverId: s
                   {/* part-time asked for (D-781): the answer due in 4 or 8 weeks */}
                   Teilzeit verlangt am{' '}
                   <input type="date" value={partAsked} max={plan.today} onChange={(e) => setPartAsked(e.target.value)} aria-label="Teilzeit in Elternzeit verlangt am" title="Ablehnen nur schriftlich mit Gründen binnen 4 bzw. 8 Wochen (§ 15 Abs. 7 BEEG)" data-testid="driver-parttime-asked" />{' '}
+                  {partAsked && (
+                    <>
+                      abgelehnt am{' '}
+                      <input type="date" value={partRefused} min={partAsked} max={plan.today} onChange={(e) => setPartRefused(e.target.value)} aria-label="Teilzeit abgelehnt am" title="Tag, an dem die schriftliche Ablehnung zuging" data-testid="driver-parttime-refused" />{' '}
+                      <button className="btn small" onClick={() => setPrint2({ at: Date.now(), kind: 'ptrefusal' })} title="Ablehnung schriftlich mit Gründen (§ 15 Abs. 7 Satz 4 BEEG)" data-testid="driver-parttime-refuse-print">
+                        Ablehnung drucken
+                      </button>{' '}
+                    </>
+                  )}
                 </span>
               )}
               {parentalFrom && (
@@ -4966,15 +4999,23 @@ function DriverExtras({ plan, driverId, name, names }: { plan: Plan; driverId: s
                     youthRiskAt: youthRisk || null,
                     ...(exit ? { exitDocs: { leave: exitDocs.leave ?? null, reference: exitDocs.reference ?? null, workcert: exitDocs.workcert ?? null, taxcert: exitDocs.taxcert ?? null } } : {}),
                     partTimeAsked: parentalFrom ? partAsked || null : null,
+                    partTimeRefused: parentalFrom && partAsked ? partRefused || null : null,
                     ...(exit && exitOkRef.current ? { exitOk: exitOkRef.current } : {}),
+                    ...(exit && exitOkRef.current === 'authority' && exitLawsRef.current?.length ? { exitOkLaws: exitLawsRef.current } : {}),
                   })
                   .then((r) => {
-                    // the protection from dismissal (D-776): only with a reason
+                    // the protection from dismissal (D-776): only with a reason, under both laws when both protect (D-797)
                     if ('error' in r && r.protected) {
                       setProtectedMsg(r.error);
+                      setProtectedInfo({ laws: r.laws ?? [], why: r.why ?? [] });
                       return setMsg('');
                     }
                     setProtectedMsg('');
+                    // what the claim to part-time lacks (D-803), for the refusal
+                    if (!('error' in r)) {
+                      const g = (r.warnings ?? []).map((w) => /kein Anspruch nach § 15 Abs\. 7 BEEG \((.+)\) – es bleibt/.exec(w)?.[1]).find(Boolean);
+                      setPtGaps(g ? g.split(', ') : []);
+                    }
                     // a late request or an answer due (D-780, D-781): said at once
                     setMsg('error' in r ? r.error : `Ein- und Austritt gespeichert; der Urlaub im Jahr wird anteilig gerechnet (§ 5 BUrlG). Nach dem Austritt ist die App für ihn gesperrt.${r.warnings?.length ? ` ${r.warnings.join(' ')}` : ''}`);
                     if (!('error' in r)) setAfterExit((r.after_exit ?? []).filter((x) => x.driver_id === driverId).map((x) => x.day));
@@ -4991,7 +5032,7 @@ function DriverExtras({ plan, driverId, name, names }: { plan: Plan; driverId: s
                 {(
                   [
                     ['own', 'Sie kündigt selbst / Aufhebungsvertrag', 'driver-exit-own'],
-                    ['authority', 'Zulässigkeitserklärung liegt vor', 'driver-exit-authority'],
+                    ['authority', protectedInfo.laws.length > 1 ? 'beide Zulässigkeitserklärungen liegen vor' : 'Zulässigkeitserklärung liegt vor', 'driver-exit-authority'],
                   ] as const
                 ).map(([k, label, id]) => (
                   <button
@@ -4999,6 +5040,7 @@ function DriverExtras({ plan, driverId, name, names }: { plan: Plan; driverId: s
                     className="btn small"
                     onClick={() => {
                       exitOkRef.current = k;
+                      exitLawsRef.current = k === 'authority' ? protectedInfo.laws : null;
                       saveRef.current?.click();
                     }}
                     data-testid={id}
@@ -5006,6 +5048,12 @@ function DriverExtras({ plan, driverId, name, names }: { plan: Plan; driverId: s
                     {label}
                   </button>
                 ))}{' '}
+                {protectedInfo.laws.length > 0 && (
+                  // the request before the notice (D-798): RP with the mother's protection, KVJS for parental leave alone
+                  <button className="btn small" onClick={() => setPrint2({ at: Date.now(), kind: 'dismissal' })} title="Antrag vor der Kündigung stellen; gebührenpflichtig" data-testid="driver-exit-request-print">
+                    Antrag auf Zulässigkeitserklärung drucken
+                  </button>
+                )}{' '}
               </span>
             )}
             <button
@@ -5032,11 +5080,18 @@ function DriverExtras({ plan, driverId, name, names }: { plan: Plan; driverId: s
                   <option value="3">befriedigend</option>
                   <option value="4">ausreichend</option>
                 </select>{' '}
+                <select value={interimReason} onChange={(e) => setInterimReason(e.target.value as InterimReason)} aria-label="Zwischenzeugnis Anlass" data-testid="driver-interim-reason">
+                  {(Object.keys(INTERIM_REASONS) as InterimReason[]).map((k) => (
+                    <option key={k} value={k}>
+                      {INTERIM_REASONS[k].label}
+                    </option>
+                  ))}
+                </select>{' '}
                 <button
                   className="btn small"
                   onClick={() => {
                     setPrint2({ at: Date.now(), kind: 'interim' });
-                    void b.paperHanded(driverId, 'interim');
+                    void b.paperHanded(driverId, 'interim', INTERIM_REASONS[interimReason].note);
                   }}
                   title="Zwischenzeugnis, z. B. vor der Elternzeit oder bei einem Wechsel der Vorgesetzten"
                   data-testid="driver-reference-interim"
@@ -5329,13 +5384,18 @@ function DriverExtras({ plan, driverId, name, names }: { plan: Plan; driverId: s
                             </button>{' '}
                             erstattet am <input type="date" value={accFiled} min={check.accident.sos_day} max={plan.today} onChange={(e) => setAccFiled(e.target.value)} aria-label="Unfallanzeige erstattet am" data-testid="driver-accident-filed-day" />{' '}
                             <label>
-                              <input type="checkbox" checked={accCopy} onChange={(e) => setAccCopy(e.target.checked)} data-testid="driver-accident-copy" /> Kopie für ihn
+                              <input type="checkbox" checked={accCopy} onChange={(e) => setAccCopy(e.target.checked)} data-testid="driver-accident-copy" /> Kopie für ihn{check.accident.copy_asked ? ' (verlangt)' : ''}
+                            </label>{' '}
+                            Betriebsrat{' '}
+                            <input value={accCouncil} onChange={(e) => setAccCouncil(e.target.value)} placeholder="kein Betriebsrat" maxLength={60} aria-label="Mitunterzeichnendes Betriebsratsmitglied" title="Das Betriebsratsmitglied unterschreibt mit (§ 193 Abs. 5 SGB VII); leer heißt: kein Betriebsrat" style={{ width: '8rem' }} data-testid="driver-accident-council" />{' '}
+                            <label title="Durchschrift an die Arbeitsschutzbehörde, in BW das Regierungspräsidium (§ 193 Abs. 7 SGB VII)">
+                              <input type="checkbox" checked={accAuthority} onChange={(e) => setAccAuthority(e.target.checked)} data-testid="driver-accident-authority" /> Durchschrift an die Arbeitsschutzbehörde
                             </label>{' '}
                             <button
                               className="btn small"
                               disabled={!accFiled}
                               onClick={() =>
-                                void b.accidentFiled(driverId, check.accident!.sos_day, accFiled, accCopy).then((r) => {
+                                void b.accidentFiled(driverId, check.accident!.sos_day, accFiled, accCopy, accCouncil.trim() || null, accAuthority).then((r) => {
                                   if ('error' in r) return setMsg(r.error);
                                   setMsg(`Unfallanzeige vermerkt${r.copy ? '; er bekommt eine Nachricht, dass seine Kopie bereitliegt' : ''}.`);
                                   void b.driverCheck(driverId).then((c2) => (!('error' in c2) ? setCheck(c2) : undefined));
@@ -5351,6 +5411,18 @@ function DriverExtras({ plan, driverId, name, names }: { plan: Plan; driverId: s
                     ))}
                   </span>
                 ))}
+            </span>
+          )}
+          {check?.papers && check.papers.length > 0 && (
+            // what he confirmed in his app (D-810)
+            <span data-testid="driver-papers-received">
+              <br />
+              <b>Unterlagen:</b>{' '}
+              {check.papers.map((p) => (
+                <span key={`${p.kind}${p.day}`} className={p.received_at ? 'muted' : 'warn'} data-testid="driver-paper-row">
+                  {p.name} vom {dayLabel(p.day)}: {p.received_at ? `erhalten am ${dayLabel(new Date(p.received_at).toLocaleDateString('sv-SE', { timeZone: 'Europe/Berlin' }))}` : 'Empfang noch nicht bestätigt'};{' '}
+                </span>
+              ))}
             </span>
           )}
           <span data-testid="driver-workdays">

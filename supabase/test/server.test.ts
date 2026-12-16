@@ -116,6 +116,11 @@ import {
   restOpen,
   supplementMonth,
   preorderLabel,
+  youthBreakWindow,
+  openAtMinute,
+  protectLaws,
+  partTimeClaimGaps,
+  preorderNeed,
   youthInstructionText,
   nursingDueSince,
   priorSick,
@@ -2366,7 +2371,7 @@ describe('work time fixed, leave on the alarm phone, entry and exit, the note by
     for (const day of ['2026-11-16', '2026-11-23', '2026-11-30', '2026-12-07']) await t.db.putReport(day, { day, shiftPlan: [{ driverId: lea.id, from: 660, to: 900 }], driverRows: [{ driverId: lea.id, name: 'Lena', hours: 4 }] });
     expect((await t.post('/console/employment', { driver_id: lea.id, entry_day: '2026-12-01', exit_day: '2026-11-30' })).status).toBe(400);
     const r = await (await t.post('/console/employment', { driver_id: lea.id, entry_day: '2026-08-15', exit_day: '2026-12-20' })).json();
-    expect(r.employment).toEqual({ [lea.id]: { entry: '2026-08-15', exit: '2026-12-20' } });
+    expect(r.employment).toEqual({ [lea.id]: { entry: '2026-08-15', exit: '2026-12-20', exitNoticeDay: '2026-12-08' } });
     // 0,5 days a week: 2 by law, 4 full months of 12: 0,67 → 1, all left to pay out
     expect(r.leave).toMatchObject({ entitled: 1, left: 1, exit: '2026-12-20', payout: 1 });
     expect((await (await t.post('/console/wishes', {})).json()).leave_year[lea.id]).toMatchObject({ entitled: 1, payout: 1 });
@@ -7172,11 +7177,12 @@ describe('the minimum wage of 2027, the account at the exit, six weeks of sick p
     expect((await confirm(c, lea.id, '2026-12-08', 660, 960)).status).toBe(200);
     Object.assign(t.db.tables.get('drivers')?.get(lea.id) as object, { status: 'idle', manual: true, currentShiftId: `sh-${lea.id}`, routePlanId: null });
     const hearLea = await listen(c, lea.id);
-    t.now.t = Date.UTC(2026, 11, 8, 13, 50);
+    // 11:00 to 16:00: the window closes at 15:00, an hour before the end (D-804), so the reminder comes at 14:30
+    t.now.t = Date.UTC(2026, 11, 8, 13, 20);
     expect(await (await cron('/cron/shift-reminders')).json()).not.toHaveProperty('break_reminders');
-    t.now.t = Date.UTC(2026, 11, 8, 14, 1);
+    t.now.t = Date.UTC(2026, 11, 8, 13, 31);
     expect(await (await cron('/cron/shift-reminders')).json()).toMatchObject({ break_reminders: 1 });
-    expect((await hearLea()).map((x) => x.body)).toEqual(['Du bist seit 11:00 im Dienst. Unter 18 brauchst du nach spätestens 4,5 Stunden eine Pause, heute insgesamt 30 Minuten; tippe in der App auf „Pause“.']);
+    expect((await hearLea()).map((x) => x.body)).toEqual(['Du bist seit 11:00 im Dienst. Unter 18 brauchst du spätestens ab 15:00 eine Pause, heute insgesamt 30 Minuten; tippe in der App auf „Pause“.']);
   });
 
   it('warns of ice in the shift reminder from the same forecast and keeps it for the plan (D-626)', async () => {
@@ -8143,7 +8149,7 @@ describe('the protection to the end of the week, miscarriage in U2, accident rep
     await as(can.id)('/driver/wish', { day: '2026-12-09', from_min: 600, to_min: 960 });
     const yc = await (await t.post('/console/shift-confirm', { driver_id: can.id, day: '2026-12-09', from_min: 600, to_min: 960, force: true })).json();
     expect(yc.error ?? null).toBeNull();
-    expect(yc.youth_break_hint).toBe('Unter 18: Pause 30 min, spätestens ab 14:30 (§ 11 JArbSchG), Schichtzeit mit Pausen höchstens 10 h (§ 12 JArbSchG).');
+    expect(yc.youth_break_hint).toBe('Unter 18: Pause 30 min zwischen 11:00 und 14:30 (frühestens 1 h nach Beginn, spätestens nach 4,5 h und 1 h vor Ende, § 11 JArbSchG), Schichtzeit mit Pausen höchstens 10 h (§ 12 JArbSchG).');
     // part-time in parental leave (D-759): no cut, the week's hours asked, protected (D-767)
     expect((await t.post('/console/employment', { driver_id: lea.id, parental_week_min: 2000 })).status).toBe(400);
     await t.post('/console/employment', { driver_id: lea.id, parental_from: '2026-12-01', parental_until: '2027-11-30', parental_week_min: 900 });
@@ -8274,11 +8280,11 @@ describe('exits in the protection, accident reports, the doctor, part-time by th
     expect(await (await t.post('/console/accident-filed', { driver_id: ida.id, sos_day: '2026-12-08', copy: true })).json()).toEqual({ filed: '2026-12-08', copy: true });
     expect((await (await t.post('/console/driver-check', { driver_id: ida.id })).json()).entry).toContainEqual(expect.objectContaining({ key: 'accident', ok: true, text: expect.stringContaining('erstattet am Di., 08.12.') }));
     const idaApp = await (await as(ida.id)('/driver/wishes', {})).json();
-    expect([idaApp.message.text, idaApp.papers]).toEqual([expect.stringContaining('Unfallanzeige zu deinem Notruf am Di., 08.12.'), [{ kind: 'accident', day: '2026-12-08', name: 'Kopie der Unfallanzeige' }]]);
+    expect([idaApp.message.text, idaApp.papers]).toEqual([expect.stringContaining('Unfallanzeige zu deinem Notruf am Di., 08.12.'), [{ kind: 'accident', day: '2026-12-08', name: 'Kopie der Unfallanzeige', received_at: null }]]);
     // papers made for him (D-795)
     expect((await t.post('/console/paper-handed', { driver_id: ana.id, kind: 'pizza' })).status).toBe(400);
     await t.post('/console/paper-handed', { driver_id: ana.id, kind: 'parentalcert' });
-    expect((await (await as(ana.id)('/driver/wishes', {})).json()).papers).toEqual([{ kind: 'parentalcert', day: '2026-12-08', name: 'Bescheinigung über die Elternzeit' }]);
+    expect((await (await as(ana.id)('/driver/wishes', {})).json()).papers).toEqual([{ kind: 'parentalcert', day: '2026-12-08', name: 'Bescheinigung über die Elternzeit', received_at: null }]);
     // part-time over 32 hours in the month's average (D-779)
     await t.post('/console/employment', { driver_id: ben.id, parental_from: '2026-12-01', parental_until: '2027-06-30', parental_week_min: 1920 });
     for (let x = Date.UTC(2026, 11, 9); x <= Date.UTC(2026, 11, 31); x += 86_400_000) {
@@ -8348,5 +8354,104 @@ describe('exits in the protection, accident reports, the doctor, part-time by th
     t.now.t = Date.UTC(2026, 11, 23, 9);
     await cron('/cron/wish-reminder');
     expect((await t.db.opsState())?.employmentReminded).toContain(`${ana.id}|parttime|2026-12-01`);
+  });
+});
+
+describe('pregnancy after notice, both declarations, accident report details, the copy, part-time refused and its claim, the break window and push, orders at a time of their own, papers confirmed, rest days in the app, net pay reminders and accidents of the year (D-796 to D-815)', () => {
+  it('finds the break window, open minutes, the laws, the claim and the need from kept orders (D-797 to D-809)', () => {
+    // 10:00 to 16:00: from 11:00, by 14:30; 10:00 to 15:00: by 14:00, an hour before the end (D-804)
+    expect([youthBreakWindow(600, 960), youthBreakWindow(600, 900), youthBreakWindow(600, 840)]).toEqual([{ min: 30, earliest: 660, latest: 870 }, { min: 30, earliest: 660, latest: 840 }, null]);
+    const hours = { '2': [840, 1380] as [number, number], '3': [600, 1380] as [number, number], '7': null };
+    expect([openAtMinute(hours, [], '2026-12-08', 900), openAtMinute(hours, [], '2026-12-08', 700), openAtMinute(hours, [], '2026-12-13', 900), openAtMinute(hours, [{ from: '2026-12-09', to: '2026-12-09', close_min: 1200 }], '2026-12-09', 1230), openAtMinute(undefined, [], '2026-12-13', 100)]).toEqual([true, false, false, false, true]);
+    expect([protectLaws(['Schwangerschaft (§ 17 MuSchG)', 'Elternzeit (§ 18 BEEG)']), protectLaws(['Elternzeit (§ 18 BEEG)'])]).toEqual([['MuSchG', 'BEEG'], ['BEEG']]);
+    expect([partTimeClaimGaps({ staff: 12, entry: '2026-09-01', asked: '2026-12-01', weekMin: 600 }), partTimeClaimGaps({ staff: 18, entry: '2025-01-01', asked: '2026-12-01', weekMin: 1200 })]).toEqual([
+      ['höchstens 15 Beschäftigte (12 Fahrer laut Liefo)', 'noch keine 6 Monate im Betrieb', 'nicht 15 bis 32 Stunden die Woche'],
+      [],
+    ]);
+    // four kept orders at 12: two drivers then (D-809)
+    expect(preorderNeed({ basis: 'reports', hours: [{ hour: 11, drivers: 1 }, { hour: 12, drivers: 1 }] }, [12, 12, 12, 12])).toEqual({ basis: 'reports', hours: [{ hour: 11, drivers: 1 }, { hour: 12, drivers: 2 }] });
+  });
+
+  it('warns of a pregnancy after notice, asks both declarations, records report details and copies, refuses part-time, pushes and reports breaks, keeps orders at a time, confirms papers and lists accidents (D-796 to D-815)', async () => {
+    const c = await crew(6);
+    const { t, lea, can, ida, as, cron } = c;
+    const ana = c.drivers[3]!;
+    const ben = c.drivers[4]!;
+    // a pregnancy told within two weeks of the notice (D-796)
+    await t.post('/console/employment', { driver_id: lea.id, exit_day: '2027-01-31' });
+    expect((await t.db.opsState())?.employment?.[lea.id]?.exitNoticeDay).toBe('2026-12-08');
+    t.now.t = Date.UTC(2026, 11, 15, 12);
+    expect((await (await t.post('/console/employment', { driver_id: lea.id, due_day: '2027-05-01' })).json()).warnings).toEqual([expect.stringContaining('Schwangerschaft binnen zwei Wochen nach der Kündigung (eingetragen am Di., 08.12.) mitgeteilt: die Kündigung ist unwirksam')]);
+    t.now.t = Date.UTC(2026, 11, 8, 12);
+    // pregnant and in parental leave: the declaration under both laws (D-797)
+    await t.post('/console/employment', { driver_id: ana.id, due_day: '2027-06-01', parental_from: '2026-12-01', parental_until: '2027-03-31', parental_asked: '2026-09-01' });
+    const one = await (await t.post('/console/employment', { driver_id: ana.id, exit_day: '2027-04-30', exit_ok: 'authority', exit_ok_laws: ['MuSchG'] })).json();
+    expect([one.error.code, one.error.laws, one.error.message]).toEqual(['protected', ['MuSchG', 'BEEG'], expect.stringContaining('nach beiden Gesetzen – es fehlt BEEG')]);
+    expect((await t.post('/console/employment', { driver_id: ana.id, exit_day: '2027-04-30', exit_ok: 'authority', exit_ok_laws: ['MuSchG', 'BEEG'] })).status).toBe(200);
+    expect((await t.db.opsState())?.employment?.[ana.id]).toMatchObject({ exitOk: 'authority', exitOkLaws: ['MuSchG', 'BEEG'] });
+    // part-time without a claim (D-803), then refused in writing (D-802)
+    await t.db.putReport('2026-12-01', { day: '2026-12-01', shiftPlan: [{ driverId: ida.id, from: 600, to: 900 }, { driverId: lea.id, from: 600, to: 900 }] });
+    await t.post('/console/employment', { driver_id: ben.id, entry_day: '2026-10-01', parental_from: '2027-01-10', parental_until: '2027-06-30', parental_asked: '2026-11-01' });
+    const pt = await (await t.post('/console/employment', { driver_id: ben.id, parental_part_asked: '2026-12-01' })).json();
+    expect(pt.warnings).toEqual([expect.stringContaining('kein Anspruch nach § 15 Abs. 7 BEEG (höchstens 15 Beschäftigte (2 Fahrer laut Liefo), noch keine 6 Monate im Betrieb)')]);
+    expect((await t.post('/console/employment', { driver_id: ben.id, parental_part_refused: '2026-11-20' })).status).toBe(400);
+    await t.post('/console/employment', { driver_id: ben.id, parental_part_refused: '2026-12-04' });
+    expect((await (await t.post('/console/driver-check', { driver_id: ben.id })).json()).entry).toContainEqual({ key: 'parttime', ok: true, text: 'Teilzeit in Elternzeit verlangt am Di., 01.12., schriftlich abgelehnt am Fr., 04.12.' });
+    // a work accident with a copy asked (D-801), reported with the works council and the labour inspection (D-799, D-800)
+    await t.db.putWish({ driverId: ida.id, day: '2026-12-08', fromMin: 600, toMin: 1200, confirmedFrom: 600, confirmedTo: 1200 });
+    await as(ida.id)('/driver/sos', { lat: 48.52, lng: 9.05 });
+    await as(ida.id)('/driver/accident', { answer: 'yes', day: '2026-12-08' });
+    await as(ida.id)('/driver/accident', { answer: 'yes', day: '2026-12-08', copy: true });
+    expect((await t.db.opsState())?.accidentAnswer?.[`${ida.id}|2026-12-08`]).toMatchObject({ answer: 'yes', copy: true });
+    const o1 = (await t.db.opsState())!;
+    await t.db.putOpsState({ ...o1, sickLog: { [ida.id]: [{ from: '2026-12-09', until: '2026-12-14' }] } });
+    let chk = await (await t.post('/console/driver-check', { driver_id: ida.id })).json();
+    expect([chk.accident.copy_asked, chk.entry.find((x: { key: string }) => x.key === 'accident').text]).toEqual([true, expect.stringContaining('laut Fahrer ein Arbeitsunfall, er will eine Kopie')]);
+    await t.post('/console/accident-filed', { driver_id: ida.id, sos_day: '2026-12-08', copy: true, council: 'Mia Rot', authority_copy: true });
+    chk = await (await t.post('/console/driver-check', { driver_id: ida.id })).json();
+    expect(chk.entry).toContainEqual(expect.objectContaining({ key: 'accident', ok: true, text: 'Unfallanzeige zum Notruf Di., 08.12. erstattet am Di., 08.12. (Betriebsrat: Mia Rot, Durchschrift an die Arbeitsschutzbehörde) (§ 193 SGB VII)' }));
+    // the year's accidents (D-813)
+    expect(await (await t.post('/console/accidents', { year: 2026 })).json()).toEqual({ year: 2026, accidents: [{ driver_id: ida.id, name: expect.any(String), day: '2026-12-08', said: 'yes', filed: '2026-12-08', sick_days: 6 }], filed: 1, sick_days: 6 });
+    expect((await (await t.post('/console/year-account', { driver_id: ida.id })).json()).sos.accidents).toBe(1);
+    // papers confirmed (D-810), the reason of an interim reference (D-814)
+    expect(chk.papers).toEqual([{ kind: 'accident', day: '2026-12-08', name: 'Kopie der Unfallanzeige', received_at: null }]);
+    expect((await as(ida.id)('/driver/paper-received', { kind: 'accident', day: '2026-12-01' })).status).toBe(404);
+    expect((await (await as(ida.id)('/driver/paper-received', { kind: 'accident', day: '2026-12-08' })).json()).papers).toEqual([{ kind: 'accident', day: '2026-12-08', name: 'Kopie der Unfallanzeige', received_at: t.now.t }]);
+    expect((await (await t.post('/console/driver-check', { driver_id: ida.id })).json()).papers[0].received_at).toBe(t.now.t);
+    expect((await (await t.post('/console/paper-handed', { driver_id: ida.id, kind: 'interim', note: 'anlässlich der Elternzeit' })).json()).papers.at(-1)).toEqual({ kind: 'interim', day: '2026-12-08', note: 'anlässlich der Elternzeit' });
+    // under 18 in the app (D-805); the rest days in the app (D-811)
+    await t.post('/console/employment', { driver_id: can.id, born: '2010-05', youth_exam: '2026-11-01' });
+    await t.post('/console/replacement-rest', { driver_id: can.id, day: '2026-12-10' });
+    const canApp = await (await as(can.id)('/driver/wishes', {})).json();
+    expect([canApp.youth, canApp.rest_days]).toEqual([true, { given: ['2026-12-10'], open: [] }]);
+    // an order at a time of its own (D-807), its time changed (D-808), in the week's need (D-809)
+    const api = (path: string, body?: unknown, key = 'k-1') =>
+      t.handle(new Request(`${LIEFO}${path}`, body ? { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Api-Key': API_KEY, 'Idempotency-Key': key }, body: JSON.stringify(body) } : { headers: { 'X-Api-Key': API_KEY } }));
+    await api('/api/v1/opening-hours', { hours: { 2: [660, 1380], 3: [660, 1380], 4: [660, 1380] } }, 'k-2');
+    const order = { external_id: 'P-5', items: [{ name: 'Burger', qty: 1 }] };
+    expect((await api('/api/v1/orders', { ...order, preorder_at: '2026-12-09T08:00:00Z' }, 'k-x')).status).toBe(409);
+    const kept = await api('/api/v1/orders', { ...order, preorder_at: '2026-12-09T17:30:00Z' }, 'k-y');
+    expect([kept.status, (await kept.json()).message]).toEqual([202, 'Vorbestellung gespeichert: sie geht Mi., 09.12. um 18:30 an die Disposition; order.created kommt dann per Webhook.']);
+    expect((await api('/api/v1/preorders/update', { id: 'k-y', send_at: '2026-12-10T06:00:00Z' }, 'k-z')).status).toBe(409);
+    expect(await (await api('/api/v1/preorders/update', { id: 'k-y', send_at: '2026-12-10T11:15:00Z' }, 'k-w')).json()).toEqual({ id: 'k-y', send_at: '2026-12-10T11:15:00.000Z' });
+    const plan = await (await t.post('/console/wishes', {})).json();
+    expect(plan.week.find((w: { day: string }) => w.day === '2026-12-10').preorders).toBe(1);
+    // the break push with its button (D-806) and a hint to the dispatch without one
+    await t.db.putWish({ driverId: can.id, day: '2026-12-08', fromMin: 600, toMin: 960, confirmedFrom: 600, confirmedTo: 960 });
+    const row = t.db.tables.get('drivers')?.get(can.id) as unknown as Record<string, unknown>;
+    row.status = 'idle';
+    row.currentShiftId = 'shf_can';
+    row.breaks = { shiftId: 'shf_can', takenSec: 600, startedAt: null, until: null, lastEndAt: null };
+    t.now.t = Date.UTC(2026, 11, 8, 13, 26);
+    await cron('/cron/shift-reminders');
+    expect([(await t.db.opsState())?.youthBreakPushed, (await t.db.opsState())?.youthBreakAlarm]).toEqual([{ [can.id]: '2026-12-08' }, {}]);
+    t.now.t = Date.UTC(2026, 11, 8, 13, 41);
+    await cron('/cron/shift-reminders');
+    expect((await t.db.opsState())?.youthBreakAlarm).toEqual({ [can.id]: '2026-12-08' });
+    // the net pay missing three weeks before the protective period (D-812)
+    t.now.t = Date.UTC(2026, 11, 8, 9);
+    await t.post('/console/employment', { driver_id: c.drivers[5]!.id, due_day: '2027-02-01' });
+    await cron('/cron/wish-reminder');
+    expect((await t.db.opsState())?.employmentReminded).toContain(`${c.drivers[5]!.id}|netbase|2027-02-01`);
   });
 });

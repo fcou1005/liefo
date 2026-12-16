@@ -658,6 +658,26 @@ export function DriverPage() {
   }, [driverId, data?.d.manual]);
   // "Schicht beenden" on the push after the end of the shift (D-278): done once the app shows the driver
   const [endNote, setEndNote] = useState('');
+  // "Pause beginnen" on the break push under 18 (D-806): started at once when free, else a note
+  const [breakPush, setBreakPush] = useState('');
+  useEffect(() => {
+    if (!driverId || !data) return;
+    const [path, query] = window.location.hash.slice(1).split('?');
+    const q = new URLSearchParams(query ?? '');
+    const n = q.get('break');
+    if (n === null) return;
+    q.delete('break');
+    history.replaceState(null, '', `#${path}${q.toString() ? `?${q}` : ''}`);
+    const min = Math.max(15, Math.min(60, Number(n) || 30));
+    if (data.d.status === 'offline') return;
+    if (!(data.d.status === 'idle' || data.d.status === 'returning') || data.d.routePlanId) {
+      setBreakPush(trf('Pause {m} min, sobald die Tour fertig ist – dann auf „Pause“ tippen.', { m: String(min) }));
+      return;
+    }
+    void driverCall({ action: 'start_break', driverId, minutes: min }).then((r) =>
+      setBreakPush(r.ok ? trf('Pause {m} min begonnen.', { m: String(min) }) : `${tr('Pause nicht begonnen:')} ${errText(r.error ?? '')}`),
+    );
+  }, [driverId, !!data]);
   // asked how the shift was after ending it (D-310)
   const [ended, setEnded] = useState(false);
   // big buttons for gloves (D-315), kept on the phone
@@ -806,6 +826,11 @@ export function DriverPage() {
             {tr('Schicht beenden')}
           </button>
         </div>
+      )}
+      {breakPush && (
+        <p className="hint" data-testid="break-push-note">
+          {breakPush}
+        </p>
       )}
       {endNote && (
         <p className="hint" data-testid="end-note">
@@ -1208,6 +1233,7 @@ function SosButton() {
 function AccidentAsk({ day, apply }: { day: string; apply: (r: DriverPlan | { error: string }) => void }) {
   const [said, setSaid] = useState<'yes' | 'no' | null>(null);
   const [plan, setPlan] = useState<DriverPlan | { error: string } | null>(null);
+  const [copy, setCopy] = useState(false);
   const answer = (a: 'yes' | 'no') =>
     void remote.accident(day, a).then((r) => {
       setSaid(a);
@@ -1219,6 +1245,29 @@ function AccidentAsk({ day, apply }: { day: string; apply: (r: DriverPlan | { er
       <div className="drv-notice" data-testid="driver-accident-hint">
         <b>{tr('Arbeitsunfall')}</b>
         <p>{tr('Musst du deshalb zum Arzt oder kannst nicht arbeiten: geh zum Durchgangsarzt (D-Arzt), nicht zum Hausarzt, und sag dort, dass es ein Arbeitsunfall war. Die Kosten trägt die Berufsgenossenschaft.')}</p>
+        <p className="small">
+          {copy ? (
+            <span data-testid="driver-accident-copy-note">{tr('Angefordert: du findest die Kopie unter „Meine Unterlagen“, sobald die Anzeige raus ist.')}</span>
+          ) : (
+            <>
+              {tr('Du kannst eine Kopie der Unfallanzeige verlangen (§ 193 Abs. 4 SGB VII).')}{' '}
+              <button
+                className="btn small"
+                onClick={() =>
+                  void remote.accident(day, 'yes', true).then((r) => {
+                    if (!('error' in r)) {
+                      setCopy(true);
+                      setPlan(r);
+                    }
+                  })
+                }
+                data-testid="driver-accident-copy"
+              >
+                {tr('Kopie anfordern')}
+              </button>
+            </>
+          )}
+        </p>
         <p className="row-btns">
           <a className="btn small" href="https://www.dguv.de/landesverbaende/de/med_reha/d-arzt-verfahren/index.jsp" target="_blank" rel="noreferrer" data-testid="driver-accident-darzt">
             {tr('D-Arzt in der Nähe suchen')}
@@ -1245,8 +1294,8 @@ function AccidentAsk({ day, apply }: { day: string; apply: (r: DriverPlan | { er
   );
 }
 
-/** His papers (D-795): handed over at the exit and made for him, newest first. */
-function MyPapers({ papers }: { papers: { kind: string; day: string; name: string }[] }) {
+/** His papers (D-795): handed over at the exit and made for him, newest first; each confirmed as received (D-810). */
+function MyPapers({ papers, apply }: { papers: { kind: string; day: string; name: string; received_at?: number | null }[]; apply: (r: DriverPlan | { error: string }) => void }) {
   return (
     <details className="drv-special" data-testid="driver-papers">
       <summary>
@@ -1255,12 +1304,37 @@ function MyPapers({ papers }: { papers: { kind: string; day: string; name: strin
       <ul className="small">
         {papers.map((x) => (
           <li key={`${x.kind}-${x.day}`} data-testid="driver-paper">
-            {tr(x.name)} – {x.day.split('-').reverse().join('.')}
+            {tr(x.name)} – {x.day.split('-').reverse().join('.')}{' '}
+            {x.received_at ? (
+              <span className="muted" data-testid="driver-paper-got">
+                ✓ {tr('erhalten')}
+              </span>
+            ) : (
+              <button className="btn small" onClick={() => void remote.paperReceived(x.kind, x.day).then(apply)} data-testid="driver-paper-received">
+                {tr('Erhalten')}
+              </button>
+            )}
           </li>
         ))}
       </ul>
       <p className="muted small">{tr('Fehlt etwas oder brauchst du eine Kopie, frag die Disposition.')}</p>
     </details>
+  );
+}
+
+/** Replacement rest days (D-811): a free weekday for a Sunday or holiday worked (§ 11 Abs. 3 ArbZG). */
+function RestDays({ r }: { r: { given: string[]; open: { day: string; kind: 'sunday' | 'holiday'; by: string }[] } }) {
+  const dm = (d: string) => `${d.split('-').reverse().slice(0, 2).join('.')}.`;
+  return (
+    <div className="drv-special small" data-testid="driver-rest-days">
+      <b>{tr('Ersatzruhetage')}</b>
+      {r.given.length > 0 && <p data-testid="driver-rest-given">{trf('Frei als Ersatz: {days}', { days: r.given.map(dm).join(', ') })}</p>}
+      {r.open.map((x) => (
+        <p key={x.day} className="muted" data-testid="driver-rest-open">
+          {trf(x.kind === 'sunday' ? 'Für den Sonntag {day} steht dir noch ein freier Tag zu, spätestens bis {by}.' : 'Für den Feiertag {day} steht dir noch ein freier Tag zu, spätestens bis {by}.', { day: dm(x.day), by: dm(x.by) })}
+        </p>
+      ))}
+    </div>
   );
 }
 
@@ -1885,7 +1959,9 @@ function ShiftWishes() {
     {/* after a real emergency call: a work accident? (D-778) */}
     {plan?.accident_ask && <AccidentAsk day={plan.accident_ask.day} apply={apply} />}
     {/* his papers (D-795) */}
-    {plan?.papers?.length ? <MyPapers papers={plan.papers} /> : null}
+    {plan?.papers?.length ? <MyPapers papers={plan.papers} apply={apply} /> : null}
+    {/* replacement rest days (D-811): given ahead and still open with the deadline */}
+    {plan?.rest_days && (plan.rest_days.given.length > 0 || plan.rest_days.open.length > 0) && <RestDays r={plan.rest_days} />}
     <SickButton apply={apply} away={!!plan?.away_today} auDue={plan?.au_due} inLeave={(plan?.leave_soon ?? []).some((r) => r.from <= berlinToday() && r.to >= berlinToday())} childSick={plan?.child_sick} />
     {coming.length > 0 && (
       <div className="drv-special" data-testid="driver-special">
@@ -3487,6 +3563,7 @@ function GpsToggle({ driver }: { driver: Driver }) {
 /** Breaks by law (D-59): reminder, start and end. Due breaks stop new offers until taken. */
 function BreakPanel({ driver, canStart }: { driver: Driver; canStart: boolean }) {
   const [msg, setMsg] = useState('');
+  const [shortWarn, setShortWarn] = useState(false);
   const now = useMeta()?.now ?? 0;
   const shift = useMirror((m) => m.store.get('shifts', driver.currentShiftId), [driver.currentShiftId]);
   if (!shift) return null;
@@ -3500,9 +3577,26 @@ function BreakPanel({ driver, canStart }: { driver: Driver; canStart: boolean })
     return (
       <div className="hint-box break" data-testid="on-break">
         Pause bis <b>{clock(w.onBreakUntil)}</b> · keine neuen Aufträge.{' '}
-        <button className="btn small" onClick={() => void call({ action: 'end_break', driverId: driver.id })}>
+        <button
+          className="btn small"
+          onClick={() => {
+            const since = driver.breaks?.startedAt != null ? now - driver.breaks.startedAt : Infinity;
+            if (lastPlan?.youth && since < 15 * 60) return setShortWarn(true);
+            void call({ action: 'end_break', driverId: driver.id });
+          }}
+          data-testid="end-break"
+        >
           Pause beenden
         </button>
+        {shortWarn && (
+          <span className="warn" data-testid="break-youth-short">
+            {' '}
+            {trf('Unter 18 zählt eine Pause erst ab 15 Minuten (§ 11 JArbSchG) – noch {m} min.', { m: String(Math.max(1, Math.ceil((15 * 60 - (now - (driver.breaks?.startedAt ?? now))) / 60))) })}{' '}
+            <button className="btn small" onClick={() => void call({ action: 'end_break', driverId: driver.id }).then(() => setShortWarn(false))} data-testid="break-end-anyway">
+              {tr('Trotzdem beenden')}
+            </button>
+          </span>
+        )}
         {msg && <span className="err"> {msg}</span>}
       </div>
     );

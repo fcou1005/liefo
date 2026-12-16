@@ -1,7 +1,7 @@
 import { RESTAURANTS, type Id } from '@liefo/engine';
 import { Fragment, useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { useBridge, type ULists, type ShiftPlan, type AlarmLogRow, type AlarmPhonesView, type CashAck, type HealthView, type MonthClosed, type RecordLogRow, type WageFloor } from '../live/bridge';
+import { useBridge, type ULists, type ShiftPlan, type AlarmLogRow, type AlarmPhonesView, type CashAck, type HealthView, type MonthClosed, type RecordLogRow, type WageFloor, type AccidentRow } from '../live/bridge';
 import { appUrl, FUNCTION_URL } from '../live/config';
 import { integrationSnippets } from '../ui/integration';
 import { useMirror } from '../state/mirror';
@@ -51,6 +51,7 @@ import {
   duplicateCodes,
   payrollReadme,
   yearAccountsCsv,
+  bgSummaryCsv,
 } from '../ui/timesheet';
 import { browserLabel } from '../live/http';
 import { RecordLogPrint } from './RecordLogPrint';
@@ -1006,6 +1007,14 @@ export function DayReports() {
     downloadCsv(`liefo-jahreskonten-${r.year}.csv`, yearAccountsCsv(r));
     setPayrollMsg(`Jahreskonten ${r.year}: ${r.drivers.length} Fahrer.`);
   };
+  // the totals for the Berufsgenossenschaft (D-815) and the year's accidents (D-813)
+  const bgSummary = async () => {
+    const r = await b.yearAccounts(Number(month.slice(0, 4)));
+    if ('error' in r) return setPayrollMsg(r.error);
+    downloadCsv(`liefo-bg-lohnnachweis-${r.year}.csv`, bgSummaryCsv(r));
+    setPayrollMsg(`BG-Summen ${r.year}: Arbeitsentgelt und Arbeitsstunden je Fahrer und gesamt, für den Lohnnachweis an die Berufsgenossenschaft (bis 16.02. des Folgejahres).`);
+  };
+  const [accYear, setAccYear] = useState<{ year: number; accidents: AccidentRow[]; filed: number; sick_days: number } | null>(null);
   const [logPrint, setLogPrint] = useState<{ month: string; rows: RecordLogRow[]; at: number } | null>(null);
   useEffect(() => {
     if (logPrint) window.print();
@@ -1272,6 +1281,35 @@ export function DayReports() {
           <button className="btn small" title="Je Fahrer und Monat Tage, Stunden, Verdienst, Krank- und Urlaubstage des Jahres, für den Jahresabschluss im Lohnbüro" onClick={() => void yearAccounts()} data-testid="year-accounts-csv">
             Jahreskonten {month.slice(0, 4)} (CSV)
           </button>{' '}
+          <button className="btn small" title="Arbeitsentgelt und Arbeitsstunden des Jahres je Fahrer und gesamt, für den Lohnnachweis an die Berufsgenossenschaft" onClick={() => void bgSummary()} data-testid="bg-summary-csv">
+            BG-Summen {month.slice(0, 4)} (CSV)
+          </button>{' '}
+          <button
+            className="btn small"
+            title="Notrufe mit Arbeitsunfall, erstattete Unfallanzeigen und Krankentage danach – Grundlage für die Gefährdungsbeurteilung"
+            onClick={() =>
+              void b.accidents(Number(month.slice(0, 4))).then((r) => {
+                if ('error' in r) setPayrollMsg(r.error);
+                else setAccYear(r);
+              })
+            }
+            data-testid="accidents-year-go"
+          >
+            Unfälle {month.slice(0, 4)}
+          </button>{' '}
+          {accYear && (
+            <span className="small" data-testid="accidents-year">
+              Unfälle {accYear.year}: {accYear.accidents.length} gemeldet, {accYear.filed} Unfallanzeigen, {accYear.sick_days} Krankentage danach
+              {accYear.accidents.map((x) => (
+                <span key={`${x.driver_id}${x.day}`} className={x.filed ? 'muted' : 'warn'} data-testid="accidents-year-row">
+                  {' · '}
+                  {x.name} {x.day.split('-').reverse().slice(0, 2).join('.')}.{x.filed ? ' angezeigt' : ' ohne Anzeige'}
+                  {x.sick_days ? `, ${x.sick_days} Tage krank` : ''}
+                </span>
+              ))}
+              {accYear.accidents.length > 0 && <span className="muted"> – in der Gefährdungsbeurteilung nachsehen, was sich wiederholt.</span>}
+            </span>
+          )}
           <button
             className="btn small"
             title="Alle von Hand nachgetragenen Arbeitszeiten des Monats mit wer, wann und Einwänden, für eine Prüfung"

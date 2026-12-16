@@ -1668,3 +1668,43 @@ Die Spalten und die Tabelle kommen mit `20261210000001_bonus_free_swap.sql` (bis
 **D-794 Netto aus der Lohnbüro-CSV.** Eine CSV mit Monat und Netto füllt die drei Monate für den Zuschuss (`parseNetCsv`).
 
 **D-795 Meine Unterlagen.** Die Fahrer-App listet übergebene Papiere (D-723) und gedruckte Bescheinigungen, Zwischenzeugnisse und die Kopie der Unfallanzeige mit Datum (`/console/paper-handed`, `papers`, `PAPER_NAMES`).
+
+**D-796 Schwangerschaft nach der Kündigung.** Wird eine Schwangerschaft binnen zwei Wochen nach der eingetragenen Kündigung erfasst, warnt die Konsole: die Kündigung ist unwirksam (`exitNoticeDay`, § 17 Abs. 1 MuSchG).
+
+**D-797 Beide Zulässigkeitserklärungen.** Schützen MuSchG und BEEG zugleich, reicht eine Erklärung nicht; der 409 nennt die Gesetze, der Knopf heißt dann „beide Zulässigkeitserklärungen liegen vor“ (`exitOkLaws`, `protectLaws`).
+
+**D-798 Antrag auf Zulässigkeitserklärung.** Druckvorlage vor der Kündigung: in Baden-Württemberg das Regierungspräsidium, sobald der Mutterschutz greift (dann für beide Anträge), für die Elternzeit allein der KVJS; gebührenpflichtig (`DismissalRequestPrint`, `dismissalOffice`).
+
+**D-799 Betriebsrat in der Unfallanzeige.** Beim Vermerk der Name des mitunterzeichnenden Betriebsratsmitglieds oder leer für „kein Betriebsrat“ (`accidentMeta.council`, § 193 Abs. 5 SGB VII).
+
+**D-800 Durchschrift an die Arbeitsschutzbehörde.** Häkchen beim Vermerk, steht im Prüfpunkt (`accidentMeta.authority`, § 193 Abs. 7 SGB VII).
+
+**D-801 Kopie auf Wunsch.** Nach „Ja, Arbeitsunfall“ sagt die App, dass er eine Kopie verlangen kann, und „Kopie anfordern“ meldet es; die Konsole zeigt „(verlangt)“ (`copy`, `copy_asked`, § 193 Abs. 4 SGB VII).
+
+**D-802 Teilzeit schriftlich ablehnen.** Druckvorlage mit Gründen und Frist, Tag der Ablehnung in der Fahrerkarte; danach keine Erinnerung mehr, der Prüfpunkt ist erledigt (`PartTimeRefusalPrint`, `partTimeRefused`).
+
+**D-803 Anspruch auf Teilzeit prüfen.** Mehr als 15 Beschäftigte (Fahrer laut Berichten und Wünschen, 0 heißt unbekannt), mehr als 6 Monate im Betrieb, 15 bis 32 Stunden, mindestens 2 Monate; fehlt etwas, sagt die Warnung „kein Anspruch“, die Ablehnung nennt es (`partTimeClaimGaps`, `staffCount`, § 15 Abs. 7 BEEG).
+
+**D-804 Pausenfenster unter 18.** Frühestens 1 Stunde nach Beginn, spätestens nach 4,5 Stunden und 1 Stunde vor Ende; Hinweis bei der Bestätigung, Erinnerung 30 Minuten vor dem Ende des Fensters (`youthBreakWindow`, § 11 Abs. 2 JArbSchG).
+
+**D-805 Kurze Pausen zählen nicht.** Unter 18 warnt „Pause beenden“ vor 15 Minuten, „Trotzdem beenden“ geht (`youth` in den Wünschen).
+
+**D-806 Pause aus dem Push.** Der Push trägt „Pause beginnen“ (`&break=N`): frei → Pause startet, auf Tour → Hinweis; 10 Minuten nach dem Fenster ohne Pause ein ruhiger Alarm an die Disposition, einmal am Tag (`youthBreakAlarm`).
+
+**D-807 Vorbestellung zur Wunschzeit.** `preorder_at` an `POST /api/v1/orders`: 10 Minuten bis 7 Tage voraus, zur Öffnungszeit, sonst 409 `closed` (`openAtMinute`, `berlinMin`).
+
+**D-808 Zeit ändern.** Am Tablet je Vorbestellung eine Uhrzeit mit „Zeit ändern“, per API `POST /api/v1/preorders/update`, Webhook `order.preorder_updated` (`berlinIso`).
+
+**D-809 Vorbestellungen im Bedarf.** Je Stunde mit Vorbestellungen mindestens eine Fahrerin je drei; die Woche zeigt die Zahl je Tag (`preorderNeed`, `preorders`).
+
+**D-810 Empfang bestätigen.** „Erhalten“ je Papier in „Meine Unterlagen“; die Prüfung zeigt „erhalten am“ oder „noch nicht bestätigt“ (`/driver/paper-received`, `papersReceived`).
+
+**D-811 Ersatzruhetage in der App.** Gegebene freie Tage und offene Ansprüche mit letztem Tag (`rest_days`).
+
+**D-812 Netto fehlt.** Drei Wochen vor der Schutzfrist erinnert die Konsole, wenn das Netto der drei Monate für den Zuschuss fehlt (`netbase`-Erinnerung).
+
+**D-813 Unfälle des Jahres.** Notrufe mit Arbeitsunfall, erstattete Anzeigen und Krankentage danach als Grundlage der Gefährdungsbeurteilung; im Jahreskonto die Zahl (`/console/accidents`, `sos.accidents`).
+
+**D-814 Anlass des Zwischenzeugnisses.** Elternzeit, Wechsel der Vorgesetzten oder eigener Wunsch: im Schlusssatz und im Vermerk (`INTERIM_REASONS`, `note`).
+
+**D-815 BG-Summen.** CSV mit Arbeitsentgelt (Verdienst und Aufstockung, ohne Trinkgeld und Zuschuss) und Arbeitsstunden je Fahrer und gesamt für den Lohnnachweis (`bgSummaryCsv`).

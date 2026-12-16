@@ -13,6 +13,14 @@ export const REFERENCE_GRADES = {
   4: { work: 'zu unserer Zufriedenheit', conduct: 'ohne Beanstandung' },
 } as const;
 
+/** Why an interim reference (D-814): the closing sentence and the note in the log. */
+export const INTERIM_REASONS = {
+  parental: { label: 'vor der Elternzeit', note: 'anlässlich der Elternzeit', close: 'Dieses Zwischenzeugnis erstellen wir auf Wunsch vor der Elternzeit.' },
+  boss: { label: 'Wechsel der Vorgesetzten', note: 'wegen eines Vorgesetztenwechsels', close: 'Dieses Zwischenzeugnis erstellen wir wegen eines Wechsels der Vorgesetzten.' },
+  own: { label: 'eigener Wunsch', note: 'auf eigenen Wunsch', close: 'Dieses Zwischenzeugnis erstellen wir auf eigenen Wunsch.' },
+} as const;
+export type InterimReason = keyof typeof INTERIM_REASONS;
+
 /** The sentences on work and conduct of a grade (D-734), to change before printing (D-746). */
 export function referenceTexts(name: string, grade: 1 | 2 | 3 | 4, interim = false): { work: string; conduct: string } {
   const g = REFERENCE_GRADES[grade];
@@ -33,6 +41,7 @@ export function ReferencePrint({
   grade,
   texts,
   interim,
+  interimReason,
   generatedAt,
 }: {
   name: string;
@@ -40,6 +49,8 @@ export function ReferencePrint({
   exit: string | null;
   /** An interim reference while employed (D-771), e.g. before parental leave. */
   interim?: boolean;
+  /** Why the interim one (D-814). */
+  interimReason?: InterimReason;
   vehicle: string | null;
   /** A qualified reference (D-734): 1 to 4, else the simple one. */
   grade?: 1 | 2 | 3 | 4 | null;
@@ -75,7 +86,7 @@ export function ReferencePrint({
             <p data-testid="reference-conduct">{g.conduct}</p>
             <p data-testid="reference-close">
               {interim
-                ? 'Dieses Zwischenzeugnis erstellen wir auf Wunsch vor der Elternzeit. Wir freuen uns auf die weitere Zusammenarbeit.'
+                ? `${INTERIM_REASONS[interimReason ?? 'parental'].close} Wir freuen uns auf die weitere Zusammenarbeit.`
                 : 'Wir bedanken uns für die Zusammenarbeit und wünschen für die Zukunft alles Gute.'}
             </p>
           </>

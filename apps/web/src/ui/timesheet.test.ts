@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { DayDriver, DayReport } from './dayReport';
-import { wageFloorLow, holidayOffHours, payoutFor, duplicateCodes, payPerDay, leaveForMonth, wageFloor, ackText, breakCheck, correctionReasons, minWageCents, topupCents, datevUncoded, tariffCheck, cleanWageType, correctionCsv, correctionHistoryCsv, repeatCorrections, datevCorrections, datevLodas, datevSums, eauMissingDays, monthCashOpen, monthCheck, monthCorrections, monthRests, monthTotals, parsePersonnelCsv, payrollCsv, personnelCsv, sfnHours, sickHours, timesheet, timesheetCsv, yearAccountsCsv, payrollReadme, waitingHours, efzgWaiting, sickOverHours, nursingHours, banDaysInMonth } from './timesheet';
+import { wageFloorLow, holidayOffHours, payoutFor, duplicateCodes, payPerDay, leaveForMonth, wageFloor, ackText, breakCheck, correctionReasons, minWageCents, topupCents, datevUncoded, tariffCheck, cleanWageType, correctionCsv, correctionHistoryCsv, repeatCorrections, datevCorrections, datevLodas, datevSums, eauMissingDays, monthCashOpen, monthCheck, monthCorrections, monthRests, monthTotals, parsePersonnelCsv, payrollCsv, personnelCsv, sfnHours, sickHours, timesheet, timesheetCsv, yearAccountsCsv, bgSummaryCsv, payrollReadme, waitingHours, efzgWaiting, sickOverHours, nursingHours, banDaysInMonth } from './timesheet';
 
 const row = (name: string, hours: number, more: Partial<DayDriver> = {}): DayDriver => ({
   driverId: `drv_${name.toLowerCase()}`,
@@ -557,5 +557,20 @@ describe('sick past six weeks and night hours without their column (D-618, D-625
     const late = timesheet([day('2026-12-08', { driverRows: [row('Can', 3, { firstStartMin: 1200 })] })], '2026-12');
     expect(monthCheck(late, { month: '2026-12', nightColumn: false })).toContainEqual('Nachtstunden ab 20 Uhr ohne Spalte „Nacht“ im Lohn-CSV: Can 3 h – für Nachtarbeitnehmer verlangt § 6 Abs. 5 ArbZG einen Zuschlag oder freie Tage');
     expect(monthCheck(late, { month: '2026-12', nightColumn: true }).some((x) => x.startsWith('Nachtstunden'))).toBe(false);
+  });
+});
+
+describe('the year for the Berufsgenossenschaft (D-815)', () => {
+  it('sums pay with the top-up but no tips, and the hours worked, per driver and in total', () => {
+    const m = (pay: number, top: number, work: number) => ({ work, pay_cents: pay, topup_cents: top, tips_cents: 999 });
+    const csv = bgSummaryCsv({
+      year: 2026,
+      drivers: [
+        { driver_id: 'd1', name: 'Lea "L"', personnel_no: '7', months: [m(50_000, 1_000, 40), m(30_000, 0, 24.5)] },
+        { driver_id: 'd2', name: 'Can', personnel_no: null, months: [m(0, 0, 0)] },
+        { driver_id: 'd3', name: 'Ida', personnel_no: null, months: [m(12_345, 0, 10)] },
+      ],
+    });
+    expect(csv.split('\r\n')).toEqual(['﻿Fahrer;Personalnr.;Fahrer-ID;Jahr;Arbeitsentgelt EUR;Arbeitsstunden', '"Lea ""L""";7;d1;2026;810;64,5', '"Ida";;d3;2026;123,45;10', '"Summe";;;2026;933,45;74,5', '']);
   });
 });

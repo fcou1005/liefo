@@ -108,9 +108,10 @@ Der Vertrag steht in `api/openapi.yaml` (OpenAPI 3.1). Die Doku wird mit Redoc a
 
 | Methode | Pfad | Zweck |
 |---|---|---|
-| POST | `/api/v1/orders` | Bestellung anlegen. Header `X-Api-Key`, `Idempotency-Key`; mit `preorder: true` bei geschlossenem Restaurant 202 `preordered`, gesendet zur Öffnung (D-773) |
+| POST | `/api/v1/orders` | Bestellung anlegen. Header `X-Api-Key`, `Idempotency-Key`; mit `preorder: true` bei geschlossenem Restaurant 202 `preordered`, gesendet zur Öffnung (D-773); mit `preorder_at` (ISO, 10 min bis 7 Tage voraus, zur Öffnungszeit) 202 `preordered` für eine Wunschzeit, Webhook `order.preordered` (D-807) |
 | GET | `/api/v1/preorders` | Vorbestellungen des Restaurants mit Inhalt (D-783) |
 | POST | `/api/v1/preorders/cancel` | Vorbestellung zurücknehmen, Body `{ id }`; Webhook `order.preorder_cancelled` (D-783, D-785) |
+| POST | `/api/v1/preorders/update` | Andere Zeit für eine Vorbestellung, Body `{ id, send_at }` (5 min bis 7 Tage voraus, sonst 400; geschlossen 409); Webhook `order.preorder_updated` (D-808) |
 | GET | `/api/v1/orders/{id}` | Status, Fahrer (Vorname), ETA |
 | POST | `/api/v1/orders/{id}/accept` · `/reject` | Annahme/Ablehnung durchs Restaurant |
 | PATCH | `/api/v1/orders/{id}/prep-time` | geänderte Zubereitungszeit |

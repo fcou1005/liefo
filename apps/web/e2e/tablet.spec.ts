@@ -1022,3 +1022,43 @@ test('the tablet lists orders kept for the opening, takes one back and prints th
   await rc.screenshot({ path: 'test-results/tablet-preorder-receipt-53.png' });
   await page.emulateMedia({ media: 'screen' });
 });
+
+test('the tablet moves a kept order to another time (D-808)', async ({ page }) => {
+  const calls: { path: string; body: Record<string, unknown> }[] = [];
+  let pre = [{ id: 'k-a', send_at: '2026-12-09T17:30:00.000Z', external_id: 'P-5', customer: 'Mia', items: [{ name: 'Burger', qty: 1 }], label: 'P-5: 1× Burger' }];
+  await page.route('**/functions/v1/liefo/**', async (route) => {
+    const req = route.request();
+    const path = new URL(req.url()).pathname.replace(/.*\/liefo/, '');
+    if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': '*' } });
+    const json = (body: unknown, status = 200) => route.fulfill({ status, contentType: 'application/json', headers: { 'access-control-allow-origin': '*', 'access-control-expose-headers': 'x-liefo-console', 'x-liefo-console': 'online' }, body: JSON.stringify(body) });
+    const body = req.postData() ? (JSON.parse(req.postData() as string) as Record<string, unknown>) : {};
+    calls.push({ path, body });
+    if (path === '/api/v1/restaurant') return json({ id: 'rst_burgerwerk', name: 'Burgerwerk Rotebühl', paused_until: null, extra_prep_min: 0, closes_today_min: 1380, last_order_today_min: null, open_now: true, next_open: null });
+    if (path === '/api/v1/orders') return json({ orders: [] });
+    if (path === '/api/v1/today') return json({ orders: 0, delivered: 0, drivers_today: [], drivers_missing: [] });
+    if (path === '/api/v1/preorders/update') {
+      if (String(body.send_at) < '2026-12-09T10:00:00.000Z') return json({ error: { code: 'closed', message: 'Um Mi., 09.12. 09:00 ist das Restaurant geschlossen.' } }, 409);
+      pre = pre.map((x) => (x.id === body.id ? { ...x, send_at: String(body.send_at) } : x));
+      return json({ id: body.id, send_at: body.send_at });
+    }
+    if (path === '/api/v1/preorders') return json({ preorders: pre });
+    return json({});
+  });
+  await page.clock.install({ time: new Date('2026-12-08T12:00:00Z') });
+  await page.goto('./#/tablet?key=lk_burgerwerk_fix_test');
+  const box = page.getByTestId('tablet-preorders');
+  await expect(box.getByTestId('tablet-preorder-time')).toHaveValue('18:30');
+  await box.getByTestId('tablet-preorder-time').fill('09:00');
+  await box.getByTestId('tablet-preorder-time-save').click();
+  await expect(box.getByTestId('tablet-preorders-msg')).toHaveText('Um Mi., 09.12. 09:00 ist das Restaurant geschlossen.');
+  await box.getByTestId('tablet-preorder-time').fill('19:15');
+  await box.screenshot({ path: 'test-results/tablet-preorder-time-54.png' });
+  await box.getByTestId('tablet-preorder-time-save').click();
+  await expect(box.getByTestId('tablet-preorders-msg')).toHaveText('Neue Zeit 19:15.');
+  expect(calls.filter((c) => c.path === '/api/v1/preorders/update').map((c) => c.body)).toEqual([
+    { id: 'k-a', send_at: '2026-12-09T08:00:00.000Z' },
+    { id: 'k-a', send_at: '2026-12-09T18:15:00.000Z' },
+  ]);
+  await expect(box.getByTestId('tablet-preorder')).toContainText('19:15 Mia · P-5: 1× Burger');
+  await expect(box.getByTestId('tablet-preorder-time-save')).toHaveCount(0);
+});

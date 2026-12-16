@@ -95,3 +95,12 @@ export function parseEuro(s: string): number | null {
   if (!/^-?\d+(\.\d{1,2})?$/.test(t)) return null;
   return Math.round(Number(t) * 100);
 }
+
+/** A Berlin day and clock time as an ISO time (D-808): the offset taken from the browser's zone data. */
+export function berlinIso(day: string, hm: string): string {
+  const [y, mo, d] = day.split('-').map(Number) as [number, number, number];
+  const [h, mi] = hm.split(':').map(Number) as [number, number];
+  const naive = Date.UTC(y, mo - 1, d, h, mi);
+  const off = (t: number) => Date.parse(`${new Date(t).toLocaleString('sv-SE', { timeZone: 'Europe/Berlin' }).replace(' ', 'T')}Z`) - t;
+  return new Date(naive - off(naive - off(naive))).toISOString();
+}

@@ -570,8 +570,14 @@ class Remote {
   }
 
   /** After a real emergency call: a work accident or not (D-778). */
-  async accident(day: string, answer: 'yes' | 'no'): Promise<DriverPlan | { error: string }> {
-    return this.planCall('/driver/accident', { day, answer });
+  async accident(day: string, answer: 'yes' | 'no', copy = false): Promise<DriverPlan | { error: string }> {
+    // a copy of the report on request (D-801)
+    return this.planCall('/driver/accident', { day, answer, ...(copy ? { copy: true } : {}) });
+  }
+
+  /** A paper confirmed (D-810). */
+  async paperReceived(kind: string, day: string): Promise<DriverPlan | { error: string }> {
+    return this.planCall('/driver/paper-received', { kind, day });
   }
 
   /** An answer in his own words (D-420), at most 140 characters. */
@@ -909,7 +915,11 @@ export interface DriverPlan {
   /** A real emergency call not answered yet: a work accident? (D-778) */
   accident_ask?: { day: string };
   /** His papers (D-795): handed over at the exit and made for him. */
-  papers?: { kind: string; day: string; name: string }[];
+  papers?: { kind: string; day: string; name: string; received_at?: number | null }[];
+  /** Under 18 (D-805): breaks under 15 minutes do not count. */
+  youth?: boolean;
+  /** His replacement rest days (D-811): given ahead and still to give. */
+  rest_days?: { given: string[]; open: { day: string; kind: 'sunday' | 'holiday'; by: string }[] };
   offers?: SwapOffer[];
   /** Shifts the dispatcher offers to all (D-146); `mine` waits for approval. */
   open_shifts?: {

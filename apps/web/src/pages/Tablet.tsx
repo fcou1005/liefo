@@ -6,6 +6,7 @@ import { listen } from '../live/realtime';
 import { berlinMinutes } from '../live/sync';
 import { berlinDay } from '../ui/day';
 import { bagCode } from '../ui/receipt';
+import { berlinIso } from '../ui/format';
 
 /**
  * Restaurant tablet for the live mode (D-96): a restaurant without its own POS signs in with its fixed key
@@ -1173,6 +1174,8 @@ interface PreorderView {
 function Preorders({ call, now, autoPrint, onPrint }: { call: (m: 'GET' | 'POST', p: string, b?: unknown) => Promise<{ status: number; body: unknown }>; now: number; autoPrint: boolean; onPrint: (l: PreorderView[]) => void }) {
   const [list, setList] = useState<PreorderView[] | null>(null);
   const [msg, setMsg] = useState('');
+  // another time for one (D-808)
+  const [edit, setEdit] = useState<Record<string, string>>({});
   const load = useCallback(async () => {
     const r = await call('GET', '/api/v1/preorders').catch(() => null);
     if (r?.status === 200) setList((r.body as { preorders: PreorderView[] }).preorders);
@@ -1202,6 +1205,30 @@ function Preorders({ call, now, autoPrint, onPrint }: { call: (m: 'GET' | 'POST'
           <li key={x.id} data-testid="tablet-preorder">
             <b>{hhmm(x.send_at)}</b> {x.customer ? `${x.customer} · ` : ''}
             {x.label}{' '}
+            <input
+              type="time"
+              step={300}
+              value={edit[x.id] ?? hhmm(x.send_at)}
+              onChange={(e) => setEdit({ ...edit, [x.id]: e.target.value })}
+              aria-label={`Neue Uhrzeit für ${x.label}`}
+              data-testid="tablet-preorder-time"
+            />{' '}
+            {edit[x.id] && edit[x.id] !== hhmm(x.send_at) && (
+              <button
+                className="btn small"
+                onClick={() =>
+                  void call('POST', '/api/v1/preorders/update', { id: x.id, send_at: berlinIso(new Date(x.send_at).toLocaleDateString('sv-SE', { timeZone: 'Europe/Berlin' }), edit[x.id]!) }).then((r) => {
+                    const e = (r.body as { error?: { message?: string }; detail?: string } | null) ?? null;
+                    setMsg(r.status === 200 ? `Neue Zeit ${edit[x.id]}.` : (e?.error?.message ?? e?.detail ?? 'Ging nicht.'));
+                    if (r.status === 200) setEdit((m) => Object.fromEntries(Object.entries(m).filter(([k]) => k !== x.id)));
+                    void load();
+                  })
+                }
+                data-testid="tablet-preorder-time-save"
+              >
+                Zeit ändern
+              </button>
+            )}{' '}
             <button
               className="btn small"
               onClick={() =>

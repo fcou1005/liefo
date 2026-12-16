@@ -6378,3 +6378,193 @@ test('live tab: kept orders taken back, rest days given, probes reminded, an exi
   await expect.poll(() => calls.find((c) => c.path === '/console/accident-filed')?.body).toMatchObject({ driver_id: 'drv_03', sos_day: '2026-12-14', filed_day: '2026-12-21', copy: true });
   await expect(card.getByTestId('driver-check-accident')).toContainText('✓ Unfallanzeige zum Notruf Mo., 14.12. erstattet am Mo., 21.12.');
 });
+
+test('live tab: both declarations and the request, part-time refused without a claim, the interim reason, the report with the works council, papers confirmed and kept orders in the week (D-797 to D-814)', async ({ page }) => {
+  await page.addInitScript(() => {
+    window.print = () => undefined;
+  });
+  let filed: string | null = null;
+  const plan = () => ({
+    today: '2026-12-21',
+    wishes: [
+      { day: '2026-12-25', driver_id: 'drv_01', first_name: 'Lena', from_min: 600, to_min: 840, confirmed_from: null, confirmed_to: null, cancelled: false },
+      { day: '2026-12-23', driver_id: 'drv_02', first_name: 'Can', from_min: 600, to_min: 960, confirmed_from: null, confirmed_to: null, cancelled: false },
+      { day: '2026-12-24', driver_id: 'drv_03', first_name: 'Ida', from_min: 660, to_min: 900, confirmed_from: null, confirmed_to: null, cancelled: false },
+    ],
+    week: Array.from({ length: 7 }, (_, i) => ({ day: `2026-12-${String(21 + i).padStart(2, '0')}`, need: null, ...(i === 1 ? { preorders: 4 } : {}) })),
+    month_minutes: { drv_01: { driven_min: 600, planned_min: 300 }, drv_02: { driven_min: 900, planned_min: 0 }, drv_03: { driven_min: 900, planned_min: 240 } },
+    employment: { drv_01: { due: '2027-06-01', parentalFrom: '2026-12-01', parentalUntil: '2027-03-31', parentalAsked: '2026-09-01' }, drv_02: { entry: '2025-06-01' }, drv_03: { entry: '2026-10-01', parentalFrom: '2027-02-01', parentalUntil: '2027-07-31', parentalAsked: '2026-12-01' } },
+    work_days: { drv_01: 4, drv_02: 3, drv_03: 5 },
+    settings: { max_shift_min: null, min_rest_min: null, law_rest_min: 660 },
+  });
+  const calls = await mockFunction(page, (path, body) => {
+    if (path === '/console/wishes') return plan();
+    if (path === '/console/employment')
+      return {
+        employment: { [String(body.driver_id)]: {} },
+        after_exit: [],
+        ...(body.parental_part_asked && !body.parental_part_refused
+          ? { warnings: ['Teilzeit in Elternzeit: kein Anspruch nach § 15 Abs. 7 BEEG (höchstens 15 Beschäftigte (6 Fahrer laut Liefo), noch keine 6 Monate im Betrieb) – es bleibt eine Vereinbarung (§ 15 Abs. 5 BEEG); antworte trotzdem bis Di., 12.01..'] }
+          : {}),
+      };
+    if (path === '/console/paper-handed') return { papers: [{ kind: body.kind, day: '2026-12-21', note: body.note }] };
+    if (path === '/console/driver-check')
+      return {
+        entry: [
+          filed
+            ? { key: 'accident', ok: true, text: 'Unfallanzeige zum Notruf Mo., 14.12. erstattet am Mo., 21.12. (Betriebsrat: Mia Rot, Durchschrift an die Arbeitsschutzbehörde) (§ 193 SGB VII)' }
+            : { key: 'accident', ok: null, text: 'Notruf Mo., 14.12., krank ab Di., 15.12. für 6 Tage (laut Fahrer ein Arbeitsunfall, er will eine Kopie): Unfallanzeige an die Berufsgenossenschaft bis Mo., 21.12. (§ 193 SGB VII)' },
+        ],
+        exit: [],
+        accident: { sos_day: '2026-12-14', sos_at: Date.UTC(2026, 11, 14, 17, 42), lat: 48.77541, lng: 9.17663, sick_from: '2026-12-15', days: 6, by: '2026-12-21', said: 'yes', filed, copy_asked: true },
+        papers: [
+          { kind: 'accident', day: '2026-12-14', name: 'Kopie der Unfallanzeige', received_at: Date.UTC(2026, 11, 16, 9) },
+          { kind: 'interim', day: '2026-12-21', name: 'Zwischenzeugnis', received_at: null },
+        ],
+      };
+    if (path === '/console/accident-filed') {
+      filed = 'Mo., 21.12.';
+      return { filed: body.filed_day, copy: body.copy };
+    }
+    return undefined;
+  });
+  // pregnant in parental leave (D-797): 409 with both laws until both declarations are there
+  await page.route('**/functions/v1/liefo/console/employment', async (route) => {
+    const b = JSON.parse(route.request().postData() ?? '{}') as Record<string, unknown>;
+    if (b.exit_day && !b.exit_ok)
+      return route.fulfill({
+        status: 409,
+        contentType: 'application/json',
+        headers: { 'access-control-allow-origin': '*' },
+        body: JSON.stringify({
+          error: {
+            code: 'protected',
+            message: 'Kündigungsschutz bis Fr., 01.10. (Schwangerschaft (§ 17 MuSchG), Elternzeit (§ 18 BEEG)): ein Austritt nur, wenn sie selbst kündigt oder einen Aufhebungsvertrag schließt, oder mit der Zulässigkeitserklärung der Aufsichtsbehörde.',
+            until: '2027-10-01',
+            why: ['Schwangerschaft (§ 17 MuSchG)', 'Elternzeit (§ 18 BEEG)'],
+            laws: ['MuSchG', 'BEEG'],
+          },
+        }),
+      });
+    return route.fallback();
+  });
+  await page.clock.install({ time: new Date('2026-12-21T15:00:00Z') });
+  await startLive(page);
+  await expect(page.getByTestId('live-status')).toHaveText('live');
+  await page.getByTestId('wishes-load').click();
+  // kept orders in the week's need (D-809)
+  await expect(page.getByTestId('week-preorders')).toContainText('· 4 Vorb.');
+  await page.getByTestId('week-grid').screenshot({ path: 'test-results/week-preorders-54.png' });
+  // both declarations and the request to print (D-797, D-798)
+  await page.getByTestId('driver-search').fill('Lena');
+  let card = page.getByTestId('month-hours');
+  await card.getByTestId('driver-exit').fill('2027-04-30');
+  await card.getByTestId('driver-employment-save').click();
+  const pm = card.getByTestId('driver-exit-protected');
+  await expect(pm.getByTestId('driver-exit-authority')).toHaveText('beide Zulässigkeitserklärungen liegen vor');
+  await pm.screenshot({ path: 'test-results/exit-protected-54.png' });
+  await pm.getByTestId('driver-exit-request-print').click();
+  const dr = page.getByTestId('dismissal-request-print');
+  await expect(dr.getByTestId('dismissal-request-office')).toHaveText('An: Regierungspräsidium (regional zuständig, Referat Mutterschutz)');
+  await expect(dr.getByTestId('dismissal-request-law')).toHaveText('nach § 17 Abs. 2 MuSchG und § 18 Abs. 1 BEEG');
+  await expect(dr).toContainText('zum 30.04.2027');
+  await expect(dr).toContainText('gebührenpflichtig (200 bis 2.000 €');
+  await page.setViewportSize({ width: 800, height: 1100 });
+  await page.emulateMedia({ media: 'print' });
+  await dr.screenshot({ path: 'test-results/dismissal-request-54.png' });
+  await page.emulateMedia({ media: 'screen' });
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await pm.getByTestId('driver-exit-authority').click();
+  await expect.poll(() => calls.filter((c) => c.path === '/console/employment').at(-1)?.body).toMatchObject({ driver_id: 'drv_01', exit_day: '2027-04-30', exit_ok: 'authority', exit_ok_laws: ['MuSchG', 'BEEG'] });
+  await expect(card.getByTestId('driver-exit-protected')).toHaveCount(0);
+  // the interim reference's reason (D-814)
+  await page.getByTestId('driver-search').fill('Can');
+  card = page.getByTestId('month-hours');
+  await card.getByTestId('driver-interim-reason').selectOption('boss');
+  await card.getByTestId('driver-reference-interim').click();
+  await expect(page.getByTestId('reference-close')).toHaveText('Dieses Zwischenzeugnis erstellen wir wegen eines Wechsels der Vorgesetzten. Wir freuen uns auf die weitere Zusammenarbeit.');
+  await expect.poll(() => calls.find((c) => c.path === '/console/paper-handed')?.body).toMatchObject({ driver_id: 'drv_02', kind: 'interim', note: 'wegen eines Vorgesetztenwechsels' });
+  // part-time without a claim (D-803), refused in writing (D-802)
+  await page.getByTestId('driver-search').fill('Ida');
+  card = page.getByTestId('month-hours');
+  await card.getByTestId('driver-parttime-asked').fill('2026-12-15');
+  await card.getByTestId('driver-employment-save').click();
+  await expect(page.getByTestId('driver-extras-msg')).toContainText('kein Anspruch nach § 15 Abs. 7 BEEG');
+  await card.getByTestId('driver-parttime-refuse-print').click();
+  const rf = page.getByTestId('parttime-refusal-print');
+  await expect(rf.getByTestId('parttime-refusal-gaps')).toHaveText('Ein Anspruch nach § 15 Abs. 7 BEEG besteht nicht: höchstens 15 Beschäftigte (6 Fahrer laut Liefo); noch keine 6 Monate im Betrieb. Über eine Vereinbarung nach § 15 Abs. 5 BEEG sprechen wir gern mit Ihnen.');
+  await expect(rf.getByTestId('parttime-refusal-due')).toContainText('Muss bis 12.01.2027 zugehen');
+  await expect(rf).toContainText('Ihren Antrag vom 15.12.2026');
+  await page.setViewportSize({ width: 800, height: 1100 });
+  await page.emulateMedia({ media: 'print' });
+  await rf.screenshot({ path: 'test-results/parttime-refusal-54.png' });
+  await page.emulateMedia({ media: 'screen' });
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await card.getByTestId('driver-parttime-refused').fill('2026-12-18');
+  await card.getByTestId('driver-parental-extra').screenshot({ path: 'test-results/parttime-refused-54.png' });
+  await card.getByTestId('driver-employment-save').click();
+  await expect.poll(() => calls.filter((c) => c.path === '/console/employment').at(-1)?.body).toMatchObject({ driver_id: 'drv_03', parental_part_asked: '2026-12-15', parental_part_refused: '2026-12-18' });
+  // the report with the works council and the copy to the labour inspection (D-799, D-800), papers confirmed (D-810)
+  await card.getByTestId('driver-check-go').click();
+  await expect(card.getByTestId('driver-check-accident')).toContainText('er will eine Kopie');
+  await expect(card.getByTestId('driver-accident-copy').locator('..')).toContainText('Kopie für ihn (verlangt)');
+  await card.getByTestId('driver-accident-council').fill('Mia Rot');
+  await card.getByTestId('driver-accident-authority').check();
+  const pp = card.getByTestId('driver-papers-received');
+  await expect(pp.getByTestId('driver-paper-row')).toContainText(['Kopie der Unfallanzeige vom Mo., 14.12.: erhalten am Mi., 16.12.;', 'Zwischenzeugnis vom Mo., 21.12.: Empfang noch nicht bestätigt;']);
+  await card.getByTestId('driver-check').screenshot({ path: 'test-results/accident-council-54.png' });
+  await card.getByTestId('driver-accident-filed').click();
+  await expect.poll(() => calls.find((c) => c.path === '/console/accident-filed')?.body).toMatchObject({ driver_id: 'drv_03', sos_day: '2026-12-14', copy: true, council: 'Mia Rot', authority_copy: true });
+  await expect(card.getByTestId('driver-check-accident')).toContainText('(Betriebsrat: Mia Rot, Durchschrift an die Arbeitsschutzbehörde)');
+  await pp.screenshot({ path: 'test-results/papers-received-54.png' });
+});
+
+test('live tab: the year\'s accidents and the totals for the Berufsgenossenschaft (D-813, D-815)', async ({ page }) => {
+  const months = Array.from({ length: 12 }, (_, i) => ({ month: `2026-${String(i + 1).padStart(2, '0')}`, days: 0, hours: 0, work: 0, pay_cents: 0, tips_cents: 0, topup_cents: 0, sick_days: 0, child_days: 0, leave_days: 0 }));
+  months[10] = { month: '2026-11', days: 6, hours: 30, work: 28.5, pay_cents: 42000, tips_cents: 3000, topup_cents: 500, sick_days: 2, child_days: 0, leave_days: 1.5 };
+  months[11] = { month: '2026-12', days: 4, hours: 20, work: 19, pay_cents: 26000, tips_cents: 1000, topup_cents: 0, sick_days: 0, child_days: 0, leave_days: 0 };
+  const calls = await mockFunction(page, (path) => {
+    if (path === '/console/wishes') return { today: '2026-12-21', wishes: [], week: [], settings: { max_shift_min: null, min_rest_min: null, law_rest_min: 660 } };
+    if (path === '/console/reports')
+      return {
+        reports: [{ day: '2026-12-07', data: { day: '2026-12-07', orders: 8, delivered: 8, driverRows: [{ driverId: 'drv_01', name: 'Lea', hours: 4, delivered: 8, perHour: 2, km: 20, emptyKmShare: 0.3, avgDeliveryMin: 30, onTimeShare: 1, complaints: 0, tipsCents: 0, payCents: 6000, breakMin: 0, firstStartMin: 660, cashCents: null, handedCents: null }], shiftPlan: [] } }],
+        acks: [],
+      };
+    if (path === '/console/year-accounts')
+      return {
+        year: 2026,
+        drivers: [
+          { driver_id: 'drv_01', name: 'Lea', personnel_no: '17', months },
+          { driver_id: 'drv_02', name: 'Can', personnel_no: null, months: months.map((m) => ({ ...m, work: m.work * 2, pay_cents: m.pay_cents * 2, topup_cents: 0 })) },
+        ],
+      };
+    if (path === '/console/accidents')
+      return {
+        year: 2026,
+        accidents: [
+          { driver_id: 'drv_03', name: 'Ida', day: '2026-12-14', said: 'yes', filed: '2026-12-21', sick_days: 6 },
+          { driver_id: 'drv_02', name: 'Can', day: '2026-10-02', said: 'yes', filed: null, sick_days: 0 },
+        ],
+        filed: 1,
+        sick_days: 6,
+      };
+    return undefined;
+  });
+  await page.clock.install({ time: new Date('2026-12-21T15:00:00Z') });
+  await startLive(page);
+  await expect(page.getByTestId('live-status')).toHaveText('live');
+  await page.getByTestId('reports-load').click();
+  const dl = page.waitForEvent('download');
+  await page.getByTestId('bg-summary-csv').click();
+  const d = await dl;
+  expect(d.suggestedFilename()).toBe('liefo-bg-lohnnachweis-2026.csv');
+  const csv = (await (await d.createReadStream()).toArray().then((b) => Buffer.concat(b))).toString('utf8');
+  expect(csv.split('\r\n')).toEqual(['﻿Fahrer;Personalnr.;Fahrer-ID;Jahr;Arbeitsentgelt EUR;Arbeitsstunden', '"Lea";17;drv_01;2026;685;47,5', '"Can";;drv_02;2026;1360;95', '"Summe";;;2026;2045;142,5', '']);
+  await expect(page.getByTestId('payroll-msg')).toContainText('für den Lohnnachweis an die Berufsgenossenschaft');
+  await page.getByTestId('accidents-year-go').click();
+  await expect.poll(() => calls.find((c) => c.path === '/console/accidents')?.body).toMatchObject({ year: 2026 });
+  const ay = page.getByTestId('accidents-year');
+  await expect(ay).toContainText('Unfälle 2026: 2 gemeldet, 1 Unfallanzeigen, 6 Krankentage danach');
+  await expect(ay.getByTestId('accidents-year-row')).toContainText([' · Ida 14.12. angezeigt, 6 Tage krank', ' · Can 02.10. ohne Anzeige']);
+  await ay.locator('..').screenshot({ path: 'test-results/accidents-year-54.png' });
+});

@@ -1067,6 +1067,23 @@ export function yearAccountsCsv(r: {
   return `﻿${['Fahrer;Personalnr.;Fahrer-ID;Monat;Tage;Stunden;Arbeitszeit Std.;Verdienst EUR;Trinkgeld EUR;Aufstockung EUR;Krank Tage;Kind krank Tage;Urlaub Tage;Zuschuss Mutterschaftsgeld EUR', ...lines].join('\r\n')}\r\n`;
 }
 
+/**
+ * The year for the Berufsgenossenschaft (D-815): pay subject to contributions (earnings and the top-up, no tips, no
+ * supplement to the maternity pay) and the hours worked, per driver and in total, for the wage report (Lohnnachweis).
+ */
+export function bgSummaryCsv(r: {
+  year: number;
+  drivers: { driver_id: string; name: string; personnel_no: string | null; months: { work: number; pay_cents: number; topup_cents: number }[] }[];
+}): string {
+  const n = (v: number) => String(Math.round(v * 100) / 100).replace('.', ',');
+  const rows = r.drivers
+    .map((d) => ({ d, cents: d.months.reduce((a, m) => a + m.pay_cents + m.topup_cents, 0), hours: d.months.reduce((a, m) => a + m.work, 0) }))
+    .filter((x) => x.cents || x.hours);
+  const lines = rows.map(({ d, cents, hours }) => [`"${d.name.replace(/"/g, '""')}"`, d.personnel_no ?? '', d.driver_id, String(r.year), n(cents / 100), n(hours)].join(';'));
+  const total = ['"Summe"', '', '', String(r.year), n(rows.reduce((a, x) => a + x.cents, 0) / 100), n(rows.reduce((a, x) => a + x.hours, 0))].join(';');
+  return `\ufeff${['Fahrer;Personalnr.;Fahrer-ID;Jahr;Arbeitsentgelt EUR;Arbeitsstunden', ...lines, total].join('\r\n')}\r\n`;
+}
+
 /** The note in the payroll office's package (D-589): what is in it, for which month, made when and by whom. */
 export function payrollReadme(month: string, files: string[], at: number, by: string, locked = false): string {
   const dmy = new Intl.DateTimeFormat('de-DE', { timeZone: 'Europe/Berlin', day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' }).format(at);
