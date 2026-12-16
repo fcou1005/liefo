@@ -1547,3 +1547,44 @@ Die Spalten und die Tabelle kommen mit `20261210000001_bonus_free_swap.sql` (bis
 **D-734 Qualifiziertes Zeugnis.** Mit Note (sehr gut bis ausreichend) setzt das Zeugnis die üblichen Formulierungen zu Leistung und Verhalten ein (`REFERENCE_GRADES`).
 
 **D-735 Berufsschule auf dem Aushang.** Der Wochenplan-Aushang nennt die Berufsschultage mit Unterrichtsende (`vocational_week`).
+
+**D-736 Fehlgeburt ab der 13. Woche.** Tag und Woche (13–23) einer Fehlgeburt ersetzen den Entbindungstermin: Schutzfrist 2, 6 oder 8 Wochen (ab 13., 17., 20. Woche) als Sperre und Abwesenheit, außer sie erklärt sich zur Arbeit bereit (dann „trotzdem“); vier Monate Kündigungsschutz; ein Beschäftigungsverbot endet damit (`miscarriage`, `miscarriageWeek`, `miscarriageWork`, `miscarriageSpan`, § 3 Abs. 5, § 17 Abs. 1 Nr. 2 MuSchG).
+
+**D-737 Elternzeit in Abschnitten.** Bis zu zwei weitere Abschnitte neben dem ersten; jeder ist Abwesenheit und hat eigenen Kündigungsschutz davor (`parentalMore`, `parentalParts`, § 16 Abs. 1 BEEG, BAG 2 AZR 213/25).
+
+**D-738 Kündigungsschutz ab dem Antrag.** Mit dem Tag des Antrags beginnt der Schutz ab dem Antrag, höchstens 8 Wochen vor dem Abschnitt, nach dem 3. Geburtstag 14 Wochen; ohne Tag bleibt es pauschal bei 8 Wochen. Ein Antrag unter 7 bzw. 13 Wochen vorher steht in der Prüfung (`parentalAsked`, `parentalProtectFrom`, §§ 16, 18 BEEG).
+
+**D-739 Notruf-Probe.** „Probe-Alarm“ in der Fahrer-App: markiert, 8–22 Uhr, höchstens alle 10 Minuten, kein zweiter Alarm; Alarm-Handy und Konsole zeigen „Probe“, der Fahrer sieht die Quittung (`test`).
+
+**D-740 SMS und Anruf ohne Daten.** Mit eingetragenem Notruf-Telefon der Disposition zeigt das Notruf-Fenster „SMS an die Disposition“ (mit letztem Standort) und „Disposition anrufen“ (`/console/dispatch-phone`, `dispatch_phone`).
+
+**D-741 Mutterschutzlohn aus echten Zahlen.** Unter dem Beschäftigungsverbot trägt das Lohnbüro den Verdienst der drei Monate vor der Schwangerschaft ein; die U1/U2-Liste rechnet damit statt zu schätzen (`motherPayBase`, `motherRealDayCents`, `pay_source`, § 21 MuSchG).
+
+**D-742 Urlaubskürzung erklären und buchen.** „Kürzung erklären und buchen“ rechnet je Jahr ein Zwölftel des gesetzlichen Urlaubs je vollem Monat Elternzeit (abgerundet auf halbe Tage), zieht es vom Anspruch ab und druckt die Erklärung an den Beschäftigten; zurücknehmbar (`/console/parental-cut`, `parentalCut`, `parentalCutDays`, `ParentalCutPrint`, § 17 Abs. 1 BEEG).
+
+**D-743 Stillpausen-Erinnerung.** Läuft ihre Schicht vier Stunden ohne Stillpause (höchstens zwei am Tag), zeigt die App einen Hinweis (`nursing.remind`, § 7 Abs. 2 MuSchG).
+
+**D-744 Tatsächliche Geburt.** Der Tag der Geburt verschiebt die Schutzfrist; kam das Kind früher, verlängert sie sich um die fehlenden Tage davor, höchstens sechs Wochen; Kündigungsschutz vier Monate ab der Geburt (`delivered`, `birthDay`, `birthEnd`, § 3 Abs. 2 Satz 3 MuSchG).
+
+**D-745 Unterweisung Jugendlicher aus der Fahrerkarte.** „Unterweisung schicken“ sendet einem Fahrer unter 18 die Vorlage als wichtige Nachricht mit Bestätigung; die Bestätigung zählt als halbjährliche Unterweisung (`/console/youth-instruction`, `YOUTH_INSTRUCTION_TEXT`, § 29 JArbSchG).
+
+**D-746 Zeugnistexte anpassen.** Mit Note zeigt die Fahrerkarte die Sätze zu Leistung und Verhalten zum Ändern vor dem Druck (`referenceTexts`).
+
+**D-747 Lohnsteuerbescheinigung zum Jahresende.** Vom 1. Dezember bis Ende Februar erinnern die Alarm-Handys einmal je ausgeschiedenem Fahrer des Jahres ohne vermerkte Lohnsteuerbescheinigung (`|taxcert|<Jahr>`, § 41b EStG).
+
+**D-748 Blockunterricht aus Kalender.** Eine .ics-Datei der Berufsschule wird zu Blöcken (nahe Termine über das Wochenende verbunden, höchstens 10 je 10 Wochen) (`icsBlocks`).
+
+**D-749 Ersatzruhetag nach Sonntag für alle.** Ist um einen bestätigten Sonntag in zwei Wochen jeder Werktag verplant, nennt die Bestätigung den Hinweis und schlägt eine Schicht zum Freigeben vor; keine Sperre (`sundayRestMissing`, `rest_suggest.law = 'arbzg'`, `rest_hint`, § 11 Abs. 3 ArbZG).
+
+**D-750 Notrufe im Bericht.** Der Tagesbericht speichert die echten Notrufe des Geschäftstags mit Minuten bis zur Quittung, der Wochenbericht nennt Anzahl, quittiert und Median (`data.sos`).
+
+**D-751 Standort nach dem Notruf.** Nach dem Notruf kann der Fahrer seinen Standort 15 Minuten lang jede Minute teilen (Häkchen); Konsole und Alarm-Handy zeigen den letzten (`/driver/sos-pos`, `track`, `SOS_TRACK_MS`).
+
+**D-752 Neues Fahrzeug, neue Gefährdungsbeurteilung.** Die Beurteilung für Jugendliche merkt sich das Fahrzeug; fährt er ein anderes, zeigt die Prüfung sie offen und die Alarm-Handys erinnern einmal (`youthRiskVehicle`, `|yriskveh|`, § 28a JArbSchG).
+
+**D-753 BEM-Termin per Nachricht.** Datum und Uhrzeit gehen als Nachricht mit „Termin passt / Anderer Termin / Kein BEM“ an den Fahrer, mit dem Hinweis auf Freiwilligkeit und Vertrauensperson (§ 167 Abs. 2 SGB IX).
+
+**D-754 Erstattungssatz je Kasse.** Krankenkasse je Fahrer und der U1-Satz je Kasse (40–100 %); die U1/U2-Liste und die Fälle rechnen die Erstattung, U2 immer voll (`kasse`, `/console/u-rates`, `uRates`, `refund_cents`).
+
+**D-755 Vorbestellung bei „geschlossen“.** Lehnt die API mit `closed` ab, merkt die Kasse die Bestellung für `next_open` und sendet sie dann selbst; die Seite muss offen bleiben.
+

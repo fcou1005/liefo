@@ -419,3 +419,35 @@ test('the alarm phone shows an emergency call and acknowledges it (D-716)', asyn
   expect(acked).toEqual({ endpoint: 'https://push.example.test/alarm-e2e', driver_id: 'drv_lea', at });
   await expect(today.getByTestId('alarm-sos')).toHaveCount(0);
 });
+
+test('the alarm phone marks a probe and a position shared live (D-739, D-751)', async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'serviceWorker', {
+      configurable: true,
+      value: { ready: Promise.resolve({ pushManager: { getSubscription: async () => ({ endpoint: 'https://push.example.test/alarm-e2e' }) } }), register: async () => ({}) },
+    });
+  });
+  const at = Date.UTC(2026, 11, 15, 12, 4);
+  await page.route('**/functions/v1/liefo/**', async (route) => {
+    const req = route.request();
+    if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': '*' } });
+    const view = {
+      day: '2026-12-15',
+      shifts: [],
+      open: [],
+      due_late: [],
+      sos_open: [
+        { driver_id: 'drv_can', name: 'Can', at: at - 600_000, test: true },
+        { driver_id: 'drv_lea', name: 'Lea', at, lat: 48.7761, lng: 9.1834, tracked: true },
+      ],
+    };
+    return route.fulfill({ status: 200, contentType: 'application/json', headers: { 'access-control-allow-origin': '*' }, body: JSON.stringify(view) });
+  });
+  await page.goto('./#/alarm');
+  const sos = page.getByTestId('alarm-today').getByTestId('alarm-sos');
+  await expect(sos.locator('p').first()).toContainText('Notruf-Probe Can 12:54');
+  await expect(sos.getByTestId('alarm-sos-ack').first()).toHaveText('Probe quittieren');
+  await expect(sos.getByTestId('alarm-sos-where')).toHaveText('Standort (live)');
+  await expect(sos.getByTestId('alarm-sos-where')).toHaveAttribute('href', /mlat=48.7761&mlon=9.1834/);
+  await sos.screenshot({ path: 'test-results/alarm-sos-51.png' });
+});

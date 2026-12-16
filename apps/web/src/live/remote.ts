@@ -580,12 +580,18 @@ class Remote {
   }
 
   /** The emergency button (D-705): the alarm phones at once, with where he is if the phone tells. */
-  async sos(at?: { lat: number; lng: number }): Promise<{ sent: number; located: boolean } | { error: string }> {
-    return this.planCall('/driver/sos', at ? { lat: at.lat, lng: at.lng } : {});
+  async sos(at?: { lat: number; lng: number }, test = false): Promise<{ sent: number; located: boolean; test?: boolean } | { error: string }> {
+    // a probe (D-739)
+    return this.planCall('/driver/sos', { ...(at ? { lat: at.lat, lng: at.lng } : {}), ...(test ? { test: true } : {}) });
+  }
+
+  /** Where he is after his call, while he shares it (D-751). */
+  async sosPos(lat: number, lng: number): Promise<{ track: number; until: number } | { error: string }> {
+    return this.planCall('/driver/sos-pos', { lat, lng });
   }
 
   /** Whether someone saw his emergency call (D-716). */
-  async sosState(): Promise<{ sos: { at: number; ack_at: number | null; ack_by: string | null; again: number | null } | null } | { error: string }> {
+  async sosState(): Promise<{ sos: { at: number; ack_at: number | null; ack_by: string | null; again: number | null; test?: boolean; track_until?: number } | null } | { error: string }> {
     return this.planCall('/driver/sos-state', {});
   }
 
@@ -885,7 +891,9 @@ export interface DriverPlan {
   mother_notice?: { law_url: string };
   vocational?: { day: string; end: number | null }[];
   /** Her nursing time and today's breaks (D-724). */
-  nursing?: { until: string; open_from: number | null; today_min: number };
+  nursing?: { until: string; open_from: number | null; today_min: number; remind?: boolean };
+  /** The dispatch's phone for a text or call without data (D-740). */
+  dispatch_phone?: string;
   offers?: SwapOffer[];
   /** Shifts the dispatcher offers to all (D-146); `mine` waits for approval. */
   open_shifts?: {

@@ -5888,3 +5888,187 @@ test('live tab: emergency calls, the rest day, special days, no dismissal, a par
   await claims.getByTestId('uclaim-page').nth(1).screenshot({ path: 'test-results/uclaim-50.png' });
   await page.emulateMedia({ media: 'screen' });
 });
+
+test('live tab: probes and positions, the dispatch phone, refund rates, the rest day after a Sunday, miscarriage, the birth, parental sections and the cut, pay as billed, young drivers, block lessons from a calendar, the reference texts and a BEM appointment (D-736 to D-754)', async ({ page }) => {
+  await page.addInitScript(() => {
+    window.print = () => undefined;
+  });
+  const sosAt = Date.UTC(2026, 11, 21, 13, 5);
+  let rates: Record<string, number> = {};
+  let phone: string | null = null;
+  const plan = () => ({
+    today: '2026-12-21',
+    wishes: [
+      { day: '2026-12-27', driver_id: 'drv_01', first_name: 'Lena', from_min: 600, to_min: 840, confirmed_from: null, confirmed_to: null, cancelled: false },
+      { day: '2026-12-23', driver_id: 'drv_02', first_name: 'Can', from_min: 660, to_min: 900, confirmed_from: null, confirmed_to: null, cancelled: false },
+      { day: '2026-12-24', driver_id: 'drv_03', first_name: 'Ida', from_min: 660, to_min: 900, confirmed_from: null, confirmed_to: null, cancelled: false },
+    ],
+    week: Array.from({ length: 7 }, (_, i) => ({ day: `2026-12-${String(21 + i).padStart(2, '0')}`, need: null })),
+    month_minutes: { drv_01: { driven_min: 600, planned_min: 300 }, drv_02: { driven_min: 1880, planned_min: 0 }, drv_03: { driven_min: 900, planned_min: 240 } },
+    employment: { drv_01: { due: '2027-03-01', banFrom: '2026-12-14', parentalFrom: '2027-05-24', parentalUntil: '2028-05-23' }, drv_02: { entry: '2025-06-01', exit: '2026-12-31', born: '2010-05' }, drv_03: {} },
+    work_days: { drv_01: 4, drv_02: 3, drv_03: 5 },
+    bem_due: { drv_03: { days: 45, since: '2026-09-01' } },
+    sos: [
+      { driver_id: 'drv_01', at: sosAt, lat: 48.7758, lng: 9.1829, ack_at: null, ack_by: null, track_last: { at: sosAt + 120_000, lat: 48.7761, lng: 9.1834 }, track_n: 3 },
+      { driver_id: 'drv_02', at: sosAt - 3600_000, ack_at: sosAt - 3540_000, ack_by: 'Handy', test: true },
+    ],
+    dispatch_phone: phone,
+    u_rates: rates,
+    settings: { max_shift_min: null, min_rest_min: null, law_rest_min: 660 },
+  });
+  const ics = ['BEGIN:VCALENDAR', 'BEGIN:VEVENT', 'DTSTART;VALUE=DATE:20270111', 'DTEND;VALUE=DATE:20270116', 'END:VEVENT', 'BEGIN:VEVENT', 'DTSTART;VALUE=DATE:20270118', 'DTEND;VALUE=DATE:20270123', 'END:VEVENT', 'END:VCALENDAR'].join('\r\n');
+  const calls = await mockFunction(page, (path, body) => {
+    if (path === '/console/wishes') return plan();
+    if (path === '/console/dispatch-phone') {
+      phone = String(body.phone).replace(/\s/g, '');
+      return { dispatch_phone: phone };
+    }
+    if (path === '/console/u-rates') {
+      rates = { ...rates, [String(body.kasse)]: Number(body.u1_pct) };
+      return { u_rates: rates };
+    }
+    if (path === '/console/shift-confirm')
+      return { ...plan(), push: { sent: 1, failed: 0 }, rest_suggest: { driver_id: 'drv_01', day: '2026-12-22', law: 'arbzg' }, rest_hint: 'Sonntagsarbeit: in den zwei Wochen um diesen Sonntag einen Werktag freihalten (Ersatzruhetag, § 11 Abs. 3 ArbZG).' };
+    if (path === '/console/employment') return { employment: { [String(body.driver_id)]: {} }, after_exit: [] };
+    if (path === '/console/parental-cut') return { parental_cut: { '2027': 6.5, '2028': 5 }, parental_cut_at: '2026-12-21', employment: {} };
+    if (path === '/console/youth-instruction') return { notice_id: 1, push: { sent: 1, failed: 0 } };
+    if (path === '/console/driver-message') return { message: { id: 9, at: sosAt, text: String(body.text), read: false, choices: body.choices }, push: { sent: 1, failed: 0 } };
+    if (path === '/console/reports')
+      return {
+        reports: [
+          {
+            day: '2026-12-07',
+            data: {
+              day: '2026-12-07',
+              orders: 8,
+              delivered: 8,
+              driverRows: [{ driverId: 'drv_02', name: 'Can', hours: 4, delivered: 8, perHour: 2, km: 20, emptyKmShare: 0.3, avgDeliveryMin: 30, onTimeShare: 1, complaints: 0, tipsCents: 0, payCents: 6000, breakMin: 0, firstStartMin: 660, cashCents: null, handedCents: null }],
+              shiftPlan: [],
+            },
+          },
+        ],
+        acks: [],
+      };
+    if (path === '/console/u-lists')
+      return {
+        month: body.month,
+        u1: [{ driver_id: 'drv_02', first_name: 'Can', last_name: 'Demir', personnel_no: '1002', from: '2026-12-01', until: '2026-12-05', days: 5, paid_days: 5, paid_from: '2026-12-01', paid_to: '2026-12-05', paid_min: 600, paid_cents: 13900, kasse: 'AOK BW', refund_pct: 70, refund_cents: 9730 }],
+        u2: [{ driver_id: 'drv_01', first_name: 'Lena', last_name: '', personnel_no: null, from: '2026-12-14', to: '2026-12-31', days: 18, kind: 'ban', avg_day_cents: 100, pay_cents: 1800, base_months: ['2026-02', '2026-03', '2026-04'], pay_source: 'real', kasse: 'TK', refund_cents: 1800 }],
+        block: [],
+      };
+    return undefined;
+  });
+  await page.clock.install({ time: new Date('2026-12-21T15:00:00Z') });
+  await startLive(page);
+  await expect(page.getByTestId('live-status')).toHaveText('live');
+  await page.getByTestId('wishes-load').click();
+  // a probe and a position shared after the call (D-739, D-751)
+  const sos = page.getByTestId('sos-list');
+  await expect(sos.getByTestId('sos-0')).toContainText('Lena · Mo., 21.12., 14:05 · Standort 14:07 (3×)');
+  await expect(sos.getByTestId('sos-track-0')).toHaveAttribute('href', /mlat=48.7761&mlon=9.1834/);
+  await expect(sos.getByTestId('sos-1')).toContainText('Can · Mo., 21.12., 13:05 · Probe · gesehen');
+  await sos.screenshot({ path: 'test-results/sos-list-51.png' });
+  // the dispatch's phone for the panel (D-740), refund rates (D-754)
+  await page.getByTestId('dispatch-phone-input').fill('+49 711 123456');
+  await page.getByTestId('dispatch-phone-save').click();
+  await expect(page.getByTestId('dispatch-phone-msg')).toHaveText(' Gespeichert: im Notruf-Fenster der Fahrer als SMS und Anruf.');
+  const ur = page.getByTestId('u-rates');
+  await ur.locator('summary').click();
+  await ur.getByTestId('u-rate-kasse').fill('AOK BW');
+  await ur.getByTestId('u-rate-save').click();
+  await expect(ur.getByTestId('u-rate')).toHaveText('AOK BW 70 % ×');
+  await page.getByTestId('dispatch-phone').screenshot({ path: 'test-results/dispatch-phone-51.png' });
+  await ur.screenshot({ path: 'test-results/u-rates-51.png' });
+  // the rest day after a Sunday for everybody (D-749)
+  const lenaRow = page.getByTestId('wish-row').filter({ hasText: 'Lena' });
+  await lenaRow.getByTestId('shift-confirm').click();
+  await expect(lenaRow.getByTestId('rest-suggest')).toContainText('Ersatzruhetag für den Sonntag fehlt (§ 11 Abs. 3 ArbZG): Di., 22.12. frei geben');
+  await expect(page.getByTestId('shift-note')).toContainText('§ 11 Abs. 3 ArbZG');
+  await lenaRow.getByTestId('rest-suggest').screenshot({ path: 'test-results/rest-suggest-51.png' });
+  // the birth, parental sections from the request, the cut, the pay as billed, the health insurance (D-737, D-738, D-741, D-742, D-744, D-754)
+  await page.getByTestId('driver-search').fill('Lena');
+  let card = page.getByTestId('month-hours');
+  await card.getByTestId('driver-delivered').fill('2026-12-20');
+  await card.getByTestId('driver-parental-asked').fill('2026-12-21');
+  await card.getByTestId('driver-parental-more-from').fill('2029-03-01');
+  await card.getByTestId('driver-parental-more-until').fill('2029-04-30');
+  await card.getByTestId('driver-parental-more-asked').fill('2026-12-21');
+  await card.getByTestId('driver-parental-more-add').click();
+  await expect(card.getByTestId('driver-parental-more-0')).toHaveText('Do., 01.03.–Mo., 30.04. ×');
+  await expect(card.getByTestId('driver-parental-cut')).toContainText('Urlaub kürzbar: 13 volle Monate, je 1/12 im Jahr');
+  for (const [i, v] of ['28,00', '31,00', '30,00'].entries()) await card.getByTestId(`driver-pay-base-${i}`).fill(v);
+  await expect(card.getByTestId('driver-pay-base')).toContainText('02/2026');
+  await card.getByTestId('driver-kasse').fill('TK');
+  await card.getByTestId('driver-employment-save').click();
+  await expect
+    .poll(() => calls.filter((c) => c.path === '/console/employment').at(-1)?.body)
+    .toMatchObject({
+      driver_id: 'drv_01',
+      delivered: '2026-12-20',
+      parental_asked: '2026-12-21',
+      parental_more: [{ from: '2029-03-01', until: '2029-04-30', asked: '2026-12-21' }],
+      mother_pay_base: [
+        { month: '2026-02', cents: 2800 },
+        { month: '2026-03', cents: 3100 },
+        { month: '2026-04', cents: 3000 },
+      ],
+      kasse: 'TK',
+      miscarriage: null,
+    });
+  await card.getByTestId('driver-mother').screenshot({ path: 'test-results/mother-51.png' });
+  await card.getByTestId('driver-parental-cut-book').click();
+  await expect(card.getByTestId('driver-parental-cut-booked')).toContainText('Urlaub gekürzt um 6,5 Tage 2027, 5 Tage 2028 (erklärt Mo., 21.12.)');
+  const pc = page.getByTestId('parental-cut-print');
+  await expect(pc.getByTestId('parental-cut-lines')).toHaveText('2027: 6,5 Urlaubstage2028: 5 Urlaubstage');
+  await expect(pc).toContainText('vom 24.05.2027 bis 23.05.2028 und vom 01.03.2029 bis 30.04.2029');
+  await page.setViewportSize({ width: 800, height: 1100 });
+  await page.emulateMedia({ media: 'print' });
+  await pc.screenshot({ path: 'test-results/parental-cut-51.png' });
+  await page.emulateMedia({ media: 'screen' });
+  await page.setViewportSize({ width: 1280, height: 900 });
+  // a miscarriage replaces the expected birth (D-736); a BEM appointment as a message (D-753)
+  await page.getByTestId('driver-search').fill('Ida');
+  card = page.getByTestId('month-hours');
+  await card.getByTestId('driver-mother').locator('summary').click();
+  await card.getByTestId('driver-miscarriage').fill('2026-12-10');
+  await card.getByTestId('driver-miscarriage-week').fill('18');
+  await card.getByTestId('driver-employment-save').click();
+  await expect
+    .poll(() => calls.filter((c) => c.path === '/console/employment').at(-1)?.body)
+    .toMatchObject({ driver_id: 'drv_03', miscarriage: '2026-12-10', miscarriage_week: 18, miscarriage_work: false, due_day: null });
+  await card.getByTestId('driver-miscarriage-box').screenshot({ path: 'test-results/miscarriage-51.png' });
+  await card.getByTestId('driver-bem-at').fill('2027-01-12T10:00');
+  await card.getByTestId('driver-bem-invite').click();
+  await expect(card.getByTestId('driver-extras-msg')).toHaveText('BEM-Termin Di., 12.01. um 10:00 Uhr an Ida geschickt; seine Antwort steht unter „Nachricht“.');
+  expect(calls.filter((c) => c.path === '/console/driver-message').at(-1)?.body).toMatchObject({
+    driver_id: 'drv_03',
+    text: expect.stringContaining('Betrieblichen Eingliederungsmanagement ein: Di., 12.01. um 10:00 Uhr'),
+    choices: ['Termin passt', 'Anderer Termin', 'Kein BEM'],
+  });
+  await card.getByTestId('driver-bem').screenshot({ path: 'test-results/bem-invite-51.png' });
+  // a young driver: the instruction sent (D-745), block lessons from a calendar (D-748), the reference's sentences (D-746)
+  await page.getByTestId('driver-search').fill('Can');
+  card = page.getByTestId('month-hours');
+  await card.getByTestId('driver-youth-instruct').click();
+  await expect(card.getByTestId('driver-extras-msg')).toHaveText('Unterweisung an Can geschickt; seine Bestätigung zählt als halbjährliche Unterweisung.');
+  await card.getByTestId('driver-block-ics').setInputFiles({ name: 'blockplan.ics', mimeType: 'text/calendar', buffer: Buffer.from(ics) });
+  await expect(card.getByTestId('driver-block-0')).toHaveText('Mo., 11.01.–Fr., 22.01. ×');
+  await expect(card.getByTestId('driver-extras-msg')).toHaveText('1 Block aus blockplan.ics übernommen – mit „Speichern“ sichern.');
+  await card.getByTestId('driver-vocational').screenshot({ path: 'test-results/blocks-ics-51.png' });
+  await card.getByTestId('driver-reference-grade').selectOption('2');
+  await card.getByTestId('driver-reference-work-text').fill('Can erledigte die übertragenen Aufgaben stets zu unserer vollen Zufriedenheit, auch bei Schnee.');
+  await card.getByTestId('driver-reference-print').click();
+  await expect(page.getByTestId('reference-print').getByTestId('reference-work')).toHaveText('Can erledigte die übertragenen Aufgaben stets zu unserer vollen Zufriedenheit, auch bei Schnee.');
+  await card.getByTestId('driver-reference-texts').screenshot({ path: 'test-results/reference-texts-51.png' });
+  // the refund in the cases (D-741, D-754)
+  await page.getByTestId('reports-load').click();
+  await page.getByTestId('payroll-ulists-print').click();
+  const claims = page.getByTestId('uclaim-print');
+  await expect(claims.getByTestId('uclaim-page').first()).toContainText('KrankenkasseAOK BW');
+  await expect(claims.getByTestId('uclaim-refund').first()).toHaveText('97,30 €');
+  await expect(claims.getByTestId('uclaim-page').nth(1)).toContainText('wie vom Lohnbüro eingetragen');
+  await page.setViewportSize({ width: 800, height: 1100 });
+  await page.emulateMedia({ media: 'print' });
+  await claims.getByTestId('uclaim-page').first().screenshot({ path: 'test-results/uclaim-51.png' });
+  await page.emulateMedia({ media: 'screen' });
+});

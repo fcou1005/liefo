@@ -13,12 +13,22 @@ export const REFERENCE_GRADES = {
   4: { work: 'zu unserer Zufriedenheit', conduct: 'ohne Beanstandung' },
 } as const;
 
+/** The sentences on work and conduct of a grade (D-734), to change before printing (D-746). */
+export function referenceTexts(name: string, grade: 1 | 2 | 3 | 4): { work: string; conduct: string } {
+  const g = REFERENCE_GRADES[grade];
+  return {
+    work: `${name} erledigte die übertragenen Aufgaben ${g.work}. Die Auslieferungen erfolgten zuverlässig und sorgfältig.`,
+    conduct: `Das Verhalten gegenüber Vorgesetzten, Kollegen und Kundschaft war ${g.conduct}.`,
+  };
+}
+
 export function ReferencePrint({
   name,
   entry,
   exit,
   vehicle,
   grade,
+  texts,
   generatedAt,
 }: {
   name: string;
@@ -27,9 +37,11 @@ export function ReferencePrint({
   vehicle: string | null;
   /** A qualified reference (D-734): 1 to 4, else the simple one. */
   grade?: 1 | 2 | 3 | 4 | null;
+  /** The sentences as changed before printing (D-746). */
+  texts?: { work: string; conduct: string } | null;
   generatedAt: number;
 }) {
-  const g = grade ? REFERENCE_GRADES[grade] : null;
+  const g = grade ? (texts ?? referenceTexts(name, grade)) : null;
   return (
     <div className="statement" data-testid="reference-print">
       <section className="st-page">
@@ -51,10 +63,8 @@ export function ReferencePrint({
         {g && (
           // work and conduct in the usual phrases (D-734)
           <>
-            <p data-testid="reference-work">
-              {name} erledigte die übertragenen Aufgaben {g.work}. Die Auslieferungen erfolgten zuverlässig und sorgfältig.
-            </p>
-            <p data-testid="reference-conduct">Das Verhalten gegenüber Vorgesetzten, Kollegen und Kundschaft war {g.conduct}.</p>
+            <p data-testid="reference-work">{g.work}</p>
+            <p data-testid="reference-conduct">{g.conduct}</p>
             <p>Wir bedanken uns für die Zusammenarbeit und wünschen für die Zukunft alles Gute.</p>
           </>
         )}

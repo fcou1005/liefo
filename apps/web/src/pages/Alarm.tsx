@@ -127,7 +127,7 @@ interface TodayAlarm {
   /** On leave today, half days with their half (D-607). */
   leave_today?: { name: string; half?: boolean | 'am' | 'pm' }[];
   /** Emergency calls not seen yet (D-716). */
-  sos_open?: { driver_id: string; name: string; at: number; lat?: number; lng?: number }[];
+  sos_open?: { driver_id: string; name: string; at: number; lat?: number; lng?: number; tracked?: boolean; test?: boolean }[];
 }
 
 const hm = (m: number) => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
@@ -241,17 +241,19 @@ export function TodayShifts() {
         <div className="drv-sos-alarm" data-testid="alarm-sos">
           {view!.sos_open!.map((x) => (
             <p key={x.at} className="row-btns">
-              <b>NOTRUF {x.name}</b> {new Date(x.at).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Berlin' })}
+              {/* a probe only to acknowledge (D-739) */}
+              <b>{x.test ? `Notruf-Probe ${x.name}` : `NOTRUF ${x.name}`}</b> {new Date(x.at).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Berlin' })}
               {x.lat != null && (
                 <>
                   {' '}
-                  <a href={`https://www.openstreetmap.org/?mlat=${x.lat}&mlon=${x.lng}#map=17/${x.lat}/${x.lng}`} target="_blank" rel="noreferrer">
-                    Standort
+                  <a href={`https://www.openstreetmap.org/?mlat=${x.lat}&mlon=${x.lng}#map=17/${x.lat}/${x.lng}`} target="_blank" rel="noreferrer" data-testid="alarm-sos-where">
+                    {/* where he is now while he shares it (D-751) */}
+                    {x.tracked ? 'Standort (live)' : 'Standort'}
                   </a>
                 </>
               )}{' '}
               <button className="btn small danger" onClick={() => void backupNow('/alarm/sos-ack', { driver_id: x.driver_id, at: x.at })} data-testid="alarm-sos-ack">
-                Gesehen, ich rufe an
+                {x.test ? 'Probe quittieren' : 'Gesehen, ich rufe an'}
               </button>
             </p>
           ))}

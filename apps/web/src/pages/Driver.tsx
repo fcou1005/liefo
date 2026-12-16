@@ -1059,6 +1059,10 @@ function SosButton() {
   // seen by the dispatch (D-716): asked every 15 s while the panel is open
   const [sent, setSent] = useState(false);
   const [seen, setSeen] = useState<string | null>(null);
+  // a probe (D-739), the position followed with his yes (D-751), the last known position for a text (D-740)
+  const [probe, setProbe] = useState(false);
+  const [track, setTrack] = useState(false);
+  const [pos, setPos] = useState<{ lat: number; lng: number } | null>(null);
   useEffect(() => {
     if (!open || !sent || seen) return;
     const ask = () =>
@@ -1069,10 +1073,30 @@ function SosButton() {
     const t = window.setInterval(ask, 15_000);
     return () => window.clearInterval(t);
   }, [open, sent, seen]);
-  const send = () => {
+  useEffect(() => {
+    if (!open || !sent || probe || !track || !navigator.geolocation) return;
+    const until = Date.now() + 15 * 60_000;
+    const tell = () => {
+      if (Date.now() > until) return setTrack(false);
+      navigator.geolocation.getCurrentPosition(
+        (p) => {
+          setPos({ lat: p.coords.latitude, lng: p.coords.longitude });
+          void remote.sosPos(p.coords.latitude, p.coords.longitude);
+        },
+        () => undefined,
+        { enableHighAccuracy: true, timeout: 8000, maximumAge: 30_000 },
+      );
+    };
+    tell();
+    const t = window.setInterval(tell, 60_000);
+    return () => window.clearInterval(t);
+  }, [open, sent, probe, track]);
+  const send = (test = false) => {
     setBusy(true);
-    const go = (at?: { lat: number; lng: number }) =>
-      void remote.sos(at).then((r) => {
+    setProbe(test);
+    const go = (at?: { lat: number; lng: number }) => {
+      if (at) setPos(at);
+      void remote.sos(at, test).then((r) => {
         setBusy(false);
         if (!('error' in r)) setSent(true);
         // no alarm phone reached: say so, the numbers stay beside it
@@ -1081,11 +1105,14 @@ function SosButton() {
             ? r.error
             : r.sent === 0
               ? tr('Kein Alarm-Handy erreicht – ruf 112/110 oder die Disposition direkt an.')
-              : r.located
-                ? tr('Notruf mit Standort an die Disposition gesendet.')
-                : tr('Notruf an die Disposition gesendet (ohne Standort).'),
+              : test
+                ? tr('Probe-Alarm gesendet – wartet auf Quittung der Disposition.')
+                : r.located
+                  ? tr('Notruf mit Standort an die Disposition gesendet.')
+                  : tr('Notruf an die Disposition gesendet (ohne Standort).'),
         );
       });
+    };
     if (!navigator.geolocation) return go();
     navigator.geolocation.getCurrentPosition(
       (p) => go({ lat: p.coords.latitude, lng: p.coords.longitude }),
@@ -1093,6 +1120,9 @@ function SosButton() {
       { enableHighAccuracy: true, timeout: 4000, maximumAge: 60_000 },
     );
   };
+  // without mobile data (D-740): a text with where he is, or a call
+  const phone = lastPlan?.dispatch_phone;
+  const smsBody = `${tr('NOTRUF Liefo – bitte sofort anrufen.')}${pos ? ` https://www.openstreetmap.org/?mlat=${pos.lat.toFixed(5)}&mlon=${pos.lng.toFixed(5)}` : ''}`;
   return (
     <>
       <button className="btn small danger" onClick={() => setOpen(true)} aria-label={tr('Notruf')} data-testid="driver-sos">
@@ -1113,7 +1143,7 @@ function SosButton() {
               </a>
             </p>
             <p>
-              <button className="btn" disabled={busy || !!msg} onClick={send} data-testid="driver-sos-send">
+              <button className="btn" disabled={busy || !!msg} onClick={() => send()} data-testid="driver-sos-send">
                 {tr('Disposition alarmieren')}
               </button>{' '}
               <button
@@ -1123,12 +1153,39 @@ function SosButton() {
                   setMsg('');
                   setSent(false);
                   setSeen(null);
+                  setProbe(false);
+                  setTrack(false);
                 }}
                 data-testid="driver-sos-close"
               >
                 {tr('Schließen')}
               </button>
             </p>
+            {phone && (
+              // no data: a text with the position, or call (D-740)
+              <p className="small">
+                <a className="btn small" href={`sms:${phone}?body=${encodeURIComponent(smsBody)}`} data-testid="driver-sos-sms">
+                  {tr('SMS an die Disposition')}
+                </a>{' '}
+                <a className="btn small" href={`tel:${phone}`} data-testid="driver-sos-call">
+                  {tr('Disposition anrufen')}
+                </a>
+              </p>
+            )}
+            {!sent && !msg && (
+              <p className="small muted">
+                <button className="btn small" disabled={busy} onClick={() => send(true)} title={tr('Prüft, ob der Notruf ankommt; die Disposition quittiert nur.')} data-testid="driver-sos-test">
+                  {tr('Probe-Alarm')}
+                </button>
+              </p>
+            )}
+            {sent && !probe && (
+              <p className="small">
+                <label>
+                  <input type="checkbox" checked={track} onChange={(e) => setTrack(e.target.checked)} data-testid="driver-sos-track" /> {tr('Meinen Standort 15 Minuten lang jede Minute teilen')}
+                </label>
+              </p>
+            )}
             {msg && (
               <p className="small" data-testid="driver-sos-msg">
                 {msg}
@@ -1136,7 +1193,7 @@ function SosButton() {
             )}
             {seen !== null && (
               <p className="small ok" data-testid="driver-sos-seen">
-                <b>{tr('Die Disposition hat deinen Notruf gesehen und ruft dich an.')}</b>
+                <b>{probe ? tr('Probe angekommen: die Disposition hat quittiert.') : tr('Die Disposition hat deinen Notruf gesehen und ruft dich an.')}</b>
               </p>
             )}
           </div>,
@@ -1147,7 +1204,7 @@ function SosButton() {
 }
 
 /** Nursing breaks from the app (D-724): start and end, today's minutes; paid, not made up (§ 7, § 23 MuSchG). */
-function NursingBreak({ n }: { n: { until: string; open_from: number | null; today_min: number } }) {
+function NursingBreak({ n }: { n: { until: string; open_from: number | null; today_min: number; remind?: boolean } }) {
   useLang();
   const [state, setState] = useState({ open_from: n.open_from, today_min: n.today_min });
   const [err, setErr] = useState('');
@@ -1171,6 +1228,13 @@ function NursingBreak({ n }: { n: { until: string; open_from: number | null; tod
       )}{' '}
       <span className="muted">{trf('Heute {m} min · bezahlt, nicht nacharbeiten', { m: String(state.today_min) })}</span>
       {err && <span className="err"> {err}</span>}
+      {n.remind && state.open_from == null && (
+        // four hours without one (D-743)
+        <span className="warn" data-testid="driver-nursing-remind">
+          {' '}
+          {tr('Seit über 4 Stunden keine Stillpause – sie steht dir bezahlt zu (§ 7 MuSchG).')}
+        </span>
+      )}
     </p>
   );
 }

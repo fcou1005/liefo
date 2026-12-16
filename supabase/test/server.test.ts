@@ -96,6 +96,14 @@ import {
   parentalAbsences,
   parentalFullMonths,
   motherAvgDayCents,
+  birthEnd,
+  miscarriageWeeks,
+  miscarriageSpan,
+  parentalParts,
+  parentalProtectFrom,
+  parentalCutDays,
+  motherRealDayCents,
+  sundayRestMissing,
   priorSick,
   reportRestaurants,
   lastInstructionAck,
@@ -6646,10 +6654,11 @@ describe('the today list, gaps reminded, earned leave kept, cover on leave, repl
     await t.post('/console/employment', { driver_id: can.id, exit_day: '2026-09-07' });
     t.pushes.length = 0;
     await cron('/cron/wish-reminder');
-    expect((await t.db.opsState())?.employmentReminded).toEqual([`${lea.id}|probation|2026-12-31`, `${can.id}|data|2026-09-07`]);
+    // and the tax paper of the year he left (D-747)
+    expect((await t.db.opsState())?.employmentReminded).toEqual([`${lea.id}|probation|2026-12-31`, `${can.id}|data|2026-09-07`, `${can.id}|taxcert|2026`]);
     expect(t.pushes).toContain(phone.endpoint);
     await cron('/cron/wish-reminder');
-    expect((await t.db.opsState())?.employmentReminded).toHaveLength(2);
+    expect((await t.db.opsState())?.employmentReminded).toHaveLength(3);
     expect((await (await t.post('/console/driver-check', { driver_id: can.id })).json()).exit).toContainEqual({
       key: 'data',
       ok: null,
@@ -7829,7 +7838,7 @@ describe('emergency calls seen, the rest day suggested, no dismissal, 12 weeks, 
     for (const day of ['2026-12-07', '2026-12-08', '2026-12-09', '2026-12-10', '2026-12-11', '2026-12-13']) await t.db.putWish({ driverId: ida.id, day, fromMin: 600, toMin: 840, confirmedFrom: 600, confirmedTo: 840 });
     await as(ida.id)('/driver/wish', { day: '2026-12-12', from_min: 600, to_min: 840 });
     const forced = await (await t.post('/console/shift-confirm', { driver_id: ida.id, day: '2026-12-12', from_min: 600, to_min: 840, force: true })).json();
-    expect(forced.rest_suggest).toEqual({ driver_id: ida.id, day: '2026-12-09' });
+    expect(forced.rest_suggest).toEqual({ driver_id: ida.id, day: '2026-12-09', law: 'muschg' });
     // no dismissal and the U2 pay of a full ban (D-718, D-719)
     await t.post('/console/employment', { driver_id: ida.id, ban_from: '2026-12-10', ban_max_min: null });
     expect((await (await t.post('/console/driver-check', { driver_id: ida.id })).json()).entry).toContainEqual(expect.objectContaining({ key: 'dismissal', text: expect.stringContaining('Kündigungsschutz bis') }));
@@ -7869,5 +7878,165 @@ describe('emergency calls seen, the rest day suggested, no dismissal, 12 weeks, 
     // parental leave (D-722): absent and in the check
     await t.post('/console/employment', { driver_id: ida.id, parental_from: '2027-05-24', parental_until: '2028-05-23' });
     expect((await (await t.post('/console/driver-check', { driver_id: ida.id })).json()).entry).toContainEqual(expect.objectContaining({ key: 'parental', text: expect.stringContaining('11/12') }));
+  });
+});
+
+describe('miscarriage, parental sections and requests, probes, texts without data, real pay, cut leave, nursing reminders, young drivers, tax papers, rest days for all, calls in the reports, positions after a call and refund rates (D-736 to D-754)', () => {
+  it('knows the miscarriage, the actual birth, the sections of parental leave, the cut of leave, the real pay and the rest day after a Sunday (D-736 to D-749)', () => {
+    // the birth (D-744): early lengthens the protection after it by the days cut before, at most six weeks
+    expect([birthEnd({ due: '2027-03-01' }), birthEnd({ due: '2027-03-01', delivered: '2027-02-15' }), birthEnd({ due: '2027-03-01', delivered: '2027-01-01' }), birthEnd({ due: '2027-03-01', delivered: '2027-03-10' })]).toEqual([
+      '2027-04-25',
+      '2027-04-25',
+      '2027-04-08',
+      '2027-05-04',
+    ]);
+    expect(motherRules({ due: '2027-03-01', delivered: '2027-02-15' }, '2027-02-20', 600, 900).block).toContain('Schutzfrist nach der Entbindung (§ 3 Abs. 2 MuSchG)');
+    expect(motherUntil({ delivered: '2027-02-15' })).toBe('2027-04-11');
+    // a miscarriage (D-736): 2, 6, 8 weeks; absent unless she declared to work; four months no dismissal
+    expect([12, 13, 16, 17, 19, 20, 23].map(miscarriageWeeks)).toEqual([0, 2, 2, 6, 6, 8, 8]);
+    expect(miscarriageSpan({ miscarriage: '2027-01-10', miscarriageWeek: 18 })).toEqual({ from: '2027-01-10', to: '2027-02-21', weeks: 6 });
+    const mc = { miscarriage: '2027-01-10', miscarriageWeek: 14 };
+    expect(motherRules(mc, '2027-01-20', 600, 900).block).toEqual([expect.stringContaining('Schutzfrist nach Fehlgeburt bis So., 24.01.')]);
+    expect(motherRules({ ...mc, miscarriageWork: true }, '2027-01-20', 600, 900)).toEqual({ block: [], ask: [expect.stringContaining('ausdrücklich bereit erklärt')] });
+    expect([motherAbsences({ m: mc }), motherAbsences({ m: { ...mc, miscarriageWork: true } })]).toEqual([[{ driverId: 'm', fromDay: '2027-01-10', toDay: '2027-01-24' }], []]);
+    expect([noDismissalUntil(mc, '2027-03-01'), noDismissalUntil(mc, '2027-05-11'), noDismissalUntil({ ...mc, miscarriageWeek: 12 }, '2027-03-01')]).toEqual(['2027-05-10', null, null]);
+    // a ban ends with the miscarriage
+    expect(motherBanAbsences({ m: { ...mc, banFrom: '2026-12-01' } })).toEqual([{ driverId: 'm', fromDay: '2026-12-01', toDay: '2027-01-09' }]);
+    // parental leave in sections (D-737), protected from the request (D-738), 14 weeks after the third birthday
+    expect([parentalProtectFrom({ from: '2027-08-01' }), parentalProtectFrom({ from: '2027-08-01', asked: '2027-07-01' }), parentalProtectFrom({ from: '2027-08-01', asked: '2027-05-01' }), parentalProtectFrom({ from: '2027-08-01' }, '2024-01-01')]).toEqual([
+      '2027-06-06',
+      '2027-07-01',
+      '2027-06-06',
+      '2027-04-25',
+    ]);
+    const two = { parentalFrom: '2027-08-01', parentalUntil: '2027-09-30', parentalMore: [{ from: '2028-03-01', until: '2028-04-30', asked: '2027-07-01' }] };
+    expect(parentalParts(two).map((p) => p.from)).toEqual(['2027-08-01', '2028-03-01']);
+    expect([noDismissalUntil(two, '2027-12-01'), noDismissalUntil(two, '2028-01-04'), noDismissalUntil(two, '2028-01-05')]).toEqual([null, null, '2028-04-30']);
+    expect(parentalAbsences({ p: two }).map((x) => x.toDay)).toEqual(['2027-09-30', '2028-04-30']);
+    // the cut (D-742): a twelfth per full month of each year, down to half days
+    expect(parentalCutDays([{ from: '2027-08-01', until: '2028-07-31' }], 5)).toEqual({ '2027': 8, '2028': 11.5 });
+    expect(parentalCutDays([{ from: '2027-08-15', until: '2027-09-20' }], 5)).toEqual({});
+    // the pay as billed (D-741)
+    const base = [
+      { month: '2026-02', cents: 2800 },
+      { month: '2026-03', cents: 3100 },
+      { month: '2026-04', cents: 3000 },
+    ];
+    expect([motherRealDayCents(base), motherRealDayCents(base.slice(1))]).toEqual([{ avg: 100, months: ['2026-02', '2026-03', '2026-04'] }, null]);
+    // the rest day after a Sunday (D-749): every working day of two weeks taken
+    const all = ['07', '08', '09', '10', '11', '12', '14', '15', '16', '17', '18', '19'].map((d) => `2026-12-${d}`);
+    expect([sundayRestMissing(all, '2026-12-13'), sundayRestMissing(all.slice(1), '2026-12-13'), sundayRestMissing(all, '2026-12-12')]).toEqual([true, false, false]);
+  });
+
+  it('runs probes, follows positions, texts the dispatch, counts calls, keeps the new fields, cuts leave, reminds of nursing, young drivers and tax papers and suggests rest days for all (D-736 to D-754)', async () => {
+    const c = await crew(5);
+    const { t, lea, can, ida, as, cron, phone } = c;
+    const ana = c.drivers[3]!;
+    const ben = c.drivers[4]!;
+    // a probe (D-739): marked, never repeated, at most every 10 minutes
+    expect(await (await as(lea.id)('/driver/sos', { test: true })).json()).toEqual({ sent: 1, located: false, test: true });
+    expect((await as(lea.id)('/driver/sos', { test: true })).status).toBe(429);
+    t.now.t += 181_000;
+    expect((await (await as(lea.id)('/driver/sos-state', {})).json()).sos).toMatchObject({ again: null, test: true });
+    expect((await (await t.post('/console/wishes', {})).json()).sos[0]).toMatchObject({ driver_id: lea.id, test: true });
+    // the real call right after, its position followed for 15 minutes (D-751)
+    await as(lea.id)('/driver/sos', { lat: 48.7, lng: 9.1 });
+    const at = (await t.db.opsState())!.sosLog!.at(-1)!.at;
+    expect(await (await as(lea.id)('/driver/sos-pos', { lat: 48.71, lng: 9.12 })).json()).toEqual({ track: 1, until: at + 900_000 });
+    expect((await (await as(lea.id)('/driver/sos-pos', { lat: 48.72, lng: 9.13 })).json()).track).toBe(1);
+    t.now.t += 60_000;
+    expect((await (await as(lea.id)('/driver/sos-pos', { lat: 48.72, lng: 9.13 })).json()).track).toBe(2);
+    expect((await as(lea.id)('/driver/sos-pos', { lat: 'x' })).status).toBe(400);
+    const open = (await (await t.handle(new Request(`${LIEFO}/alarm/today`, { method: 'POST', body: JSON.stringify({ endpoint: phone.endpoint }) }))).json()).sos_open;
+    expect(open).toContainEqual({ driver_id: lea.id, name: lea.firstName, at, lat: 48.72, lng: 9.13, tracked: true });
+    expect((await (await t.post('/console/wishes', {})).json()).sos[0]).toMatchObject({ at, track_last: { lat: 48.72, lng: 9.13 }, track_n: 2 });
+    // the day report and the week count real calls only (D-750)
+    await t.post('/console/report', { day: '2026-12-08', data: { day: '2026-12-08', orders: 2 } });
+    expect((await t.db.reports(3)).find((r) => r.day === '2026-12-08')?.data).toMatchObject({ sos: [{ driverId: lea.id, at, ackMin: null }] });
+    expect((await (await cron('/cron/weekly')).json()).text).toContain('Notrufe 7 Tage: 1, quittiert 0.');
+    t.now.t += 16 * 60_000;
+    expect((await as(lea.id)('/driver/sos-pos', { lat: 48.7, lng: 9.1 })).status).toBe(409);
+    // the dispatch's phone (D-740)
+    expect((await t.post('/console/dispatch-phone', { phone: 'abc' })).status).toBe(400);
+    expect(await (await t.post('/console/dispatch-phone', { phone: '0711 / 123 456' })).json()).toEqual({ dispatch_phone: '0711123456' });
+    expect((await (await as(lea.id)('/driver/wishes', {})).json()).dispatch_phone).toBe('0711123456');
+    // the actual birth (D-744) and nursing reminded after four hours of a shift (D-743)
+    await t.post('/console/employment', { driver_id: lea.id, due_day: '2026-12-10', delivered: '2026-11-30', nursing_until: '2027-03-31' });
+    expect((await (await t.post('/console/driver-check', { driver_id: lea.id })).json()).entry).toContainEqual(expect.objectContaining({ key: 'mother', text: expect.stringContaining('(geboren Mo., 30.11.)') }));
+    await t.db.putWish({ driverId: lea.id, day: '2026-12-08', fromMin: 600, toMin: 1260, confirmedFrom: 600, confirmedTo: 1260 });
+    t.now.t = Date.UTC(2026, 11, 8, 12, 0);
+    expect((await (await as(lea.id)('/driver/wishes', {})).json()).nursing.remind).toBeUndefined();
+    t.now.t += 61 * 60_000;
+    expect((await (await as(lea.id)('/driver/wishes', {})).json()).nursing).toMatchObject({ remind: true });
+    await as(lea.id)('/driver/nursing', { action: 'start' });
+    expect((await (await as(lea.id)('/driver/wishes', {})).json()).nursing.remind).toBeUndefined();
+    // a miscarriage (D-736): with the week, without the expected birth; blocks unless she declared to work
+    for (const bad of [{ miscarriage: '2026-12-01' }, { miscarriage: '2026-12-01', miscarriage_week: 12 }, { miscarriage: '2026-12-01', miscarriage_week: 18, due_day: '2027-03-01' }])
+      expect((await t.post('/console/employment', { driver_id: ida.id, ...bad })).status).toBe(400);
+    await t.post('/console/employment', { driver_id: ida.id, miscarriage: '2026-12-01', miscarriage_week: 18 });
+    const idaCheck = (await (await t.post('/console/driver-check', { driver_id: ida.id })).json()).entry;
+    expect(idaCheck).toContainEqual(expect.objectContaining({ key: 'miscarriage', text: expect.stringContaining('Schutzfrist 6 Wochen bis Di., 12.01.') }));
+    expect(idaCheck).toContainEqual(expect.objectContaining({ key: 'dismissal', text: expect.stringContaining('01.04.') }));
+    await as(ida.id)('/driver/wish', { day: '2026-12-15', from_min: 600, to_min: 840 });
+    expect((await (await t.post('/console/shift-confirm', { driver_id: ida.id, day: '2026-12-15', from_min: 600, to_min: 840 })).json()).error.message).toContain('Schutzfrist nach Fehlgeburt');
+    await t.post('/console/employment', { driver_id: ida.id, miscarriage_work: true });
+    expect((await t.post('/console/shift-confirm', { driver_id: ida.id, day: '2026-12-15', from_min: 600, to_min: 840, force: true })).status).toBe(200);
+    // parental leave in sections from the request (D-737, D-738), the cut booked (D-742)
+    for (const bad of [{ parental_more: [{ from: '2027-09-01', until: '2027-08-01' }] }, { parental_from: '2027-02-01', parental_until: '2027-03-31', parental_asked: '2027-02-02' }, { parental_more: [{ from: '2027-09-01', until: '2027-10-31' }] }])
+      expect((await t.post('/console/employment', { driver_id: can.id, ...bad })).status).toBe(400);
+    await t.post('/console/employment', { driver_id: ana.id, parental_from: '2027-02-01', parental_until: '2027-03-31', parental_asked: '2026-12-01', parental_more: [{ from: '2027-09-01', until: '2027-10-31', asked: '2026-12-01' }] });
+    const anaCheck = (await (await t.post('/console/driver-check', { driver_id: ana.id })).json()).entry;
+    expect(anaCheck).toContainEqual(expect.objectContaining({ key: 'parental', text: expect.stringContaining('Mo., 01.02.–Mi., 31.03., Mi., 01.09.–So., 31.10.: Urlaub kann um 4/12') }));
+    // the second section protects only from 8 weeks before it (BAG 2 AZR 213/25)
+    expect(anaCheck).toContainEqual(expect.objectContaining({ key: 'dismissal', text: expect.stringContaining('Mi., 31.03.') }));
+    expect((await t.post('/console/parental-cut', { driver_id: ana.id })).status).toBe(409);
+    await t.post('/console/work-days', { driver_id: ana.id, from_day: '2026-01-01', days: 5 });
+    expect(await (await t.post('/console/parental-cut', { driver_id: ana.id })).json()).toMatchObject({ parental_cut: { '2027': 6.5 }, parental_cut_at: '2026-12-08' });
+    expect((await (await t.post('/console/driver-check', { driver_id: ana.id })).json()).entry).toContainEqual(expect.objectContaining({ key: 'parental', text: expect.stringContaining('gekürzt um 6,5 Tage 2027') }));
+    expect((await (await t.post('/console/parental-cut', { driver_id: ana.id, undo: true })).json()).parental_cut).toBeNull();
+    // the pay as billed and the refund (D-741, D-754)
+    for (const bad of [{ mother_pay_base: [{ month: '2026-02', cents: -1 }] }, { kasse: 'x'.repeat(61) }]) expect((await t.post('/console/employment', { driver_id: ben.id, ...bad })).status).toBe(400);
+    await t.post('/console/employment', {
+      driver_id: ben.id,
+      due_day: '2027-03-01',
+      ban_from: '2026-12-14',
+      kasse: 'AOK BW',
+      mother_pay_base: [
+        { month: '2026-02', cents: 2800 },
+        { month: '2026-03', cents: 3100 },
+        { month: '2026-04', cents: 3000 },
+      ],
+    });
+    expect((await (await t.post('/console/u-lists', { month: '2026-12' })).json()).u2).toContainEqual(
+      expect.objectContaining({ driver_id: ben.id, kind: 'ban', days: 18, avg_day_cents: 100, pay_cents: 1800, pay_source: 'real', kasse: 'AOK BW', refund_cents: 1800 }),
+    );
+    expect((await t.post('/console/u-rates', { kasse: 'AOK BW', u1_pct: 30 })).status).toBe(400);
+    expect(await (await t.post('/console/u-rates', { kasse: 'AOK BW', u1_pct: 70 })).json()).toEqual({ u_rates: { 'AOK BW': 70 } });
+    expect((await (await t.post('/console/wishes', {})).json())).toMatchObject({ u_rates: { 'AOK BW': 70 }, dispatch_phone: '0711123456' });
+    // young drivers: the instruction from the reminder (D-745), a new vehicle (D-752)
+    await t.post('/console/employment', { driver_id: can.id, born: '2010-05', youth_risk_at: '2026-12-01' });
+    expect((await t.post('/console/youth-instruction', { driver_id: lea.id })).status).toBe(409);
+    const { notice_id } = await (await t.post('/console/youth-instruction', { driver_id: can.id })).json();
+    expect((await (await as(can.id)('/driver/wishes', {})).json()).instructions).toContainEqual(expect.objectContaining({ id: notice_id, text: expect.stringContaining('Unterweisung für Fahrer unter 18') }));
+    await as(can.id)('/driver/instruction-confirm', { id: notice_id });
+    const vehicleOf = (await t.db.opsState())!.employment![can.id]!.youthRiskVehicle!;
+    expect((await (await t.post('/console/driver-check', { driver_id: can.id })).json()).entry).toEqual(
+      expect.arrayContaining([expect.objectContaining({ key: 'youth_instruction', ok: true }), expect.objectContaining({ key: 'youth_risk', ok: true })]),
+    );
+    const ds = [...(t.db.tables.get('drivers')?.values() ?? [])] as unknown as { id: string; vehicleId: string }[];
+    const vs = t.db.tables.get('vehicles')!;
+    const vid = ds.find((d) => d.id === can.id)!.vehicleId;
+    const other = vehicleOf === 'car' ? 'bike' : 'car';
+    vs.set(vid, { ...(vs.get(vid) as object), type: other } as never);
+    expect((await (await t.post('/console/driver-check', { driver_id: can.id })).json()).entry).toContainEqual(expect.objectContaining({ key: 'youth_risk', ok: false, text: expect.stringContaining('Fahrzeug gewechselt') }));
+    // the rest day after a Sunday for everybody (D-749)
+    for (const d of ['07', '08', '09', '10', '11', '12', '14', '15', '16', '17', '18', '19']) await t.db.putWish({ driverId: ana.id, day: `2026-12-${d}`, fromMin: 600, toMin: 840, confirmedFrom: 600, confirmedTo: 840 });
+    await as(ana.id)('/driver/wish', { day: '2026-12-13', from_min: 600, to_min: 840 });
+    const sun = await (await t.post('/console/shift-confirm', { driver_id: ana.id, day: '2026-12-13', from_min: 600, to_min: 840, force: true })).json();
+    expect([sun.rest_suggest, sun.rest_hint]).toEqual([{ driver_id: ana.id, day: '2026-12-09', law: 'arbzg' }, expect.stringContaining('§ 11 Abs. 3 ArbZG')]);
+    // the tax paper of a driver gone this year (D-747), the young driver's new vehicle reminded (D-752)
+    await t.post('/console/employment', { driver_id: lea.id, exit_day: '2026-11-20' });
+    await cron('/cron/wish-reminder');
+    expect((await t.db.opsState())?.employmentReminded).toEqual(expect.arrayContaining([`${lea.id}|taxcert|2026`, `${can.id}|yriskveh|2026-12-01|${other}`]));
   });
 });

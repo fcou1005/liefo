@@ -2240,3 +2240,59 @@ test('driver app live: a nursing break and the emergency call seen (D-716, D-724
   await expect(page.getByTestId('driver-sos-seen')).toHaveText('Die Disposition hat deinen Notruf gesehen und ruft dich an.');
   await page.screenshot({ path: 'test-results/driver-sos-seen-50.png' });
 });
+
+test('driver app live: the nursing reminder, a probe, a text without data and the position shared (D-739, D-740, D-743, D-751)', async ({ page, context }) => {
+  const plan = { wishes: [], offers: [], open_shifts: [], nursing: { until: '2027-03-31', open_from: null, today_min: 0, remind: true }, dispatch_phone: '+49711123456' };
+  const sos: Record<string, unknown>[] = [];
+  const pos: Record<string, unknown>[] = [];
+  await page.route('**/functions/v1/liefo/**', async (route) => {
+    const req = route.request();
+    const path = new URL(req.url()).pathname.replace(/.*\/liefo/, '');
+    if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': '*' } });
+    const json = (b: unknown) => route.fulfill({ status: 200, contentType: 'application/json', headers: { 'access-control-allow-origin': '*' }, body: JSON.stringify(b) });
+    if (path === '/driver/login') return json({ token: 'drv-token-e2e', driver_id: 'drv_lea', topic: 'drv-e2e' });
+    if (path === '/driver/state') return json({ now: 50_000, epoch_ms: Date.UTC(2026, 11, 22, 11), console_online: true, tables: { drivers: [driver], vehicles: [{ id: 'veh_lea', type: 'bike', speedFactor: 1, capacity: 2 }] } });
+    if (path === '/driver/cash') return json({ day: '2026-12-22', collected_cents: 0, shift_cents: 0, handed_cents: 0 });
+    if (path === '/driver/sos') {
+      const b = JSON.parse(req.postData() ?? '{}') as Record<string, unknown>;
+      sos.push(b);
+      return json({ sent: 1, located: true, ...(b.test ? { test: true } : {}) });
+    }
+    if (path === '/driver/sos-pos') {
+      pos.push(JSON.parse(req.postData() ?? '{}') as Record<string, unknown>);
+      return json({ track: pos.length, until: Date.UTC(2026, 11, 22, 9, 15) });
+    }
+    if (path === '/driver/sos-state') return json({ sos: { at: 1, ack_at: 2, ack_by: 'Handy', again: null, ...(sos.at(-1)?.test ? { test: true } : {}) } });
+    return json({ ...plan, running: false });
+  });
+  await page.clock.install({ time: new Date('2026-12-22T09:00:00Z') });
+  await context.grantPermissions(['geolocation']);
+  await context.setGeolocation({ latitude: 48.7758, longitude: 9.1829 });
+  await page.goto('./#/driver?live=1');
+  for (const k of '1001') await page.getByRole('button', { name: k, exact: true }).click();
+  // four hours without a nursing break (D-743)
+  const n = page.getByTestId('driver-nursing');
+  await expect(n.getByTestId('driver-nursing-remind')).toHaveText(' Seit über 4 Stunden keine Stillpause – sie steht dir bezahlt zu (§ 7 MuSchG).');
+  await n.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: 'test-results/driver-nursing-remind-51.png' });
+  // a probe (D-739) and the dispatch by text or call (D-740)
+  await page.getByTestId('driver-sos').click();
+  await expect(page.getByTestId('driver-sos-sms')).toHaveAttribute('href', /^sms:\+49711123456\?body=NOTRUF%20Liefo/);
+  await expect(page.getByTestId('driver-sos-call')).toHaveAttribute('href', 'tel:+49711123456');
+  await page.getByTestId('driver-sos-test').click();
+  await expect(page.getByTestId('driver-sos-msg')).toHaveText('Probe-Alarm gesendet – wartet auf Quittung der Disposition.');
+  await expect(page.getByTestId('driver-sos-seen')).toHaveText('Probe angekommen: die Disposition hat quittiert.');
+  await expect(page.getByTestId('driver-sos-track')).toHaveCount(0);
+  await page.screenshot({ path: 'test-results/driver-sos-probe-51.png' });
+  expect(sos).toEqual([{ lat: 48.7758, lng: 9.1829, test: true }]);
+  await page.getByTestId('driver-sos-close').click();
+  // the real call, then the position every minute with his yes (D-751); the text carries it
+  await page.getByTestId('driver-sos').click();
+  await page.getByTestId('driver-sos-send').click();
+  await expect(page.getByTestId('driver-sos-msg')).toHaveText('Notruf mit Standort an die Disposition gesendet.');
+  await page.getByTestId('driver-sos-track').check();
+  await expect.poll(() => pos.length).toBe(1);
+  expect(pos[0]).toEqual({ lat: 48.7758, lng: 9.1829 });
+  await expect(page.getByTestId('driver-sos-sms')).toHaveAttribute('href', /mlat%3D48\.77580%26mlon%3D9\.18290/);
+  await page.screenshot({ path: 'test-results/driver-sos-track-51.png' });
+});

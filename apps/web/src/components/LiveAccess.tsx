@@ -1241,7 +1241,10 @@ export function DayReports() {
                 if ('error' in r) return setPayrollMsg(r.error);
                 downloadCsv(`liefo-umlagen-${r.month}.csv`, uListsCsv(r));
                 setPayrollMsg(
-                  `U1/U2 ${r.month}: ${r.u1.length} Krankmeldungen mit ${r.u1.reduce((a, x) => a + x.paid_days, 0)} Tagen Entgeltfortzahlung, ${r.u2.length} Schutzfristen${r.block.length ? `, ${r.block.length}× Mutterschutzlohn` : ''}. Beträge aus der Lohnabrechnung; Minijobs erstattet die Minijob-Zentrale (U1 80 %, U2 100 %), sonst die Krankenkasse des Fahrers.`,
+                  `U1/U2 ${r.month}: ${r.u1.length} Krankmeldungen mit ${r.u1.reduce((a, x) => a + x.paid_days, 0)} Tagen Entgeltfortzahlung, ${r.u2.length} Schutzfristen${r.block.length ? `, ${r.block.length}× Mutterschutzlohn` : ''}. Beträge aus der Lohnabrechnung; Minijobs erstattet die Minijob-Zentrale (U1 80 %, U2 100 %), sonst die Krankenkasse des Fahrers.${
+                    // the refund by the rates entered (D-754)
+                    ((n) => (n ? ` Erstattung laut eingetragenen Sätzen: ${(n / 100).toFixed(2).replace('.', ',')} €.` : ''))(r.u1.reduce((a, x) => a + (x.refund_cents ?? 0), 0) + r.u2.reduce((a, x) => a + (x.refund_cents ?? 0), 0))
+                  }`,
                 );
               })
             }

@@ -541,8 +541,8 @@ class LiveBridge {
     day: string,
     window: { fromMin: number; toMin: number } | null,
     force = false,
-  ): Promise<(ShiftPlan & { push: { sent: number; failed: number }; authority_hint?: string; nursing_hint?: string; rest_suggest?: { driver_id: string; day: string } }) | { error: string; law?: boolean }> {
-    const r = await this.post<ShiftPlan & { push: { sent: number; failed: number }; authority_hint?: string; nursing_hint?: string; rest_suggest?: { driver_id: string; day: string } }>(
+  ): Promise<(ShiftPlan & { push: { sent: number; failed: number }; authority_hint?: string; nursing_hint?: string; rest_suggest?: { driver_id: string; day: string; law?: 'muschg' | 'arbzg' }; rest_hint?: string }) | { error: string; law?: boolean }> {
+    const r = await this.post<ShiftPlan & { push: { sent: number; failed: number }; authority_hint?: string; nursing_hint?: string; rest_suggest?: { driver_id: string; day: string; law?: 'muschg' | 'arbzg' }; rest_hint?: string }>(
       '/console/shift-confirm',
       window ? { driver_id: driverId, day, from_min: window.fromMin, to_min: window.toMin, ...(force ? { force: true } : {}) } : { driver_id: driverId, day, clear: true },
     );
@@ -765,6 +765,26 @@ class LiveBridge {
     const r = await this.post<ShiftPlan>('/console/sos-ack', { driver_id: driverId, at });
     return r.status === 200 ? r.body : { error: errorText(r) };
   }
+  /** The dispatch's phone for the emergency panel (D-740); empty removes it. */
+  async dispatchPhone(phone: string): Promise<{ dispatch_phone: string | null } | { error: string }> {
+    const r = await this.post<{ dispatch_phone: string | null }>('/console/dispatch-phone', { phone });
+    return r.status === 200 ? r.body : { error: errorText(r) };
+  }
+  /** The U1 refund rate of a health insurance (D-754); null removes it. */
+  async uRates(kasse: string, pct: number | null): Promise<{ u_rates: Record<string, number> } | { error: string }> {
+    const r = await this.post<{ u_rates: Record<string, number> }>('/console/u-rates', { kasse, u1_pct: pct });
+    return r.status === 200 ? r.body : { error: errorText(r) };
+  }
+  /** The leave cut for parental leave booked, or taken back (D-742). */
+  async parentalCut(driverId: string, undo = false): Promise<{ parental_cut: Record<string, number> | null; parental_cut_at: string | null; employment: Record<string, Employment> } | { error: string }> {
+    const r = await this.post<{ parental_cut: Record<string, number> | null; parental_cut_at: string | null; employment: Record<string, Employment> }>('/console/parental-cut', { driver_id: driverId, ...(undo ? { undo: true } : {}) });
+    return r.status === 200 ? r.body : { error: errorText(r) };
+  }
+  /** The instruction of a young driver sent to his app (D-745). */
+  async youthInstruction(driverId: string): Promise<{ notice_id: number; push: { sent: number; failed: number } } | { error: string }> {
+    const r = await this.post<{ notice_id: number; push: { sent: number; failed: number } }>('/console/youth-instruction', { driver_id: driverId });
+    return r.status === 200 ? r.body : { error: errorText(r) };
+  }
   /** The Mutterschutzgesetz in every driver's app (D-714). */
   async lawNotice(mother: boolean): Promise<{ mother_notice: boolean } | { error: string }> {
     const r = await this.post<{ mother_notice: boolean }>('/console/law-notice', { mother });
@@ -862,6 +882,14 @@ class LiveBridge {
       parentalFrom?: string | null;
       parentalUntil?: string | null;
       exitDocs?: Partial<Record<'leave' | 'reference' | 'workcert' | 'taxcert', string | null>> | null;
+      miscarriage?: string | null;
+      miscarriageWeek?: number | null;
+      miscarriageWork?: boolean;
+      delivered?: string | null;
+      parentalAsked?: string | null;
+      parentalMore?: { from: string; until: string; asked?: string }[] | null;
+      motherPayBase?: { month: string; cents: number }[] | null;
+      kasse?: string | null;
     } = {},
   ): Promise<{ employment: Record<string, Employment>; after_exit?: { driver_id: string; day: string }[] } | { error: string }> {
     const r = await this.post<{ employment: Record<string, Employment>; after_exit?: { driver_id: string; day: string }[] }>('/console/employment', {
@@ -900,6 +928,15 @@ class LiveBridge {
       ...(more.parentalFrom !== undefined ? { parental_from: more.parentalFrom } : {}),
       ...(more.parentalUntil !== undefined ? { parental_until: more.parentalUntil } : {}),
       ...(more.exitDocs !== undefined ? { exit_docs: more.exitDocs } : {}),
+      // a miscarriage (D-736), the birth (D-744), parental sections and the request (D-737, D-738), pay as billed (D-741), health insurance (D-754)
+      ...(more.miscarriage !== undefined ? { miscarriage: more.miscarriage } : {}),
+      ...(more.miscarriageWeek !== undefined ? { miscarriage_week: more.miscarriageWeek } : {}),
+      ...(more.miscarriageWork !== undefined ? { miscarriage_work: more.miscarriageWork } : {}),
+      ...(more.delivered !== undefined ? { delivered: more.delivered } : {}),
+      ...(more.parentalAsked !== undefined ? { parental_asked: more.parentalAsked } : {}),
+      ...(more.parentalMore !== undefined ? { parental_more: more.parentalMore } : {}),
+      ...(more.motherPayBase !== undefined ? { mother_pay_base: more.motherPayBase } : {}),
+      ...(more.kasse !== undefined ? { kasse: more.kasse } : {}),
     });
     return r.status === 200 ? r.body : { error: errorText(r) };
   }
@@ -2003,7 +2040,10 @@ export interface ShiftPlan {
   /** The Mutterschutzgesetz in the app (D-714). */
   mother_notice?: boolean;
   /** Emergency calls of 7 days (D-716), nursing breaks from the app in minutes per day (D-724). */
-  sos?: { driver_id: string; at: number; lat?: number; lng?: number; ack_at: number | null; ack_by: string | null }[];
+  sos?: { driver_id: string; at: number; lat?: number; lng?: number; ack_at: number | null; ack_by: string | null; test?: boolean; track_last?: { at: number; lat: number; lng: number }; track_n?: number }[];
+  /** The dispatch's phone (D-740), U1 refund rates per health insurance (D-754). */
+  dispatch_phone?: string | null;
+  u_rates?: Record<string, number>;
   nursing_log?: Record<string, Record<string, number>>;
   /** Days at the vocational school, two weeks (D-735). */
   vocational_week?: Record<string, { day: string; end: number | null }[]>;
@@ -2072,6 +2112,19 @@ export interface Employment {
   parentalFrom?: string;
   parentalUntil?: string;
   exitDocs?: Partial<Record<'leave' | 'reference' | 'workcert' | 'taxcert', string>>;
+  /** A miscarriage (D-736), the birth (D-744), parental sections, request and cut (D-737, D-738, D-742), pay as billed (D-741),
+   *  the vehicle of the young people's risk assessment (D-752), the health insurance (D-754). */
+  miscarriage?: string;
+  miscarriageWeek?: number;
+  miscarriageWork?: boolean;
+  delivered?: string;
+  parentalAsked?: string;
+  parentalMore?: { from: string; until: string; asked?: string }[];
+  parentalCut?: Record<string, number>;
+  parentalCutAt?: string;
+  motherPayBase?: { month: string; cents: number }[];
+  youthRiskVehicle?: string;
+  kasse?: string;
 }
 /** One round of the integration management (D-678), with its talks (D-700). */
 export interface BemStep {
@@ -2084,7 +2137,24 @@ export interface BemStep {
 /** The refund lists of a month (D-690, D-691): sick pay (U1), protective periods and the night ban's hours (U2). */
 export interface ULists {
   month: string;
-  u1: { driver_id: string; first_name: string; last_name: string; personnel_no: string | null; from: string; until: string; days: number; paid_days: number; paid_from: string | null; paid_to: string | null; paid_min?: number; paid_cents?: number }[];
+  u1: {
+    driver_id: string;
+    first_name: string;
+    last_name: string;
+    personnel_no: string | null;
+    from: string;
+    until: string;
+    days: number;
+    paid_days: number;
+    paid_from: string | null;
+    paid_to: string | null;
+    paid_min?: number;
+    paid_cents?: number;
+    /** The refund by his health insurance's rate (D-754). */
+    kasse?: string | null;
+    refund_pct?: number | null;
+    refund_cents?: number | null;
+  }[];
   u2: {
     driver_id: string;
     first_name: string;
@@ -2098,6 +2168,10 @@ export interface ULists {
     avg_day_cents?: number;
     pay_cents?: number;
     base_months?: string[];
+    /** From the payroll's months or estimated (D-741), refunded in full (D-754). */
+    pay_source?: 'real' | 'estimate';
+    kasse?: string | null;
+    refund_cents?: number;
   }[];
   block: { driver_id: string; first_name: string; last_name: string; personnel_no: string | null; min: number }[];
 }

@@ -10,7 +10,19 @@ const eur = (c: number | undefined) => (c != null ? `${(c / 100).toFixed(2).repl
  */
 export function UClaimPrint({ l, generatedAt }: { l: ULists; generatedAt: number }) {
   const cases = [
-    ...l.u1.map((x) => ({ kind: 'U1 – Entgeltfortzahlung bei Krankheit', who: x, from: x.paid_from, to: x.paid_to, days: x.paid_days, cents: x.paid_cents, note: 'Betrag mindestens (geplante Stunden × Mindest- oder Garantielohn)' })),
+    ...l.u1.map((x) => ({
+      kind: 'U1 – Entgeltfortzahlung bei Krankheit',
+      who: x,
+      from: x.paid_from,
+      to: x.paid_to,
+      days: x.paid_days,
+      cents: x.paid_cents,
+      // the health insurance and its rate (D-754)
+      kasse: x.kasse ?? null,
+      pct: x.refund_pct ?? null,
+      refund: x.refund_cents ?? undefined,
+      note: 'Betrag mindestens (geplante Stunden × Mindest- oder Garantielohn)',
+    })),
     ...l.u2.map((x) => ({
       kind: x.kind === 'ban' ? 'U2 – Mutterschutzlohn (Beschäftigungsverbot)' : 'U2 – Zuschuss zum Mutterschaftsgeld (Schutzfrist)',
       who: x,
@@ -18,7 +30,15 @@ export function UClaimPrint({ l, generatedAt }: { l: ULists; generatedAt: number
       to: x.to,
       days: x.days,
       cents: x.pay_cents,
-      note: x.kind === 'ban' ? 'Betrag geschätzt aus den drei Monaten vor der Schwangerschaft (§ 21 MuSchG)' : 'Zuschuss vom Lohnbüro (Netto je Kalendertag über 13 €)',
+      kasse: x.kasse ?? null,
+      pct: 100 as number | null,
+      refund: x.refund_cents,
+      note:
+        x.kind === 'ban'
+          ? x.pay_source === 'real'
+            ? 'Betrag aus den drei abgerechneten Monaten vor der Schwangerschaft, wie vom Lohnbüro eingetragen (§ 21 MuSchG)'
+            : 'Betrag geschätzt aus den drei Monaten vor der Schwangerschaft (§ 21 MuSchG)'
+          : 'Zuschuss vom Lohnbüro (Netto je Kalendertag über 13 €)',
     })),
   ];
   return (
@@ -42,7 +62,7 @@ export function UClaimPrint({ l, generatedAt }: { l: ULists; generatedAt: number
               </tr>
               <tr>
                 <td>Krankenkasse</td>
-                <td>{line}</td>
+                <td>{c.kasse ?? line}</td>
               </tr>
               <tr>
                 <td>Zeitraum</td>
@@ -60,8 +80,14 @@ export function UClaimPrint({ l, generatedAt }: { l: ULists; generatedAt: number
               </tr>
               <tr>
                 <td>Erstattungssatz der Kasse</td>
-                <td>____ %</td>
+                <td>{c.pct != null ? `${c.pct} %` : '____ %'}</td>
               </tr>
+              {c.refund != null && (
+                <tr>
+                  <td>Erstattung</td>
+                  <td data-testid="uclaim-refund">{eur(c.refund)}</td>
+                </tr>
+              )}
             </tbody>
           </table>
           <p className="small">{c.note}</p>
