@@ -390,3 +390,32 @@ test('the alarm phone names who is on leave today, half days with their half (D-
   await expect(page.getByTestId('alarm-leave-today')).toHaveText('Heute Urlaub: Lea (nachmittags), Can');
   await page.getByTestId('alarm-leave-today').screenshot({ path: 'test-results/alarm-leave-44.png' });
 });
+
+test('the alarm phone shows an emergency call and acknowledges it (D-716)', async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'serviceWorker', {
+      configurable: true,
+      value: { ready: Promise.resolve({ pushManager: { getSubscription: async () => ({ endpoint: 'https://push.example.test/alarm-e2e' }) } }), register: async () => ({}) },
+    });
+  });
+  let acked: Record<string, unknown> | null = null;
+  const at = Date.UTC(2026, 11, 15, 12, 4);
+  await page.route('**/functions/v1/liefo/**', async (route) => {
+    const req = route.request();
+    const path = new URL(req.url()).pathname.replace(/.*\/liefo/, '');
+    if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': '*' } });
+    if (path === '/alarm/sos-ack') acked = JSON.parse(req.postData() ?? '{}') as Record<string, unknown>;
+    const view = acked
+      ? { day: '2026-12-15', shifts: [], open: [], due_late: [], message: 'Notruf quittiert – der Fahrer sieht, dass du dich meldest.' }
+      : { day: '2026-12-15', shifts: [], open: [], due_late: [], sos_open: [{ driver_id: 'drv_lea', name: 'Lea', at, lat: 48.7758, lng: 9.1829 }] };
+    return route.fulfill({ status: 200, contentType: 'application/json', headers: { 'access-control-allow-origin': '*' }, body: JSON.stringify(view) });
+  });
+  await page.goto('./#/alarm');
+  const today = page.getByTestId('alarm-today');
+  await expect(today.getByTestId('alarm-sos')).toContainText('NOTRUF Lea 13:04 Standort');
+  await today.getByTestId('alarm-sos').screenshot({ path: 'test-results/alarm-sos-50.png' });
+  await today.getByTestId('alarm-sos-ack').click();
+  await expect(today.getByTestId('alarm-today-note')).toHaveText('Notruf quittiert – der Fahrer sieht, dass du dich meldest.');
+  expect(acked).toEqual({ endpoint: 'https://push.example.test/alarm-e2e', driver_id: 'drv_lea', at });
+  await expect(today.getByTestId('alarm-sos')).toHaveCount(0);
+});

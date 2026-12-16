@@ -584,6 +584,16 @@ class Remote {
     return this.planCall('/driver/sos', at ? { lat: at.lat, lng: at.lng } : {});
   }
 
+  /** Whether someone saw his emergency call (D-716). */
+  async sosState(): Promise<{ sos: { at: number; ack_at: number | null; ack_by: string | null; again: number | null } | null } | { error: string }> {
+    return this.planCall('/driver/sos-state', {});
+  }
+
+  /** A nursing break started or ended (D-724). */
+  async nursing(action: 'start' | 'end'): Promise<{ open_from: number | null; today_min: number } | { error: string }> {
+    return this.planCall('/driver/nursing', { action });
+  }
+
   /** He confirms his cash of a month (D-444). */
   async cashAck(month: string, wrong?: string): Promise<{ month: string; cash: MonthCash; cash_ack: CashAckView } | { error: string }> {
     // or "stimmt nicht" with what is wrong (D-503)
@@ -874,6 +884,8 @@ export interface DriverPlan {
   /** The Mutterschutzgesetz for all (D-714); his days at the vocational school, two weeks, with the end of lessons (D-715). */
   mother_notice?: { law_url: string };
   vocational?: { day: string; end: number | null }[];
+  /** Her nursing time and today's breaks (D-724). */
+  nursing?: { until: string; open_from: number | null; today_min: number };
   offers?: SwapOffer[];
   /** Shifts the dispatcher offers to all (D-146); `mine` waits for approval. */
   open_shifts?: {

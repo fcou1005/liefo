@@ -272,10 +272,12 @@ export const PAYROLL_COLUMNS = [
   { key: 'midijob', head: 'Midijob-Hinweis' },
   // nursing time paid per day worked (D-696), § 7 (2), § 23 MuSchG: not made up, no loss of pay
   { key: 'nursing', head: 'Stillzeit bezahlt Std. (§ 23 MuSchG)' },
+  // the days of a ban on work in the month (D-720), § 18 MuSchG: Mutterschutzlohn, refunded by U2
+  { key: 'ban', head: 'Beschäftigungsverbot Tage (§ 18 MuSchG)' },
 ] as const;
 
 /** The columns that can carry a wage type number of the payroll program (D-329): amounts and hours, not who and when. */
-export const WAGE_TYPE_COLUMNS: readonly PayrollColumn[] = ['hours', 'break', 'work', 'pay', 'tips', 'bonus', 'night', 'sunday', 'holiday', 'high', 'sick', 'child', 'topup', 'child_days', 'leave', 'leave_pay', 'holiday_off', 'payout', 'sick_wait', 'account', 'sick_over', 'mother', 'midijob', 'nursing'];
+export const WAGE_TYPE_COLUMNS: readonly PayrollColumn[] = ['hours', 'break', 'work', 'pay', 'tips', 'bonus', 'night', 'sunday', 'holiday', 'high', 'sick', 'child', 'topup', 'child_days', 'leave', 'leave_pay', 'holiday_off', 'payout', 'sick_wait', 'account', 'sick_over', 'mother', 'midijob', 'nursing', 'ban'];
 /** A wage type number as the payroll program knows it: letters and digits, at most 10. */
 export function cleanWageType(v: string): string {
   return v.replace(/[^0-9A-Za-z]/g, '').slice(0, 10);
@@ -310,10 +312,21 @@ export function sickHours(d: Pick<TimesheetDay, 'sick' | 'plan' | 'childSick' | 
  * Nursing time paid on a day worked (D-696), § 7 (2) MuSchG: 1 hour, over 8 hours 1.5 hours; it is no rest break and is
  * not made up (§ 23 MuSchG). 0 outside the nursing time.
  */
-export function nursingHours(d: { day: string; hours: number; plan?: { from: number; to: number } | null }, nursing?: { from?: string; until: string }): number {
+export function nursingHours(d: { day: string; hours: number; plan?: { from: number; to: number } | null }, nursing?: { from?: string; until: string; log?: Record<string, number> }): number {
   if (!nursing || d.hours <= 0 || d.day > nursing.until || (nursing.from && d.day < nursing.from)) return 0;
+  // the breaks she logged in the app count as they were (D-724)
+  const logged = nursing.log?.[d.day];
+  if (logged != null) return Math.round(logged / 6) / 10;
   const len = d.plan ? d.plan.to - d.plan.from : d.hours * 60;
   return len > 480 ? 1.5 : 1;
+}
+/** Calendar days of a ban on work in a month (D-720). */
+export function banDaysInMonth(b: { from: string; to: string }, month: string): number {
+  const first = `${month}-01`;
+  const last = new Date(Date.UTC(Number(month.slice(0, 4)), Number(month.slice(5, 7)), 0)).toISOString().slice(0, 10);
+  const a = b.from > first ? b.from : first;
+  const z = b.to < last ? b.to : last;
+  return z < a ? 0 : Math.round((Date.parse(`${z}T12:00:00Z`) - Date.parse(`${a}T12:00:00Z`)) / 86_400_000) + 1;
 }
 /** Planned hours called off sick past six weeks of the same sickness (D-618): sick pay of the health insurance. */
 export function sickOverHours(d: Pick<TimesheetDay, 'sick' | 'plan' | 'childSick' | 'unpaid'>): number {
@@ -364,12 +377,14 @@ export function payrollCsv(
     mother?: Record<string, number>;
     /** Mini jobs too often over the limit (D-668). */
     midijob?: string[];
-    /** Nursing by driver (D-696): from the birth until the day entered. */
-    nursing?: Record<string, { from?: string; until: string }>;
+    /** Nursing by driver (D-696): from the birth until the day entered; the breaks taken in the app (D-724). */
+    nursing?: Record<string, { from?: string; until: string; log?: Record<string, number> }>;
+    /** A ban on work by driver (D-720). */
+    ban?: Record<string, { from: string; to: string }>;
   },
 ): string {
   const sep = opts?.sep ?? ';';
-  if (opts?.perMonth) return payrollMonthCsv(rows, rule, sep, opts.columns, opts.codes, opts.personnel, opts.eauMissing, opts.leave, opts.holidayOff, opts.payout, opts.accounts, opts.mother, opts.midijob, opts.nursing);
+  if (opts?.perMonth) return payrollMonthCsv(rows, rule, sep, opts.columns, opts.codes, opts.personnel, opts.eauMissing, opts.leave, opts.holidayOff, opts.payout, opts.accounts, opts.mother, opts.midijob, opts.nursing, opts.ban);
   const pick = PAYROLL_COLUMNS.filter((c) => !opts?.columns || opts.columns.includes(c.key));
   const n = (x: number) => (sep === ',' ? String(x) : num(x));
   const money = (c: number) => (sep === ',' ? eur(c).replace(',', '.') : eur(c));
@@ -413,6 +428,7 @@ export function payrollCsv(
       mother: '',
       midijob: '',
       nursing: n(nursingHours(d, opts?.nursing?.[r.driverId ?? ''])),
+      ban: '',
     };
     return pick.map((c) => cell[c.key]).join(sep);
   });
@@ -439,7 +455,8 @@ function payrollMonthCsv(
   accounts?: Record<string, { balance_min: number }>,
   mother?: Record<string, number>,
   midijob?: string[],
-  nursing?: Record<string, { from?: string; until: string }>,
+  nursing?: Record<string, { from?: string; until: string; log?: Record<string, number> }>,
+  ban?: Record<string, { from: string; to: string }>,
 ): string {
   const pick = PAYROLL_COLUMNS.filter((c) => c.key !== 'from' && c.key !== 'to' && (!columns || columns.includes(c.key)));
   const n = (x: number) => (sep === ',' ? String(x) : num(x));
@@ -490,6 +507,11 @@ function payrollMonthCsv(
         mother: mother?.[r.driverId ?? ''] ? n(round1(mother[r.driverId ?? '']! / 60)) : '',
         midijob: midijob?.includes(r.driverId ?? '') ? 'ja' : '',
         nursing: n(round1(sum((d) => nursingHours(d, nursing?.[r.driverId ?? ''])))),
+        ban: (() => {
+          const b = ban?.[r.driverId ?? ''];
+          const m = (days[0]?.day ?? '').slice(0, 7);
+          return b && m ? String(banDaysInMonth(b, m)) : '';
+        })(),
       };
       const vals = pick.map((c) => cell[c.key]);
       return [...vals.slice(0, at), String(days.length), ...vals.slice(at)].join(sep);

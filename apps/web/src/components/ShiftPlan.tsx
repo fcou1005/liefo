@@ -72,6 +72,9 @@ import {
   wageChangePages,
   workCertMonths,
   maternityMonths,
+  noDismissal,
+  parentalMonths,
+  specialDays,
   type CellStatus,
   type PlanRules,
   type RuleProblem,
@@ -95,6 +98,7 @@ import { MotherReportPrint } from './MotherReportPrint';
 import { LeaveCertPrint } from './LeaveCertPrint';
 import { ReferencePrint } from './ReferencePrint';
 import { MaternityPayPrint } from './MaternityPayPrint';
+import { YouthRiskPrint } from './YouthRiskPrint';
 
 const hhmm = (min: number) => `${String(Math.floor(min / 60)).padStart(2, '0')}:${String(min % 60).padStart(2, '0')}`;
 const dm = (day: string) => `${day.slice(8, 10)}.${day.slice(5, 7)}.`;
@@ -326,6 +330,8 @@ function WishRow({ w, plan, onDone }: { w: ShiftWishRow; plan: Plan; onDone: (r:
   const [err, setErr] = useState('');
   // refused by the working hours law (D-298): the dispatcher may confirm anyway
   const [law, setLaw] = useState<{ fromMin: number; toMin: number } | null>(null);
+  // a shift of the week offered as the replacement rest day (D-717)
+  const [restDay, setRestDay] = useState<string | null>(null);
   // a Sunday in pregnancy (D-680): the notice to the authority and her declaration to print before confirming
   const [sundayPrint, setSundayPrint] = useState<number | null>(null);
   useEffect(() => {
@@ -346,6 +352,7 @@ function WishRow({ w, plan, onDone }: { w: ShiftWishRow; plan: Plan; onDone: (r:
       setErr('');
       // a Sunday in pregnancy confirmed anyway (D-656): the authority to tell
       // and the nursing time (D-689)
+      setRestDay(r.rest_suggest?.day ?? null);
       onDone(r, w.cancelled ? `${w.first_name}: Absage aus dem Plan entfernt.` : `${w.first_name}: ${window ? 'bestätigt' : 'zurückgenommen'}, ${pushed(r)}.${r.authority_hint ? ` ${r.authority_hint}` : ''}${r.nursing_hint ? ` ${r.nursing_hint}` : ''}`);
     }
   };
@@ -379,6 +386,25 @@ function WishRow({ w, plan, onDone }: { w: ShiftWishRow; plan: Plan; onDone: (r:
     <tr data-testid="wish-row">
       <td>
         {dayLabel(w.day)}
+        {restDay && (
+          // the replacement rest day in pregnancy (D-717): one tap frees that shift
+          <div className="small warn" data-testid="rest-suggest">
+            Ersatzruhetag fehlt:{' '}
+            <button
+              className="btn small"
+              onClick={() =>
+                void b.replacementRest(w.driver_id, restDay).then((r) => {
+                  if ('error' in r) return setErr(r.error);
+                  setRestDay(null);
+                  onDone(r, r.message);
+                })
+              }
+              data-testid="rest-suggest-btn"
+            >
+              {dayLabel(restDay)} frei geben
+            </button>
+          </div>
+        )}
         {bonusRateNote(w.day) && (
           // the § 3b rate of the day (D-510)
           <span className="muted small" data-testid="wish-rate">
@@ -626,6 +652,13 @@ export function ShiftPlan() {
       </p>
       {plan && Object.values(plan.employment ?? {}).some((e) => e.born) && <YouthAuthority plan={plan} onChange={(youth_authority) => setPlan({ ...plan, youth_authority })} />}
       {plan && <MotherNotice plan={plan} onChange={(mother_notice) => setPlan({ ...plan, mother_notice })} />}
+      {plan && (plan.sos ?? []).length > 0 && <SosList plan={plan} onChange={setPlan} />}
+      {plan && specialDays(plan.opening_hours ?? [], (plan.week ?? []).map((w) => w.day)).length > 0 && (
+        // special opening days of the week (D-731): the need follows them
+        <p className="small muted" data-testid="plan-special-days">
+          Sondertage: {specialDays(plan.opening_hours ?? [], (plan.week ?? []).map((w) => w.day)).join(' · ')} – der Bedarf richtet sich danach.
+        </p>
+      )}
       {plan && <ShiftStart plan={plan} reload={load} />}
       <CallDrivers />
       {plan && <NeedTable need={plan.need} wishes={plan.wishes} day={tomorrow} />}
@@ -865,6 +898,7 @@ export function ShiftPlan() {
             )}
             authority={plan.youth_authority ?? null}
             opening={plan.opening_hours ?? []}
+            school={Object.entries(plan.vocational_week ?? {}).map(([id, l]) => ({ name: plan.wishes.find((w) => w.driver_id === id)?.first_name ?? id, days: l }))}
           />,
           document.body,
         )}
@@ -903,6 +937,51 @@ function YouthAuthority({ plan, onChange }: { plan: Plan; onChange: (text: strin
       <span className="muted">Wer Jugendliche beschäftigt, legt das Jugendarbeitsschutzgesetz aus und gibt die Anschrift der Aufsichtsbehörde bekannt (§ 47 JArbSchG).</span>
       {msg && <span data-testid="youth-authority-msg"> {msg}</span>}
     </details>
+  );
+}
+
+/** Emergency calls of 7 days (D-716): seen here or on the alarm phone; the driver's app says so. */
+function SosList({ plan, onChange }: { plan: Plan; onChange: (p: Plan) => void }) {
+  const b = useBridge();
+  const [err, setErr] = useState('');
+  const names = new Map(plan.wishes.map((w) => [w.driver_id, w.first_name]));
+  const t = (ms: number) => new Intl.DateTimeFormat('de-DE', { timeZone: 'Europe/Berlin', weekday: 'short', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }).format(ms);
+  return (
+    <div className={`small ${(plan.sos ?? []).some((x) => !x.ack_at) ? 'warn' : 'muted'}`} data-testid="sos-list">
+      <b>Notrufe (7 Tage):</b>
+      {(plan.sos ?? []).map((x, i) => (
+        <p key={x.at} className="row-btns" data-testid={`sos-${i}`}>
+          {names.get(x.driver_id) ?? x.driver_id} · {t(x.at)}
+          {x.lat != null && (
+            <>
+              {' · '}
+              <a href={`https://www.openstreetmap.org/?mlat=${x.lat}&mlon=${x.lng}#map=17/${x.lat}/${x.lng}`} target="_blank" rel="noreferrer">
+                Standort
+              </a>
+            </>
+          )}
+          {' · '}
+          {x.ack_at ? (
+            `gesehen ${t(x.ack_at)}${x.ack_by ? ` (${x.ack_by})` : ''}`
+          ) : (
+            <button
+              className="btn small danger"
+              onClick={() =>
+                void b.sosAck(x.driver_id, x.at).then((r) => {
+                  if ('error' in r) return setErr(r.error);
+                  setErr('');
+                  onChange(r);
+                })
+              }
+              data-testid={`sos-ack-${i}`}
+            >
+              Gesehen, ich rufe an
+            </button>
+          )}
+        </p>
+      ))}
+      {err && <span className="err">{err}</span>}
+    </div>
   );
 }
 
@@ -3596,6 +3675,18 @@ function DriverExtras({ plan, driverId, name, names }: { plan: Plan; driverId: s
   const [banFrom, setBanFrom] = useState(plan.employment?.[driverId]?.banFrom ?? '');
   const [banUntil, setBanUntil] = useState(plan.employment?.[driverId]?.banUntil ?? '');
   const [riskDone, setRiskDone] = useState(plan.employment?.[driverId]?.riskDoneAt ?? '');
+  // 12 weeks after the birth (D-721), a partial ban (D-725), parental leave (D-722)
+  const [longProtect, setLongProtect] = useState(plan.employment?.[driverId]?.longProtect === true);
+  const [banMaxH, setBanMaxH] = useState(plan.employment?.[driverId]?.banMaxMin != null ? String(plan.employment[driverId]!.banMaxMin! / 60).replace('.', ',') : '');
+  const [parentalFrom, setParentalFrom] = useState(plan.employment?.[driverId]?.parentalFrom ?? '');
+  const [parentalUntil, setParentalUntil] = useState(plan.employment?.[driverId]?.parentalUntil ?? '');
+  // block lessons (D-726), the young people's risk assessment (D-727), the papers at the exit (D-723), the reference's grade (D-734)
+  const [blocks, setBlocks] = useState<{ from: string; to: string }[]>(plan.employment?.[driverId]?.vocationalBlocks ?? []);
+  const [blockFrom, setBlockFrom] = useState('');
+  const [blockTo, setBlockTo] = useState('');
+  const [youthRisk, setYouthRisk] = useState(plan.employment?.[driverId]?.youthRiskAt ?? '');
+  const [exitDocs, setExitDocs] = useState<Partial<Record<'leave' | 'reference' | 'workcert' | 'taxcert', string>>>(plan.employment?.[driverId]?.exitDocs ?? {});
+  const [grade, setGrade] = useState<'' | '1' | '2' | '3' | '4'>('');
   // a talk of the integration management (D-700)
   const [bemMeasures, setBemMeasures] = useState('');
   const [bemResult, setBemResult] = useState('');
@@ -3606,7 +3697,7 @@ function DriverExtras({ plan, driverId, name, names }: { plan: Plan; driverId: s
   // a changed term (D-681), the risk assessment in pregnancy (D-688), the data for the Arbeitsbescheinigung (D-695)
   const [change, setChange] = useState<ChangeItem>({ what: 'Arbeitszeit', before: '', after: '' });
   const [changeFrom, setChangeFrom] = useState(plan.today ?? '');
-  const [print2, setPrint2] = useState<{ at: number; kind: 'bem' | 'change' | 'risk' | 'cert' | 'bemlog' | 'report' | 'leave' | 'reference' | 'maternity'; months?: WorkCertMonth[] } | null>(null);
+  const [print2, setPrint2] = useState<{ at: number; kind: 'bem' | 'change' | 'risk' | 'cert' | 'bemlog' | 'report' | 'leave' | 'reference' | 'maternity' | 'youthrisk'; months?: WorkCertMonth[] } | null>(null);
   // the change notice prepared after new agreed hours (D-709)
   const [changeOpen, setChangeOpen] = useState(false);
   const [weekSaved, setWeekSaved] = useState<number | null>(plan.contract_hours?.[driverId]?.weekMin ?? null);
@@ -3789,10 +3880,12 @@ function DriverExtras({ plan, driverId, name, names }: { plan: Plan; driverId: s
             entry={entry || null}
             exit={exit}
             vehicle={({ bike: 'dem Fahrrad', ebike: 'dem E-Bike', cargo: 'dem Lastenrad', scooter: 'dem Roller', car: 'dem Auto' } as Record<string, string>)[vehicleType ?? ''] ?? null}
+            grade={grade ? (Number(grade) as 1 | 2 | 3 | 4) : null}
             generatedAt={print2.at}
           />,
           document.body,
         )}
+      {print2?.kind === 'youthrisk' && createPortal(<YouthRiskPrint key={print2.at} name={name} born={born || null} entry={entry || null} done={youthRisk || null} generatedAt={print2.at} />, document.body)}
       {print2?.kind === 'maternity' && dueDay &&
         createPortal(<MaternityPayPrint key={print2.at} name={name} personnelNo={plan.personnel_no?.[driverId] ?? null} due={dueDay} months={print2.months ?? []} generatedAt={print2.at} />, document.body)}
       {print2?.kind === 'cert' &&
@@ -4066,6 +4159,11 @@ function DriverExtras({ plan, driverId, name, names }: { plan: Plan; driverId: s
               <span data-testid="driver-youth-exam">
                 Erstuntersuchung <input type="date" value={youthExam} onChange={(e) => setYouthExam(e.target.value)} aria-label="Erstuntersuchung" data-testid="driver-youth-exam-day" /> Nachuntersuchung{' '}
                 <input type="date" value={youthRecheck} onChange={(e) => setYouthRecheck(e.target.value)} aria-label="Nachuntersuchung" data-testid="driver-youth-recheck-day" />{' '}
+                Gefährdungsbeurteilung{' '}
+                <input type="date" value={youthRisk} max={plan.today} onChange={(e) => setYouthRisk(e.target.value)} aria-label="Gefährdungsbeurteilung Jugendliche am" title="Vor dem Start, bei Änderungen neu (§ 28a JArbSchG)" data-testid="driver-youth-risk" />{' '}
+                <button className="btn small" onClick={() => setPrint2({ at: Date.now(), kind: 'youthrisk' })} data-testid="driver-youth-risk-print">
+                  drucken
+                </button>{' '}
                 <label title="Vollzeitschulpflichtig: höchstens 4 Wochen Ferienarbeit im Jahr (§ 5 Abs. 4 JArbSchG)">
                   <input type="checkbox" checked={school} onChange={(e) => setSchool(e.target.checked)} data-testid="driver-school" /> schulpflichtig
                 </label>{' '}
@@ -4126,8 +4224,31 @@ function DriverExtras({ plan, driverId, name, names }: { plan: Plan; driverId: s
                   )}
                 </Fragment>
               ))}
+              {/* block lessons (D-726): whole weeks off */}
+              <span data-testid="driver-vocational-blocks" title="Blockunterricht: Montag bis Freitag ganz frei, höchstens 10 Wochen je Block">
+                Block{' '}
+                <input type="date" value={blockFrom} onChange={(e) => setBlockFrom(e.target.value)} aria-label="Block von" data-testid="driver-block-from" />–
+                <input type="date" value={blockTo} onChange={(e) => setBlockTo(e.target.value)} aria-label="Block bis" data-testid="driver-block-to" />{' '}
+                <button
+                  className="btn small"
+                  disabled={!blockFrom || !blockTo || blockTo < blockFrom || blocks.length >= 10}
+                  onClick={() => {
+                    setBlocks([...blocks, { from: blockFrom, to: blockTo }].sort((a, b) => a.from.localeCompare(b.from)));
+                    setBlockFrom('');
+                    setBlockTo('');
+                  }}
+                  data-testid="driver-block-add"
+                >
+                  +
+                </button>{' '}
+                {blocks.map((x, i) => (
+                  <button key={x.from} className="btn small" onClick={() => setBlocks(blocks.filter((y) => y !== x))} title="Entfernen" data-testid={`driver-block-${i}`}>
+                    {dm(x.from)}–{dm(x.to)} ×
+                  </button>
+                ))}
+              </span>
             </span>
-            <details className="inline" data-testid="driver-mother" {...(dueDay || protectUntil || nursingUntil || banFrom ? { open: true } : {})}>
+            <details className="inline" data-testid="driver-mother" {...(dueDay || protectUntil || nursingUntil || banFrom || parentalFrom ? { open: true } : {})}>
               <summary>Mutterschutz</summary>
               Entbindung voraussichtlich <input type="date" value={dueDay} onChange={(e) => setDueDay(e.target.value)} aria-label="Entbindung voraussichtlich" data-testid="driver-due" /> Schutz (Nacht, Sonntag) bis{' '}
               <input type="date" value={protectUntil} onChange={(e) => setProtectUntil(e.target.value)} aria-label="Schutz bis" data-testid="driver-protect-until" /> Aufsichtsbehörde benachrichtigt{' '}
@@ -4152,7 +4273,30 @@ function DriverExtras({ plan, driverId, name, names }: { plan: Plan; driverId: s
               <input type="date" value={riskDone} max={plan.today} onChange={(e) => setRiskDone(e.target.value)} aria-label="Gefährdungsbeurteilung angepasst am" title="Mit Gespräch angeboten (§ 10 Abs. 2 MuSchG); bis dahin erinnert Liefo" data-testid="driver-risk-done" />{' '}
               Beschäftigungsverbot ab{' '}
               <input type="date" value={banFrom} onChange={(e) => setBanFrom(e.target.value)} aria-label="Beschäftigungsverbot ab" title="Ärztlich (§ 16) oder betrieblich (§ 13 MuSchG): keine Schichten, Mutterschutzlohn über U2" data-testid="driver-ban-from" /> bis{' '}
-              <input type="date" value={banUntil} onChange={(e) => setBanUntil(e.target.value)} aria-label="Beschäftigungsverbot bis" title="Leer: bis zur Schutzfrist" data-testid="driver-ban-until" />{' '}
+              <input type="date" value={banUntil} onChange={(e) => setBanUntil(e.target.value)} aria-label="Beschäftigungsverbot bis" title="Leer: bis zur Schutzfrist" data-testid="driver-ban-until" /> nur über{' '}
+              <input
+                value={banMaxH}
+                onChange={(e) => setBanMaxH(e.target.value)}
+                inputMode="decimal"
+                placeholder="h"
+                aria-label="Teil-Verbot: höchstens Stunden am Tag"
+                title="Teil-Beschäftigungsverbot: bis zu diesen Stunden am Tag darf sie arbeiten; leer = ganz"
+                style={{ width: '3rem' }}
+                data-testid="driver-ban-max-h"
+              />{' '}
+              h am Tag{' '}
+              <label title="Frühgeburt, Mehrlinge oder Behinderung festgestellt: Schutzfrist nach der Entbindung 12 statt 8 Wochen (§ 3 Abs. 2 MuSchG)">
+                <input type="checkbox" checked={longProtect} onChange={(e) => setLongProtect(e.target.checked)} data-testid="driver-long-protect" /> 12 Wochen nach der Geburt
+              </label>{' '}
+              Elternzeit{' '}
+              <input type="date" value={parentalFrom} onChange={(e) => setParentalFrom(e.target.value)} aria-label="Elternzeit von" data-testid="driver-parental-from" />–
+              <input type="date" value={parentalUntil} onChange={(e) => setParentalUntil(e.target.value)} aria-label="Elternzeit bis" data-testid="driver-parental-until" />{' '}
+              {parentalFrom && parentalUntil && parentalUntil >= parentalFrom && (
+                // a twelfth of the leave per full month (D-722), only with a declaration
+                <span className="muted" data-testid="driver-parental-cut">
+                  Urlaub kürzbar um {parentalMonths(parentalFrom, parentalUntil)}/12 (§ 17 BEEG, nur mit Erklärung).{' '}
+                </span>
+              )}
               <button className="btn small" disabled={!dueDay && !nursingUntil} onClick={() => setPrint2({ at: Date.now(), kind: 'report' })} title="Unverzüglich an die Aufsichtsbehörde (§ 27 Abs. 1 Nr. 1 MuSchG)" data-testid="driver-mother-report-print">
                 Benachrichtigung Behörde drucken
               </button>{' '}
@@ -4211,6 +4355,13 @@ function DriverExtras({ plan, driverId, name, names }: { plan: Plan; driverId: s
                     banFrom: banFrom || null,
                     banUntil: banFrom ? banUntil || null : null,
                     riskDoneAt: riskDone || null,
+                    longProtect,
+                    banMaxMin: banFrom && banMaxH.trim() ? Math.round(Number(banMaxH.replace(',', '.')) * 60) : null,
+                    parentalFrom: parentalFrom || null,
+                    parentalUntil: parentalFrom ? parentalUntil || null : null,
+                    vocationalBlocks: blocks.length ? blocks : null,
+                    youthRiskAt: youthRisk || null,
+                    ...(exit ? { exitDocs: { leave: exitDocs.leave ?? null, reference: exitDocs.reference ?? null, workcert: exitDocs.workcert ?? null, taxcert: exitDocs.taxcert ?? null } } : {}),
                   })
                   .then((r) => {
                     setMsg('error' in r ? r.error : 'Ein- und Austritt gespeichert; der Urlaub im Jahr wird anteilig gerechnet (§ 5 BUrlG). Nach dem Austritt ist die App für ihn gesperrt.');
@@ -4289,9 +4440,43 @@ function DriverExtras({ plan, driverId, name, names }: { plan: Plan; driverId: s
                 >
                   Urlaubsbescheinigung
                 </button>{' '}
-                <button className="btn small" onClick={() => setPrint2({ at: Date.now(), kind: 'reference' })} title="Einfaches Zeugnis: Art und Dauer der Tätigkeit (§ 109 GewO)" data-testid="driver-reference-print">
-                  Zeugnis (einfach)
-                </button>
+                <select value={grade} onChange={(e) => setGrade(e.target.value as typeof grade)} aria-label="Zeugnis" title="Einfach: Art und Dauer; mit Note: qualifiziert mit Leistung und Verhalten" data-testid="driver-reference-grade">
+                  <option value="">einfach</option>
+                  <option value="1">sehr gut</option>
+                  <option value="2">gut</option>
+                  <option value="3">befriedigend</option>
+                  <option value="4">ausreichend</option>
+                </select>{' '}
+                <button className="btn small" onClick={() => setPrint2({ at: Date.now(), kind: 'reference' })} title="Zeugnis (§ 109 GewO)" data-testid="driver-reference-print">
+                  {grade ? 'Zeugnis (qualifiziert)' : 'Zeugnis (einfach)'}
+                </button>{' '}
+                {/* the papers handed over (D-723): ticked with today, saved with "Speichern" */}
+                <span data-testid="driver-exit-docs">
+                  übergeben:{' '}
+                  {(
+                    [
+                      ['leave', 'Urlaub'],
+                      ['reference', 'Zeugnis'],
+                      ['workcert', 'Arbeitsbescheinigung'],
+                      ['taxcert', 'Lohnsteuer'],
+                    ] as const
+                  ).map(([k, l]) => (
+                    <label key={k} title={exitDocs[k] ? `übergeben ${dm(exitDocs[k]!)}` : undefined}>
+                      <input
+                        type="checkbox"
+                        checked={!!exitDocs[k]}
+                        onChange={(e) => {
+                          const next = { ...exitDocs };
+                          if (e.target.checked) next[k] = plan.today ?? '';
+                          else delete next[k];
+                          setExitDocs(next);
+                        }}
+                        data-testid={`driver-exit-doc-${k}`}
+                      />
+                      {l}{' '}
+                    </label>
+                  ))}
+                </span>
               </>
             )}
             {probation && plan.today && probation >= plan.today && (
@@ -4299,7 +4484,18 @@ function DriverExtras({ plan, driverId, name, names }: { plan: Plan; driverId: s
                 {' '}
                 Kündigung Probezeit, Zugang am{' '}
                 <input type="date" value={noticeDay} onChange={(e) => setNoticeDay(e.target.value)} aria-label="Zugang der Kündigung am" data-testid="driver-probation-notice-day" />{' '}
-                <button className="btn small" disabled={!noticeDay} onClick={() => setDocPrint({ at: Date.now(), kind: 'notice' })} data-testid="driver-probation-notice-print">
+                {noDismissal(plan.employment?.[driverId], noticeDay || plan.today || '') && (
+                  // no dismissal in pregnancy, after the birth, in parental leave (D-718)
+                  <span className="err" data-testid="driver-no-dismissal">
+                    Kündigungsschutz bis {dm(noDismissal(plan.employment?.[driverId], noticeDay || plan.today || '')!)} (§ 17 MuSchG, § 18 BEEG).{' '}
+                  </span>
+                )}
+                <button
+                  className="btn small"
+                  disabled={!noticeDay || !!noDismissal(plan.employment?.[driverId], noticeDay)}
+                  onClick={() => setDocPrint({ at: Date.now(), kind: 'notice' })}
+                  data-testid="driver-probation-notice-print"
+                >
                   Vorlage drucken
                 </button>
               </span>

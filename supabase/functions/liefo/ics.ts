@@ -28,6 +28,7 @@ export function feedIcs(
   open: { id: number; day: string; fromMin: number; toMin: number; bonusCents?: number }[] = [],
   settle: { from: string; to: string }[] = [],
   vocational: { day: string; end: number | null }[] = [],
+  notes: { from: string; to: string; title: string }[] = [],
 ): string {
   const lines = [
     'BEGIN:VCALENDAR',
@@ -79,6 +80,8 @@ export function feedIcs(
   // his days at the vocational school (D-715), with the end of lessons when it is kept
   const hm = (m: number) => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
   for (const v of vocational) lines.push(...allDay(`liefo-school-${driverId}-${v.day}@liefo`, now, v.day, v.day, v.end != null ? `Berufsschule bis ${hm(v.end)}` : 'Berufsschule'));
+  // the protective period, a ban on work, parental leave (D-732)
+  for (const r of notes) lines.push(...allDay(`liefo-note-${driverId}-${r.title.slice(0, 12).replace(/[^A-Za-z]/g, '')}-${r.from}@liefo`, now, r.from, r.to, r.title));
   lines.push('END:VCALENDAR');
   return lines.join('\r\n') + '\r\n';
 }

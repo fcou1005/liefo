@@ -1,7 +1,7 @@
 import { RESTAURANTS, type Id } from '@liefo/engine';
 import { Fragment, useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { useBridge, type ShiftPlan, type AlarmLogRow, type AlarmPhonesView, type CashAck, type HealthView, type MonthClosed, type RecordLogRow, type WageFloor } from '../live/bridge';
+import { useBridge, type ULists, type ShiftPlan, type AlarmLogRow, type AlarmPhonesView, type CashAck, type HealthView, type MonthClosed, type RecordLogRow, type WageFloor } from '../live/bridge';
 import { appUrl, FUNCTION_URL } from '../live/config';
 import { integrationSnippets } from '../ui/integration';
 import { useMirror } from '../state/mirror';
@@ -54,6 +54,7 @@ import {
 } from '../ui/timesheet';
 import { browserLabel } from '../live/http';
 import { RecordLogPrint } from './RecordLogPrint';
+import { UClaimPrint } from './UClaimPrint';
 import { callsText, routesText, midijobHint, uListsCsv } from '../ui/shiftplan';
 import { QrCode, QrToggle } from './Qr';
 
@@ -70,9 +71,22 @@ function midiOf(plan: Pick<ShiftPlan, 'today' | 'earnings' | 'month_closed' | 'l
   if (!plan?.today) return [];
   return midijobHint(plan.earnings, plan.month_closed, plan.limits, Object.keys(plan.limits ?? {}).map((id) => ({ id, name: id })), plan.today).map((x) => x.id);
 }
-/** Who nurses until when (D-696), from the birth. */
-function nursingOf(plan: { employment?: Record<string, { due?: string; nursingUntil?: string }> } | null | undefined): Record<string, { from?: string; until: string }> {
-  return Object.fromEntries(Object.entries(plan?.employment ?? {}).flatMap(([id, e]) => (e.nursingUntil ? [[id, { ...(e.due ? { from: e.due } : {}), until: e.nursingUntil }]] : [])));
+/** Who nurses until when (D-696), from the birth, with the breaks logged in the app (D-724). */
+function nursingOf(
+  plan: { employment?: Record<string, { due?: string; nursingUntil?: string }>; nursing_log?: Record<string, Record<string, number>> } | null | undefined,
+): Record<string, { from?: string; until: string; log?: Record<string, number> }> {
+  return Object.fromEntries(
+    Object.entries(plan?.employment ?? {}).flatMap(([id, e]) =>
+      e.nursingUntil ? [[id, { ...(e.due ? { from: e.due } : {}), until: e.nursingUntil, ...(plan?.nursing_log?.[id] ? { log: plan.nursing_log[id] } : {}) }]] : [],
+    ),
+  );
+}
+/** A full ban on work by driver (D-720): until its end, else the protective period, else a year. */
+function banOf(plan: { employment?: Record<string, { due?: string; banFrom?: string; banUntil?: string; banMaxMin?: number }> } | null | undefined): Record<string, { from: string; to: string }> {
+  const add = (d: string, n: number) => new Date(Date.parse(`${d}T12:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10);
+  return Object.fromEntries(
+    Object.entries(plan?.employment ?? {}).flatMap(([id, e]) => (e.banFrom && e.banMaxMin == null ? [[id, { from: e.banFrom, to: e.banUntil ?? (e.due ? add(e.due, -43) : add(e.banFrom, 365)) }]] : [])),
+  );
 }
 function unpaidOf(plan: { sick_pay?: Record<string, { unpaid: { from: string; to: string }[] }> } | null | undefined): Record<string, { from: string; to: string }[]> {
   return Object.fromEntries(Object.entries(plan?.sick_pay ?? {}).map(([id, x]) => [id, x.unpaid]));
@@ -960,6 +974,7 @@ export function DayReports() {
           mother: motherOf(plan, month),
           midijob: midiOf(plan),
           nursing: nursingOf(plan),
+          ban: banOf(plan),
         }),
       },
       { name: `liefo-stundenzettel-${month}.csv`, data: timesheetCsv(rows) },
@@ -993,6 +1008,11 @@ export function DayReports() {
   useEffect(() => {
     if (logPrint) window.print();
   }, [logPrint]);
+  // the refund cases of the month, one page each (D-733)
+  const [claimPrint, setClaimPrint] = useState<{ l: ULists; at: number } | null>(null);
+  useEffect(() => {
+    if (claimPrint) window.print();
+  }, [claimPrint]);
   const payroll = async (kind: 'csv' | 'datev', opts: PayrollOpts = payrollOpts) => {
     if (!list) return;
     // the break rule from the shift plan's settings (D-246), the personnel numbers (D-336) and the eAU (D-359)
@@ -1022,6 +1042,7 @@ export function DayReports() {
             mother: motherOf(plan, month),
             midijob: midiOf(plan),
             nursing: nursingOf(plan),
+          ban: banOf(plan),
           }),
         );
         setPayrollMsg('');
@@ -1227,6 +1248,19 @@ export function DayReports() {
             data-testid="payroll-ulists"
           >
             U1/U2-Liste
+          </button>{' '}
+          <button
+            className="btn small"
+            title="Je Erstattungsfall eine Seite mit Zeitraum, Tagen und Betrag, zum Abgleich mit dem Antrag aus dem Lohnprogramm"
+            onClick={() =>
+              void b.uLists(month).then((r) => {
+                if ('error' in r) return setPayrollMsg(r.error);
+                setClaimPrint({ l: r, at: Date.now() });
+              })
+            }
+            data-testid="payroll-ulists-print"
+          >
+            U1/U2 je Fall drucken
           </button>{' '}
           <button className="btn small" title="Je Fahrer und Monat Tage, Stunden, Verdienst, Krank- und Urlaubstage des Jahres, für den Jahresabschluss im Lohnbüro" onClick={() => void yearAccounts()} data-testid="year-accounts-csv">
             Jahreskonten {month.slice(0, 4)} (CSV)
@@ -1608,6 +1642,7 @@ export function DayReports() {
           document.body,
         )}
       {logPrint && createPortal(<RecordLogPrint key={logPrint.at} month={logPrint.month} rows={logPrint.rows} at={logPrint.at} />, document.body)}
+      {claimPrint && createPortal(<UClaimPrint key={claimPrint.at} l={claimPrint.l} generatedAt={claimPrint.at} />, document.body)}
       {list && list.length > 1 && <DayTrend reports={list.slice(0, 31)} />}
       {list?.some((r) => r.data.driverRows?.length) && (
         <p>

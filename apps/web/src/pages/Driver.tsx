@@ -1056,11 +1056,25 @@ function SosButton() {
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState('');
+  // seen by the dispatch (D-716): asked every 15 s while the panel is open
+  const [sent, setSent] = useState(false);
+  const [seen, setSeen] = useState<string | null>(null);
+  useEffect(() => {
+    if (!open || !sent || seen) return;
+    const ask = () =>
+      void remote.sosState().then((r) => {
+        if (!('error' in r) && r.sos?.ack_at) setSeen(r.sos.ack_by ?? '');
+      });
+    ask();
+    const t = window.setInterval(ask, 15_000);
+    return () => window.clearInterval(t);
+  }, [open, sent, seen]);
   const send = () => {
     setBusy(true);
     const go = (at?: { lat: number; lng: number }) =>
       void remote.sos(at).then((r) => {
         setBusy(false);
+        if (!('error' in r)) setSent(true);
         // no alarm phone reached: say so, the numbers stay beside it
         setMsg(
           'error' in r
@@ -1107,6 +1121,8 @@ function SosButton() {
                 onClick={() => {
                   setOpen(false);
                   setMsg('');
+                  setSent(false);
+                  setSeen(null);
                 }}
                 data-testid="driver-sos-close"
               >
@@ -1118,10 +1134,44 @@ function SosButton() {
                 {msg}
               </p>
             )}
+            {seen !== null && (
+              <p className="small ok" data-testid="driver-sos-seen">
+                <b>{tr('Die Disposition hat deinen Notruf gesehen und ruft dich an.')}</b>
+              </p>
+            )}
           </div>,
           document.body,
         )}
     </>
+  );
+}
+
+/** Nursing breaks from the app (D-724): start and end, today's minutes; paid, not made up (§ 7, § 23 MuSchG). */
+function NursingBreak({ n }: { n: { until: string; open_from: number | null; today_min: number } }) {
+  useLang();
+  const [state, setState] = useState({ open_from: n.open_from, today_min: n.today_min });
+  const [err, setErr] = useState('');
+  const go = (action: 'start' | 'end') =>
+    void remote.nursing(action).then((r) => {
+      if ('error' in r) return setErr(r.error);
+      setErr('');
+      setState(r);
+    });
+  const hm = (m: number) => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
+  return (
+    <p className="small" data-testid="driver-nursing">
+      {state.open_from != null ? (
+        <button className="btn small" onClick={() => go('end')} data-testid="driver-nursing-end">
+          {trf('Stillpause beenden (seit {t})', { t: hm(state.open_from) })}
+        </button>
+      ) : (
+        <button className="btn small" onClick={() => go('start')} data-testid="driver-nursing-start">
+          {tr('Stillpause beginnen')}
+        </button>
+      )}{' '}
+      <span className="muted">{trf('Heute {m} min · bezahlt, nicht nacharbeiten', { m: String(state.today_min) })}</span>
+      {err && <span className="err"> {err}</span>}
+    </p>
   );
 }
 
@@ -1650,6 +1700,8 @@ function ShiftWishes() {
   return (
     <>
     {plan?.welcome && <WelcomeCard welcome={plan.welcome} apply={apply} />}
+    {/* nursing breaks, where she sees them at once (D-724) */}
+    {plan?.nursing && <NursingBreak n={plan.nursing} />}
     <SickButton apply={apply} away={!!plan?.away_today} auDue={plan?.au_due} inLeave={(plan?.leave_soon ?? []).some((r) => r.from <= berlinToday() && r.to >= berlinToday())} childSick={plan?.child_sick} />
     {coming.length > 0 && (
       <div className="drv-special" data-testid="driver-special">

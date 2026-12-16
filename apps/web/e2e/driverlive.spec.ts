@@ -2198,3 +2198,45 @@ test('driver app live: the emergency button, the law for all and his school days
   await page.getByTestId('driver-sos-send').click();
   await expect(page.getByTestId('driver-sos-msg')).toHaveText('Kein Alarm-Handy erreicht – ruf 112/110 oder die Disposition direkt an.');
 });
+
+test('driver app live: a nursing break and the emergency call seen (D-716, D-724)', async ({ page, context }) => {
+  const plan = { wishes: [], offers: [], open_shifts: [], nursing: { until: '2027-03-31', open_from: null, today_min: 0 } };
+  const nursing: unknown[] = [];
+  await page.route('**/functions/v1/liefo/**', async (route) => {
+    const req = route.request();
+    const path = new URL(req.url()).pathname.replace(/.*\/liefo/, '');
+    if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': '*' } });
+    const json = (b: unknown) => route.fulfill({ status: 200, contentType: 'application/json', headers: { 'access-control-allow-origin': '*' }, body: JSON.stringify(b) });
+    if (path === '/driver/login') return json({ token: 'drv-token-e2e', driver_id: 'drv_lea', topic: 'drv-e2e' });
+    if (path === '/driver/state') return json({ now: 50_000, epoch_ms: Date.UTC(2026, 11, 22, 11), console_online: true, tables: { drivers: [driver], vehicles: [{ id: 'veh_lea', type: 'bike', speedFactor: 1, capacity: 2 }] } });
+    if (path === '/driver/cash') return json({ day: '2026-12-22', collected_cents: 0, shift_cents: 0, handed_cents: 0 });
+    if (path === '/driver/nursing') {
+      const body = JSON.parse(req.postData() ?? '{}') as { action: string };
+      nursing.push(body.action);
+      return json(body.action === 'start' ? { open_from: 600, today_min: 0 } : { open_from: null, today_min: 25 });
+    }
+    if (path === '/driver/sos') return json({ sent: 1, located: true });
+    if (path === '/driver/sos-state') return json({ sos: { at: 1, ack_at: 2, ack_by: 'Handy', again: null } });
+    return json({ ...plan, running: false });
+  });
+  await page.clock.install({ time: new Date('2026-12-22T09:00:00Z') });
+  await page.goto('./#/driver?live=1');
+  for (const k of '1001') await page.getByRole('button', { name: k, exact: true }).click();
+  // a nursing break (D-724)
+  const n = page.getByTestId('driver-nursing');
+  await expect(n).toContainText('Heute 0 min · bezahlt, nicht nacharbeiten');
+  await n.getByTestId('driver-nursing-start').click();
+  await expect(n.getByTestId('driver-nursing-end')).toHaveText('Stillpause beenden (seit 10:00)');
+  await n.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: 'test-results/driver-nursing-50.png' });
+  await n.getByTestId('driver-nursing-end').click();
+  await expect(n).toContainText('Heute 25 min');
+  expect(nursing).toEqual(['start', 'end']);
+  // the call seen (D-716)
+  await context.grantPermissions(['geolocation']);
+  await context.setGeolocation({ latitude: 48.7758, longitude: 9.1829 });
+  await page.getByTestId('driver-sos').click();
+  await page.getByTestId('driver-sos-send').click();
+  await expect(page.getByTestId('driver-sos-seen')).toHaveText('Die Disposition hat deinen Notruf gesehen und ruft dich an.');
+  await page.screenshot({ path: 'test-results/driver-sos-seen-50.png' });
+});

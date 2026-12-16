@@ -1,7 +1,7 @@
 import { Store, type Shift } from '@liefo/engine';
 import { describe, expect, it } from 'vitest';
 import { euro } from './format';
-import { askResultText, breakHint, checkinText, checkinVia, coverDraft, coverDrafts, driverCardLines, partSuggestion, routesText, skipText, startRows, asksText, bonusExperience, callsText, coverCell, cellStatus, plannedFactor, previewText, rainText, weekAskText, confirmedExtra, hourCounts, needDiff, projectedPay, proposePlan, quietAnswers, reliabilityText, instructionCount, samePersonnelNo, childSickLimit, minijobCap, vacationDays, overWeekLaw, bonusRateNote, yearPay, leaveTakenDays, leaveCost, leaveRuleNote, yearOverCap, bonusCalendar, minijobForecast, ruleProblems, specialGapText, unreliable, weekMinutes, weekStartOf, yearChange, youthNotice, midijobHint, termsLeaveDays, probationNoticeEnd, workCertMonths, wageChangePages, nursingNote, uListsCsv, maternityMonths, type PlanWish } from './shiftplan';
+import { askResultText, breakHint, checkinText, checkinVia, coverDraft, coverDrafts, driverCardLines, partSuggestion, routesText, skipText, startRows, asksText, bonusExperience, callsText, coverCell, cellStatus, plannedFactor, previewText, rainText, weekAskText, confirmedExtra, hourCounts, needDiff, projectedPay, proposePlan, quietAnswers, reliabilityText, instructionCount, samePersonnelNo, childSickLimit, minijobCap, vacationDays, overWeekLaw, bonusRateNote, yearPay, leaveTakenDays, leaveCost, leaveRuleNote, yearOverCap, bonusCalendar, minijobForecast, ruleProblems, specialGapText, unreliable, weekMinutes, weekStartOf, yearChange, youthNotice, midijobHint, termsLeaveDays, probationNoticeEnd, workCertMonths, wageChangePages, nursingNote, uListsCsv, maternityMonths, noDismissal, parentalMonths, specialDays, type PlanWish } from './shiftplan';
 
 const wish = (driver_id: string, from_min: number, to_min: number, more: Partial<PlanWish> = {}): PlanWish => ({
   day: '2026-12-10',
@@ -635,7 +635,7 @@ describe('the turn of the year for pay and the notice for drivers under 18 (D-61
       u2: [{ first_name: 'Ida', last_name: '', personnel_no: null, from: '2026-11-29', to: '2027-03-06', days: 2 }],
       block: [{ first_name: 'Ida', last_name: '', personnel_no: null, min: 450 }],
     });
-    expect(csv.split('\r\n').slice(1, 4)).toEqual(['U1 Krankheit;7;Can K;20.10.2026;10.12.2026;30;30;01.11.2026;30.11.2026;;;', 'U2 Schutzfrist;;Ida;29.11.2026;06.03.2027;2;;;;;;', 'U2 Mutterschutzlohn (Nachtverbot);;Ida;;;;;;;7,5;;']);
+    expect(csv.split('\r\n').slice(1, 4)).toEqual(['U1 Krankheit;7;Can K;20.10.2026;10.12.2026;30;30;01.11.2026;30.11.2026;;;;', 'U2 Schutzfrist;;Ida;29.11.2026;06.03.2027;2;;;;;;;', 'U2 Mutterschutzlohn (Nachtverbot);;Ida;;;;;;;7,5;;;']);
   });
 
   it('sums the sick pay for U1, names a ban on work and picks the months for the maternity benefit (D-702, D-712, D-713)', () => {
@@ -645,8 +645,8 @@ describe('the turn of the year for pay and the notice for drivers under 18 (D-61
       u2: [{ first_name: 'Ida', last_name: '', personnel_no: null, from: '2026-12-10', to: '2027-01-17', days: 22, kind: 'ban' }],
       block: [],
     });
-    expect(csv.split('\r\n')[0]?.endsWith(';Std. laut Plan fortgezahlt;Entgelt mind. EUR')).toBe(true);
-    expect(csv.split('\r\n').slice(1, 3)).toEqual(['U1 Krankheit;3;Lea M;02.11.2026;20.11.2026;19;19;02.11.2026;20.11.2026;;5;69,50', 'U2 Beschäftigungsverbot;;Ida;10.12.2026;17.01.2027;22;;;;;;']);
+    expect(csv.split('\r\n')[0]?.endsWith(';Std. laut Plan fortgezahlt;Entgelt mind. EUR;Mutterschutzlohn geschätzt EUR')).toBe(true);
+    expect(csv.split('\r\n').slice(1, 3)).toEqual(['U1 Krankheit;3;Lea M;02.11.2026;20.11.2026;19;19;02.11.2026;20.11.2026;;5;69,50;', 'U2 Beschäftigungsverbot;;Ida;10.12.2026;17.01.2027;22;;;;;;;']);
     // the three months before the protective period (due 1 March: from 18 January), a month without pay skipped
     const m = (month: string, pay: number) => ({ month, days: pay ? 4 : 0, hours: pay ? 20 : 0, pay_cents: pay, tips_cents: 500, topup_cents: 0 });
     const months = ['2026-08', '2026-09', '2026-10', '2026-11', '2026-12', '2027-01'].map((x) => m(x, x === '2026-11' ? 0 : 40000));
@@ -654,6 +654,21 @@ describe('the turn of the year for pay and the notice for drivers under 18 (D-61
       { month: '2026-09', days: 4, hours: 20, gross_cents: 39500 },
       { month: '2026-10', days: 4, hours: 20, gross_cents: 39500 },
       { month: '2026-12', days: 4, hours: 20, gross_cents: 39500 },
+    ]);
+  });
+
+  it('estimates the pay of a ban, knows the protection against dismissal, parental months and special days (D-718, D-719, D-722, D-731)', () => {
+    const csv = uListsCsv({ month: '2026-12', u1: [], u2: [{ first_name: 'Ida', last_name: '', personnel_no: null, from: '2026-12-10', to: '2027-01-17', days: 22, kind: 'ban', pay_cents: 2200 }], block: [] });
+    expect(csv.split('\r\n')[1]).toBe('U2 Beschäftigungsverbot;;Ida;10.12.2026;17.01.2027;22;;;;;;;22,00');
+    expect([noDismissal({ due: '2027-03-01' }, '2026-12-08'), noDismissal({ due: '2027-03-01' }, '2027-07-02'), noDismissal({ parentalFrom: '2027-08-01', parentalUntil: '2028-07-31' }, '2027-06-06')]).toEqual([
+      '2027-07-01',
+      null,
+      '2028-07-31',
+    ]);
+    expect([parentalMonths('2027-08-01', '2028-07-31'), parentalMonths('2027-08-15', '2027-11-20')]).toEqual([12, 2]);
+    expect(specialDays([{ name: 'Burgerwerk', hours: { '4': [690, 1320], '2026-12-24': [690, 840], '2026-12-31': null, '2027-01-02': [600, 700] } }], ['2026-12-24', '2026-12-31'])).toEqual([
+      'Burgerwerk 24.12. 11:30–14:00',
+      'Burgerwerk 31.12. zu',
     ]);
   });
 });

@@ -1507,3 +1507,43 @@ Die Spalten und die Tabelle kommen mit `20261210000001_bonus_free_swap.sql` (bis
 **D-714 Mutterschutzgesetz in der App.** Ein Haken im Schichtplan zeigt allen Fahrern in der App den Hinweis auf das Mutterschutzgesetz mit Link (`/console/law-notice`, `mother_notice`, § 26 MuSchG).
 
 **D-715 Berufsschule in Woche und Kalender.** Die Fahrer-App nennt die Berufsschultage der nächsten zwei Wochen mit Unterrichtsende, das Kalender-Abo trägt sie ganztägig ein (`vocational`, „Berufsschule bis …“).
+
+**D-716 Notruf quittieren.** Alarm-Handy (`#/alarm`, „Gesehen, ich rufe an“) und Schichtplan („Notrufe (7 Tage)“) quittieren einen Notruf; die Fahrer-App fragt alle 15 s nach und zeigt „Die Disposition hat deinen Notruf gesehen“. Ohne Quittung nach 3 Minuten geht der Alarm einmal erneut raus (`/alarm/sos-ack`, `/console/sos-ack`, `/driver/sos-state`, `sos_open`, `sos`).
+
+**D-717 Ersatzruhetag vorschlagen.** Fehlt einer Schwangeren nach Sonntagsarbeit der freie Werktag und bestätigt die Disposition trotzdem, nennt die Antwort die erste Schicht der Woche ab morgen; ein Tipp gibt diesen Tag frei (`rest_suggest`, `/console/replacement-rest`).
+
+**D-718 Kündigungsschutz.** In der Schwangerschaft bis vier Monate nach der Entbindung, mindestens bis zum Ende der Schutzfrist, und in der Elternzeit ab acht Wochen vor ihrem Beginn sperrt die Fahrerkarte die Vorlage zur Kündigung in der Probezeit; die Prüfung nennt das Ende (`noDismissalUntil`, § 17 MuSchG, § 18 BEEG).
+
+**D-719 Mutterschutzlohn geschätzt.** U2-Zeilen eines Beschäftigungsverbots tragen den Durchschnitt je Kalendertag aus den drei Monaten vor der Schwangerschaft (Tagesberichte, ohne Trinkgeld) und den Betrag für die Tage im Monat (`motherAvgDayCents`, `avg_day_cents`, `pay_cents`, CSV-Spalte „Mutterschutzlohn geschätzt EUR“).
+
+**D-720 Lohn-CSV mit Verbotstagen.** Die Monats-CSV hat die Spalte „Beschäftigungsverbot Tage (§ 18 MuSchG)“ (`ban`, `banDaysInMonth`).
+
+**D-721 12 Wochen nach der Geburt.** „12 Wochen nach der Geburt“ (Früh-, Mehrlingsgeburt, Behinderung) verlängert Schutzfrist, Sperren und Abwesenheit nach der Entbindung (`longProtect`, `afterBirthDays`, § 3 Abs. 2 MuSchG).
+
+**D-722 Elternzeit.** Elternzeit von–bis steht als Abwesenheit im Plan; Fahrerkarte und Prüfung nennen die mögliche Urlaubskürzung um ein Zwölftel je vollem Monat, nur mit Erklärung (`parentalFrom`, `parentalUntil`, `parentalAbsences`, `parentalFullMonths`, § 17 BEEG).
+
+**D-723 Austrittspapiere.** Bei Austritt hakt die Fahrerkarte Urlaubsbescheinigung, Zeugnis, Arbeitsbescheinigung und Lohnsteuerbescheinigung als übergeben ab; die Prüfung zeigt, was fehlt, eine Woche nach dem Austritt erinnern die Alarm-Handys einmal (`exitDocs`, `|docs|<Austritt>`).
+
+**D-724 Stillpause in der App.** Mit eingetragener Stillzeit startet und beendet die Fahrerin Stillpausen in der App; die Lohn-CSV nimmt an diesen Tagen die echten Minuten statt der Pauschale (`/driver/nursing`, `ops.nursingLog`, `nursing_log`).
+
+**D-725 Teil-Beschäftigungsverbot.** „nur über … h am Tag“ macht aus dem Verbot eine Tagesgrenze: längere Schichten gesperrt, keine Abwesenheit, keine U2-Tage (`banMaxMin`).
+
+**D-726 Blockunterricht.** Bis zu zehn Blöcke Berufsschule (je höchstens 10 Wochen) machen Montag bis Freitag ganz frei, auch in Kalender und „Meine Woche“ (`vocationalBlocks`).
+
+**D-727 Gefährdungsbeurteilung Jugendliche.** Für Fahrer unter 18 vermerkt und druckt die Fahrerkarte die Beurteilung; bis dahin erinnern die Alarm-Handys einmal, die Prüfung zeigt sie offen (`youthRiskAt`, `YouthRiskPrint`, `|yrisk|`, § 28a JArbSchG).
+
+**D-728 Unterweisung halbjährlich.** Unter 18 erinnert Liefo je Halbjahr, wenn keine Unterweisung in 182 Tagen bestätigt ist; die Prüfung zeigt den Stand (`|yinst|<Jahr>H1/H2`, § 29 Abs. 2 JArbSchG).
+
+**D-729 BEM ohne Gespräch.** Läuft eine BEM-Runde 90 Tage ohne Gespräch, erinnern die Alarm-Handys einmal (`|bemtalk|<letztes Gespräch>`).
+
+**D-730 Kasse nennt „wieder ab“.** Lehnt die API eine Bestellung mit 409 `closed` ab, zeigt die Kasse die Meldung mit `next_open`.
+
+**D-731 Sondertage im Schichtplan.** Der Schichtplan und der Aushang nennen die Sondertage der Woche aus den Öffnungszeiten (`specialDays`).
+
+**D-732 Mutterschutz im Kalender.** Das Kalender-Abo trägt Schutzfrist, Beschäftigungsverbot und Elternzeit ganztägig ein.
+
+**D-733 U1/U2 je Fall.** „U1/U2 je Fall drucken“ gibt jede Erstattung als Seite mit Zeitraum, Tagen und Betrag aus (`UClaimPrint`).
+
+**D-734 Qualifiziertes Zeugnis.** Mit Note (sehr gut bis ausreichend) setzt das Zeugnis die üblichen Formulierungen zu Leistung und Verhalten ein (`REFERENCE_GRADES`).
+
+**D-735 Berufsschule auf dem Aushang.** Der Wochenplan-Aushang nennt die Berufsschultage mit Unterrichtsende (`vocational_week`).

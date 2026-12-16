@@ -541,8 +541,8 @@ class LiveBridge {
     day: string,
     window: { fromMin: number; toMin: number } | null,
     force = false,
-  ): Promise<(ShiftPlan & { push: { sent: number; failed: number }; authority_hint?: string; nursing_hint?: string }) | { error: string; law?: boolean }> {
-    const r = await this.post<ShiftPlan & { push: { sent: number; failed: number }; authority_hint?: string; nursing_hint?: string }>(
+  ): Promise<(ShiftPlan & { push: { sent: number; failed: number }; authority_hint?: string; nursing_hint?: string; rest_suggest?: { driver_id: string; day: string } }) | { error: string; law?: boolean }> {
+    const r = await this.post<ShiftPlan & { push: { sent: number; failed: number }; authority_hint?: string; nursing_hint?: string; rest_suggest?: { driver_id: string; day: string } }>(
       '/console/shift-confirm',
       window ? { driver_id: driverId, day, from_min: window.fromMin, to_min: window.toMin, ...(force ? { force: true } : {}) } : { driver_id: driverId, day, clear: true },
     );
@@ -760,6 +760,11 @@ class LiveBridge {
     const r = await this.post<{ youth_authority: string | null }>('/console/youth-authority', { text });
     return r.status === 200 ? r.body : { error: errorText(r) };
   }
+  /** An emergency call seen in the console (D-716). */
+  async sosAck(driverId: string, at: number): Promise<ShiftPlan | { error: string }> {
+    const r = await this.post<ShiftPlan>('/console/sos-ack', { driver_id: driverId, at });
+    return r.status === 200 ? r.body : { error: errorText(r) };
+  }
   /** The Mutterschutzgesetz in every driver's app (D-714). */
   async lawNotice(mother: boolean): Promise<{ mother_notice: boolean } | { error: string }> {
     const r = await this.post<{ mother_notice: boolean }>('/console/law-notice', { mother });
@@ -850,6 +855,13 @@ class LiveBridge {
       banFrom?: string | null;
       banUntil?: string | null;
       riskDoneAt?: string | null;
+      longProtect?: boolean;
+      banMaxMin?: number | null;
+      vocationalBlocks?: { from: string; to: string }[] | null;
+      youthRiskAt?: string | null;
+      parentalFrom?: string | null;
+      parentalUntil?: string | null;
+      exitDocs?: Partial<Record<'leave' | 'reference' | 'workcert' | 'taxcert', string | null>> | null;
     } = {},
   ): Promise<{ employment: Record<string, Employment>; after_exit?: { driver_id: string; day: string }[] } | { error: string }> {
     const r = await this.post<{ employment: Record<string, Employment>; after_exit?: { driver_id: string; day: string }[] }>('/console/employment', {
@@ -881,6 +893,13 @@ class LiveBridge {
       ...(more.banFrom !== undefined ? { ban_from: more.banFrom } : {}),
       ...(more.banUntil !== undefined ? { ban_until: more.banUntil } : {}),
       ...(more.riskDoneAt !== undefined ? { risk_done_at: more.riskDoneAt } : {}),
+      ...(more.longProtect !== undefined ? { long_protect: more.longProtect } : {}),
+      ...(more.banMaxMin !== undefined ? { ban_max_min: more.banMaxMin } : {}),
+      ...(more.vocationalBlocks !== undefined ? { vocational_blocks: more.vocationalBlocks } : {}),
+      ...(more.youthRiskAt !== undefined ? { youth_risk_at: more.youthRiskAt } : {}),
+      ...(more.parentalFrom !== undefined ? { parental_from: more.parentalFrom } : {}),
+      ...(more.parentalUntil !== undefined ? { parental_until: more.parentalUntil } : {}),
+      ...(more.exitDocs !== undefined ? { exit_docs: more.exitDocs } : {}),
     });
     return r.status === 200 ? r.body : { error: errorText(r) };
   }
@@ -1983,6 +2002,11 @@ export interface ShiftPlan {
   youth_authority?: string | null;
   /** The Mutterschutzgesetz in the app (D-714). */
   mother_notice?: boolean;
+  /** Emergency calls of 7 days (D-716), nursing breaks from the app in minutes per day (D-724). */
+  sos?: { driver_id: string; at: number; lat?: number; lng?: number; ack_at: number | null; ack_by: string | null }[];
+  nursing_log?: Record<string, Record<string, number>>;
+  /** Days at the vocational school, two weeks (D-735). */
+  vocational_week?: Record<string, { day: string; end: number | null }[]>;
   /** Opening hours of the restaurants for the printed week plan (D-675), free weeks to settle (D-663). */
   opening_hours?: { id: string; name: string; hours: Record<string, [number, number] | null> }[];
   settle_free?: Record<string, { from: string; to: string }[]>;
@@ -2039,6 +2063,15 @@ export interface Employment {
   banFrom?: string;
   banUntil?: string;
   riskDoneAt?: string;
+  /** 12 weeks after the birth (D-721), a partial ban (D-725), block lessons (D-726), the young people's risk assessment (D-727),
+   *  parental leave (D-722), the papers at the exit (D-723). */
+  longProtect?: boolean;
+  banMaxMin?: number;
+  vocationalBlocks?: { from: string; to: string }[];
+  youthRiskAt?: string;
+  parentalFrom?: string;
+  parentalUntil?: string;
+  exitDocs?: Partial<Record<'leave' | 'reference' | 'workcert' | 'taxcert', string>>;
 }
 /** One round of the integration management (D-678), with its talks (D-700). */
 export interface BemStep {
@@ -2052,7 +2085,20 @@ export interface BemStep {
 export interface ULists {
   month: string;
   u1: { driver_id: string; first_name: string; last_name: string; personnel_no: string | null; from: string; until: string; days: number; paid_days: number; paid_from: string | null; paid_to: string | null; paid_min?: number; paid_cents?: number }[];
-  u2: { driver_id: string; first_name: string; last_name: string; personnel_no: string | null; from: string; to: string; days: number; kind?: 'protect' | 'ban' }[];
+  u2: {
+    driver_id: string;
+    first_name: string;
+    last_name: string;
+    personnel_no: string | null;
+    from: string;
+    to: string;
+    days: number;
+    kind?: 'protect' | 'ban';
+    /** The pay of a ban estimated (D-719). */
+    avg_day_cents?: number;
+    pay_cents?: number;
+    base_months?: string[];
+  }[];
   block: { driver_id: string; first_name: string; last_name: string; personnel_no: string | null; min: number }[];
 }
 /** A wish of the leave round on paper (D-628), with the week that would fit instead (D-646). */

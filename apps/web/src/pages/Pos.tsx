@@ -50,6 +50,8 @@ export function PosPage() {
   }, [restaurant?.id, graphReady]);
   // until when orders are taken today (D-687), from the live API with the restaurant's key
   const [hours, setHours] = useState<{ last: number | null; open: boolean | null; next: { day: string; min: number } | null } | null>(null);
+  // the answer of a closed restaurant (D-730)
+  const [closedMsg, setClosedMsg] = useState('');
   const keyNow = meta?.live && restaurant ? liveBridge.keys[restaurant.id] : undefined;
   useEffect(() => {
     if (!viaLive || !keyNow) return setHours(null);
@@ -99,6 +101,13 @@ export function PosPage() {
       const r = await callFn<unknown>('/api/v1/orders', { body: payload, headers: { 'X-Api-Key': apiKey, 'Idempotency-Key': idemKey } });
       setSentBody(payload);
       if (r.status === 0) setNetError(errorText(r));
+      // closed (D-730): when orders go again, from the answer
+      const e = (r.body as { error?: { code?: string; message?: string; next_open?: { day: string; min: number } | null } } | null)?.error;
+      if (r.status === 409 && e?.code === 'closed') {
+        setHours((h) => ({ last: h?.last ?? null, open: false, next: e.next_open ?? null }));
+        const n = e.next_open;
+        setClosedMsg(`${e.message ?? 'Geschlossen.'}${n ? ` Wieder ab ${n.day.split('-').reverse().slice(0, 2).join('.')}. ${String(Math.floor(n.min / 60)).padStart(2, '0')}:${String(n.min % 60).padStart(2, '0')}.` : ''}`);
+      } else setClosedMsg('');
       setResult({ status: r.status, body: r.body, replayed: r.status === 200 });
       return;
     }
@@ -217,6 +226,11 @@ export function PosPage() {
             </p>
           )}
           <pre className="code">{`POST ${useLive ? FUNCTION_URL : ''}/api/v1/orders\nX-Api-Key: ${useLive ? `${apiKey.slice(0, 14)}…` : apiKey}\nIdempotency-Key: ${idemKey}\n\n${JSON.stringify(sentBody ?? body, null, 2)}`}</pre>
+          {closedMsg && (
+            <p className="small warn" data-testid="pos-closed">
+              {closedMsg}
+            </p>
+          )}
           <h4>Response</h4>
           {result ? (
             <>

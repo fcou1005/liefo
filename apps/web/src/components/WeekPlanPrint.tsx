@@ -114,6 +114,11 @@ export function WeekBoardTable({
 const WD = ['Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa', 'So'];
 const hm = (m: number) => (m % 60 ? `${Math.floor(m / 60)}:${String(m % 60).padStart(2, '0')}` : String(Math.floor(m / 60)));
 
+/** The special days of the week (D-731), e.g. ", 24.12. 11:30–14". */
+function specialText(hours: Record<string, [number, number] | null>, days: string[]): string {
+  const sp = Object.entries(hours).filter(([k]) => days.includes(k));
+  return sp.length ? `, ${sp.map(([k, v]) => `${k.slice(8, 10)}.${k.slice(5, 7)}. ${v ? `${hm(v[0])}–${hm(v[1])}` : 'zu'}`).join(', ')}` : '';
+}
 /** Opening hours in short (D-675): days with the same hours joined, e.g. "Mo–Fr 11–22, So Ruhetag, Feiertag Ruhetag". */
 function openingText(hours: Record<string, [number, number] | null>): string {
   const parts: string[] = [];
@@ -147,6 +152,7 @@ export function WeekPlanPrint({
   youth,
   authority,
   opening,
+  school,
 }: {
   days: string[];
   wishes: BoardWish[];
@@ -163,7 +169,10 @@ export function WeekPlanPrint({
   authority?: string | null;
   /** Opening hours of the restaurants (D-675). */
   opening?: { id: string; name: string; hours: Record<string, [number, number] | null> }[];
+  /** Days at the vocational school (D-735), with the end of lessons. */
+  school?: { name: string; days: { day: string; end: number | null }[] }[];
 }) {
+  const inWeek = (school ?? []).map((x) => ({ ...x, days: x.days.filter((d) => days.includes(d.day)) })).filter((x) => x.days.length);
   const anyOpen = open.some((o) => days.includes(o.day));
   return (
     <div className="statement" data-testid="weekplan-print">
@@ -189,7 +198,13 @@ export function WeekPlanPrint({
         {opening?.length ? (
           // the opening hours of the restaurants (D-675)
           <p data-testid="weekplan-opening">
-            Öffnungszeiten: {opening.map((o) => `${o.name} ${openingText(o.hours)}`).join(' · ')}
+            Öffnungszeiten: {opening.map((o) => `${o.name} ${openingText(o.hours)}${specialText(o.hours, days)}`).join(' · ')}
+          </p>
+        ) : null}
+        {inWeek.length ? (
+          // the days at the vocational school (D-735)
+          <p data-testid="weekplan-school">
+            Berufsschule: {inWeek.map((x) => `${x.name} ${x.days.map((d) => `${dayHead(d.day)}${d.end != null ? ` bis ${hm(d.end)}` : ''}`).join(', ')}`).join(' · ')}
           </p>
         ) : null}
         <footer>

@@ -126,6 +126,8 @@ interface TodayAlarm {
   record_gaps?: { day: string; driver_id: string; name: string; due: string }[];
   /** On leave today, half days with their half (D-607). */
   leave_today?: { name: string; half?: boolean | 'am' | 'pm' }[];
+  /** Emergency calls not seen yet (D-716). */
+  sos_open?: { driver_id: string; name: string; at: number; lat?: number; lng?: number }[];
 }
 
 const hm = (m: number) => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
@@ -234,6 +236,27 @@ export function TodayShifts() {
         <a href="#/dispatch?live=1">Zur Konsole</a>
       </p>
       {err && <p className="err small">{err}</p>}
+      {(view?.sos_open ?? []).length > 0 && (
+        // emergency calls (D-716): seen here, the driver's app says so
+        <div className="drv-sos-alarm" data-testid="alarm-sos">
+          {view!.sos_open!.map((x) => (
+            <p key={x.at} className="row-btns">
+              <b>NOTRUF {x.name}</b> {new Date(x.at).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Berlin' })}
+              {x.lat != null && (
+                <>
+                  {' '}
+                  <a href={`https://www.openstreetmap.org/?mlat=${x.lat}&mlon=${x.lng}#map=17/${x.lat}/${x.lng}`} target="_blank" rel="noreferrer">
+                    Standort
+                  </a>
+                </>
+              )}{' '}
+              <button className="btn small danger" onClick={() => void backupNow('/alarm/sos-ack', { driver_id: x.driver_id, at: x.at })} data-testid="alarm-sos-ack">
+                Gesehen, ich rufe an
+              </button>
+            </p>
+          ))}
+        </div>
+      )}
       {note && (
         <p className="small" data-testid="alarm-today-note">
           {note}
