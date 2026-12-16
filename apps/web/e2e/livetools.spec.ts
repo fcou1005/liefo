@@ -6072,3 +6072,164 @@ test('live tab: probes and positions, the dispatch phone, refund rates, the rest
   await claims.getByTestId('uclaim-page').first().screenshot({ path: 'test-results/uclaim-51.png' });
   await page.emulateMedia({ media: 'screen' });
 });
+
+test('live tab: protected drivers, orders kept, U1 with shares, breaks under 18, the holiday rest, stillbirth, net pay, part-time in parental leave, the certificate, an interim reference, BEM answers, carry kept, calls in the year account and the miscarriage in U2 (D-756 to D-774)', async ({ page }) => {
+  await page.addInitScript(() => {
+    window.print = () => undefined;
+  });
+  let rates: Record<string, number> = { 'AOK BW': 70 };
+  let sv: Record<string, number> = {};
+  const plan = () => ({
+    today: '2026-12-21',
+    wishes: [
+      { day: '2026-12-25', driver_id: 'drv_01', first_name: 'Lena', from_min: 600, to_min: 840, confirmed_from: null, confirmed_to: null, cancelled: false },
+      { day: '2026-12-23', driver_id: 'drv_02', first_name: 'Can', from_min: 600, to_min: 960, confirmed_from: null, confirmed_to: null, cancelled: false },
+      { day: '2026-12-24', driver_id: 'drv_03', first_name: 'Ida', from_min: 660, to_min: 900, confirmed_from: null, confirmed_to: null, cancelled: false },
+    ],
+    week: Array.from({ length: 7 }, (_, i) => ({ day: `2026-12-${String(21 + i).padStart(2, '0')}`, need: null })),
+    month_minutes: { drv_01: { driven_min: 600, planned_min: 300 }, drv_02: { driven_min: 1880, planned_min: 0 }, drv_03: { driven_min: 900, planned_min: 240 } },
+    employment: { drv_01: { due: '2027-03-01', delivered: '2026-12-20' }, drv_02: { entry: '2025-06-01', born: '2010-05' }, drv_03: { entry: '2024-03-01', parentalFrom: '2027-02-01', parentalUntil: '2027-07-31' } },
+    work_days: { drv_01: 4, drv_02: 3, drv_03: 5 },
+    bem_due: { drv_03: { days: 45, since: '2026-09-01' } },
+    leave_year: { drv_03: { year: 2026, per_week: 5, entitled: 20, taken: 10, sick_back: 0, carry: 4, carry_left: 4, carry_lapsed: 0, carry_until: '2027-12-31', left: 14, ranges: [] } },
+    protected: [
+      { driver_id: 'drv_01', until: '2027-04-20', why: ['nach der Entbindung (§ 17 MuSchG)'] },
+      { driver_id: 'drv_03', until: '2027-07-31', why: ['Elternzeit (§ 18 BEEG)'] },
+    ],
+    preorders: [{ id: 'k-pre', restaurant_id: 'rst_burgerwerk', send_at: Date.UTC(2026, 11, 22, 10) }],
+    u_rates: rates,
+    u_sv: sv,
+    settings: { max_shift_min: null, min_rest_min: null, law_rest_min: 660 },
+  });
+  const calls = await mockFunction(page, (path, body) => {
+    if (path === '/console/wishes') return plan();
+    if (path === '/console/u-rates') {
+      rates = { ...rates, [String(body.kasse)]: Number(body.u1_pct) };
+      sv = body.sv_pct ? { ...sv, [String(body.kasse)]: Number(body.sv_pct) } : sv;
+      return { u_rates: rates, u_sv: sv };
+    }
+    if (path === '/console/shift-confirm' && body.driver_id === 'drv_02')
+      return { ...plan(), push: { sent: 1, failed: 0 }, youth_break_hint: 'Unter 18: Pause 30 min, spätestens ab 14:30 (§ 11 JArbSchG), Schichtzeit mit Pausen höchstens 10 h (§ 12 JArbSchG).' };
+    if (path === '/console/shift-confirm')
+      return {
+        ...plan(),
+        push: { sent: 1, failed: 0 },
+        rest_suggest: { driver_id: 'drv_01', day: '2026-12-22', law: 'arbzg' },
+        rest_hint: 'Feiertagsarbeit: in den acht Wochen um diesen Feiertag einen Werktag freihalten (Ersatzruhetag, § 11 Abs. 3 ArbZG).',
+      };
+    if (path === '/console/employment') return { employment: { [String(body.driver_id)]: {} }, after_exit: [] };
+    if (path === '/console/driver-message') return { message: { id: 9, at: 1, text: String(body.text), read: false, choices: body.choices }, push: { sent: 1, failed: 0 } };
+    if (path === '/console/year-account')
+      return { year: 2026, name: 'Ida', personnel_no: null, months: [{ month: '2026-12', days: 3, hours: 12, work: 11.5, pay_cents: 18000, tips_cents: 0, topup_cents: 0, sick_days: 0, child_days: 0, leave_days: 0 }], sos: { calls: 2, probes: 1, acked: 2, ack_avg_min: 1.5 } };
+    if (path === '/console/reports')
+      return {
+        reports: [{ day: '2026-12-07', data: { day: '2026-12-07', orders: 8, delivered: 8, driverRows: [{ driverId: 'drv_02', name: 'Can', hours: 4, delivered: 8, perHour: 2, km: 20, emptyKmShare: 0.3, avgDeliveryMin: 30, onTimeShare: 1, complaints: 0, tipsCents: 0, payCents: 6000, breakMin: 0, firstStartMin: 660, cashCents: null, handedCents: null }], shiftPlan: [] } }],
+        acks: [],
+      };
+    if (path === '/console/u-lists')
+      return {
+        month: body.month,
+        u1: [],
+        u2: [{ driver_id: 'drv_03', first_name: 'Ida', last_name: '', personnel_no: null, from: '2026-12-01', to: '2027-01-12', days: 31, kind: 'miscarriage', kasse: 'TK', net_day_cents: 3000, avg_day_cents: 1700, pay_cents: 52700, base_months: ['2026-08', '2026-09', '2026-10'], pay_source: 'real', refund_cents: 52700 }],
+        block: [],
+      };
+    return undefined;
+  });
+  await page.clock.install({ time: new Date('2026-12-21T15:00:00Z') });
+  await startLive(page);
+  await expect(page.getByTestId('live-status')).toHaveText('live');
+  await page.getByTestId('wishes-load').click();
+  // who may not be dismissed (D-767), orders kept for the opening (D-773)
+  await expect(page.getByTestId('protected-list')).toHaveText('Kündigungsschutz: Lena bis 20.04. (nach der Entbindung (§ 17 MuSchG)) · Ida bis 31.07. (Elternzeit (§ 18 BEEG))');
+  await expect(page.getByTestId('preorders-line')).toHaveText('Vorbestellungen: 1, ab Di., 22.12., 11:00 an die Disposition');
+  await page.getByTestId('protected-list').screenshot({ path: 'test-results/protected-52.png' });
+  // U1 with the employer's shares (D-772)
+  const ur = page.getByTestId('u-rates');
+  await ur.locator('summary').click();
+  await ur.getByTestId('u-rate-kasse').fill('AOK BW');
+  await ur.getByTestId('u-rate-sv').fill('20');
+  await ur.getByTestId('u-rate-save').click();
+  await expect(ur.getByTestId('u-rate')).toHaveText('AOK BW 70 % + 20 % AG-Anteile ×');
+  expect(calls.filter((c) => c.path === '/console/u-rates').at(-1)?.body).toMatchObject({ kasse: 'AOK BW', u1_pct: 70, sv_pct: 20 });
+  await ur.screenshot({ path: 'test-results/u-rates-52.png' });
+  // a break under 18 (D-765), the rest day after a holiday (D-766)
+  await page.getByTestId('wish-row').filter({ hasText: 'Can' }).getByTestId('shift-confirm').click();
+  await expect(page.getByTestId('shift-note')).toContainText('Unter 18: Pause 30 min, spätestens ab 14:30 (§ 11 JArbSchG)');
+  const lenaRow = page.getByTestId('wish-row').filter({ hasText: 'Lena' });
+  await lenaRow.getByTestId('shift-confirm').click();
+  await expect(lenaRow.getByTestId('rest-suggest')).toContainText('Ersatzruhetag für den Feiertag fehlt (§ 11 Abs. 3 ArbZG): Di., 22.12. frei geben');
+  await expect(page.getByTestId('shift-note')).toContainText('Feiertagsarbeit: in den acht Wochen');
+  await lenaRow.getByTestId('rest-suggest').screenshot({ path: 'test-results/rest-holiday-52.png' });
+  // a stillbirth and the net pay for the supplement (D-761, D-762)
+  await page.getByTestId('driver-search').fill('Lena');
+  let card = page.getByTestId('month-hours');
+  await card.getByTestId('driver-stillbirth').check();
+  await expect(card.getByTestId('driver-net-base')).toContainText('10/2026');
+  for (const [i, v] of ['2.100,00', '2.170,00', '2.170,00'].entries()) await card.getByTestId(`driver-net-base-${i}`).fill(v);
+  await card.getByTestId('driver-employment-save').click();
+  await expect
+    .poll(() => calls.filter((c) => c.path === '/console/employment').at(-1)?.body)
+    .toMatchObject({
+      driver_id: 'drv_01',
+      delivered: '2026-12-20',
+      stillbirth: true,
+      mother_net_base: [
+        { month: '2026-10', cents: 210000 },
+        { month: '2026-11', cents: 217000 },
+        { month: '2026-12', cents: 217000 },
+      ],
+    });
+  const wide = async (testId: string, path: string) => {
+    const c = (await card.boundingBox())!;
+    const e = (await card.getByTestId(testId).boundingBox())!;
+    await page.screenshot({ path, clip: { x: c.x, y: e.y - 6, width: c.width, height: e.height + 12 } });
+  };
+  await wide('driver-net-base', 'test-results/net-base-52.png');
+  // part-time in parental leave, the certificate, an interim reference (D-759, D-763, D-771); carry kept (D-760); BEM by message (D-764)
+  await page.getByTestId('driver-search').fill('Ida');
+  card = page.getByTestId('month-hours');
+  await expect(card.getByTestId('driver-leave-carry-info')).toContainText('davon noch 4 bis Fr., 31.12.2027 (Mutterschutz/Elternzeit');
+  await card.getByTestId('driver-parental-asked').fill('2026-12-01');
+  await card.getByTestId('driver-parental-week-h').fill('15');
+  await expect(card.getByTestId('driver-parental-no-cut')).toHaveText('Teilzeit bei uns: keine Urlaubskürzung (§ 17 Abs. 1 Satz 2 BEEG). ');
+  await card.getByTestId('driver-employment-save').click();
+  await expect.poll(() => calls.filter((c) => c.path === '/console/employment').at(-1)?.body).toMatchObject({ driver_id: 'drv_03', parental_asked: '2026-12-01', parental_week_min: 900 });
+  await wide('driver-parental-extra', 'test-results/parental-extra-52.png');
+  await card.getByTestId('driver-parental-cert').click();
+  const cert = page.getByTestId('parental-cert-print');
+  await expect(cert.getByTestId('parental-cert-parts')).toHaveText('vom 01.02.2027 bis 31.07.2027 (verlangt am 01.12.2026)');
+  await expect(cert).toContainText('in Teilzeit mit 15 Stunden in der Woche');
+  await page.setViewportSize({ width: 800, height: 1100 });
+  await page.emulateMedia({ media: 'print' });
+  await cert.screenshot({ path: 'test-results/parental-cert-52.png' });
+  await page.emulateMedia({ media: 'screen' });
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await card.getByTestId('driver-interim-grade').selectOption('1');
+  await card.getByTestId('driver-reference-interim').click();
+  const ref = page.getByTestId('reference-print');
+  await expect(ref.locator('h1')).toHaveText('Zwischenzeugnis');
+  await expect(ref.getByTestId('reference-work')).toHaveText('Ida erledigt die übertragenen Aufgaben stets zu unserer vollsten Zufriedenheit. Die Auslieferungen erfolgen zuverlässig und sorgfältig.');
+  await expect(ref).toContainText('ist seit dem 01.03.2024 in unserem Betrieb');
+  await expect(ref).toContainText('Zu den Aufgaben gehören:');
+  await page.setViewportSize({ width: 800, height: 1100 });
+  await page.emulateMedia({ media: 'print' });
+  await ref.screenshot({ path: 'test-results/interim-52.png' });
+  await page.emulateMedia({ media: 'screen' });
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await card.getByTestId('driver-bem-at').fill('2027-01-12T10:00');
+  await card.getByTestId('driver-bem-invite').click();
+  await expect.poll(() => calls.filter((c) => c.path === '/console/driver-message').at(-1)?.body).toMatchObject({ driver_id: 'drv_03', kind: 'bem', choices: ['Termin passt', 'Anderer Termin', 'Kein BEM'] });
+  // calls in the year account (D-774)
+  await card.getByTestId('driver-year-account-go').click();
+  await expect(page.getByTestId('year-account-sos')).toHaveText('Notrufe 2, davon quittiert 2 (im Schnitt nach 1,5 min) · Proben 1');
+  // the miscarriage in U2 with the supplement from the net pay (D-757, D-762)
+  await page.getByTestId('reports-load').click();
+  await page.getByTestId('payroll-ulists-print').click();
+  const claim = page.getByTestId('uclaim-print').getByTestId('uclaim-page').first();
+  await expect(claim.locator('h1')).toHaveText('Erstattung U2 – Zuschuss zum Mutterschaftsgeld (Schutzfrist nach Fehlgeburt)');
+  await expect(claim).toContainText('Zuschuss: Netto 30,00 € je Kalendertag der drei Monate vor der Schutzfrist abzüglich 13 € (§ 20 MuSchG)');
+  await page.setViewportSize({ width: 800, height: 1100 });
+  await page.emulateMedia({ media: 'print' });
+  await claim.screenshot({ path: 'test-results/uclaim-52.png' });
+  await page.emulateMedia({ media: 'screen' });
+});

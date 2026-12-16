@@ -52,21 +52,8 @@ export function PosPage() {
   const [hours, setHours] = useState<{ last: number | null; open: boolean | null; next: { day: string; min: number } | null } | null>(null);
   // the answer of a closed restaurant (D-730)
   const [closedMsg, setClosedMsg] = useState('');
-  // orders kept for when it opens again (D-755): sent by this page at that time, so it stays open
-  const [preorders, setPreorders] = useState<{ id: string; sendAt: number; label: string; body: Record<string, unknown>; key: string; state: 'wartet' | 'gesendet' | string }[]>([]);
-  useEffect(() => {
-    const due = preorders.filter((x) => x.state === 'wartet' && x.sendAt <= Date.now());
-    const t = window.setInterval(() => setPreorders((l) => [...l]), 30_000);
-    for (const x of due) {
-      const { __key: _k, ...kept } = x.body;
-      const body = { ...kept, ordered_at: new Date().toISOString(), promised_at: new Date(Date.now() + promise * 60_000).toISOString() };
-      setPreorders((l) => l.map((y) => (y.id === x.id ? { ...y, state: 'sendet …' } : y)));
-      void callFn<unknown>('/api/v1/orders', { body, headers: { 'X-Api-Key': String(x.body.__key ?? ''), 'Idempotency-Key': x.key } }).then((r) =>
-        setPreorders((l) => l.map((y) => (y.id === x.id ? { ...y, state: r.status === 200 || r.status === 201 ? 'gesendet' : `Fehler ${r.status}` } : y))),
-      );
-    }
-    return () => window.clearInterval(t);
-  }, [preorders, promise]);
+  // the order kept on the server for the opening (D-773), sent there when it opens
+  const [preorders, setPreorders] = useState<{ id: string; label: string }[]>([]);
   const keyNow = meta?.live && restaurant ? liveBridge.keys[restaurant.id] : undefined;
   useEffect(() => {
     if (!viaLive || !keyNow) return setHours(null);
@@ -245,17 +232,19 @@ export function PosPage() {
             <p className="small warn" data-testid="pos-closed">
               {closedMsg}{' '}
               {useLive && hours?.next && items.length > 0 && (
-                // keep it for the opening (D-755)
+                // kept on the server for the opening (D-773): it goes to the dispatch then, this page may close
                 <button
                   className="btn small"
                   onClick={() => {
                     const n = hours.next!;
                     const label = `${n.day.split('-').reverse().slice(0, 2).join('.')}. ${String(Math.floor(n.min / 60)).padStart(2, '0')}:${String(n.min % 60).padStart(2, '0')}`;
-                    const { ordered_at: _o, promised_at: _p, ...rest } = body;
-                    setPreorders((l) => [...l, { id: externalId, sendAt: berlinMs(n.day, n.min), label, body: { ...rest, __key: apiKey }, key: uuid(), state: 'wartet' }]);
-                    setIdemKey(uuid());
-                    setExternalId(`POS-${Math.floor(Math.random() * 90000 + 10000)}`);
-                    setClosedMsg(`Vorbestellung für ${label} gemerkt – diese Seite sendet sie dann; offen lassen.`);
+                    void callFn<{ status?: string; message?: string; error?: { message?: string } }>('/api/v1/orders', { body: { ...body, preorder: true }, headers: { 'X-Api-Key': apiKey, 'Idempotency-Key': idemKey } }).then((r) => {
+                      if (r.status !== 202) return setClosedMsg(r.body?.error?.message ?? `HTTP ${r.status}`);
+                      setPreorders((l) => [...l, { id: externalId, label }]);
+                      setIdemKey(uuid());
+                      setExternalId(`POS-${Math.floor(Math.random() * 90000 + 10000)}`);
+                      setClosedMsg(r.body?.message ?? `Vorbestellung für ${label} gespeichert.`);
+                    });
                   }}
                   data-testid="pos-preorder"
                 >
@@ -268,7 +257,7 @@ export function PosPage() {
             <ul className="small" data-testid="pos-preorders">
               {preorders.map((x) => (
                 <li key={x.id}>
-                  {x.id} für {x.label}: {x.state}
+                  {x.id} für {x.label}: beim Server gespeichert
                 </li>
               ))}
             </ul>
@@ -294,11 +283,4 @@ export function PosPage() {
       </main>
     </div>
   );
-}
-
-/** A Berlin wall time as epoch milliseconds (D-755). */
-function berlinMs(day: string, min: number): number {
-  const guess = Date.parse(`${day}T00:00:00Z`) + min * 60_000;
-  const wall = new Date(guess).toLocaleString('sv-SE', { timeZone: 'Europe/Berlin' }).replace(' ', 'T');
-  return guess - (Date.parse(`${wall}Z`) - guess);
 }

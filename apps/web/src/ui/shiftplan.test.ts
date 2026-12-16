@@ -1,7 +1,7 @@
 import { Store, type Shift } from '@liefo/engine';
 import { describe, expect, it } from 'vitest';
 import { euro } from './format';
-import { askResultText, breakHint, checkinText, checkinVia, coverDraft, coverDrafts, driverCardLines, partSuggestion, routesText, skipText, startRows, asksText, bonusExperience, callsText, coverCell, cellStatus, plannedFactor, previewText, rainText, weekAskText, confirmedExtra, hourCounts, needDiff, projectedPay, proposePlan, quietAnswers, reliabilityText, instructionCount, samePersonnelNo, childSickLimit, minijobCap, vacationDays, overWeekLaw, bonusRateNote, yearPay, leaveTakenDays, leaveCost, leaveRuleNote, yearOverCap, bonusCalendar, minijobForecast, ruleProblems, specialGapText, unreliable, weekMinutes, weekStartOf, yearChange, youthNotice, midijobHint, termsLeaveDays, probationNoticeEnd, workCertMonths, wageChangePages, nursingNote, uListsCsv, maternityMonths, noDismissal, parentalMonths, specialDays, payBaseMonths, icsBlocks, type PlanWish } from './shiftplan';
+import { askResultText, breakHint, checkinText, checkinVia, coverDraft, coverDrafts, driverCardLines, partSuggestion, routesText, skipText, startRows, asksText, bonusExperience, callsText, coverCell, cellStatus, plannedFactor, previewText, rainText, weekAskText, confirmedExtra, hourCounts, needDiff, projectedPay, proposePlan, quietAnswers, reliabilityText, instructionCount, samePersonnelNo, childSickLimit, minijobCap, vacationDays, overWeekLaw, bonusRateNote, yearPay, leaveTakenDays, leaveCost, leaveRuleNote, yearOverCap, bonusCalendar, minijobForecast, ruleProblems, specialGapText, unreliable, weekMinutes, weekStartOf, yearChange, youthNotice, midijobHint, termsLeaveDays, probationNoticeEnd, workCertMonths, wageChangePages, nursingNote, uListsCsv, maternityMonths, noDismissal, parentalMonths, specialDays, payBaseMonths, netBaseMonths, icsBlocks, type PlanWish } from './shiftplan';
 
 const wish = (driver_id: string, from_min: number, to_min: number, more: Partial<PlanWish> = {}): PlanWish => ({
   day: '2026-12-10',
@@ -713,5 +713,13 @@ describe('the turn of the year for pay and the notice for drivers under 18 (D-61
       block: [],
     });
     expect(csv.split('\r\n').slice(1, 3).map((r) => r.split(';').slice(-4).join(';'))).toEqual([';;AOK BW;97,30', '18,00;Lohnbüro;TK;18,00']);
+  });
+
+  it('counts to the end of the week, names the net months and the miscarriage in U2 (D-756, D-757, D-762)', () => {
+    // to the end of the eighth week (D-756)
+    expect([noDismissal({ due: '2027-03-01' }, '2027-07-01'), noDismissal({ due: '2027-03-01' }, '2027-07-02')]).toEqual(['2027-07-01', null]);
+    expect(netBaseMonths('2027-03-01')).toEqual(['2026-10', '2026-11', '2026-12']);
+    const csv = uListsCsv({ month: '2026-12', u1: [], u2: [{ first_name: 'Ida', last_name: '', personnel_no: null, from: '2026-12-01', to: '2027-01-12', days: 31, kind: 'miscarriage' }], block: [] });
+    expect(csv.split('\r\n')[1]?.startsWith('U2 Schutzfrist (Fehlgeburt);;Ida;01.12.2026;12.01.2027;31')).toBe(true);
   });
 });

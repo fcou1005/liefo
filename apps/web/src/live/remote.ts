@@ -894,6 +894,8 @@ export interface DriverPlan {
   nursing?: { until: string; open_from: number | null; today_min: number; remind?: boolean };
   /** The dispatch's phone for a text or call without data (D-740). */
   dispatch_phone?: string;
+  /** No probe of the emergency call for 30 days (D-769). */
+  sos_probe_due?: boolean;
   offers?: SwapOffer[];
   /** Shifts the dispatcher offers to all (D-146); `mine` waits for approval. */
   open_shifts?: {

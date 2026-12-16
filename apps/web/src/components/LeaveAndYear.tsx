@@ -982,6 +982,13 @@ export function YearAccountPrint({ account, at }: { account: YearAccount; at: nu
             </tr>
           </tbody>
         </table>
+        {account.sos && account.sos.calls + account.sos.probes > 0 && (
+          // emergency calls of the year (D-774)
+          <p data-testid="year-account-sos">
+            Notrufe {account.sos.calls}, davon quittiert {account.sos.acked}
+            {account.sos.ack_avg_min != null ? ` (im Schnitt nach ${String(account.sos.ack_avg_min).replace('.', ',')} min)` : ''} · Proben {account.sos.probes}
+          </p>
+        )}
         <p>Aus den Tagesberichten nach App-Tarif; Krank in gemeldeten Kalendertagen; Aufstockung geschätzt wie die Lohn-CSV. Keine Lohnabrechnung.</p>
         <footer>Erstellt {new Intl.DateTimeFormat('de-DE', { timeZone: 'Europe/Berlin', day: '2-digit', month: '2-digit', year: 'numeric' }).format(at)} aus Liefo.</footer>
       </section>

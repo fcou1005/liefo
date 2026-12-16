@@ -14,12 +14,15 @@ export const REFERENCE_GRADES = {
 } as const;
 
 /** The sentences on work and conduct of a grade (D-734), to change before printing (D-746). */
-export function referenceTexts(name: string, grade: 1 | 2 | 3 | 4): { work: string; conduct: string } {
+export function referenceTexts(name: string, grade: 1 | 2 | 3 | 4, interim = false): { work: string; conduct: string } {
   const g = REFERENCE_GRADES[grade];
-  return {
-    work: `${name} erledigte die übertragenen Aufgaben ${g.work}. Die Auslieferungen erfolgten zuverlässig und sorgfältig.`,
-    conduct: `Das Verhalten gegenüber Vorgesetzten, Kollegen und Kundschaft war ${g.conduct}.`,
-  };
+  // in the present for an interim reference (D-771)
+  return interim
+    ? { work: `${name} erledigt die übertragenen Aufgaben ${g.work}. Die Auslieferungen erfolgen zuverlässig und sorgfältig.`, conduct: `Das Verhalten gegenüber Vorgesetzten, Kollegen und Kundschaft ist ${g.conduct}.` }
+    : {
+        work: `${name} erledigte die übertragenen Aufgaben ${g.work}. Die Auslieferungen erfolgten zuverlässig und sorgfältig.`,
+        conduct: `Das Verhalten gegenüber Vorgesetzten, Kollegen und Kundschaft war ${g.conduct}.`,
+      };
 }
 
 export function ReferencePrint({
@@ -29,11 +32,14 @@ export function ReferencePrint({
   vehicle,
   grade,
   texts,
+  interim,
   generatedAt,
 }: {
   name: string;
   entry: string | null;
-  exit: string;
+  exit: string | null;
+  /** An interim reference while employed (D-771), e.g. before parental leave. */
+  interim?: boolean;
   vehicle: string | null;
   /** A qualified reference (D-734): 1 to 4, else the simple one. */
   grade?: 1 | 2 | 3 | 4 | null;
@@ -41,19 +47,21 @@ export function ReferencePrint({
   texts?: { work: string; conduct: string } | null;
   generatedAt: number;
 }) {
-  const g = grade ? (texts ?? referenceTexts(name, grade)) : null;
+  const g = grade ? (texts ?? referenceTexts(name, grade, interim)) : null;
   return (
     <div className="statement" data-testid="reference-print">
       <section className="st-page">
         <header>
           <div className="st-brand">Liefo · Vorlage</div>
-          <h1>{g ? 'Qualifiziertes Arbeitszeugnis' : 'Arbeitszeugnis'}</h1>
+          <h1>{interim ? 'Zwischenzeugnis' : g ? 'Qualifiziertes Arbeitszeugnis' : 'Arbeitszeugnis'}</h1>
           <p>Arbeitgeber (Briefkopf) {line}</p>
         </header>
         <p>
-          {name}, geboren am {line}, war {entry ? `vom ${dmy(entry)}` : `seit ${line}`} bis zum {dmy(exit)} in unserem Betrieb als Auslieferungsfahrer/in beschäftigt.
+          {interim
+            ? `${name}, geboren am ${line}, ist ${entry ? `seit dem ${dmy(entry)}` : `seit ${line}`} in unserem Betrieb als Auslieferungsfahrer/in beschäftigt.`
+            : `${name}, geboren am ${line}, war ${entry ? `vom ${dmy(entry)}` : `seit ${line}`} bis zum ${dmy(exit ?? '')} in unserem Betrieb als Auslieferungsfahrer/in beschäftigt.`}
         </p>
-        <p>Zu den Aufgaben gehörten:</p>
+        <p>Zu den Aufgaben {interim ? 'gehören' : 'gehörten'}:</p>
         <ul>
           <li>Abholung der Bestellungen in den Partnerrestaurants und Zustellung an die Kundschaft{vehicle ? ` mit ${vehicle}` : ''}</li>
           <li>Übergabe der Bestellungen, auch mit Barzahlung und Abrechnung des Bargelds</li>
@@ -65,7 +73,11 @@ export function ReferencePrint({
           <>
             <p data-testid="reference-work">{g.work}</p>
             <p data-testid="reference-conduct">{g.conduct}</p>
-            <p>Wir bedanken uns für die Zusammenarbeit und wünschen für die Zukunft alles Gute.</p>
+            <p data-testid="reference-close">
+              {interim
+                ? 'Dieses Zwischenzeugnis erstellen wir auf Wunsch vor der Elternzeit. Wir freuen uns auf die weitere Zusammenarbeit.'
+                : 'Wir bedanken uns für die Zusammenarbeit und wünschen für die Zukunft alles Gute.'}
+            </p>
           </>
         )}
         <p>

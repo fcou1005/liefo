@@ -1588,3 +1588,43 @@ Die Spalten und die Tabelle kommen mit `20261210000001_bonus_free_swap.sql` (bis
 
 **D-755 Vorbestellung bei „geschlossen“.** Lehnt die API mit `closed` ab, merkt die Kasse die Bestellung für `next_open` und sendet sie dann selbst; die Seite muss offen bleiben.
 
+
+**D-756 Schutzfrist bis zum Ende der Woche.** Die Schutzfrist nach der Geburt endet mit dem letzten Tag der achten bzw. zwölften Woche (56/84 Tage nach dem Tag der Geburt, `afterBirthDays`); Kündigungsschutz und Listen rechnen damit (§ 3 Abs. 2 MuSchG).
+
+**D-757 Fehlgeburt in der U2-Liste.** Die Schutzfrist nach einer Fehlgeburt steht in U2 als eigene Art und im Antrag als „Schutzfrist nach Fehlgeburt“ (`kind: 'miscarriage'`, § 3 Abs. 5 MuSchG).
+
+**D-758 Unfallanzeige.** Ist ein Fahrer nach einem echten Notruf mehr als drei Tage krank, erinnern die Alarm-Handys einmal an die Unfallanzeige und die Prüfung zeigt sie offen (`accidentDue`, `|accident|<Tag>`, § 193 SGB VII).
+
+**D-759 Teilzeit in Elternzeit.** Stunden je Woche bei uns in der Elternzeit: dann keine Abwesenheit, keine Urlaubskürzung (409 `part_time`), und die Bestätigung nennt Wochen über dem Vereinbarten mit der 32-Stunden-Grenze (`parentalWeekMin`, § 15 Abs. 4, § 17 Abs. 1 Satz 2 BEEG).
+
+**D-760 Resturlaub nach Mutterschutz und Elternzeit.** Fiel die Schutzfrist oder Elternzeit ins Jahr, bleibt der Rest bis Ende des Folgejahres nach ihrem Ende; keine Verfallserinnerung zum 31.03. (`carryKeepUntil`, `carry_until`, § 24 MuSchG, § 17 Abs. 2 BEEG).
+
+**D-761 Totgeburt.** Häkchen neben dem Tag der Geburt; ab der dritten Woche danach fragt die Bestätigung nach ihrem ausdrücklichen Verlangen und dem ärztlichen Zeugnis statt zu sperren (`stillbirth`, § 3 Abs. 4 MuSchG).
+
+**D-762 Zuschuss zum Mutterschaftsgeld aus dem Netto.** Das Netto der drei abgerechneten Monate vor der Schutzfrist rechnet den Zuschuss je Kalendertag über 13 €; U2 nennt ihn als echte Zahl (`motherNetBase`, `netBaseMonths`, `motherSupplementDay`, § 20 MuSchG).
+
+**D-763 Elternzeitbescheinigung.** Die Fahrerkarte druckt die Abschnitte der Elternzeit mit dem Tag des Verlangens und der Teilzeit (`ParentalCertPrint`, § 16 Abs. 1 Satz 8 BEEG).
+
+**D-764 BEM-Antwort übernommen.** Eine Einladung zum BEM trägt die Art; „Termin passt“ bzw. „Kein BEM“ wird als Zustimmung oder Ablehnung in die BEM-Runde geschrieben (`kind: 'bem'`).
+
+**D-765 Pausen unter 18.** Bestätigte Schichten Jugendlicher nennen die Pause (30 min spätestens nach 4,5 h) und die Schichtzeit von höchstens 10 h (`youth_break_hint`, §§ 11, 12 JArbSchG).
+
+**D-766 Ersatzruhetag für Feiertage.** Wie beim Sonntag: Arbeit an einem Feiertag auf einem Werktag braucht einen freien Werktag in den acht Wochen um ihn; Hinweis und Vorschlag, keine Sperre (`holidayRestMissing`, § 11 Abs. 3 ArbZG).
+
+**D-767 Kündigungsschutz-Liste.** Der Plan zeigt, wer bis wann nicht gekündigt werden darf: Schwangerschaft, nach der Geburt oder Fehlgeburt, Elternzeit (`protected`, `dismissalWhy`, § 17 MuSchG, § 18 BEEG).
+
+**D-768 Stillpause als Push.** Der Hinweis aus D-743 kommt auch als Push aufs Handy, einmal je Abschnitt (`nursingDueSince`, `nursingPushed`, § 7 Abs. 2 MuSchG).
+
+**D-769 Notruf-Probe.** Hat der Fahrer 30 Tage nicht geprobt und heute eine Schicht, schlägt die App einen Probe-Alarm vor (`sos_probe_due`, `sosProbeAt`).
+
+**D-770 Unterweisung je Fahrzeug.** Die Vorlage für Jugendliche bekommt einen Satz zum zugeordneten Fahrzeug (`youthInstructionText`, § 29 JArbSchG).
+
+**D-771 Zwischenzeugnis.** Vor der Elternzeit druckt die Fahrerkarte ein Zwischenzeugnis im Präsens ohne Austritt (`ReferencePrint interim`).
+
+**D-772 U1 mit Arbeitgeberanteilen.** Je Kasse ein Pauschsatz für die Arbeitgeberanteile, wenn die Satzung sie miterstattet; die U1-Erstattung rechnet ihn mit (`sv_pct`, `u_sv`).
+
+**D-773 Vorbestellung beim Server.** `preorder: true` bei geschlossenem Restaurant speichert die Bestellung (202 `preordered`) und die Function stellt sie zur Öffnung selbst in die Disposition; die Kasse muss nicht offen bleiben (`ops.preorders`, `flushPreorders`).
+
+**D-774 Notrufe im Jahreskonto.** Das Jahreskonto nennt Notrufe, quittierte, Minuten bis zur Quittung und Proben (`sosYear`, `year-account.sos`).
+
+**D-775 Austrittspapiere an den Fahrer.** Wird eine Unterlage zum Austritt als übergeben vermerkt, bekommt der Fahrer eine Nachricht mit Push (`exitDocs`).

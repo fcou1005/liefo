@@ -1204,6 +1204,33 @@ function SosButton() {
 }
 
 /** Nursing breaks from the app (D-724): start and end, today's minutes; paid, not made up (§ 7, § 23 MuSchG). */
+/** No probe of the emergency call for 30 days (D-769): one tap tests it, the dispatch only acknowledges. */
+function SosProbeDue() {
+  const [msg, setMsg] = useState('');
+  const [busy, setBusy] = useState(false);
+  return (
+    <p className="small" style={{ margin: '6px 12px' }} data-testid="driver-sos-probe-due">
+      {msg || tr('Notruf seit 30 Tagen nicht geprobt – einmal testen, ob er ankommt?')}{' '}
+      {!msg && (
+        <button
+          className="btn small"
+          disabled={busy}
+          onClick={() => {
+            setBusy(true);
+            void remote.sos(undefined, true).then((r) => {
+              setBusy(false);
+              setMsg('error' in r ? r.error : r.sent ? tr('Probe-Alarm gesendet – wartet auf Quittung der Disposition.') : tr('Kein Alarm-Handy erreicht – ruf 112/110 oder die Disposition direkt an.'));
+            });
+          }}
+          data-testid="driver-sos-probe-go"
+        >
+          {tr('Probe-Alarm')}
+        </button>
+      )}
+    </p>
+  );
+}
+
 function NursingBreak({ n }: { n: { until: string; open_from: number | null; today_min: number; remind?: boolean } }) {
   useLang();
   const [state, setState] = useState({ open_from: n.open_from, today_min: n.today_min });
@@ -1766,6 +1793,7 @@ function ShiftWishes() {
     {plan?.welcome && <WelcomeCard welcome={plan.welcome} apply={apply} />}
     {/* nursing breaks, where she sees them at once (D-724) */}
     {plan?.nursing && <NursingBreak n={plan.nursing} />}
+    {plan?.sos_probe_due && <SosProbeDue />}
     <SickButton apply={apply} away={!!plan?.away_today} auDue={plan?.au_due} inLeave={(plan?.leave_soon ?? []).some((r) => r.from <= berlinToday() && r.to >= berlinToday())} childSick={plan?.child_sick} />
     {coming.length > 0 && (
       <div className="drv-special" data-testid="driver-special">

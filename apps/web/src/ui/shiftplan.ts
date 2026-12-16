@@ -951,7 +951,8 @@ export function noDismissal(
   const birth = e?.delivered ?? e?.due;
   if (birth) {
     const early = e!.delivered && e!.due && e!.delivered < e!.due ? Math.min(Math.round((Date.parse(e!.due) - Date.parse(e!.delivered)) / 86_400_000), 42) : 0;
-    const after = addDay(birth, (e!.longProtect ? 83 : 55) + early);
+    // to the end of the eighth (twelfth) week (D-756)
+    const after = addDay(birth, (e!.longProtect ? 84 : 56) + early);
     const m = [plusMonths(birth, 4), after, e!.protectUntil ?? ''].sort().pop()!;
     if (day <= m) ends.push(m);
   }
@@ -964,6 +965,12 @@ export function noDismissal(
     if (day >= (p.asked && p.asked > earliest ? p.asked : earliest) && day <= p.until) ends.push(p.until);
   }
   return ends.sort().pop() ?? null;
+}
+
+/** The three months of net pay before the protective period (D-762), § 20 MuSchG: before the month six weeks before the birth. */
+export function netBaseMonths(due: string): string[] {
+  const begin = addDay(due, -42).slice(0, 7);
+  return [3, 2, 1].map((k) => plusMonths(`${begin}-01`, -k).slice(0, 7));
 }
 
 /** The three months of pay before the pregnancy (D-741), § 21 (1) MuSchG: before the month about 280 days before the birth. */
@@ -1057,7 +1064,7 @@ export function uListsCsv(l: {
     refund_pct?: number | null;
     refund_cents?: number | null;
   }[];
-  u2: { first_name: string; last_name: string; personnel_no: string | null; from: string; to: string; days: number; kind?: 'protect' | 'ban'; pay_cents?: number; pay_source?: 'real' | 'estimate'; kasse?: string | null; refund_cents?: number }[];
+  u2: { first_name: string; last_name: string; personnel_no: string | null; from: string; to: string; days: number; kind?: 'protect' | 'ban' | 'miscarriage'; pay_cents?: number; pay_source?: 'real' | 'estimate'; kasse?: string | null; refund_cents?: number }[];
   block: { first_name: string; last_name: string; personnel_no: string | null; min: number }[];
 }): string {
   const eur = (c: number | null | undefined) => (c != null ? (c / 100).toFixed(2).replace('.', ',') : '');
@@ -1072,7 +1079,8 @@ export function uListsCsv(l: {
   // with the Mutterschutzlohn estimated from the months before the pregnancy (D-719)
   for (const x of l.u2)
     rows.push([
-      x.kind === 'ban' ? 'U2 Beschäftigungsverbot' : 'U2 Schutzfrist',
+      // the miscarriage on its own (D-757)
+      x.kind === 'ban' ? 'U2 Beschäftigungsverbot' : x.kind === 'miscarriage' ? 'U2 Schutzfrist (Fehlgeburt)' : 'U2 Schutzfrist',
       x.personnel_no ?? '',
       `${x.first_name} ${x.last_name}`.trim(),
       dmy(x.from),

@@ -431,6 +431,7 @@ const TEXTS: Record<string, [string, string, string]> = {
   'Disposition anrufen': ['Call dispatch', 'Sevk merkezini ara', 'اتصل بالإرسال'],
   'Prüft, ob der Notruf ankommt; die Disposition quittiert nur.': ['Checks that the emergency call arrives; dispatch only acknowledges.', 'Acil çağrının ulaştığını kontrol eder; sevk merkezi yalnızca onaylar.', 'يتحقق من وصول نداء الطوارئ؛ الإرسال يؤكد فقط.'],
   'Probe-Alarm': ['Test alarm', 'Deneme alarmı', 'إنذار تجريبي'],
+  'Notruf seit 30 Tagen nicht geprobt – einmal testen, ob er ankommt?': ['Emergency call not tested for 30 days – test once that it arrives?', 'Acil çağrı 30 gündür denenmedi – ulaştığını bir kez test et?', 'لم يُختبر نداء الطوارئ منذ 30 يوماً – اختبره مرة للتأكد من وصوله؟'],
   'Meinen Standort 15 Minuten lang jede Minute teilen': ['Share my location every minute for 15 minutes', 'Konumumu 15 dakika boyunca her dakika paylaş', 'مشاركة موقعي كل دقيقة لمدة 15 دقيقة'],
   'Probe angekommen: die Disposition hat quittiert.': ['Test arrived: dispatch acknowledged.', 'Deneme ulaştı: sevk merkezi onayladı.', 'وصل الاختبار: أكد الإرسال.'],
   'Seit über 4 Stunden keine Stillpause – sie steht dir bezahlt zu (§ 7 MuSchG).': ['No nursing break for over 4 hours – you are entitled to one, paid (§ 7 MuSchG).', '4 saatten fazla emzirme molası yok – ücretli hakkın (§ 7 MuSchG).', 'لا استراحة رضاعة منذ أكثر من 4 ساعات – يحق لك ذلك مدفوع الأجر (§ 7 MuSchG).'],

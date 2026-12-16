@@ -24,7 +24,7 @@ export function UClaimPrint({ l, generatedAt }: { l: ULists; generatedAt: number
       note: 'Betrag mindestens (geplante Stunden × Mindest- oder Garantielohn)',
     })),
     ...l.u2.map((x) => ({
-      kind: x.kind === 'ban' ? 'U2 – Mutterschutzlohn (Beschäftigungsverbot)' : 'U2 – Zuschuss zum Mutterschaftsgeld (Schutzfrist)',
+      kind: x.kind === 'ban' ? 'U2 – Mutterschutzlohn (Beschäftigungsverbot)' : x.kind === 'miscarriage' ? 'U2 – Zuschuss zum Mutterschaftsgeld (Schutzfrist nach Fehlgeburt)' : 'U2 – Zuschuss zum Mutterschaftsgeld (Schutzfrist)',
       who: x,
       from: x.from,
       to: x.to,
@@ -38,7 +38,10 @@ export function UClaimPrint({ l, generatedAt }: { l: ULists; generatedAt: number
           ? x.pay_source === 'real'
             ? 'Betrag aus den drei abgerechneten Monaten vor der Schwangerschaft, wie vom Lohnbüro eingetragen (§ 21 MuSchG)'
             : 'Betrag geschätzt aus den drei Monaten vor der Schwangerschaft (§ 21 MuSchG)'
-          : 'Zuschuss vom Lohnbüro (Netto je Kalendertag über 13 €)',
+          : x.net_day_cents != null
+            ? // from the net pay entered (D-762)
+              `Zuschuss: Netto ${(x.net_day_cents / 100).toFixed(2).replace('.', ',')} € je Kalendertag der drei Monate vor der Schutzfrist abzüglich 13 € (§ 20 MuSchG)`
+            : 'Zuschuss vom Lohnbüro (Netto je Kalendertag über 13 €)',
     })),
   ];
   return (

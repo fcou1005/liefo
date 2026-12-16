@@ -108,7 +108,7 @@ Der Vertrag steht in `api/openapi.yaml` (OpenAPI 3.1). Die Doku wird mit Redoc a
 
 | Methode | Pfad | Zweck |
 |---|---|---|
-| POST | `/api/v1/orders` | Bestellung anlegen. Header `X-Api-Key`, `Idempotency-Key` |
+| POST | `/api/v1/orders` | Bestellung anlegen. Header `X-Api-Key`, `Idempotency-Key`; mit `preorder: true` bei geschlossenem Restaurant 202 `preordered`, gesendet zur Öffnung (D-773) |
 | GET | `/api/v1/orders/{id}` | Status, Fahrer (Vorname), ETA |
 | POST | `/api/v1/orders/{id}/accept` · `/reject` | Annahme/Ablehnung durchs Restaurant |
 | PATCH | `/api/v1/orders/{id}/prep-time` | geänderte Zubereitungszeit |

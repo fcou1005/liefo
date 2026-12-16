@@ -2296,3 +2296,31 @@ test('driver app live: the nursing reminder, a probe, a text without data and th
   await expect(page.getByTestId('driver-sos-sms')).toHaveAttribute('href', /mlat%3D48\.77580%26mlon%3D9\.18290/);
   await page.screenshot({ path: 'test-results/driver-sos-track-51.png' });
 });
+
+test('driver app live: a probe of the emergency call suggested after 30 days (D-769)', async ({ page }) => {
+  const sos: Record<string, unknown>[] = [];
+  await page.route('**/functions/v1/liefo/**', async (route) => {
+    const req = route.request();
+    const path = new URL(req.url()).pathname.replace(/.*\/liefo/, '');
+    if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': '*' } });
+    const json = (b: unknown) => route.fulfill({ status: 200, contentType: 'application/json', headers: { 'access-control-allow-origin': '*' }, body: JSON.stringify(b) });
+    if (path === '/driver/login') return json({ token: 'drv-token-e2e', driver_id: 'drv_lea', topic: 'drv-e2e' });
+    if (path === '/driver/state') return json({ now: 50_000, epoch_ms: Date.UTC(2026, 11, 22, 11), console_online: true, tables: { drivers: [driver], vehicles: [{ id: 'veh_lea', type: 'bike', speedFactor: 1, capacity: 2 }] } });
+    if (path === '/driver/cash') return json({ day: '2026-12-22', collected_cents: 0, shift_cents: 0, handed_cents: 0 });
+    if (path === '/driver/sos') {
+      sos.push(JSON.parse(req.postData() ?? '{}') as Record<string, unknown>);
+      return json({ sent: 1, located: false, test: true });
+    }
+    return json({ wishes: [], offers: [], open_shifts: [], running: false, sos_probe_due: true });
+  });
+  await page.clock.install({ time: new Date('2026-12-22T09:00:00Z') });
+  await page.goto('./#/driver?live=1');
+  for (const k of '1001') await page.getByRole('button', { name: k, exact: true }).click();
+  const p = page.getByTestId('driver-sos-probe-due');
+  await expect(p).toContainText('Notruf seit 30 Tagen nicht geprobt – einmal testen, ob er ankommt?');
+  await p.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: 'test-results/driver-probe-due-52.png' });
+  await p.getByTestId('driver-sos-probe-go').click();
+  await expect(p).toHaveText('Probe-Alarm gesendet – wartet auf Quittung der Disposition. ');
+  expect(sos).toEqual([{ test: true }]);
+});

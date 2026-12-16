@@ -72,7 +72,7 @@ import {
   wageChangePages,
   workCertMonths,
   maternityMonths,
-  noDismissal, payBaseMonths, icsBlocks,
+  noDismissal, payBaseMonths, netBaseMonths, icsBlocks,
   parentalMonths,
   specialDays,
   type CellStatus,
@@ -98,6 +98,7 @@ import { MotherReportPrint } from './MotherReportPrint';
 import { LeaveCertPrint } from './LeaveCertPrint';
 import { ReferencePrint, referenceTexts } from './ReferencePrint';
 import { ParentalCutPrint } from './ParentalCutPrint';
+import { ParentalCertPrint } from './ParentalCertPrint';
 import { MaternityPayPrint } from './MaternityPayPrint';
 import { YouthRiskPrint } from './YouthRiskPrint';
 
@@ -357,7 +358,7 @@ function WishRow({ w, plan, onDone }: { w: ShiftWishRow; plan: Plan; onDone: (r:
       // and the nursing time (D-689)
       setRestDay(r.rest_suggest?.day ?? null);
       setRestLaw(r.rest_suggest?.law ?? 'muschg');
-      onDone(r, w.cancelled ? `${w.first_name}: Absage aus dem Plan entfernt.` : `${w.first_name}: ${window ? 'bestätigt' : 'zurückgenommen'}, ${pushed(r)}.${r.authority_hint ? ` ${r.authority_hint}` : ''}${r.nursing_hint ? ` ${r.nursing_hint}` : ''}${r.rest_hint ? ` ${r.rest_hint}` : ''}`);
+      onDone(r, w.cancelled ? `${w.first_name}: Absage aus dem Plan entfernt.` : `${w.first_name}: ${window ? 'bestätigt' : 'zurückgenommen'}, ${pushed(r)}.${r.authority_hint ? ` ${r.authority_hint}` : ''}${r.nursing_hint ? ` ${r.nursing_hint}` : ''}${r.rest_hint ? ` ${r.rest_hint}` : ''}${r.youth_break_hint ? ` ${r.youth_break_hint}` : ''}`);
     }
   };
   // a called-off shift, offered to all at once (D-151)
@@ -393,7 +394,7 @@ function WishRow({ w, plan, onDone }: { w: ShiftWishRow; plan: Plan; onDone: (r:
         {restDay && (
           // the replacement rest day in pregnancy (D-717): one tap frees that shift
           <div className="small warn" data-testid="rest-suggest">
-            {restLaw === 'arbzg' ? 'Ersatzruhetag für den Sonntag fehlt (§ 11 Abs. 3 ArbZG): ' : 'Ersatzruhetag fehlt: '}
+            {restLaw === 'arbzg' ? `Ersatzruhetag für den ${new Date(`${w.day}T12:00:00Z`).getUTCDay() === 0 ? 'Sonntag' : 'Feiertag'} fehlt (§ 11 Abs. 3 ArbZG): ` : 'Ersatzruhetag fehlt: '}
             <button
               className="btn small"
               onClick={() =>
@@ -657,7 +658,16 @@ export function ShiftPlan() {
       {plan && Object.values(plan.employment ?? {}).some((e) => e.born) && <YouthAuthority plan={plan} onChange={(youth_authority) => setPlan({ ...plan, youth_authority })} />}
       {plan && <MotherNotice plan={plan} onChange={(mother_notice) => setPlan({ ...plan, mother_notice })} />}
       {plan && <DispatchPhone plan={plan} onChange={(dispatch_phone) => setPlan({ ...plan, dispatch_phone })} />}
-      {plan && <URates plan={plan} onChange={(u_rates) => setPlan({ ...plan, u_rates })} />}
+      {plan && <URates plan={plan} onChange={(u_rates, u_sv) => setPlan({ ...plan, u_rates, u_sv })} />}
+      {plan && (plan.protected ?? []).length > 0 && <ProtectedList plan={plan} />}
+      {plan && (plan.preorders ?? []).length > 0 && (
+        // orders kept for the opening (D-773)
+        <p className="small muted" data-testid="preorders-line">
+          Vorbestellungen: {(plan.preorders ?? []).length}, ab{' '}
+          {new Intl.DateTimeFormat('de-DE', { timeZone: 'Europe/Berlin', weekday: 'short', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }).format(Math.min(...(plan.preorders ?? []).map((x) => x.send_at)))} an die
+          Disposition
+        </p>
+      )}
       {plan && (plan.sos ?? []).length > 0 && <SosList plan={plan} onChange={setPlan} />}
       {plan && specialDays(plan.opening_hours ?? [], (plan.week ?? []).map((w) => w.day)).length > 0 && (
         // special opening days of the week (D-731): the need follows them
@@ -975,15 +985,18 @@ function DispatchPhone({ plan, onChange }: { plan: Plan; onChange: (p: string | 
 }
 
 /** The U1 refund rate per health insurance (D-754): the U1/U2 list adds the refund; U2 is always all of it. */
-function URates({ plan, onChange }: { plan: Plan; onChange: (r: Record<string, number>) => void }) {
+function URates({ plan, onChange }: { plan: Plan; onChange: (r: Record<string, number>, sv: Record<string, number>) => void }) {
   const b = useBridge();
   const [kasse, setKasse] = useState('');
   const [pct, setPct] = useState('70');
+  // the employer's social contributions with it (D-772)
+  const [sv, setSv] = useState('');
   const [msg, setMsg] = useState('');
   const save = (k: string, v: number | null) =>
-    void b.uRates(k, v).then((r) => {
+    void b.uRates(k, v, v === null ? 0 : Number(sv.replace(',', '.')) || 0).then((r) => {
       if ('error' in r) return setMsg(r.error);
-      onChange(r.u_rates);
+      onChange(r.u_rates, r.u_sv);
+      setSv('');
       setMsg('');
       setKasse('');
     });
@@ -992,17 +1005,44 @@ function URates({ plan, onChange }: { plan: Plan; onChange: (r: Record<string, n
       <summary>Erstattungssätze U1 ({Object.keys(plan.u_rates ?? {}).length} Kassen)</summary>
       {Object.entries(plan.u_rates ?? {}).map(([k, v]) => (
         <button key={k} className="btn small" onClick={() => save(k, null)} title="Entfernen" data-testid="u-rate">
-          {k} {v} % ×
+          {k} {v} %{plan.u_sv?.[k] ? ` + ${String(plan.u_sv[k]).replace('.', ',')} % AG-Anteile` : ''} ×
         </button>
       ))}{' '}
       <input value={kasse} onChange={(e) => setKasse(e.target.value)} maxLength={60} placeholder="Krankenkasse" aria-label="Krankenkasse" style={{ width: '9rem' }} data-testid="u-rate-kasse" />{' '}
-      <input value={pct} onChange={(e) => setPct(e.target.value)} inputMode="numeric" aria-label="Erstattung U1 in Prozent" style={{ width: '3rem' }} data-testid="u-rate-pct" /> %{' '}
+      <input value={pct} onChange={(e) => setPct(e.target.value)} inputMode="numeric" aria-label="Erstattung U1 in Prozent" style={{ width: '3rem' }} data-testid="u-rate-pct" /> % + AG-Anteile{' '}
+      <input
+        value={sv}
+        onChange={(e) => setSv(e.target.value)}
+        inputMode="decimal"
+        placeholder="0"
+        aria-label="Arbeitgeberanteile in Prozent"
+        title="Erstattet die Kasse die Arbeitgeberanteile zur Sozialversicherung mit (Satzung), hier den Pauschsatz in Prozent des Entgelts"
+        style={{ width: '3rem' }}
+        data-testid="u-rate-sv"
+      />{' '}
+      %{' '}
       <button className="btn small" disabled={kasse.trim().length < 2} onClick={() => save(kasse.trim(), Number(pct))} data-testid="u-rate-save">
         Speichern
       </button>{' '}
       <span className="muted">Den gewählten Satz nennt die Kasse (üblich 50–80 %); U2 wird immer voll erstattet.</span>
       {msg && <span className="err"> {msg}</span>}
     </details>
+  );
+}
+
+/** Who may not be dismissed now and until when (D-767): pregnancy, after the birth or a miscarriage, parental leave. */
+function ProtectedList({ plan }: { plan: Plan }) {
+  const names = new Map(plan.wishes.map((w) => [w.driver_id, w.first_name]));
+  return (
+    <p className="small" data-testid="protected-list">
+      <b>Kündigungsschutz:</b>{' '}
+      {(plan.protected ?? []).map((x, i) => (
+        <span key={x.driver_id} data-testid={`protected-${i}`}>
+          {i ? ' · ' : ''}
+          {names.get(x.driver_id) || x.driver_id} bis {dm(x.until)} ({x.why.join(', ')})
+        </span>
+      ))}
+    </p>
   );
 }
 
@@ -3784,6 +3824,16 @@ function DriverExtras({ plan, driverId, name, names }: { plan: Plan; driverId: s
   const [refTexts, setRefTexts] = useState<{ work: string; conduct: string } | null>(null);
   // a BEM appointment as a message (D-753)
   const [bemAt, setBemAt] = useState('');
+  // part-time in parental leave (D-759), a stillbirth (D-761), the net pay (D-762), an interim reference (D-771)
+  const [parentalWeekH, setParentalWeekH] = useState(emp0?.parentalWeekMin ? String(emp0.parentalWeekMin / 60).replace('.', ',') : '');
+  const [stillbirth, setStillbirth] = useState(emp0?.stillbirth === true);
+  const [netBase, setNetBase] = useState<string[]>(
+    (emp0?.due ? netBaseMonths(emp0.due) : []).map((m) => {
+      const c = emp0?.motherNetBase?.find((x) => x.month === m)?.cents;
+      return c != null ? (c / 100).toFixed(2).replace('.', ',') : '';
+    }),
+  );
+  const [interimGrade, setInterimGrade] = useState<'1' | '2' | '3' | '4'>('2');
   // block lessons (D-726), the young people's risk assessment (D-727), the papers at the exit (D-723), the reference's grade (D-734)
   const [blocks, setBlocks] = useState<{ from: string; to: string }[]>(plan.employment?.[driverId]?.vocationalBlocks ?? []);
   const [blockFrom, setBlockFrom] = useState('');
@@ -3801,7 +3851,11 @@ function DriverExtras({ plan, driverId, name, names }: { plan: Plan; driverId: s
   // a changed term (D-681), the risk assessment in pregnancy (D-688), the data for the Arbeitsbescheinigung (D-695)
   const [change, setChange] = useState<ChangeItem>({ what: 'Arbeitszeit', before: '', after: '' });
   const [changeFrom, setChangeFrom] = useState(plan.today ?? '');
-  const [print2, setPrint2] = useState<{ at: number; kind: 'bem' | 'change' | 'risk' | 'cert' | 'bemlog' | 'report' | 'leave' | 'reference' | 'maternity' | 'youthrisk' | 'parentalcut'; months?: WorkCertMonth[] } | null>(null);
+  const [print2, setPrint2] = useState<{
+    at: number;
+    kind: 'bem' | 'change' | 'risk' | 'cert' | 'bemlog' | 'report' | 'leave' | 'reference' | 'maternity' | 'youthrisk' | 'parentalcut' | 'parentalcert' | 'interim';
+    months?: WorkCertMonth[];
+  } | null>(null);
   // the change notice prepared after new agreed hours (D-709)
   const [changeOpen, setChangeOpen] = useState(false);
   const [weekSaved, setWeekSaved] = useState<number | null>(plan.contract_hours?.[driverId]?.weekMin ?? null);
@@ -3907,7 +3961,8 @@ function DriverExtras({ plan, driverId, name, names }: { plan: Plan; driverId: s
                     onClick={() => {
                       const when = `${dm(bemAt.slice(0, 10))} um ${bemAt.slice(11, 16)} Uhr`;
                       const text = `Hallo {Name}, wir laden dich zu einem Gespräch zum Betrieblichen Eingliederungsmanagement ein: ${when}. Die Teilnahme ist freiwillig, du kannst eine Vertrauensperson mitbringen; Diagnosen musst du nicht nennen (§ 167 Abs. 2 SGB IX).`;
-                      void b.driverMessage(driverId, text, null, null, ['Termin passt', 'Anderer Termin', 'Kein BEM']).then((r) => {
+                      // the answer taken into the BEM round (D-764)
+                      void b.driverMessage(driverId, text, null, null, ['Termin passt', 'Anderer Termin', 'Kein BEM'], undefined, 'bem').then((r) => {
                         if ('error' in r) return setMsg(r.error);
                         setSent(r.message);
                         setMsg(`BEM-Termin ${when} an ${name} geschickt${r.push?.sent ? '' : ' (kein Push zugestellt)'}; seine Antwort steht unter „Nachricht“.`);
@@ -4008,6 +4063,31 @@ function DriverExtras({ plan, driverId, name, names }: { plan: Plan; driverId: s
             vehicle={({ bike: 'dem Fahrrad', ebike: 'dem E-Bike', cargo: 'dem Lastenrad', scooter: 'dem Roller', car: 'dem Auto' } as Record<string, string>)[vehicleType ?? ''] ?? null}
             grade={grade ? (Number(grade) as 1 | 2 | 3 | 4) : null}
             texts={grade ? refTexts : null}
+            generatedAt={print2.at}
+          />,
+          document.body,
+        )}
+      {print2?.kind === 'parentalcert' &&
+        createPortal(
+          <ParentalCertPrint
+            key={print2.at}
+            name={name}
+            parts={[...(parentalFrom && parentalUntil ? [{ from: parentalFrom, until: parentalUntil, ...(parentalAsked ? { asked: parentalAsked } : {}) }] : []), ...parentalMore].sort((a, c) => a.from.localeCompare(c.from))}
+            weekMin={parentalWeekH.trim() ? Math.round(Number(parentalWeekH.replace(',', '.')) * 60) : null}
+            generatedAt={print2.at}
+          />,
+          document.body,
+        )}
+      {print2?.kind === 'interim' &&
+        createPortal(
+          <ReferencePrint
+            key={print2.at}
+            name={name}
+            entry={entry || null}
+            exit={null}
+            interim
+            vehicle={({ bike: 'dem Fahrrad', ebike: 'dem E-Bike', cargo: 'dem Lastenrad', scooter: 'dem Roller', car: 'dem Auto' } as Record<string, string>)[vehicleType ?? ''] ?? null}
+            grade={Number(interimGrade) as 1 | 2 | 3 | 4}
             generatedAt={print2.at}
           />,
           document.body,
@@ -4232,7 +4312,12 @@ function DriverExtras({ plan, driverId, name, names }: { plan: Plan; driverId: s
             <span data-testid="driver-leave-carry-info">
               {' '}
               · aus {ly.year - 1} übertragen {String(ly.carry).replace('.', ',')}
-              {ly.carry_left > 0 ? `, davon noch ${String(ly.carry_left).replace('.', ',')} bis 31.03.` : ly.carry_lapsed > 0 ? `, ${String(ly.carry_lapsed).replace('.', ',')} am 31.03. verfallen` : ', genommen'}
+              {ly.carry_left > 0
+                ? // kept after a protection or parental leave (D-760)
+                  `, davon noch ${String(ly.carry_left).replace('.', ',')} bis ${ly.carry_until ? `${dm(ly.carry_until)}${ly.carry_until.slice(0, 4)} (Mutterschutz/Elternzeit, § 24 MuSchG, § 17 Abs. 2 BEEG)` : '31.03.'}`
+                : ly.carry_lapsed > 0
+                  ? `, ${String(ly.carry_lapsed).replace('.', ',')} am 31.03. verfallen`
+                  : ', genommen'}
             </span>
           )}
           {ly && <span data-testid="driver-leave-left"> · übrig {String(ly.left).replace('.', ',')}</span>}
@@ -4447,6 +4532,11 @@ function DriverExtras({ plan, driverId, name, names }: { plan: Plan; driverId: s
                 title="Kam das Kind früher, verlängert sich die Schutzfrist danach um die Tage, die vorher fehlten (§ 3 Abs. 2 MuSchG)"
                 data-testid="driver-delivered"
               />{' '}
+              {delivered && (
+                <label title="Ab der 24. Woche: Entbindung; ab der dritten Woche danach nur auf ihr ausdrückliches Verlangen mit ärztlichem Zeugnis (§ 3 Abs. 4 MuSchG)">
+                  <input type="checkbox" checked={stillbirth} onChange={(e) => setStillbirth(e.target.checked)} data-testid="driver-stillbirth" /> Totgeburt{' '}
+                </label>
+              )}
               Schutz (Nacht, Sonntag) bis{' '}
               <input type="date" value={protectUntil} onChange={(e) => setProtectUntil(e.target.value)} aria-label="Schutz bis" data-testid="driver-protect-until" /> Aufsichtsbehörde benachrichtigt{' '}
               <input type="date" value={motherReported} onChange={(e) => setMotherReported(e.target.value)} aria-label="Aufsichtsbehörde benachrichtigt am" data-testid="driver-mother-reported" />{' '}
@@ -4498,6 +4588,34 @@ function DriverExtras({ plan, driverId, name, names }: { plan: Plan; driverId: s
               verlangt am{' '}
               <input type="date" value={parentalAsked} max={plan.today} onChange={(e) => setParentalAsked(e.target.value)} aria-label="Elternzeit verlangt am" title="Kündigungsschutz ab dem Antrag, höchstens 8 Wochen vor Beginn (§ 18 BEEG)" data-testid="driver-parental-asked" />{' '}
               {parentalFrom && (
+                <span data-testid="driver-parental-extra">
+                  Teilzeit bei uns{' '}
+                  <input
+                    value={parentalWeekH}
+                    onChange={(e) => setParentalWeekH(e.target.value)}
+                    inputMode="decimal"
+                    placeholder="–"
+                    aria-label="Teilzeit in Elternzeit, Stunden je Woche"
+                    title="Bis 32 Stunden die Woche im Monatsdurchschnitt (§ 15 Abs. 4 BEEG): dann keine Abwesenheit und keine Urlaubskürzung"
+                    style={{ width: '2.8rem' }}
+                    data-testid="driver-parental-week-h"
+                  />{' '}
+                  h/Woche{' '}
+                  <button className="btn small" onClick={() => setPrint2({ at: Date.now(), kind: 'parentalcert' })} title="Bescheinigung der Elternzeit (§ 16 Abs. 1 Satz 8 BEEG)" data-testid="driver-parental-cert">
+                    Bescheinigung
+                  </button>{' '}
+                  <select value={interimGrade} onChange={(e) => setInterimGrade(e.target.value as typeof interimGrade)} aria-label="Zwischenzeugnis Note" data-testid="driver-interim-grade">
+                    <option value="1">sehr gut</option>
+                    <option value="2">gut</option>
+                    <option value="3">befriedigend</option>
+                    <option value="4">ausreichend</option>
+                  </select>{' '}
+                  <button className="btn small" onClick={() => setPrint2({ at: Date.now(), kind: 'interim' })} title="Zwischenzeugnis vor der Elternzeit" data-testid="driver-reference-interim">
+                    Zwischenzeugnis
+                  </button>{' '}
+                </span>
+              )}
+              {parentalFrom && (
                 // more sections (D-737): each protected from 8 weeks before it
                 <span data-testid="driver-parental-more" title="Bis zu drei Abschnitte (§ 16 Abs. 1 BEEG), vor jedem gilt der Kündigungsschutz">
                   weiterer Abschnitt <input type="date" value={pmFrom} onChange={(e) => setPmFrom(e.target.value)} aria-label="Abschnitt von" data-testid="driver-parental-more-from" />–
@@ -4526,7 +4644,10 @@ function DriverExtras({ plan, driverId, name, names }: { plan: Plan; driverId: s
               {parentalFrom && parentalUntil && parentalUntil >= parentalFrom && (
                 // a twelfth of the leave per full month (D-722), only with a declaration; declared and booked (D-742)
                 <span className="muted" data-testid="driver-parental-cut">
-                  {parentalCut ? (
+                  {parentalWeekH.trim() ? (
+                    // part-time with us (D-759): no cut
+                    <span data-testid="driver-parental-no-cut">Teilzeit bei uns: keine Urlaubskürzung (§ 17 Abs. 1 Satz 2 BEEG). </span>
+                  ) : parentalCut ? (
                     <span data-testid="driver-parental-cut-booked">
                       Urlaub gekürzt um{' '}
                       {Object.entries(parentalCut.cut)
@@ -4595,6 +4716,26 @@ function DriverExtras({ plan, driverId, name, names }: { plan: Plan; driverId: s
                   Daten Mutterschaftsgeld
                 </button>
               )}{' '}
+              {dueDay && (
+                // the net pay of three months before the protective period (D-762): the supplement to the maternity pay
+                <span data-testid="driver-net-base" title="Nettoentgelt der drei abgerechneten Monate vor Beginn der Schutzfrist (§ 20 MuSchG); der Zuschuss ist Netto je Kalendertag über 13 €">
+                  Netto{' '}
+                  {netBaseMonths(dueDay).map((m, i) => (
+                    <Fragment key={m}>
+                      {m.slice(5, 7)}/{m.slice(0, 4)}{' '}
+                      <input
+                        value={netBase[i] ?? ''}
+                        onChange={(e) => setNetBase(Object.assign([...netBase], { [i]: e.target.value }))}
+                        inputMode="decimal"
+                        placeholder="€"
+                        aria-label={`Netto ${m}`}
+                        style={{ width: '4.5rem' }}
+                        data-testid={`driver-net-base-${i}`}
+                      />{' '}
+                    </Fragment>
+                  ))}
+                </span>
+              )}
               {dueDay && banFrom && (
                 // the three months as billed (D-741): the Mutterschutzlohn from real numbers
                 <span data-testid="driver-pay-base" title="Durchschnittsverdienst der letzten drei abgerechneten Monate vor Beginn der Schwangerschaft (§ 21 MuSchG), ohne Trinkgeld; leer = Schätzung aus den Tagesberichten">
@@ -4664,7 +4805,17 @@ function DriverExtras({ plan, driverId, name, names }: { plan: Plan; driverId: s
                     parentalUntil: parentalFrom ? parentalUntil || null : null,
                     parentalAsked: parentalFrom ? parentalAsked || null : null,
                     parentalMore: parentalFrom && parentalMore.length ? parentalMore : null,
+                    parentalWeekMin: parentalFrom && parentalWeekH.trim() ? Math.round(Number(parentalWeekH.replace(',', '.')) * 60) : null,
+                    stillbirth: !!delivered && !miscarriage && stillbirth,
                     kasse: kasse.trim() || null,
+                    ...(dueDay && !miscarriage
+                      ? (() => {
+                          const ms = netBaseMonths(dueDay);
+                          const vals = netBase.map((v) => Math.round(Number(v.replace(/\./g, '').replace(',', '.')) * 100));
+                          const ok = ms.every((_, i) => (netBase[i] ?? '').trim() && Number.isFinite(vals[i]!) && vals[i]! >= 0);
+                          return { motherNetBase: ok ? ms.map((month, i) => ({ month, cents: vals[i]! })) : null };
+                        })()
+                      : {}),
                     ...(dueDay && banFrom
                       ? (() => {
                           const ms = payBaseMonths(dueDay);
