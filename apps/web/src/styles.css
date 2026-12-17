@@ -85,9 +85,14 @@ code {
   .section-nav button {
     min-height: 32px;
   }
-  /* the driver's top bar stays one row */
+  /* the driver's top bar stays one row: its own buttons a little smaller, still above 32 px */
+  .drv-head {
+    gap: 6px 8px;
+    padding: 10px;
+  }
   .drv-head .btn.small {
-    padding: 4px 8px;
+    min-height: 34px;
+    padding: 4px 7px;
   }
 }
 .seg {
@@ -724,6 +729,17 @@ pre.code,
 .drv-head .muted {
   color: #aeb5bf;
 }
+/* name and vehicle give way first when the row gets tight */
+.drv-head > div:first-child {
+  min-width: 56px;
+  flex: 1 1 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.drv-head .clock-sm {
+  margin-left: 0;
+}
 .clock-sm {
   margin-left: auto;
   font-variant-numeric: tabular-nums;
@@ -1171,6 +1187,11 @@ figcaption .muted {
 }
 .hbar-val.win {
   font-weight: 700;
+}
+/* a wide table scrolls by itself on a phone instead of widening the page */
+.table-scroll {
+  overflow-x: auto;
+  max-width: 100%;
 }
 .kpi-table {
   width: 100%;

@@ -737,7 +737,7 @@ export function DriverPage() {
   return (
     <div className={big ? 'drv big' : 'drv'} data-testid="driver-app" dir={dirOf(lang)}>
       <header className="drv-head">
-        <div>
+        <div title={`${d.firstName}${vehicle ? ` · ${VEHICLE_LABELS[vehicle.type]}` : ''}`}>
           <b>{d.firstName}</b> <span className="muted">{vehicle ? `${VEHICLE_ICONS[vehicle.type]} ${VEHICLE_LABELS[vehicle.type]}` : ''}</span>
         </div>
         <span className="pill" style={{ background: DRIVER_COLORS[d.status] }}>

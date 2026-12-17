@@ -1,5 +1,8 @@
 import { expect, test } from '@playwright/test';
+import { readFileSync } from 'node:fs';
 import { mockFunction, startLive } from './fixtures/liveMock';
+
+const BENCH = JSON.parse(readFileSync(new URL('./fixtures/benchmark.json', import.meta.url), 'utf8')) as unknown;
 
 const fits = (page: import('@playwright/test').Page) => page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth);
 
@@ -31,6 +34,13 @@ test('the Live tab gets the room, jumps to its sections and keeps the map in vie
 });
 
 test('no page is wider than a phone', async ({ page }) => {
+  // the KPI page with a benchmark, as on Pages (locally the file is missing)
+  await page.route('**/benchmark.json', (route) =>
+    route.fulfill({
+      contentType: 'application/json',
+      body: JSON.stringify(BENCH),
+    }),
+  );
   for (const width of [390, 320]) {
     await page.setViewportSize({ width, height: 780 });
     for (const hash of ['#/', '#/dispatch', '#/pos', '#/restaurant/rst_burgerwerk', '#/tablet', '#/alarm', '#/kpi', '#/driver']) {

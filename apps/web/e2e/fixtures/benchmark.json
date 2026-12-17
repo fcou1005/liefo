@@ -1,0 +1,169 @@
+{
+  "generatedAt": "2026-12-17T23:40:41.621Z",
+  "commit": "38175f7ada172d76600af5953110e2402fe63a77",
+  "graphVertices": 127812,
+  "seeds": [
+    42
+  ],
+  "minutes": 180,
+  "router": "graph",
+  "results": [
+    {
+      "strategy": "naive",
+      "kpis": {
+        "ordersCreated": 69,
+        "ordersDelivered": 68,
+        "ordersCancelled": 1,
+        "ordersOpen": 0,
+        "avgDeliveryMin": 41.21,
+        "p90DeliveryMin": 59.67,
+        "onTimeShare": 0.574,
+        "avgFoodWaitMin": 12.14,
+        "avgDriverWaitMin": 4.8,
+        "bundleShare": 0,
+        "ordersPerDriverHour": 1.72,
+        "kmPerOrder": 5.74,
+        "emptyKmShare": 0.506,
+        "offerAcceptRate": 0.885,
+        "etaAbsErrorMin": 6.3,
+        "etaHitShare": 0.691,
+        "limitViolations": 16
+      },
+      "perSeed": [
+        {
+          "seed": 42,
+          "kpis": {
+            "ordersCreated": 69,
+            "ordersDelivered": 68,
+            "ordersCancelled": 1,
+            "ordersOpen": 0,
+            "avgDeliveryMin": 41.21,
+            "p90DeliveryMin": 59.67,
+            "onTimeShare": 0.574,
+            "avgFoodWaitMin": 12.14,
+            "avgDriverWaitMin": 4.8,
+            "bundleShare": 0,
+            "ordersPerDriverHour": 1.72,
+            "kmPerOrder": 5.74,
+            "emptyKmShare": 0.506,
+            "offerAcceptRate": 0.885,
+            "etaAbsErrorMin": 6.3,
+            "etaHitShare": 0.691,
+            "limitViolations": 16
+          }
+        }
+      ],
+      "wallMs": 2305
+    },
+    {
+      "strategy": "greedy",
+      "kpis": {
+        "ordersCreated": 69,
+        "ordersDelivered": 68,
+        "ordersCancelled": 1,
+        "ordersOpen": 0,
+        "avgDeliveryMin": 40.45,
+        "p90DeliveryMin": 56.05,
+        "onTimeShare": 0.662,
+        "avgFoodWaitMin": 9.51,
+        "avgDriverWaitMin": 5.57,
+        "bundleShare": 0.265,
+        "ordersPerDriverHour": 1.69,
+        "kmPerOrder": 5.27,
+        "emptyKmShare": 0.458,
+        "offerAcceptRate": 0.857,
+        "etaAbsErrorMin": 9.3,
+        "etaHitShare": 0.559,
+        "limitViolations": 13
+      },
+      "perSeed": [
+        {
+          "seed": 42,
+          "kpis": {
+            "ordersCreated": 69,
+            "ordersDelivered": 68,
+            "ordersCancelled": 1,
+            "ordersOpen": 0,
+            "avgDeliveryMin": 40.45,
+            "p90DeliveryMin": 56.05,
+            "onTimeShare": 0.662,
+            "avgFoodWaitMin": 9.51,
+            "avgDriverWaitMin": 5.57,
+            "bundleShare": 0.265,
+            "ordersPerDriverHour": 1.69,
+            "kmPerOrder": 5.27,
+            "emptyKmShare": 0.458,
+            "offerAcceptRate": 0.857,
+            "etaAbsErrorMin": 9.3,
+            "etaHitShare": 0.559,
+            "limitViolations": 13
+          }
+        }
+      ],
+      "wallMs": 661
+    },
+    {
+      "strategy": "optimized",
+      "kpis": {
+        "ordersCreated": 69,
+        "ordersDelivered": 68,
+        "ordersCancelled": 1,
+        "ordersOpen": 0,
+        "avgDeliveryMin": 38.4,
+        "p90DeliveryMin": 55.52,
+        "onTimeShare": 0.676,
+        "avgFoodWaitMin": 8.99,
+        "avgDriverWaitMin": 1.57,
+        "bundleShare": 0.235,
+        "ordersPerDriverHour": 1.8,
+        "kmPerOrder": 5.54,
+        "emptyKmShare": 0.509,
+        "offerAcceptRate": 0.9,
+        "etaAbsErrorMin": 6.54,
+        "etaHitShare": 0.662,
+        "limitViolations": 15
+      },
+      "perSeed": [
+        {
+          "seed": 42,
+          "kpis": {
+            "ordersCreated": 69,
+            "ordersDelivered": 68,
+            "ordersCancelled": 1,
+            "ordersOpen": 0,
+            "avgDeliveryMin": 38.4,
+            "p90DeliveryMin": 55.52,
+            "onTimeShare": 0.676,
+            "avgFoodWaitMin": 8.99,
+            "avgDriverWaitMin": 1.57,
+            "bundleShare": 0.235,
+            "ordersPerDriverHour": 1.8,
+            "kmPerOrder": 5.54,
+            "emptyKmShare": 0.509,
+            "offerAcceptRate": 0.9,
+            "etaAbsErrorMin": 6.54,
+            "etaHitShare": 0.662,
+            "limitViolations": 15
+          }
+        }
+      ],
+      "wallMs": 1067
+    }
+  ],
+  "improvement": {
+    "ordersCreated": 0,
+    "ordersDelivered": 0,
+    "avgDeliveryMin": -6.8,
+    "p90DeliveryMin": -7,
+    "onTimeShare": 17.8,
+    "avgFoodWaitMin": -25.9,
+    "avgDriverWaitMin": -67.3,
+    "ordersPerDriverHour": 4.7,
+    "kmPerOrder": -3.5,
+    "emptyKmShare": 0.6,
+    "offerAcceptRate": 1.7,
+    "etaAbsErrorMin": 3.8,
+    "etaHitShare": -4.2,
+    "limitViolations": -6.2
+  }
+}

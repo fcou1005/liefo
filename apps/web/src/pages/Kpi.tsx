@@ -273,6 +273,7 @@ export function KpiPage() {
               ))}
             </div>
             <h3>Alle Kennzahlen</h3>
+            <div className="table-scroll">
             <table className="kpi-table" data-testid="kpi-table">
               <thead>
                 <tr>
@@ -306,6 +307,7 @@ export function KpiPage() {
                 })}
               </tbody>
             </table>
+            </div>
             <p className="muted small">
               Gemessen werden Bestellungen, die im Fenster eingehen. Danach läuft die Simulation höchstens 60 min nach. Alle Strategien sehen dieselben Bestellungen,
               Zubereitungszeiten und Störungen (gleicher Seed). Die CSV steht unter <a href={`${import.meta.env.BASE_URL}benchmark.csv`}>benchmark.csv</a>.
