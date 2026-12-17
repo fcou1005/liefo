@@ -296,7 +296,7 @@ export function RestaurantPage({ id }: { id: Id }) {
         <a href="#/" className="brand">
           <span className="logo">L</span> Liefo <span className="muted">Restaurant</span>
         </a>
-        <select value={id} onChange={(e) => (location.hash = `#/restaurant/${e.target.value}`)}>
+        <select value={id} onChange={(e) => (location.hash = `#/restaurant/${e.target.value}`)} aria-label="Restaurant wählen">
           {data.all.map((r) => (
             <option key={r.id} value={r.id}>
               {r.name}

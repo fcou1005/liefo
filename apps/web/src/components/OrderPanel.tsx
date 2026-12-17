@@ -25,11 +25,35 @@ export function OrderList(props: { selected: Id | null; onSelect(id: Id): void; 
     },
     [props.showDone],
   );
-  if (rows.length === 0) return <p className="muted pad">Noch keine Bestellungen.</p>;
+  const demo = !useMeta()?.live;
+  if (rows.length === 0)
+    return (
+      <>
+        <p className="muted pad">Noch keine Bestellungen.</p>
+        {demo && !props.showDone && (
+          <p className="muted small pad" data-testid="orders-empty-hint">
+            In der Demo kommen die ersten nach ein bis zwei Minuten. Mit 5× oder 20× oben läuft die Uhr schneller; die Mock-Kasse legt sofort eine an.
+          </p>
+        )}
+      </>
+    );
   return (
     <ul className="list" data-testid="order-list">
       {rows.map(({ o, asg, driver, restaurant }) => (
-        <li key={o.id} className={props.selected === o.id ? 'sel' : ''} onClick={() => props.onSelect(o.id)}>
+        <li
+          key={o.id}
+          className={props.selected === o.id ? 'sel' : ''}
+          onClick={() => props.onSelect(o.id)}
+          // reachable without a mouse
+          tabIndex={0}
+          role="button"
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              props.onSelect(o.id);
+            }
+          }}
+        >
           <div className="row1">
             <span className="dot" style={{ background: ORDER_COLORS[o.status] }} />
             <b>{o.externalId}</b>

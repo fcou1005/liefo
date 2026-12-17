@@ -9,6 +9,16 @@ self.addEventListener('activate', (event) => {
   );
 });
 
+// Every deploy brings new hashed files under assets/; without a limit the cache on a driver's phone only grows.
+// Keys come back in the order they were added, so the oldest go first.
+const MAX_ASSETS = 60;
+function trim(cache) {
+  return cache.keys().then((keys) => {
+    const assets = keys.filter((k) => new URL(k.url).pathname.includes('/assets/'));
+    return Promise.all(assets.slice(0, Math.max(0, assets.length - MAX_ASSETS)).map((k) => cache.delete(k)));
+  });
+}
+
 self.addEventListener('fetch', (event) => {
   const req = event.request;
   if (req.method !== 'GET' || new URL(req.url).origin !== self.location.origin) return;
@@ -17,7 +27,10 @@ self.addEventListener('fetch', (event) => {
       .then((res) => {
         if (res.ok) {
           const copy = res.clone();
-          caches.open(CACHE).then((c) => c.put(req, copy));
+          caches
+            .open(CACHE)
+            .then((c) => c.put(req, copy).then(() => (req.mode === 'navigate' ? trim(c) : undefined)))
+            .catch(() => undefined);
         }
         return res;
       })

@@ -276,7 +276,7 @@ export function LivePanel() {
             {b.inbox.length === 0 && <li className="muted">noch keine</li>}
             {b.inbox.map((e, i) => (
               <li key={`${e.deliveryId}-${i}`}>
-                <span className="t">{e.receivedAt ? new Date(e.receivedAt).toLocaleTimeString('de-DE') : ''}</span> <code>{e.event}</code>{' '}
+                <span className="t">{e.receivedAt ? new Date(e.receivedAt).toLocaleTimeString('de-DE', { timeZone: 'Europe/Berlin' }) : ''}</span> <code>{e.event}</code>{' '}
                 {e.restaurantId.replace(/^rst_/, '')} <span className={`pill ${e.signatureValid ? '' : 'warn'}`}>{e.signatureValid ? 'Signatur ok' : 'Signatur falsch'}</span>
               </li>
             ))}
@@ -303,7 +303,7 @@ export function setupItems(s: SetupState, drivers: string[], today: string): { k
       // a phone turned away by the push service (D-317) has to be coupled again
       ok: s.alarm_phones > 0 && !s.alarm_gone?.length,
       text: s.alarm_gone?.length
-        ? `${s.alarm_gone.map((g) => `„${g.label}“`).join(', ')} bekommt keine Alarme mehr (vom Push-Dienst abgelehnt, ${new Date(s.alarm_gone[0]!.at).toLocaleDateString('de-DE')}): in „Offline-Alarm aufs Handy“ neu koppeln, gleicher Name.${s.alarm_phones ? ` Noch ${s.alarm_phones} ${s.alarm_phones === 1 ? 'Handy' : 'Handys'} aktiv.` : ''}`
+        ? `${s.alarm_gone.map((g) => `„${g.label}“`).join(', ')} bekommt keine Alarme mehr (vom Push-Dienst abgelehnt, ${new Date(s.alarm_gone[0]!.at).toLocaleDateString('de-DE', { timeZone: 'Europe/Berlin' })}): in „Offline-Alarm aufs Handy“ neu koppeln, gleicher Name.${s.alarm_phones ? ` Noch ${s.alarm_phones} ${s.alarm_phones === 1 ? 'Handy' : 'Handys'} aktiv.` : ''}`
         : s.alarm_phones
           ? `${s.alarm_phones} ${s.alarm_phones === 1 ? 'Handy' : 'Handys'}`
           : '„Offline-Alarm aufs Handy“ öffnen, QR-Code mit dem Handy scannen, dann „Test-Alarm senden“.',
@@ -672,7 +672,7 @@ function BackupBox({ state, onState, pw, setPw }: { state: SetupState; onState: 
   return (
     <details className="small" data-testid="setup-backups" onToggle={(e) => (e.currentTarget.open && !list ? load() : undefined)}>
       <summary>
-        Sicherungen{state.backup_at ? `: zuletzt ${new Date(state.backup_at).toLocaleDateString('de-DE')}` : ''}
+        Sicherungen{state.backup_at ? `: zuletzt ${new Date(state.backup_at).toLocaleDateString('de-DE', { timeZone: 'Europe/Berlin' })}` : ''}
         {state.backup_auto === false ? ' (wöchentlich aus)' : ''}
       </summary>
       <p className="row-btns">

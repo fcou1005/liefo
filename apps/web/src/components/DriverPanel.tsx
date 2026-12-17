@@ -16,7 +16,19 @@ export function DriverList(props: { selected: Id | null; onSelect(id: Id): void 
   return (
     <ul className="list" data-testid="driver-list">
       {rows.map(({ d, vehicle, shift, stops }) => (
-        <li key={d.id} className={props.selected === d.id ? 'sel' : ''} onClick={() => props.onSelect(d.id)}>
+        <li
+          key={d.id}
+          className={props.selected === d.id ? 'sel' : ''}
+          onClick={() => props.onSelect(d.id)}
+          tabIndex={0}
+          role="button"
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              props.onSelect(d.id);
+            }
+          }}
+        >
           <div className="row1">
             <span className="dot" style={{ background: DRIVER_COLORS[d.status] }} />
             <b>{d.firstName}</b>

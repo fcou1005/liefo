@@ -1330,6 +1330,9 @@ function SignIn({ current, message, onKey }: { current: string; message: string;
       </form>
       {current && !message && <p className="muted">Prüfe den gespeicherten Key …</p>}
       {message && <p className="err">{message}</p>}
+      <p className="small">
+        <a href="#/">Zur Startseite</a>
+      </p>
     </div>
   );
 }

@@ -4342,7 +4342,7 @@ function DriverExtras({ plan, driverId, name, names }: { plan: Plan; driverId: s
       )}
       {over && (
         <p className="warn" data-testid="driver-48">
-          Über 48 h: {Object.entries(over).map(([week, m]) => `Woche ab ${new Date(`${week}T12:00:00Z`).toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit' })} ${h(m)}`).join(', ')} – nur im Schnitt von 6 Monaten erlaubt (§ 3 ArbZG).
+          Über 48 h: {Object.entries(over).map(([week, m]) => `Woche ab ${new Date(`${week}T12:00:00Z`).toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit', timeZone: 'UTC' })} ${h(m)}`).join(', ')} – nur im Schnitt von 6 Monaten erlaubt (§ 3 ArbZG).
         </p>
       )}
       <p className="row-btns">

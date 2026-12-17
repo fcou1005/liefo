@@ -76,6 +76,20 @@ code {
   color: var(--ink);
   border-color: var(--line);
 }
+/* fingers (and gloves) need more than 23 px: on touch screens the small buttons grow */
+@media (pointer: coarse) {
+  .btn.small {
+    min-height: 36px;
+    padding: 6px 12px;
+  }
+  .section-nav button {
+    min-height: 32px;
+  }
+  /* the driver's top bar stays one row */
+  .drv-head .btn.small {
+    padding: 4px 8px;
+  }
+}
 .seg {
   display: inline-flex;
   border: 1px solid #39414d;
@@ -166,6 +180,7 @@ code {
   font-weight: 800;
 }
 .logo.big {
+  flex: none;
   width: 56px;
   height: 56px;
   font-size: 30px;
@@ -175,6 +190,7 @@ code {
 /* ---------- dispatch layout */
 .dispatch {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   grid-template-rows: auto auto 1fr;
   height: 100%;
 }
@@ -206,6 +222,10 @@ code {
   gap: 10px;
   flex-wrap: wrap;
   flex: 1;
+}
+/* a long strategy name must not widen the page on a phone */
+.controls .field select {
+  max-width: calc(100vw - 110px);
 }
 .clock {
   font-variant-numeric: tabular-nums;
@@ -240,8 +260,15 @@ code {
 }
 .dispatch-main {
   display: grid;
-  grid-template-columns: 1fr 400px;
+  grid-template-columns: minmax(0, 1fr) 400px;
   min-height: 0;
+}
+.dispatch-main > * {
+  min-width: 0;
+}
+/* the Live tab holds plan, payroll and staff files: it takes the room, the map keeps a strip */
+.dispatch-main.wide {
+  grid-template-columns: minmax(280px, 1fr) minmax(400px, 900px);
 }
 .map-wrap {
   position: relative;
@@ -292,6 +319,54 @@ code {
 .tabs {
   display: flex;
   border-bottom: 1px solid var(--line);
+  flex: none;
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  background: var(--card);
+}
+.tabs button.tab-wide {
+  flex: none;
+  font-weight: 500;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.section-nav {
+  flex: none;
+  position: sticky;
+  top: 42px;
+  z-index: 2;
+  display: flex;
+  gap: 6px;
+  padding: 6px 14px;
+  flex-wrap: wrap;
+  background: var(--card);
+  border-bottom: 1px solid var(--line);
+  scrollbar-width: thin;
+}
+.section-nav button {
+  flex: none;
+  padding: 3px 9px;
+  font: inherit;
+  font-size: 12px;
+  color: var(--ink-2);
+  background: #eef0f3;
+  border: 0;
+  border-radius: 999px;
+  cursor: pointer;
+}
+.section-nav button:hover {
+  background: #e2e5ea;
+}
+.live-panel h3,
+.live-panel h4 {
+  scroll-margin-top: 112px;
+}
+/* the side panel scrolls by itself, so the map stays in view (before, the whole page scrolled and left the map column empty) */
+@media (min-width: 901px) {
+  .side {
+    overflow-y: auto;
+  }
 }
 .tabs button {
   flex: 1;
@@ -513,7 +588,11 @@ a.card:hover {
     min-height: 100%;
   }
   .dispatch-main {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .tabs {
+    overflow-x: auto;
+    scrollbar-width: none;
   }
   .map-wrap {
     height: 60vh;
@@ -522,6 +601,22 @@ a.card:hover {
     border-left: 0;
     border-top: 1px solid var(--line);
     max-height: none;
+  }
+  .dispatch-main.wide {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .tabs button {
+    padding: 11px 6px;
+    min-width: 0;
+    font-size: 13px;
+    flex: 1 0 auto;
+  }
+  .tabs button.tab-wide {
+    display: none;
+  }
+  .section-nav {
+    flex-wrap: nowrap;
+    overflow-x: auto;
   }
 }
 
@@ -616,8 +711,9 @@ pre.code,
 }
 .drv-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 10px;
+  gap: 6px 10px;
   padding: 12px;
   background: var(--ink);
   color: #fff;
@@ -875,6 +971,9 @@ pre.code,
   gap: 18px;
   padding: 16px;
 }
+.posgrid > * {
+  min-width: 0;
+}
 .card-plain {
   background: var(--card);
   border: 1px solid var(--line);
@@ -981,7 +1080,7 @@ pre.code,
 @media (max-width: 900px) {
   .rgrid,
   .posgrid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 
@@ -1161,7 +1260,7 @@ figcaption .muted {
 }
 .live-panel .kv {
   display: grid;
-  grid-template-columns: 1fr auto;
+  grid-template-columns: minmax(45%, 1fr) minmax(0, auto);
   gap: 2px 12px;
   margin: 8px 0;
 }
@@ -1623,10 +1722,12 @@ figcaption .muted {
 }
 .tablet-signin form {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
 }
 .tablet-signin input {
   flex: 1;
+  min-width: 0;
   font-size: 16px;
   padding: 10px;
 }
@@ -2378,6 +2479,10 @@ details.setup {
 }
 .start-bar .start-waiting {
   color: #555;
+}
+/* the hours table takes the panel's width, so a driver's card under it does not stay as narrow as the columns */
+[data-testid='month-hours'] > table {
+  width: 100%;
 }
 /* D-287: a driver at a glance */
 .driver-card {

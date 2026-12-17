@@ -44,7 +44,8 @@ export function HomePage() {
       <p className="muted small">
         Die Demo läuft im Browser (Web Worker), ohne Backend. {orders > 0 ? `${orders} Bestellungen bisher.` : ''} Der Live-Modus mit echter API, Fahrer-Handys
         und Push startet in der Konsole im Reiter „Live“. Alle Personen und Restaurants sind fiktiv.{' '}
-        <a href="api/">API-Doku (OpenAPI)</a> · <a href="https://github.com/fcou1005/liefo">Quellcode auf GitHub</a>
+        <a href="#/dispatch?live=1">Live-Konsole</a> · <a href="#/alarm">Alarm-Handy koppeln</a> · <a href="api/">API-Doku (OpenAPI)</a> ·{' '}
+        <a href="https://github.com/fcou1005/liefo">Quellcode auf GitHub</a>
       </p>
     </div>
   );

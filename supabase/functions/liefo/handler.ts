@@ -15411,7 +15411,8 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
       if (e instanceof SchemaMissing)
         return problem(503, 'schema_missing', `Datenbank-Update fehlt (${e.table}). ${migrationsFor([e.table])} einmal im SQL-Editor von Supabase ausführen.`);
       console.error('[liefo]', e);
-      return problem(500, 'internal_error', e instanceof Error ? e.message : String(e));
+      // the cause goes to the paired console only; drivers, customers and cash registers get no internals
+      return problem(500, 'internal_error', path.startsWith('/console/') ? (e instanceof Error ? e.message : String(e)) : 'Interner Fehler – bitte später noch einmal versuchen.');
     }
   };
 }

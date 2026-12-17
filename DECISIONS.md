@@ -1708,3 +1708,29 @@ Die Spalten und die Tabelle kommen mit `20261210000001_bonus_free_swap.sql` (bis
 **D-814 Anlass des Zwischenzeugnisses.** Elternzeit, Wechsel der Vorgesetzten oder eigener Wunsch: im Schlusssatz und im Vermerk (`INTERIM_REASONS`, `note`).
 
 **D-815 BG-Summen.** CSV mit Arbeitsentgelt (Verdienst und Aufstockung, ohne Trinkgeld und Zuschuss) und Arbeitsstunden je Fahrer und gesamt für den Lohnnachweis (`bgSummaryCsv`).
+
+## Durchsicht des ganzen Produkts (17.12.2026)
+
+Keine neuen Funktionen, sondern Fehler und Bedienung. Eigene Nummern (R-…), damit die vorgeschlagenen D-816 bis D-835 frei bleiben.
+
+**R-01 Seitenleiste scrollt selbst.** Am Desktop scrollte im Reiter „Live“ die ganze Seite: die Karte verschwand, links blieb eine leere Fläche, der Inhalt hing in 400 px. Jetzt scrollt `.side`, die Reiter bleiben oben stehen.
+
+**R-02 Breite Ansicht.** Im Reiter „Live“ bekommt die Seitenleiste bis 900 px, die Karte behält einen Streifen; „⇥ schmal“ stellt zurück (localStorage `liefo-side-wide`). Die Stundentabelle nimmt die volle Breite, damit die Fahrerkarte nicht so schmal bleibt wie ihre Spalten.
+
+**R-03 Sprungmarken.** Eine Zeile mit den Abschnitten des Reiters „Live“ (`SectionNav`, liest die Überschriften), weil der Schichtplan fünf Bildschirme tief lag.
+
+**R-04 Handy-Breite.** Konsole, Kasse, Fahrer-App und Tablet-Anmeldung liefen bei 320 bis 390 px über den Rand (Strategie-Auswahl, Reiter, Kassen-Formular, „Abmelden“). e2e `layout.spec.ts` prüft alle Seiten bei 390 und 320 px.
+
+**R-05 Größere Knöpfe auf Touch-Geräten.** `.btn.small` war 23 px hoch; bei `pointer: coarse` jetzt mindestens 36 px (Fahrer-App, Tablet, Restaurant).
+
+**R-06 Zeiten immer in Berliner Zeit.** Acht Stellen in Konsole und Alarm-Seite zeigten die Zeit des Geräts (Code gültig bis, Key seit, Webhook-Eingang, Sicherung, Stand der Alarm-Seite); die BEM-Terminvorschläge des Fahrers wurden in Gerätezeit gelesen. Alles auf `Europe/Berlin`.
+
+**R-07 Keine Interna in 500-Antworten.** Öffentliche Routen (Fahrer, Kunde, Kasse) bekommen bei einem unerwarteten Fehler nur noch einen allgemeinen Text; die Ursache sieht weiter die gekoppelte Konsole und das Log.
+
+**R-08 Cache der App begrenzt.** Der Service Worker behielt jede je geladene Datei unter `assets/`; nach vielen Deploys wuchs der Speicher auf den Fahrer-Handys. Jetzt höchstens 60, die ältesten fallen beim Öffnen heraus.
+
+**R-09 API-Doku vollständig.** `GET /api/v1/preorders`, `POST /api/v1/preorders/cancel`, `/update`, `GET /api/v1/week` und die Felder `preorder`/`preorder_at` fehlten in `api/openapi.yaml`.
+
+**R-10 Bedienung ohne Maus und Screenreader.** Die Reiter der Konsole sind `role="tab"` mit `aria-selected`, Bestell- und Fahrerzeilen per Tab und Enter erreichbar, zwei Felder ohne Namen haben einen.
+
+**R-11 Kleinigkeiten.** Hinweis in der leeren Bestellliste der Demo, deutsche Kommas bei Preisen der Kasse, km im Angebot und Minuten im Stresstest, Logo auf der Startseite nicht mehr gequetscht, Links zur Live-Konsole und zum Alarm-Handy auf der Startseite, „Zur Startseite“ bei der Tablet-Anmeldung, Seitenbeschreibung im HTML.

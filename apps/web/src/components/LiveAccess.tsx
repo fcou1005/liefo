@@ -162,7 +162,7 @@ export function PairAnother() {
       setMsg('');
     }
   };
-  const until = code ? new Date(code.expiresAt).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' }) : '';
+  const until = code ? new Date(code.expiresAt).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Berlin' }) : '';
   return (
     <div className="pair" data-testid="pair-another">
       <button className="btn small" onClick={() => void create()} data-testid="pair-create">
@@ -244,7 +244,7 @@ export function OfflineAlarm() {
     setMsg(r.sent > 0 ? `Test-Alarm an ${r.sent} Handy${r.sent === 1 ? '' : 's'} gesendet${r.failed ? `, ${r.failed} fehlgeschlagen` : ''}.` : 'Kein Alarm-Handy erreicht.');
     void load();
   };
-  const until = code ? new Date(code.expiresAt).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' }) : '';
+  const until = code ? new Date(code.expiresAt).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Berlin' }) : '';
   return (
     <details className="alarm" data-testid="offline-alarm" onToggle={(e) => (e.currentTarget.open && phones === null ? void load() : undefined)}>
       <summary>
@@ -772,7 +772,7 @@ export function FixedKeys() {
               <td>{r.name}</td>
               <td className="muted">
                 {since.has(r.id)
-                  ? `seit ${new Date(since.get(r.id) as string).toLocaleString('de-DE', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}`
+                  ? `seit ${new Date(since.get(r.id) as string).toLocaleString('de-DE', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Berlin' })}`
                   : 'keiner'}
               </td>
               <td>

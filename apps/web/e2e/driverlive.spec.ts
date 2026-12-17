@@ -2391,8 +2391,9 @@ test('driver app live: a work accident after a call, other BEM dates and his pap
   await msg.getByTestId('driver-bem-prop-1').fill('2027-01-08T14:30');
   await msg.scrollIntoViewIfNeeded();
   await page.screenshot({ path: 'test-results/driver-bem-dates-53.png' });
+  // the times are Berlin clock times wherever the phone is: 09:00 is 08:00 UTC in winter
   await msg.getByTestId('driver-bem-prop-send').click();
-  await expect.poll(() => posts.find((p) => p.path === '/driver/message-reply')?.body).toEqual({ id: 7, choice: 1, proposals: [Date.UTC(2027, 0, 7, 9), Date.UTC(2027, 0, 8, 14, 30)] });
+  await expect.poll(() => posts.find((p) => p.path === '/driver/message-reply')?.body).toEqual({ id: 7, choice: 1, proposals: [Date.UTC(2027, 0, 7, 8), Date.UTC(2027, 0, 8, 13, 30)] });
 });
 
 test('driver app live: a copy of the accident report, papers confirmed, replacement rest days and the break push (D-801, D-806, D-810, D-811)', async ({ page }) => {

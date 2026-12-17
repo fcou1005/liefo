@@ -88,6 +88,7 @@ export function AlarmPage() {
           inputMode="numeric"
           autoComplete="one-time-code"
           placeholder="123 456"
+          aria-label="6-stelliger Code aus der Konsole"
           value={code}
           maxLength={7}
           onChange={(e) => setCode(e.target.value.replace(/[^\d ]/g, ''))}
@@ -232,7 +233,7 @@ export function TodayShifts() {
         </button>
       </h2>
       <p className="muted small" data-testid="alarm-today-at">
-        {at ? `Stand ${new Date(at).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' })}, lädt alle 2 Minuten neu. ` : ''}
+        {at ? `Stand ${new Date(at).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Berlin' })}, lädt alle 2 Minuten neu. ` : ''}
         <a href="#/dispatch?live=1">Zur Konsole</a>
       </p>
       {err && <p className="err small">{err}</p>}

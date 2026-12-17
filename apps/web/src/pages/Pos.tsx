@@ -164,7 +164,7 @@ export function PosPage() {
           {restaurant.menu.map((m) => (
             <div className="frow item" key={m.name}>
               <span>{m.name}</span>
-              <span className="muted">{(m.priceCents / 100).toFixed(2)} €</span>
+              <span className="muted">{(m.priceCents / 100).toFixed(2).replace('.', ',')} €</span>
               <input
                 type="number"
                 min={0}

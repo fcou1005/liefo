@@ -31,7 +31,7 @@ import { photoDHash, preparePhoto, putLocalPhoto, sha256OfBlob } from '../photos
 import { simClient } from '../sim/client';
 import type { CallResult, DriverAction } from '../sim/protocol';
 import { useMeta, useMirror } from '../state/mirror';
-import { clock, DRIVER_COLORS, DRIVER_LABELS, euro, VEHICLE_ICONS, VEHICLE_LABELS } from '../ui/format';
+import { berlinIso, clock, DRIVER_COLORS, DRIVER_LABELS, euro, VEHICLE_ICONS, VEHICLE_LABELS } from '../ui/format';
 import { DEMO_DRIVERS, DEMO_PINS } from '../ui/demo';
 import { currentLang, dirOf, isLang, LANGS, setLang, tr, trf, useLang } from '../ui/lang';
 
@@ -257,7 +257,7 @@ function OfferCard({ offer, driver }: { offer: Offer; driver: Driver }) {
         <span style={{ width: `${(left / total) * 100}%` }} />
       </div>
       <p>
-        {offer.orderIds.length} Bestellung{offer.orderIds.length > 1 ? 'en' : ''} · {data.restaurants.join(' + ')} · {data.stops} Stopps · {km.toFixed(1)} km zum
+        {offer.orderIds.length} Bestellung{offer.orderIds.length > 1 ? 'en' : ''} · {data.restaurants.join(' + ')} · {data.stops} Stopps · {km.toFixed(1).replace('.', ',')} km zum
         Restaurant (Luftlinie)
       </p>
       <div className="row-btns">
@@ -1518,7 +1518,7 @@ function PinnedNotes() {
               <button
                 className="btn small"
                 onClick={() => {
-                  const times = bemDates.filter((v) => v).map((v) => Date.parse(v));
+                  const times = bemDates.filter((v) => v).map((v) => Date.parse(berlinIso(v.slice(0, 10), v.slice(11, 16))));
                   void remote.messageChoiceDates(message.id, 1, times).then((r) => {
                     setBemDates(null);
                     apply(r);

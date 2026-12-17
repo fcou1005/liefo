@@ -150,7 +150,7 @@ export function LiveTools() {
       {bridge.handedBack.length > 0 && (
         <p className="muted small" data-testid="handed-back">
           Handy still, Simulation fährt weiter:{' '}
-          {bridge.handedBack.map((h) => `${h.name} (${new Date(h.at).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' })})`).join(', ')}
+          {bridge.handedBack.map((h) => `${h.name} (${new Date(h.at).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Berlin' })})`).join(', ')}
         </p>
       )}
 
@@ -199,7 +199,7 @@ export function LiveTools() {
         <dl className="kv small" data-testid="load-stats">
           <dt>Laufzeit</dt>
           <dd>
-            {elapsedMin.toFixed(1)} von {load.config.minutes} min{load.running ? '' : ' · beendet'}
+            {elapsedMin.toFixed(1).replace('.', ',')} von {load.config.minutes} min{load.running ? '' : ' · beendet'}
           </dd>
           <dt>gesendet · angelegt · angenommen · fertig</dt>
           <dd>
