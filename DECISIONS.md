@@ -1734,3 +1734,5 @@ Keine neuen Funktionen, sondern Fehler und Bedienung. Eigene Nummern (R-…), da
 **R-10 Bedienung ohne Maus und Screenreader.** Die Reiter der Konsole sind `role="tab"` mit `aria-selected`, Bestell- und Fahrerzeilen per Tab und Enter erreichbar, zwei Felder ohne Namen haben einen.
 
 **R-11 Kleinigkeiten.** Hinweis in der leeren Bestellliste der Demo, deutsche Kommas bei Preisen der Kasse, km im Angebot und Minuten im Stresstest, Logo auf der Startseite nicht mehr gequetscht, Links zur Live-Konsole und zum Alarm-Handy auf der Startseite, „Zur Startseite“ bei der Tablet-Anmeldung, Seitenbeschreibung im HTML.
+
+**R-12 KPI-Seite am Handy.** Mit dem Verlauf über 93 Commits war die Seite 440 px breit: die Diagramm-Spalten verlangten mindestens 420 px, die Tabelle hatte keinen eigenen Scrollbereich. Raster mit `minmax(min(…, 100%), 1fr)`, Tabelle in `.table-scroll`; der Layout-Test nutzt Benchmark und Verlauf als Fixture (lokal fehlen beide Dateien, deshalb fiel es erst in CI auf).

@@ -3,6 +3,8 @@ import { readFileSync } from 'node:fs';
 import { mockFunction, startLive } from './fixtures/liveMock';
 
 const BENCH = JSON.parse(readFileSync(new URL('./fixtures/benchmark.json', import.meta.url), 'utf8')) as unknown;
+// the history of 93 commits as on Pages on 18.12.2026: its charts once made the page 440 px wide
+const HISTORY = JSON.parse(readFileSync(new URL('./fixtures/benchmark-history.json', import.meta.url), 'utf8')) as unknown;
 
 const fits = (page: import('@playwright/test').Page) => page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth);
 
@@ -41,6 +43,7 @@ test('no page is wider than a phone', async ({ page }) => {
       body: JSON.stringify(BENCH),
     }),
   );
+  await page.route('**/benchmark-history.json', (route) => route.fulfill({ contentType: 'application/json', body: JSON.stringify(HISTORY) }));
   for (const width of [390, 320]) {
     await page.setViewportSize({ width, height: 780 });
     for (const hash of ['#/', '#/dispatch', '#/pos', '#/restaurant/rst_burgerwerk', '#/tablet', '#/alarm', '#/kpi', '#/driver']) {
