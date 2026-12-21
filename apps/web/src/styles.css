@@ -2760,3 +2760,115 @@ table.mini td.num {
   padding: 0.75rem 1rem;
   box-shadow: 0 8px 28px rgba(0, 0, 0, 0.25);
 }
+
+/* order search, filters and traffic light (D-837 to D-839) */
+.top-search {
+  flex: 0 1 280px;
+  min-width: 120px;
+  padding: 5px 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  font: inherit;
+  font-size: 13px;
+}
+.order-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--line);
+}
+.fchip {
+  padding: 3px 10px;
+  border: 1px solid #c9ced6;
+  border-radius: 14px;
+  background: #fff;
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.fchip.on {
+  background: #14181f;
+  border-color: #14181f;
+  color: #fff;
+}
+.order-filters select {
+  font-size: 12px;
+}
+.tlight {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+  flex: none;
+}
+.warn-text {
+  color: #b26a00;
+}
+.ok-text {
+  color: #1f8a4c;
+}
+.preview,
+.why {
+  margin: 6px 0;
+  line-height: 1.45;
+}
+.internal-note {
+  margin: 10px 0;
+}
+.internal-note textarea {
+  display: block;
+  width: 100%;
+  margin-top: 4px;
+  font: inherit;
+  font-size: 13px;
+}
+
+/* map overlays: demand heat map and driver paths (D-843, D-844) */
+.map-overlays {
+  position: absolute;
+  right: 12px;
+  top: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 7px 10px;
+  background: rgba(255, 255, 255, 0.92);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  font-size: 12px;
+}
+
+/* keyboard help (D-836) */
+.modal-back {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(20, 24, 31, 0.35);
+}
+.modal {
+  max-width: min(420px, calc(100vw - 32px));
+  padding: 16px 20px;
+  background: #fff;
+  border-radius: var(--radius);
+  box-shadow: 0 10px 40px rgba(0, 0, 0, 0.25);
+}
+.modal td {
+  padding: 3px 8px 3px 0;
+}
+kbd {
+  display: inline-block;
+  padding: 1px 6px;
+  border: 1px solid #c9ced6;
+  border-bottom-width: 2px;
+  border-radius: 4px;
+  font: 12px ui-monospace, monospace;
+  background: #f5f6f8;
+}
+.btn.ghost {
+  background: transparent;
+}

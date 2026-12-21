@@ -44,6 +44,8 @@ interface TabletOrder {
   /** waiting_since: at the counter since (D-305), live only */
   driver: { first_name: string; eta_at_restaurant: string | null; waiting_since?: string | null } | null;
   dropoff: string;
+  /** Agreed delivery window of a pre-order: cook for it (D-855). */
+  delivery_window?: { from: string; to: string } | null;
   items: { name: string; qty: number }[];
   customer_first_name: string;
   total_cents: number;
@@ -423,6 +425,11 @@ function OrderCard({
           {o.dropoff === 'leave_at_door' ? ' · kontaktlos' : ''}
         </span>
       </div>
+      {o.delivery_window && (
+        <div className="hint small" data-testid="tablet-window">
+          Lieferfenster {hhmm(o.delivery_window.from)}–{hhmm(o.delivery_window.to)}: erst kochen, wenn der Fahrer kommt.
+        </div>
+      )}
       <ul className="titems">
         {o.items.map((i) => (
           <li key={i.name}>

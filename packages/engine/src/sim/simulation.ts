@@ -3,7 +3,7 @@ import { cloneDispatchConfig, VEHICLES, type DispatchConfig } from '../config';
 import { Engine, PICKUP_GIVE_UP_SEC, type EngineEvent } from '../engine';
 import { WORKTIME } from '../trust/worktime';
 import { expected } from '../planning/forecast';
-import { CONSECUTIVE_PICKUP_SEC } from '../eta/eta';
+import { CONSECUTIVE_PICKUP_SEC, prepSigmaSec } from '../eta/eta';
 import { GraphRouter } from '../routing/graph-router';
 import type { Router } from '../routing/router';
 import { Store, type SerializedStore } from '../store';
@@ -23,6 +23,7 @@ import {
   SERVICE_HOURS,
   type Arrival,
   type OrderDraw,
+  type ReplayOrder,
 } from './demand';
 import { demoApiKey, HOTSPOTS, RESTAURANTS, seedWorld } from './world';
 
@@ -62,6 +63,8 @@ export interface SimOptions {
   webhookFailRate?: number;
   /** Restaurants that report "ready" this many minutes before the food is there (test behaviour, D-41). */
   earlyReady?: Record<Id, number>;
+  /** Fixed orders instead of the drawn demand, to replay a real day (D-853). */
+  arrivals?: Arrival[];
 }
 
 export interface SimSnapshot {
@@ -151,7 +154,9 @@ export class Simulation {
     this.api = new OrderApi(this.engine);
     if (!restore) seedWorld(store, this.seed);
     // a live session started before opening gets its first orders at opening time (D-68)
-    this.arrivals = generateArrivals(this.seed, Math.max(this.startAt, SERVICE_HOURS.openSec), this.arrivalsUntil, this.demandScale);
+    this.arrivals = opts.arrivals
+      ? [...opts.arrivals].sort((a, b) => a.at - b.at)
+      : generateArrivals(this.seed, Math.max(this.startAt, SERVICE_HOURS.openSec), this.arrivalsUntil, this.demandScale);
     if (restore) {
       this.nextArrival = restore.nextArrival;
       this.queue = restore.queue;
@@ -462,13 +467,24 @@ export class Simulation {
         this.seed,
         index,
         seedR,
-        sampler
-          ? (rng, origin) => sampler.sampleAddress(rng, origin, CUSTOMER_MIN_M, CUSTOMER_MAX_M) ?? { location: randomPoint(rng, origin) }
-          : undefined,
+        a.replay
+          ? () => ({ location: (a.replay as ReplayOrder).location })
+          : sampler
+            ? (rng, origin) => sampler.sampleAddress(rng, origin, CUSTOMER_MIN_M, CUSTOMER_MAX_M) ?? { location: randomPoint(rng, origin) }
+            : undefined,
       );
+      if (a.replay) {
+        // the real order: its size and the kitchen's real time (D-853)
+        draw.volume = a.replay.volume;
+        draw.estPrepMin = a.replay.estPrepMin;
+        if (a.replay.actualPrepSec !== undefined) draw.actualPrepSec = a.replay.actualPrepSec;
+      }
       // a kitchen that said it needs longer promises later and cooks longer (D-74)
-      const extraMin = this.store.get('restaurants', draw.restaurantId)?.extraPrepMin ?? 0;
-      const quote = quoteMinutes(draw, seedR.location, this.engine.router, now) + extraMin;
+      const restaurantNow = this.store.get('restaurants', draw.restaurantId);
+      const extraMin = restaurantNow?.extraPrepMin ?? 0;
+      // P80 promise (D-846): the spread of this kitchen goes into the promise
+      const sigma = this.engine.config.promiseP80 && restaurantNow ? prepSigmaSec(restaurantNow, draw.estPrepMin) / 60 : null;
+      const quote = quoteMinutes(draw, seedR.location, this.engine.router, now, sigma) + extraMin;
       const clock = this.engine.clock;
       const res = this.callApi(
         'POST',
@@ -692,6 +708,9 @@ export class Simulation {
           }
           if (!d.manual && this.now - d.handoverStartedAt >= this.pickupHandoverSec(stop)) e.completePickup(d.id);
         } else {
+          // a delivery window: a simulated driver rings not before it opens (D-855)
+          const win = this.store.get('orders', stop.orderId)?.deliveryWindow;
+          if (win && this.now < win.from && d.handoverStartedAt === null) continue;
           if (d.handoverStartedAt === null) {
             d.handoverStartedAt = this.now;
             this.store.touch('drivers', d.id);

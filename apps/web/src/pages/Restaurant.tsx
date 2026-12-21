@@ -58,6 +58,11 @@ function OrderCard({ o, restaurantId, api }: { o: Order; restaurantId: Id; api: 
       <div className="muted small">
         {info.customer?.name} · {euro(o.totalCents)} · {o.volume} · {o.paid ? 'bezahlt' : 'Barzahlung'}
       </div>
+      {o.deliveryWindow && (
+        <div className="small" data-testid="restaurant-window">
+          Lieferfenster {clock(o.deliveryWindow.from)}–{clock(o.deliveryWindow.to)}
+        </div>
+      )}
       {acceptLeftMin !== null && (
         <div className={`small${acceptLeftMin <= 3 ? ' late' : ''}`} data-testid="accept-left">
           Noch {acceptLeftMin} min zum Annehmen, danach storniert die Plattform automatisch.

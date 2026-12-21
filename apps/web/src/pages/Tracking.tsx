@@ -91,6 +91,12 @@ export function TrackingPage({ token }: { token: string }) {
         <p className="eta-box ok">Zugestellt um {clock(order.deliveredAt as number)}. Guten Appetit!</p>
       ) : (
         <p className="eta-box" data-testid="eta">
+          {order.deliveryWindow && (
+            <span className="block" data-testid="track-window">
+              Vereinbartes Lieferfenster <b>{clock(order.deliveryWindow.from)}–{clock(order.deliveryWindow.to)}</b>
+              <br />
+            </span>
+          )}
           Ankunft voraussichtlich <b>{order.currentEta ? `${clock(order.currentEta.from)}–${clock(order.currentEta.to)}` : '…'}</b>
           {order.currentEta && now !== null && order.currentEta.to > now && (
             <span className="muted"> · noch etwa {Math.max(1, Math.round(((order.currentEta.from + order.currentEta.to) / 2 - now) / 60))} min</span>

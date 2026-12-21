@@ -1,7 +1,8 @@
 import { cloneDispatchConfig, type DispatchConfig } from './config';
+import { evaluateJob } from './dispatch/cost';
 import { cheapestInsertion } from './dispatch/sequence';
 import { getStrategy } from './dispatch/strategies';
-import type { DispatchContext, DispatchPlan, DispatchStrategy, OfferProposal, WaitLog } from './dispatch/types';
+import type { DispatchContext, DispatchPlan, DispatchStrategy, OfferProposal, PlannedStop, WaitLog } from './dispatch/types';
 import {
   computeEta,
   expectedReadyAt,
@@ -54,6 +55,36 @@ import { shiftPay, TIP_OPTIONS_CENTS, type ShiftPay } from './pricing';
 import { hash01, hashString } from './util/rng';
 import { hmacSha256Hex } from './util/sha256';
 import { DEFAULT_EPOCH_MS, toIso, unixSeconds, type SimClock } from './util/time';
+
+/** An order with a delivery window goes to the dispatch this long before the window opens (D-855). */
+export const WINDOW_DISPATCH_LEAD_SEC = 25 * 60;
+
+/** Longest internal note on an order (D-842). */
+export const INTERNAL_NOTE_MAX = 280;
+
+/** Result of previewAssign (D-841). Times in sim seconds. */
+export type AssignPreview =
+  | {
+      ok: true;
+      pickupAt: SimTime;
+      dropoffAt: SimTime;
+      /** Customer ETA now, to compare. */
+      currentDropoffAt: SimTime | null;
+      lateMin: number;
+      intoTour: boolean;
+      violations: string[];
+      /** Orders already in the tour: handover before and after. */
+      others: PreviewShift[];
+    }
+  | { ok: false; error: string };
+
+export interface PreviewShift {
+  orderId: Id;
+  externalId: string;
+  before: SimTime;
+  after: SimTime;
+  lateMin: number;
+}
 
 export type EngineEvent =
   | { type: 'offer_sent'; offerId: Id; driverId: Id }
@@ -548,6 +579,8 @@ export class Engine {
     for (const o of this.store.values('orders')) {
       if (!ORDER_DISPATCHABLE.includes(o.status) || this.isDuplicatePending(o)) continue;
       if (o.holdUntilReady && o.status !== 'ready') continue;
+      // a delivery window: offered only so far ahead that the driver does not wait at the door (D-855)
+      if (o.deliveryWindow && this.now < o.deliveryWindow.from - WINDOW_DISPATCH_LEAD_SEC) continue;
       if (this.assignmentOf(o.id).status === 'unassigned') pendingOrders.push(o);
     }
     pendingOrders.sort((a, b) => a.orderedAt - b.orderedAt || (a.id < b.id ? -1 : 1));
@@ -566,7 +599,15 @@ export class Engine {
     }
     const active = [...availableDrivers, ...busyDrivers];
     const avgOrdersInShift = active.length ? active.reduce((a, d) => a + d.ordersInShift, 0) / active.length : 0;
+    // fairness in money (D-848): the pay of the shift so far, only when the operator switched it on
+    let earnings: Map<Id, number> | undefined;
+    let avgEarningsCents: number | undefined;
+    if (this.config.fairEarnings && active.length > 0) {
+      earnings = new Map(active.map((d) => [d.id, this.shiftPay(d).totalCents]));
+      avgEarningsCents = [...earnings.values()].reduce((a, b) => a + b, 0) / active.length;
+    }
     return {
+      ...(earnings ? { earnings, avgEarningsCents } : {}),
       now: this.now,
       store: this.store,
       router: this.router,
@@ -748,6 +789,96 @@ export class Engine {
         this.unassign(order, 'dispatcher');
       }
     }
+    return { ok: true };
+  }
+
+  /**
+   * Undo of a manual step (D-840): the order leaves its offer or tour and goes back to the automatic dispatch.
+   * Only before pickup.
+   */
+  releaseOrder(orderId: Id): ActionResult {
+    const order = this.store.get('orders', orderId);
+    if (!order) return { ok: false, error: 'unknown' };
+    if (!ORDER_DISPATCHABLE.includes(order.status)) return { ok: false, error: 'not_dispatchable' };
+    const asg = this.assignmentOf(orderId);
+    if (asg.status === 'offered') {
+      const offer = [...this.store.values('offers')].find((o) => o.response === null && o.orderIds.includes(orderId));
+      if (offer) this.respondOffer(offer.id, 'withdrawn', 'dispatcher');
+    } else if (asg.status === 'assigned' || asg.status === 'driver_at_restaurant') {
+      this.unassign(order, 'dispatcher');
+    }
+    return asg.status === 'unassigned' ? { ok: true } : { ok: false, error: `cannot_release_${asg.status}` };
+  }
+
+  /**
+   * What a manual assignment would do (D-841), before the dispatcher sends it: pickup and handover of the order
+   * with this driver, and how much later the other orders of his tour arrive. Reads only.
+   */
+  previewAssign(orderId: Id, driverId: Id): AssignPreview {
+    const order = this.store.get('orders', orderId);
+    const driver = this.store.get('drivers', driverId);
+    if (!order || !driver) return { ok: false, error: 'unknown' };
+    if (!ORDER_DISPATCHABLE.includes(order.status)) return { ok: false, error: 'not_dispatchable' };
+    if (this.assignmentOf(orderId).driverId === driverId) return { ok: false, error: 'same_driver' };
+    const ctx = this.buildContext();
+    const env: EvalEnv = { store: this.store, router: this.router, now: this.now, config: this.config };
+    const plan = this.store.get('routePlans', driver.routePlanId);
+    const open =
+      plan && plan.status === 'active'
+        ? plan.stopIds.map((id) => this.store.must('routeStops', id)).filter((s) => (s.status === 'pending' || s.status === 'arrived') && s.orderId !== orderId)
+        : [];
+    const existing: PlannedStop[] = open.map((s) => ({ kind: s.kind, orderId: s.orderId, id: s.id, arrivedAt: s.arrivedAt }));
+    const before = new Map<Id, SimTime>();
+    if (open.length > 0) {
+      const ev0 = evaluateSequence(env, driver, open.map(toSeq));
+      open.forEach((s, i) => {
+        if (s.kind === 'dropoff') before.set(s.orderId, (ev0.stops[i] as { done: SimTime }).done);
+      });
+    }
+    const stops: PlannedStop[] =
+      existing.length === 0
+        ? [
+            { kind: 'pickup', orderId },
+            { kind: 'dropoff', orderId },
+          ]
+        : cheapestInsertion(ctx, driver, existing, orderId, [orderId], { fixedPrefix: open[0]?.status === 'arrived' ? 1 : 0, relax: true }).stops;
+    const ev = evaluateJob(ctx, driver, stops, [orderId], { relax: true });
+    let pickupAt = this.now;
+    let dropoffAt = this.now;
+    const others: PreviewShift[] = [];
+    ev.stops.forEach((s, i) => {
+      const t = ev.seq.stops[i];
+      if (!t) return;
+      if (s.orderId === orderId) {
+        if (s.kind === 'pickup') pickupAt = t.done;
+        else dropoffAt = t.done;
+      } else if (s.kind === 'dropoff') {
+        const was = before.get(s.orderId);
+        const o = this.store.must('orders', s.orderId);
+        if (was !== undefined) others.push({ orderId: s.orderId, externalId: o.externalId, before: Math.round(was), after: Math.round(t.done), lateMin: Math.max(0, Math.round((t.done - o.promisedAt) / 60)) });
+      }
+    });
+    const current = order.currentEta?.center ?? null;
+    return {
+      ok: true,
+      pickupAt: Math.round(pickupAt),
+      dropoffAt: Math.round(dropoffAt),
+      currentDropoffAt: current,
+      lateMin: Math.max(0, Math.round((dropoffAt - order.promisedAt) / 60)),
+      intoTour: existing.length > 0,
+      violations: ev.violations,
+      others,
+    };
+  }
+
+  /** Dispatcher's note on an order (D-842): for the team and the driver, in the history; empty text removes it. */
+  setInternalNote(orderId: Id, text: string, by = 'dispatcher'): ActionResult {
+    const order = this.store.get('orders', orderId);
+    if (!order) return { ok: false, error: 'unknown' };
+    const clean = text.replace(/\s+/g, ' ').trim().slice(0, INTERNAL_NOTE_MAX);
+    order.internalNote = clean ? { text: clean, at: this.now, by } : null;
+    this.store.touch('orders', order.id);
+    this.logEvent(order.id, 'order', order.status, order.status, clean ? 'internal_note' : 'internal_note_cleared', by);
     return { ok: true };
   }
 

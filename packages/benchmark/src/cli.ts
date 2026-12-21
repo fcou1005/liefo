@@ -4,7 +4,7 @@ import { join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { gunzipSync } from 'node:zlib';
 import { ALL_STRATEGIES, decodeGraph, GraphRouter, isGzip, type StrategyId } from '@liefo/engine';
-import { appendHistory, runSuite, toCsv, toTable, type BenchmarkReport, type HistoryEntry } from './suite';
+import { appendHistory, runScenarios, runSuite, scenarioTable, toCsv, toTable, type BenchmarkReport, type HistoryEntry, type ScenarioReport } from './suite';
 
 /**
  * pnpm benchmark --seed 42 --minutes 180 --strategy naive,greedy,optimized
@@ -21,6 +21,8 @@ const { values } = parseArgs({
     graph: { type: 'string', default: join(root, 'data/graph-stuttgart.bin.gz') },
     out: { type: 'string', default: '.' },
     history: { type: 'string' },
+    /** also run rain, outage and double peak (D-852) for these strategies, written to benchmark-scenarios.json */
+    scenarios: { type: 'string' },
   },
   allowPositionals: true,
 });
@@ -74,5 +76,11 @@ if (values.history) {
     prev = [];
   }
   writeFileSync(join(out, 'benchmark-history.json'), `${JSON.stringify(appendHistory(prev, report))}\n`);
+}
+if (values.scenarios) {
+  const sStrategies = values.scenarios.split(',').map((s) => s.trim()) as StrategyId[];
+  const sReport: ScenarioReport = { generatedAt: report.generatedAt, commit, ...runScenarios({ seeds, minutes, strategies: sStrategies, router }) };
+  console.log(`\nSzenarien (D-852):\n${scenarioTable(sReport)}`);
+  writeFileSync(join(out, 'benchmark-scenarios.json'), `${JSON.stringify(sReport, null, 2)}\n`);
 }
 console.log(`\nwritten: ${join(out, 'benchmark.json')}, ${join(out, 'benchmark.csv')}${values.history ? `, ${join(out, 'benchmark-history.json')}` : ''}`);

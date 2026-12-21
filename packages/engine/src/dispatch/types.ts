@@ -50,6 +50,9 @@ export interface DispatchContext {
   recentlyDeclined(orderId: Id, driverId: Id): boolean;
   /** Average orders per active driver in the current shift (fairness term). */
   avgOrdersInShift: number;
+  /** Pay of the shift per driver and its average, when the fairness term counts money (D-848). */
+  earnings?: Map<Id, number>;
+  avgEarningsCents?: number;
 }
 
 export interface DispatchStrategy {

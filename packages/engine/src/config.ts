@@ -47,6 +47,14 @@ export interface DispatchConfig {
    * 5 min, and go home after 30 min of normal load. 0 or missing: off (the benchmark runs without).
    */
   reserveDrivers?: number;
+  /** Simulated restaurants promise the 80th percentile instead of the mean (D-846). Off: as before. */
+  promiseP80?: boolean;
+  /** Fairness term counts the pay of the shift instead of the number of orders (D-848). Off: orders. */
+  fairEarnings?: boolean;
+  /** Large orders (volume L) only on these vehicle types; empty or missing: any vehicle that has room (D-850). */
+  largeOrderVehicles?: VehicleType[];
+  /** In the last N minutes of a shift only orders that do not lead away from home (D-851). 0 or missing: off. */
+  homewardMin?: number;
 }
 
 export interface ProfileSpeeds {

@@ -46,13 +46,17 @@ const META: Partial<Record<keyof Kpis, Meta>> = {
   etaAbsErrorMin: { label: 'ETA-Fehler', unit: 'min', lowerIsBetter: true },
   etaHitShare: { label: 'im ersten ETA-Fenster', unit: '%', lowerIsBetter: false, pct: true },
   limitViolations: { label: 'Grenzverletzungen (> 50 min)', unit: '', lowerIsBetter: true },
+  promiseKeptShare: { label: 'Zusage gehalten (aller Bestellungen)', unit: '%', lowerIsBetter: false, pct: true },
+  emptyKmPerOrder: { label: 'Leer-km je Auftrag', unit: 'km', lowerIsBetter: true },
   ordersCreated: { label: 'Bestellungen', unit: '', lowerIsBetter: null },
   ordersDelivered: { label: 'zugestellt', unit: '', lowerIsBetter: null },
 };
 const CHART_KEYS: (keyof Kpis)[] = ['avgDeliveryMin', 'p90DeliveryMin', 'onTimeShare', 'avgFoodWaitMin', 'avgDriverWaitMin', 'ordersPerDriverHour', 'kmPerOrder', 'bundleShare'];
 const TABLE_KEYS: (keyof Kpis)[] = [...(Object.keys(META) as (keyof Kpis)[])];
 
-function fmt(k: keyof Kpis, v: number): string {
+function fmt(k: keyof Kpis, v: number | undefined): string {
+  // a report from before a KPI existed (D-847)
+  if (v === undefined || v === null || !Number.isFinite(v)) return '–';
   const m = META[k];
   if (m?.pct) return `${(v * 100).toLocaleString('de-DE', { maximumFractionDigits: 1 })} %`;
   const digits = k.startsWith('orders') && k !== 'ordersPerDriverHour' ? 0 : 1;
@@ -192,12 +196,71 @@ function HistoryChart({ k, history }: { k: keyof Kpis; history: HistoryEntry[] }
   );
 }
 
+interface ScenarioReport {
+  seeds: number[];
+  minutes: number;
+  scenarios: { scenario: string; label: string; results: { strategy: StrategyId; kpis: Kpis }[] }[];
+}
+
+const SCENARIO_KEYS: (keyof Kpis)[] = ['avgDeliveryMin', 'p90DeliveryMin', 'promiseKeptShare', 'avgFoodWaitMin', 'emptyKmPerOrder', 'ordersCreated'];
+
+/** The strategies beyond an ordinary lunch (D-852). */
+function ScenarioTable({ r }: { r: ScenarioReport }) {
+  const strategies = ORDER.filter((s) => r.scenarios.some((x) => x.results.some((y) => y.strategy === s)));
+  return (
+    <>
+      <h3>Szenarien</h3>
+      <div className="table-scroll">
+        <table className="kpi-table" data-testid="scenario-table">
+          <thead>
+            <tr>
+              <th>Szenario</th>
+              <th>Strategie</th>
+              {SCENARIO_KEYS.map((k) => (
+                <th key={k}>{META[k]?.label}</th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {r.scenarios.flatMap((sc) =>
+              strategies.map((s, i) => {
+                const k = sc.results.find((x) => x.strategy === s)?.kpis;
+                return (
+                  <tr key={`${sc.scenario}-${s}`}>
+                    <td>{i === 0 ? sc.label : ''}</td>
+                    <td>
+                      <span className="swatch" style={{ background: COLORS[s] }} /> {s}
+                    </td>
+                    {SCENARIO_KEYS.map((key) => (
+                      <td key={key}>{k ? fmt(key, k[key]) : '–'}</td>
+                    ))}
+                  </tr>
+                );
+              }),
+            )}
+          </tbody>
+        </table>
+      </div>
+      <p className="muted small">
+        Gleiche Bestellungen je Szenario für alle Strategien, Seed {r.seeds.join(', ')}, {r.minutes} Sim-Minuten. Regen: 30 % mehr Bestellungen und alle Fahrzeuge
+        15 % langsamer; Ausfall: das beliebteste Restaurant nimmt 45 min nach Beginn eine Stunde lang nichts an; doppelte Spitze: doppelte Nachfrage.
+      </p>
+    </>
+  );
+}
+
 export function KpiPage() {
   const [report, setReport] = useState<Report | null>(null);
   const [history, setHistory] = useState<HistoryEntry[]>([]);
   const [error, setError] = useState<string | null>(null);
+  const [scenarios, setScenarios] = useState<ScenarioReport | null>(null);
   useEffect(() => {
     const base = import.meta.env.BASE_URL;
+    // rain, outage, double peak (D-852), when the deploy ran them
+    fetch(`${base}benchmark-scenarios.json`, { cache: 'no-store' })
+      .then((r) => (r.ok && (r.headers.get('content-type') ?? '').includes('json') ? r.json() : null))
+      .then((j: ScenarioReport | null) => setScenarios(j && Array.isArray(j.scenarios) ? j : null))
+      .catch(() => setScenarios(null));
     fetch(`${base}benchmark.json`, { cache: 'no-store' })
       // a dev server answers missing files with the app's HTML, which is not a report either
       .then((r) => (r.ok && (r.headers.get('content-type') ?? '').includes('json') ? r.json() : Promise.reject(new Error(r.ok ? 'Datei fehlt' : `HTTP ${r.status}`))))
@@ -312,6 +375,7 @@ export function KpiPage() {
               Gemessen werden Bestellungen, die im Fenster eingehen. Danach läuft die Simulation höchstens 60 min nach. Alle Strategien sehen dieselben Bestellungen,
               Zubereitungszeiten und Störungen (gleicher Seed). Die CSV steht unter <a href={`${import.meta.env.BASE_URL}benchmark.csv`}>benchmark.csv</a>.
             </p>
+            {scenarios && <ScenarioTable r={scenarios} />}
             <h3>Verlauf</h3>
             {history.length < 2 ? (
               <p className="muted">Der Verlauf erscheint ab dem zweiten Benchmark-Lauf auf main.</p>

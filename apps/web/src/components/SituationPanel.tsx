@@ -1,3 +1,4 @@
+import { ReplayBox } from './Replay';
 import { DEFAULT_EPOCH_MS, expectedReadyAt, forecast, RISK, riskScore, workState, type Driver, type Id, type Order, type RiskSignal } from '@liefo/engine';
 import { useEffect, useState } from 'react';
 import { liveBridge, type ShiftWishRow } from '../live/bridge';
@@ -200,6 +201,7 @@ export function SituationPanel({ onOrder, onDriver }: { onOrder(id: Id): void; o
       </div>
 
       <ForecastBox />
+      <ReplayBox />
 
       <h4>Hinweise {alerts.length > 0 && <span className="count">{alerts.length}</span>}</h4>
       {alerts.length === 0 && <p className="muted small">Nichts Auffälliges.</p>}
@@ -279,7 +281,12 @@ function useConfirmedShifts(live: boolean): { today: string; wishes: ShiftWishRo
 function ForecastBox() {
   const meta = useMeta();
   const minute = Math.floor((meta?.now ?? 0) / 60);
-  const f = useMirror((m) => forecast(m.store, m.meta?.now ?? 0), [minute]);
+  // what-if (D-845): drivers more, one kitchen closed
+  const [plusDrivers, setPlusDrivers] = useState(0);
+  const [closedId, setClosedId] = useState('');
+  const what = plusDrivers > 0 || closedId !== '';
+  const f = useMirror((m) => forecast(m.store, m.meta?.now ?? 0, { extraDrivers: plusDrivers, pausedRestaurantIds: closedId ? [closedId] : [] }), [minute, plusDrivers, closedId]);
+  const restaurants = useMirror((m) => m.store.all('restaurants').map((r) => ({ id: r.id, name: r.name })), []);
   const confirmed = useConfirmedShifts(!!meta?.live);
   const liveDay = berlinDay((meta?.live?.epochMs ?? DEFAULT_EPOCH_MS) + 12 * 3_600_000);
   const extra = useMirror((m) => f.hours.map((h) => (confirmed ? confirmedExtra(m.store, confirmed.wishes, liveDay, h.from + 1800) : 0)), [minute, confirmed, liveDay]);
@@ -292,7 +299,40 @@ function ForecastBox() {
   return (
     <div className="forecast" data-testid="forecast">
       <h4>Prognose und Schichtplan</h4>
-      <table className="small">
+      <div className="whatif small" data-testid="whatif">
+        Was wäre wenn:{' '}
+        <select value={plusDrivers} onChange={(e) => setPlusDrivers(Number(e.target.value))} aria-label="zusätzliche Fahrer" data-testid="whatif-drivers">
+          {[0, 1, 2, 3, 5].map((n) => (
+            <option key={n} value={n}>
+              {n === 0 ? 'keine Fahrer mehr' : `+${n} Fahrer`}
+            </option>
+          ))}
+        </select>{' '}
+        <select value={closedId} onChange={(e) => setClosedId(e.target.value)} aria-label="Restaurant pausiert" data-testid="whatif-closed">
+          <option value="">alle Restaurants offen</option>
+          {restaurants.map((r) => (
+            <option key={r.id} value={r.id}>
+              {r.name} pausiert
+            </option>
+          ))}
+        </select>
+        {what && (
+          <>
+            {' '}
+            <b className="warn-text">nur angenommen</b>{' '}
+            <button
+              className="btn small"
+              onClick={() => {
+                setPlusDrivers(0);
+                setClosedId('');
+              }}
+            >
+              zurück
+            </button>
+          </>
+        )}
+      </div>
+      <table className={`small${what ? ' whatif-on' : ''}`}>
         <thead>
           <tr>
             <th>Stunde</th>

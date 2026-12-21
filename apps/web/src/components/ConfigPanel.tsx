@@ -1,7 +1,8 @@
 import { ReadyTrustPanel } from './ReadyTrust';
 import { DEFAULT_DISPATCH_CONFIG, type DispatchConfig } from '@liefo/engine';
 import { simClient } from '../sim/client';
-import { useMeta } from '../state/mirror';
+import { useState } from 'react';
+import { useMeta, useMirror } from '../state/mirror';
 
 type Field = { label: string; unit: string; get(c: DispatchConfig): number; set(c: DispatchConfig, v: number): void; step?: number; min?: number; max?: number };
 
@@ -52,6 +53,43 @@ function Rows({ fields, config }: { fields: Field[]; config: DispatchConfig }) {
   );
 }
 
+const VEHICLE_LABELS = { bike: 'Fahrrad', ebike: 'E-Bike/Lastenrad', car: 'Auto' } as const;
+
+/** Longest wait of finished food per kitchen (D-849): ice cream shorter than pizza. */
+function KitchenLimits({ global }: { global: number }) {
+  const rows = useMirror((m) => m.store.all('restaurants').map((r) => ({ id: r.id, name: r.name, limit: r.maxFoodWaitMin ?? null })).sort((a, b) => a.name.localeCompare(b.name)), []);
+  const [msg, setMsg] = useState('');
+  const set = async (id: string, v: string) => {
+    const r = await simClient.call({ kind: 'restaurant_food_wait', restaurantId: id, minutes: v === '' ? null : Number(v) });
+    setMsg(r.ok ? 'Gespeichert.' : `Nicht möglich: ${r.error}`);
+  };
+  return (
+    <details className="kitchen-limits" data-testid="kitchen-limits">
+      <summary>Essen wartet höchstens, je Küche</summary>
+      <table className="small">
+        <tbody>
+          {rows.map((r) => (
+            <tr key={r.id}>
+              <td>{r.name}</td>
+              <td>
+                <select value={r.limit ?? ''} onChange={(e) => void set(r.id, e.target.value)} aria-label={`Wartezeit ${r.name}`}>
+                  <option value="">wie alle ({global} min)</option>
+                  {[3, 5, 8, 10, 15, 20, 30].map((n) => (
+                    <option key={n} value={n}>
+                      {n} min
+                    </option>
+                  ))}
+                </select>
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      {msg && <p className="muted small">{msg}</p>}
+    </details>
+  );
+}
+
 export function ConfigPanel() {
   const meta = useMeta();
   if (!meta) return null;
@@ -99,8 +137,65 @@ export function ConfigPanel() {
         . Nach 10 min Überlast stempeln sich je 5 min zwei simulierte Springer ein, nach 30 min normaler Lage gehen freie Springer heim. Für den Live-Betrieb;
         das Benchmark läuft ohne (D-95).
       </label>
+      <h4>Zusagen, Fairness und Fahrzeuge</h4>
+      <label className="toggle">
+        <input
+          type="checkbox"
+          checked={config.promiseP80 === true}
+          onChange={(e) => simClient.setConfig({ ...structuredClone(config), promiseP80: e.target.checked })}
+          data-testid="promise-p80"
+        />{' '}
+        Simulierte Restaurants sagen die Zeit zu, die 4 von 5 Lieferungen halten (P80): ruhige Küchen früher, schwankende später. Aus: fester Puffer von 6 min
+        (D-846).
+      </label>
+      <label className="toggle">
+        <input
+          type="checkbox"
+          checked={config.fairEarnings === true}
+          onChange={(e) => simClient.setConfig({ ...structuredClone(config), fairEarnings: e.target.checked })}
+          data-testid="fair-earnings"
+        />{' '}
+        Fairness nach Verdienst der Schicht statt nach Zahl der Aufträge, damit Trinkgeld und km gleichmäßiger verteilt werden (D-848).
+      </label>
+      <div className="toggle" data-testid="large-vehicles">
+        Große Bestellungen (L) nur mit:{' '}
+        {(['bike', 'ebike', 'car'] as const).map((t) => {
+          const on = (config.largeOrderVehicles ?? []).includes(t);
+          return (
+            <label key={t} style={{ marginRight: 10 }}>
+              <input
+                type="checkbox"
+                checked={on}
+                onChange={() => {
+                  const cur = config.largeOrderVehicles ?? [];
+                  const next = on ? cur.filter((x) => x !== t) : [...cur, t];
+                  simClient.setConfig({ ...structuredClone(config), largeOrderVehicles: next });
+                }}
+              />{' '}
+              {VEHICLE_LABELS[t]}
+            </label>
+          );
+        })}
+        <span className="muted"> · nichts angehakt: jedes Fahrzeug mit Platz. Ein Lastenrad führt die Demo als E-Bike mit 6 Einheiten (D-850).</span>
+      </div>
+      <label className="toggle">
+        Kurz vor Schichtende nur Touren Richtung Feierabend-Ort:{' '}
+        <select
+          value={config.homewardMin ?? 0}
+          onChange={(e) => simClient.setConfig({ ...structuredClone(config), homewardMin: Number(e.target.value) })}
+          data-testid="homeward-min"
+        >
+          {[0, 20, 30, 45].map((n) => (
+            <option key={n} value={n}>
+              {n === 0 ? 'aus' : `letzte ${n} min`}
+            </option>
+          ))}
+        </select>{' '}
+        . Eine Tour darf dann höchstens 1,5 km weiter weg vom Zuhause enden, als der Fahrer gerade ist (D-851).
+      </label>
       <h4>Harte Grenzen und Bündelregeln</h4>
       <Rows fields={LIMITS} config={config} />
+      <KitchenLimits global={config.limits.maxFoodWaitMin} />
       <button className="btn small" style={{ marginTop: 12 }} onClick={() => simClient.setConfig(structuredClone(DEFAULT_DISPATCH_CONFIG))}>
         Standardwerte
       </button>

@@ -26,6 +26,53 @@ export interface MapSelection {
   orderId?: Id | null;
 }
 
+/** Overlays of the dispatcher map (D-843, D-844). `heatHour`: only orders of this hour of the day; null: all. */
+export interface MapOverlays {
+  heat: boolean;
+  heatHour: number | null;
+  trails: boolean;
+}
+
+/** Where customers ordered in the last 7 days, as points for a heat map (D-843). */
+export function heatData(store: Store, now: number, hour: number | null): FC {
+  const features: Feature[] = [];
+  for (const o of store.values('orders')) {
+    if (o.orderedAt < now - 7 * 86400 || o.orderedAt > now) continue;
+    if (hour !== null && Math.floor((o.orderedAt % 86400) / 3600) !== hour) continue;
+    const c = store.get('customers', o.customerId);
+    if (c) features.push({ type: 'Feature', geometry: { type: 'Point', coordinates: c.location }, properties: {} });
+  }
+  return fc(features);
+}
+
+/** Path of every driver in the last 15 minutes (D-844), from the positions the engine records. */
+export const TRAIL_SEC = 15 * 60;
+export type Trails = { driverId: Id; coords: LonLat[] }[];
+
+/** Runs where the engine is (the positions never go to the mirror): at most one point a minute per driver. */
+export function trailsOf(store: Store, now: number): Trails {
+  const by = new Map<Id, Map<number, LonLat>>();
+  for (const l of store.values('driverLocations')) {
+    if (l.at < now - TRAIL_SEC || l.at > now) continue;
+    let m = by.get(l.driverId);
+    if (!m) by.set(l.driverId, (m = new Map()));
+    m.set(Math.floor(l.at / 60), l.location);
+  }
+  const out: Trails = [];
+  for (const [driverId, m] of by) {
+    const d = store.get('drivers', driverId);
+    if (!d || d.status === 'offline') continue;
+    const coords = [...m.entries()].sort((a, b) => a[0] - b[0]).map((x) => x[1]);
+    coords.push(d.location);
+    if (coords.length >= 2) out.push({ driverId, coords });
+  }
+  return out;
+}
+
+export function trailData(trails: Trails): FC {
+  return fc(trails.map((t) => ({ type: 'Feature', geometry: { type: 'LineString', coordinates: t.coords }, properties: { color: colorFor(t.driverId) } })));
+}
+
 export function buildData(store: Store, sel: MapSelection) {
   const drivers: Feature[] = [];
   const routes: Feature[] = [];

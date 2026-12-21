@@ -1,5 +1,7 @@
 import type { Id } from '@liefo/engine';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { SHORTCUTS, stepOrder, typing } from '../ui/dispatchTools';
+import type { MapOverlays } from '../ui/mapData';
 import { ConfigPanel } from '../components/ConfigPanel';
 import { DriverList, Legend } from '../components/DriverPanel';
 import { KpiBar } from '../components/KpiBar';
@@ -16,6 +18,17 @@ import { useRole } from '../hooks/useRole';
 import { useMeta, useMirror } from '../state/mirror';
 
 type Tab = 'situation' | 'orders' | 'drivers' | 'config' | 'live';
+const TAB_KEYS: Tab[] = ['situation', 'orders', 'drivers', 'config', 'live'];
+
+const OVERLAY_KEY = 'liefo-map-overlays';
+function loadOverlays(): MapOverlays {
+  try {
+    const v = JSON.parse(localStorage.getItem(OVERLAY_KEY) ?? 'null') as Partial<MapOverlays> | null;
+    return { heat: v?.heat === true, heatHour: typeof v?.heatHour === 'number' ? v.heatHour : null, trails: v?.trails === true };
+  } catch {
+    return { heat: false, heatHour: null, trails: false };
+  }
+}
 
 export function DispatchPage() {
   const [tab, setTab] = useState<Tab>(() => (/[?&]live=1/.test(location.hash) ? 'live' : 'orders'));
@@ -27,6 +40,57 @@ export function DispatchPage() {
   const [orderId, setOrderId] = useState<Id | null>(null);
   const [driverId, setDriverId] = useState<Id | null>(null);
   const [showDone, setShowDone] = useState(false);
+  // search, keys and map overlays (D-836, D-837, D-843, D-844)
+  const [query, setQuery] = useState('');
+  const [help, setHelp] = useState(false);
+  const [overlays, setOverlaysState] = useState<MapOverlays>(loadOverlays);
+  const setOverlays = (o: MapOverlays) => {
+    setOverlaysState(o);
+    try {
+      localStorage.setItem(OVERLAY_KEY, JSON.stringify(o));
+    } catch {
+      // private mode: holds until the reload
+    }
+  };
+  const searchRef = useRef<HTMLInputElement>(null);
+  const keys = useRef({ orderId, tab });
+  keys.current = { orderId, tab };
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (help) setHelp(false);
+        else if (typing(e.target) && e.target === searchRef.current) {
+          setQuery('');
+          searchRef.current?.blur();
+        } else if (!typing(e.target)) setOrderId(null);
+        return;
+      }
+      if (typing(e.target) || e.ctrlKey || e.metaKey || e.altKey) return;
+      const k = e.key.toLowerCase();
+      if (k === 'j' || k === 'k') {
+        const next = stepOrder(keys.current.orderId, k === 'j' ? 1 : -1);
+        if (next) {
+          setOrderId(next);
+          setTab('orders');
+        }
+      } else if (k === 'z') {
+        const sel = document.querySelector<HTMLSelectElement>('[data-testid="manual-dispatch"] select');
+        if (sel) {
+          e.preventDefault();
+          sel.focus();
+        }
+      } else if (e.key === '/') {
+        e.preventDefault();
+        searchRef.current?.focus();
+      } else if (e.key === '?') {
+        setHelp((h) => !h);
+      } else if (/^[1-5]$/.test(e.key)) {
+        setTab(TAB_KEYS[Number(e.key) - 1] as Tab);
+      } else return;
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [help]);
   // the Live tab holds the plan, payroll and staff files: it gets the room, the map the rest; remembered when switched off
   const [wideOff, setWideOff] = useState(() => {
     try {
@@ -66,6 +130,25 @@ export function DispatchPage() {
             Auslastung {LOAD_LABELS[capacity.level]} · +{capacity.extraMin} min
           </button>
         )}
+        <input
+          ref={searchRef}
+          type="search"
+          className="top-search"
+          placeholder="Suchen: Nummer, Kunde, Straße, Fahrer (/)"
+          aria-label="Bestellungen suchen"
+          value={query}
+          onChange={(e) => {
+            setQuery(e.target.value);
+            if (e.target.value) {
+              setTab('orders');
+              setOrderId(null);
+            }
+          }}
+          data-testid="top-search"
+        />
+        <button className="btn small ghost" onClick={() => setHelp(true)} title="Tastenkürzel (?)" aria-label="Tastenkürzel" data-testid="shortcut-help-open">
+          ?
+        </button>
         <nav className="toplinks">
           <a href="#/driver" target="_blank" rel="noreferrer">Fahrer-App</a>
           <a href="#/restaurant/rst_burgerwerk" target="_blank" rel="noreferrer">Restaurant</a>
@@ -77,6 +160,7 @@ export function DispatchPage() {
       <main className={`dispatch-main${wide ? ' wide' : ''}`}>
         <section className="map-wrap">
           <MapView
+            overlays={overlays}
             selection={{ driverId, orderId }}
             onSelectDriver={(id) => {
               setDriverId(id);
@@ -90,6 +174,29 @@ export function DispatchPage() {
             }}
           />
           <Legend />
+          <div className="map-overlays" data-testid="map-overlays">
+            <label>
+              <input type="checkbox" checked={overlays.heat} onChange={(e) => setOverlays({ ...overlays, heat: e.target.checked })} data-testid="overlay-heat" /> Nachfrage 7 Tage
+            </label>
+            {overlays.heat && (
+              <select
+                value={overlays.heatHour ?? ''}
+                onChange={(e) => setOverlays({ ...overlays, heatHour: e.target.value === '' ? null : Number(e.target.value) })}
+                aria-label="Stunde der Heatmap"
+                data-testid="overlay-heat-hour"
+              >
+                <option value="">alle Stunden</option>
+                {Array.from({ length: 13 }, (_, i) => 11 + i).map((h) => (
+                  <option key={h} value={h}>
+                    {h}–{h + 1} Uhr
+                  </option>
+                ))}
+              </select>
+            )}
+            <label>
+              <input type="checkbox" checked={overlays.trails} onChange={(e) => setOverlays({ ...overlays, trails: e.target.checked })} data-testid="overlay-trails" /> Spuren 15 min
+            </label>
+          </div>
         </section>
         <aside className="side">
           <div className="tabs" role="tablist" aria-label="Ansichten der Konsole">
@@ -135,7 +242,7 @@ export function DispatchPage() {
               <label className="toggle pad">
                 <input type="checkbox" checked={showDone} onChange={(e) => setShowDone(e.target.checked)} /> abgeschlossene zeigen
               </label>
-              <OrderList selected={orderId} onSelect={setOrderId} showDone={showDone} />
+              <OrderList selected={orderId} onSelect={setOrderId} showDone={showDone} query={query} />
             </>
           )}
           {tab === 'situation' && (
@@ -155,6 +262,28 @@ export function DispatchPage() {
           {tab === 'drivers' && <DriverList selected={driverId} onSelect={(id) => setDriverId(id === driverId ? null : id)} />}
         </aside>
       </main>
+      {help && (
+        <div className="modal-back" onClick={() => setHelp(false)}>
+          <div className="modal small" role="dialog" aria-label="Tastenkürzel" onClick={(e) => e.stopPropagation()} data-testid="shortcut-help">
+            <h3>Tastenkürzel</h3>
+            <table className="small">
+              <tbody>
+                {SHORTCUTS.map(([k, v]) => (
+                  <tr key={k}>
+                    <td>
+                      <kbd>{k}</kbd>
+                    </td>
+                    <td>{v}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            <button className="btn small" onClick={() => setHelp(false)}>
+              Schließen
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

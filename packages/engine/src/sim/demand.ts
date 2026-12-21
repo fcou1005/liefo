@@ -30,6 +30,17 @@ const PROFILE_MAX = 2.0;
 export interface Arrival {
   at: SimTime;
   restaurantSlug: string;
+  /** Replay of a real order (D-853): its place, size and kitchen time instead of a drawn one. */
+  replay?: ReplayOrder;
+}
+
+/** One order of a real day, as the replay needs it (D-853). */
+export interface ReplayOrder {
+  location: LonLat;
+  volume: Volume;
+  estPrepMin: number;
+  /** Actual time from acceptance to ready, when the day had it. */
+  actualPrepSec?: number;
 }
 
 /** Inhomogeneous Poisson process per restaurant via thinning (PLAN.md §8). */
@@ -165,8 +176,23 @@ export function drawOrder(
 }
 
 /** Delivery time the restaurant promises the customer, rounded up to 5 min, 25–50 min. */
-export function quoteMinutes(draw: OrderDraw, from: LonLat, router: Router, at: SimTime): number {
+export function quoteMinutes(draw: OrderDraw, from: LonLat, router: Router, at: SimTime, prepSigmaMin: number | null = null): number {
   const ride = router.travel({ from, to: draw.location, profile: 'bike', speedFactor: 1, at }).seconds / 60;
-  const raw = draw.estPrepMin + 1.5 + 3 + ride + 2 + 6;
-  return Math.min(50, Math.max(25, Math.ceil(raw / 5) * 5));
+  return promiseMinutes({ estPrepMin: draw.estPrepMin, rideMin: ride, prepSigmaMin }, prepSigmaMin === null ? 'mean' : 'p80');
 }
+
+/**
+ * Delivery promise in whole 5 minutes (D-846). `mean`: prep + pickup + ride + handover + a fixed 6 min buffer,
+ * as the restaurants promised so far. `p80`: the buffer comes from the spread of the kitchen, the pickup and
+ * the ride, so that 4 of 5 deliveries keep it: earlier for a steady kitchen, later for one that varies.
+ */
+export function promiseMinutes(p: { estPrepMin: number; rideMin: number; prepSigmaMin?: number | null }, mode: 'mean' | 'p80' = 'mean'): number {
+  const mean = p.estPrepMin + 1.5 + 3 + p.rideMin + 2 + 6;
+  if (mode === 'mean') return Math.min(50, Math.max(25, Math.ceil(mean / 5) * 5));
+  const sd = Math.sqrt((p.prepSigmaMin ?? p.estPrepMin * 0.25) ** 2 + (0.2 * p.rideMin) ** 2 + 2 ** 2);
+  const p80 = p.estPrepMin + 1.5 + 3 + p.rideMin + 2 + Math.max(2, P80_Z * sd);
+  return Math.min(55, Math.max(25, Math.ceil(p80 / 5) * 5));
+}
+
+/** z-value of the 80th percentile of a normal distribution. */
+export const P80_Z = 0.8416;

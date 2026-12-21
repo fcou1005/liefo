@@ -44,7 +44,7 @@ jobs:
         run: |
           curl -fsSL "https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}/benchmark-history.json" -o /tmp/prev-history.json \
             || echo '[]' > /tmp/prev-history.json
-          pnpm benchmark --seed 42 --minutes 180 --strategy naive,greedy,optimized \
+          pnpm benchmark --seed 42 --minutes 180 --strategy naive,greedy,optimized --scenarios greedy,optimized \
             --graph apps/web/dist/data/graph-stuttgart.bin.gz --out apps/web/dist --history /tmp/prev-history.json | tee /tmp/benchmark.txt
           { echo '### Benchmark'; echo '```'; cat /tmp/benchmark.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
       - name: API docs (Redoc)

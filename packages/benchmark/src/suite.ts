@@ -1,4 +1,4 @@
-import { runBenchmark, type Kpis, type Router, type StrategyId } from '@liefo/engine';
+import { BENCHMARK_SCENARIOS, runBenchmark, SCENARIO_LABELS, type BenchmarkScenario, type Kpis, type Router, type StrategyId } from '@liefo/engine';
 
 export interface SuiteOptions {
   seeds: number[];
@@ -43,6 +43,8 @@ export const KPI_KEYS: (keyof Kpis)[] = [
   'etaAbsErrorMin',
   'etaHitShare',
   'limitViolations',
+  'promiseKeptShare',
+  'emptyKmPerOrder',
 ];
 
 /** Human labels and whether lower values are better. */
@@ -64,6 +66,8 @@ export const KPI_META: Record<keyof Kpis, { label: string; lowerIsBetter: boolea
   etaAbsErrorMin: { label: 'ETA-Fehler', lowerIsBetter: true, unit: 'min' },
   etaHitShare: { label: 'im ETA-Fenster', lowerIsBetter: false, unit: '%' },
   limitViolations: { label: 'Grenzverletzungen', lowerIsBetter: true, unit: '' },
+  promiseKeptShare: { label: 'Zusage gehalten', lowerIsBetter: false, unit: '%' },
+  emptyKmPerOrder: { label: 'Leer-km/Auftrag', lowerIsBetter: true, unit: 'km' },
 };
 
 const round = (x: number, d = 3) => Math.round(x * 10 ** d) / 10 ** d;
@@ -93,6 +97,39 @@ export function runSuite(o: SuiteOptions): Omit<BenchmarkReport, 'generatedAt' |
     }
   }
   return { seeds: o.seeds, minutes: o.minutes, router: o.router?.kind ?? 'fallback', results, improvement };
+}
+
+/** Scenario runs (D-852): every scenario × strategy, mean over the seeds. */
+export interface ScenarioReport {
+  generatedAt: string;
+  commit: string | null;
+  seeds: number[];
+  minutes: number;
+  router: 'fallback' | 'graph';
+  scenarios: { scenario: BenchmarkScenario; label: string; results: { strategy: StrategyId; kpis: Kpis }[] }[];
+}
+
+export function runScenarios(o: SuiteOptions & { scenarios?: BenchmarkScenario[] }): Omit<ScenarioReport, 'generatedAt' | 'commit'> {
+  const scenarios = (o.scenarios ?? BENCHMARK_SCENARIOS).map((scenario) => ({
+    scenario,
+    label: SCENARIO_LABELS[scenario],
+    results: o.strategies.map((strategy) => ({
+      strategy,
+      kpis: meanKpis(o.seeds.map((seed) => runBenchmark({ seed, minutes: o.minutes, strategy, router: o.router, scenario }).kpis)),
+    })),
+  }));
+  return { seeds: o.seeds, minutes: o.minutes, router: o.router?.kind ?? 'fallback', scenarios };
+}
+
+const SCENARIO_KPIS: (keyof Kpis)[] = ['avgDeliveryMin', 'p90DeliveryMin', 'promiseKeptShare', 'avgFoodWaitMin', 'emptyKmPerOrder', 'ordersOpen'];
+
+export function scenarioTable(r: Pick<ScenarioReport, 'scenarios'>): string {
+  const lines: string[] = [];
+  for (const s of r.scenarios) {
+    lines.push(`${s.label}`);
+    for (const x of s.results) lines.push(`  ${x.strategy.padEnd(10)} ${SCENARIO_KPIS.map((k) => `${KPI_META[k].label} ${fmt(k, x.kpis[k])}`).join(' · ')}`);
+  }
+  return lines.join('\n');
 }
 
 export function toCsv(report: BenchmarkReport): string {

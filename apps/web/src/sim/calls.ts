@@ -1,5 +1,6 @@
 import { demoApiKey, GraphRouter, sampleCustomer, type ActionResult, type Simulation } from '@liefo/engine';
 import type { Call, CallResult } from './protocol';
+import { trailsOf } from '../ui/mapData';
 
 /**
  * Executes one console call in the engine: the API, the dispatcher's actions and the phones' driver actions.
@@ -22,6 +23,26 @@ export function handleCall(s: Simulation, call: Call): CallResult {
       return fromAction(e.reassign(call.orderId, call.driverId));
     case 'block_driver':
       return fromAction(e.blockDriver(call.orderId, call.driverId, call.blocked));
+    case 'trails':
+      return { ok: true, data: trailsOf(s.store, s.now) };
+    case 'release_order':
+      return fromAction(e.releaseOrder(call.orderId));
+    case 'preview_assign': {
+      const p = e.previewAssign(call.orderId, call.driverId);
+      return p.ok ? { ok: true, data: p } : { ok: false, error: p.error };
+    }
+    case 'internal_note':
+      return fromAction(e.setInternalNote(call.orderId, String(call.text ?? '')));
+    case 'restaurant_food_wait': {
+      const r = s.store.get('restaurants', call.restaurantId);
+      if (!r) return { ok: false, error: 'unknown_restaurant' };
+      const m = call.minutes === null ? null : Math.round(Number(call.minutes));
+      if (m !== null && !(m >= 3 && m <= 30)) return { ok: false, error: 'invalid_minutes' };
+      if (m === null) delete r.maxFoodWaitMin;
+      else r.maxFoodWaitMin = m;
+      s.store.touch('restaurants', r.id);
+      return { ok: true };
+    }
     case 'customer_feedback': {
       const order = s.store.all('orders').find((o) => o.trackingToken === call.token);
       if (!order) return { ok: false, error: 'unknown_order' };

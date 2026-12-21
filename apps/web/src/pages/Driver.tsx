@@ -512,6 +512,16 @@ function StopAction({ driver, stop, car }: { driver: Driver; stop: RouteStop; ca
       {stop.kind === 'pickup' && order?.notReadyReports ? (
         <p className="muted small">Gemeldet: Das Essen war noch nicht da. Restaurant und Disposition sind informiert.</p>
       ) : null}
+      {order?.internalNote && (
+        <p className="hint-box" data-testid="driver-internal-note">
+          Von der Disposition ({clock(order.internalNote.at)}): <b>{order.internalNote.text}</b>
+        </p>
+      )}
+      {stop.kind === 'dropoff' && order?.deliveryWindow && (
+        <p className="hint-box" data-testid="driver-window">
+          Lieferfenster {clock(order.deliveryWindow.from)}–{clock(order.deliveryWindow.to)}: nicht vor {clock(order.deliveryWindow.from)} klingeln.
+        </p>
+      )}
       {stop.kind === 'dropoff' && order?.deliveryNote && (
         <p className="hint-box" data-testid="delivery-note">
           Hinweis vom Kunden ({clock(order.deliveryNote.at)}): <b>{order.deliveryNote.text}</b>

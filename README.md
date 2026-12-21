@@ -8,7 +8,7 @@ Die Demo läuft vollständig im Browser, ohne Backend. Restaurants, Fahrer und K
 
 | Ansicht | Link | Hinweis |
 |---|---|---|
-| Dispatcher-Konsole | [#/dispatch](https://fcou1005.github.io/liefo/#/dispatch) | Karte, KPIs, Strategie, Zeitraffer, Regeln, „Warum dieser Fahrer?“, manuelles Umzuweisen |
+| Dispatcher-Konsole | [#/dispatch](https://fcou1005.github.io/liefo/#/dispatch) | Karte mit Heatmap und Spuren, KPIs, Strategie, Zeitraffer, Regeln, „Warum dieser Fahrer?“, Suche, Filter, Ampel, Tastenkürzel (?), manuelles Umzuweisen mit Vorschau und Rückgängig, Tag nachspielen |
 | Fahrer-App (PWA) | [#/driver](https://fcou1005.github.io/liefo/#/driver) | Demo-PINs 1001–1018, Angebot mit 45-s-Countdown, Ton + Vibration. Als App installiert startet sie im Live-Modus |
 | Restaurant-Dashboard | [#/restaurant/rst_burgerwerk](https://fcou1005.github.io/liefo/#/restaurant/rst_burgerwerk) | „Küche selbst bedienen“ schaltet den Simulator für dieses Restaurant ab |
 | Mock-Kasse | [#/pos](https://fcou1005.github.io/liefo/#/pos) | Bestellung über den API-Vertrag, Idempotenz zum Ausprobieren |
@@ -91,7 +91,7 @@ pnpm benchmark --seed 42 --minutes 180 --strategy naive,greedy,optimized
 
 ## Live-Modus (M7)
 
-Im Live-Modus rechnet die Dispatcher-Konsole weiter im Browser, mit derselben, unveränderten Engine. Eine Supabase Edge Function nimmt die Bestell-API und die Aktionen der Fahrer-Handys an, legt sie in eine Warteschlange und wartet auf die Antwort der Konsole. Die Konsole schreibt ihren Zustand in Postgres, die Function verschickt daraus Webhooks und Web Push (Ablauf in [PLAN.md §12](PLAN.md#12-live-modus-m7), Entscheidungen D-34 bis D-815). Ist keine Konsole offen, rechnet die Edge Function `liefo-tick` für echte Bestellungen weiter (D-105).
+Im Live-Modus rechnet die Dispatcher-Konsole weiter im Browser, mit derselben, unveränderten Engine. Eine Supabase Edge Function nimmt die Bestell-API und die Aktionen der Fahrer-Handys an, legt sie in eine Warteschlange und wartet auf die Antwort der Konsole. Die Konsole schreibt ihren Zustand in Postgres, die Function verschickt daraus Webhooks und Web Push (Ablauf in [PLAN.md §12](PLAN.md#12-live-modus-m7), Entscheidungen D-34 bis D-855). Ist keine Konsole offen, rechnet die Edge Function `liefo-tick` für echte Bestellungen weiter (D-105).
 
 | | |
 |---|---|

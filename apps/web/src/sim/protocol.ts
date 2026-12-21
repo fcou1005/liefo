@@ -103,6 +103,16 @@ export type Call =
   | { kind: 'reassign'; orderId: Id; driverId: Id }
   /** Dispatcher excludes a driver for one order or lifts that (D-90). */
   | { kind: 'block_driver'; orderId: Id; driverId: Id; blocked: boolean }
+  /** Paths of the drivers in the last 15 minutes for the map (D-844). */
+  | { kind: 'trails' }
+  /** Undo of a manual step: the order goes back to the automatic dispatch (D-840). */
+  | { kind: 'release_order'; orderId: Id }
+  /** What a manual assignment would do, before sending it (D-841). */
+  | { kind: 'preview_assign'; orderId: Id; driverId: Id }
+  /** Dispatcher's note for team and driver, not for the customer (D-842). */
+  | { kind: 'internal_note'; orderId: Id; text: string }
+  /** Longest wait of finished food for one kitchen; null: the global limit (D-849). */
+  | { kind: 'restaurant_food_wait'; restaurantId: Id; minutes: number | null }
   /** Live test tools (Live tab): end a drive at once, make food ready now. */
   | { kind: 'test_skip_leg'; driverId: Id }
   | { kind: 'test_ready'; orderId: Id }

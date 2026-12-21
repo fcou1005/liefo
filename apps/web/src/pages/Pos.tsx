@@ -1,4 +1,4 @@
-import { demoApiKey, destination, toIso, DEFAULT_EPOCH_MS, type Volume } from '@liefo/engine';
+import { demoApiKey, destination, haversine, prepSigmaSec, promiseMinutes, toIso, DEFAULT_EPOCH_MS, type Restaurant, type Volume } from '@liefo/engine';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { liveBridge } from '../live/bridge';
 import { FUNCTION_URL } from '../live/config';
@@ -192,6 +192,7 @@ export function PosPage() {
           <label className="frow">Externe ID<input value={externalId} onChange={(e) => setExternalId(e.target.value)} /></label>
           <label className="frow">Zubereitung (min)<input type="number" value={prep} onChange={(e) => setPrep(Number(e.target.value))} /></label>
           <label className="frow">Lieferzusage (min)<input type="number" value={promise} onChange={(e) => setPromise(Number(e.target.value))} /></label>
+          {restaurant && <PromiseHint restaurant={restaurant} prep={prep} to={[lon, lat]} onPick={setPromise} />}
           <label className="frow">Bezahlt<input type="checkbox" checked={paid} onChange={(e) => setPaid(e.target.checked)} /></label>
           <label className="frow">
             Kontaktlos (an der Tür abstellen, Foto)
@@ -282,5 +283,25 @@ export function PosPage() {
         </section>
       </main>
     </div>
+  );
+}
+
+/**
+ * Promise suggestion (D-846): the usual one with a fixed buffer and the one 4 of 5 deliveries keep (P80), from the
+ * spread of this kitchen and the ride. Straight line × 1.35 at 15 km/h stands in for the ride.
+ */
+function PromiseHint(props: { restaurant: Restaurant; prep: number; to: [number, number]; onPick(min: number): void }) {
+  const rideMin = (haversine(props.restaurant.location, props.to) * 1.35) / (15000 / 60);
+  const est = Math.max(1, props.prep) + (props.restaurant.extraPrepMin ?? 0);
+  const mean = promiseMinutes({ estPrepMin: est, rideMin }, 'mean');
+  const p80 = promiseMinutes({ estPrepMin: est, rideMin, prepSigmaMin: prepSigmaSec(props.restaurant, est) / 60 }, 'p80');
+  return (
+    <p className="muted small" data-testid="pos-promise-hint">
+      Vorschlag: {mean} min wie bisher ·{' '}
+      <button type="button" className="btn small" onClick={() => props.onPick(p80)} data-testid="pos-promise-p80">
+        {p80} min (P80)
+      </button>{' '}
+      hält in 4 von 5 Fällen, aus der Streuung dieser Küche ({props.restaurant.prep.samples} Messungen) und rund {Math.round(rideMin)} min Fahrt.
+    </p>
   );
 }

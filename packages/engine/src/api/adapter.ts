@@ -44,7 +44,12 @@ export interface CreateOrderBody {
   paid: boolean;
   /** `leave_at_door`: contactless, the driver leaves the food and takes a photo (D-44). Default `handover`. */
   dropoff?: 'handover' | 'leave_at_door';
+  /** Pre-order with a delivery window (D-855): handed over not before `from`, promised until `to`; 10–120 min wide. */
+  delivery_window?: { from: string; to: string };
 }
+
+/** A window may open at most this far ahead; farther ahead the order goes as a pre-order (D-855). */
+export const WINDOW_MAX_AHEAD_SEC = 90 * 60;
 
 export const IDEMPOTENCY_TTL_SEC = 24 * 3600;
 export const DUPLICATE_WINDOW_SEC = 10 * 60;
@@ -116,6 +121,13 @@ export function validateCreateOrder(body: unknown): string[] {
   if (typeof b.est_prep_min !== 'number' || b.est_prep_min <= 0 || b.est_prep_min > 180) errs.push('est_prep_min must be 1–180');
   if (typeof b.paid !== 'boolean') errs.push('paid must be boolean');
   if (b.dropoff !== undefined && b.dropoff !== 'handover' && b.dropoff !== 'leave_at_door') errs.push('dropoff must be handover or leave_at_door');
+  if (b.delivery_window !== undefined) {
+    const w = b.delivery_window as { from?: unknown; to?: unknown } | null;
+    const f = typeof w?.from === 'string' ? Date.parse(w.from) : NaN;
+    const t = typeof w?.to === 'string' ? Date.parse(w.to) : NaN;
+    if (!Number.isFinite(f) || !Number.isFinite(t)) errs.push('delivery_window {from, to} must be ISO timestamps');
+    else if (t - f < 10 * 60_000 || t - f > 120 * 60_000) errs.push('delivery_window must be 10–120 minutes wide');
+  }
   return errs;
 }
 
@@ -277,7 +289,12 @@ export class OrderApi {
       });
     }
     const orderedAt = fromIso(clock, body.ordered_at) as number;
-    const promisedAt = fromIso(clock, body.promised_at) as number;
+    // delivery window (D-855): the promise is its end; too far ahead it has to come as a pre-order
+    const window = body.delivery_window ? { from: fromIso(clock, body.delivery_window.from) as number, to: fromIso(clock, body.delivery_window.to) as number } : null;
+    if (window && window.from > this.engine.now + WINDOW_MAX_AHEAD_SEC) {
+      return problem(422, 'window_too_far', 'delivery_window opens more than 90 minutes ahead: send it as a pre-order (preorder_at)', { opens_in_min: Math.round((window.from - this.engine.now) / 60) });
+    }
+    const promisedAt = window ? window.to : (fromIso(clock, body.promised_at) as number);
     const customer: Customer = {
       id: this.store.nextId('cus'),
       companyId: restaurant.companyId,
@@ -327,6 +344,7 @@ export class OrderApi {
       distanceM,
       deliveryFeeCents: deliveryFeeCents(distanceM),
       ...(body.dropoff === 'leave_at_door' ? { dropoffMode: 'leave_at_door' as const } : {}),
+      ...(window ? { deliveryWindow: window } : {}),
     };
     this.store.put('orders', order);
     for (const i of items) this.store.put('orderItems', i);
@@ -419,6 +437,7 @@ export class OrderApi {
         : null,
       eta: order.currentEta ? { from: iso(order.currentEta.from), to: iso(order.currentEta.to) } : null,
       dropoff: order.dropoffMode ?? 'handover',
+      delivery_window: order.deliveryWindow ? { from: iso(order.deliveryWindow.from), to: iso(order.deliveryWindow.to) } : null,
       distance_m: order.distanceM ?? null,
       delivery_fee_cents: order.deliveryFeeCents ?? null,
       proof: order.proof ? { kind: order.proof.kind, reason: order.proof.reason, at: iso(order.proof.at) } : null,

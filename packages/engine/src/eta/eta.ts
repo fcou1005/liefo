@@ -212,6 +212,11 @@ export function evaluateSequence(env: EvalEnv, driver: Driver, stops: SeqStop[])
       onboard.add(s.orderId);
     } else {
       if (i === 0 && driver.handoverStartedAt != null) start = driver.handoverStartedAt;
+      // a pre-order with a delivery window is handed over not before the window opens (D-855)
+      else {
+        const win = env.store.get('orders', s.orderId)?.deliveryWindow;
+        if (win) start = Math.max(start, win.from);
+      }
       done = start + dropoffHandoverSec;
       onboard.delete(s.orderId);
     }
@@ -361,6 +366,8 @@ export function computeEta(env: EvalEnv, order: Order): EtaWindow | null {
     travelSec = approach + ride.seconds;
     center = pickupDone + ride.seconds + env.config.dropoffHandoverSec;
   }
+  // a delivery window holds: the customer sees the time inside it (D-855)
+  if (order.deliveryWindow) center = Math.max(center, order.deliveryWindow.from + env.config.dropoffHandoverSec);
 
   const prepSd = order.readyAt != null || order.status === 'picked_up' ? 0 : prepSigmaSec(r, order.estPrepMin);
   const travelSd = 0.15 * travelSec + 60;

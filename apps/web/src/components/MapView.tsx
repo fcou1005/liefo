@@ -2,8 +2,9 @@ import type { Id } from '@liefo/engine';
 import maplibregl, { type GeoJSONSource, type Map as MlMap, type StyleSpecification } from 'maplibre-gl';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import { lazy, Suspense, useEffect, useRef, useState } from 'react';
+import { simClient } from '../sim/client';
 import { mirror } from '../state/mirror';
-import { buildData, fc, MAP_CENTER, OSM_RASTER, type MapSelection } from '../ui/mapData';
+import { buildData, fc, heatData, MAP_CENTER, OSM_RASTER, trailData, type MapOverlays, type MapSelection, type Trails } from '../ui/mapData';
 import { Fallback } from './Fallback';
 import { MapUnavailable } from './MapUnavailable';
 import { hasWebGL } from '../ui/webgl';
@@ -33,12 +34,32 @@ const BLANK_STYLE: StyleSpecification = {
 
 function addLayers(map: MlMap) {
   const empty = fc([]);
-  for (const id of ['routes', 'customers', 'restaurants', 'drivers']) {
+  for (const id of ['heat', 'trails', 'routes', 'customers', 'restaurants', 'drivers']) {
     if (!map.getSource(id)) map.addSource(id, { type: 'geojson', data: empty });
   }
   const layer = (spec: maplibregl.LayerSpecification) => {
     if (!map.getLayer(spec.id)) map.addLayer(spec);
   };
+  // where orders came from in the last 7 days (D-843), under everything else
+  layer({
+    id: 'heat-layer',
+    type: 'heatmap',
+    source: 'heat',
+    paint: {
+      'heatmap-radius': ['interpolate', ['linear'], ['zoom'], 11, 12, 15, 30],
+      'heatmap-intensity': ['interpolate', ['linear'], ['zoom'], 11, 0.6, 15, 1.4],
+      'heatmap-opacity': 0.65,
+      'heatmap-color': ['interpolate', ['linear'], ['heatmap-density'], 0, 'rgba(47,111,236,0)', 0.25, '#7fb0ff', 0.5, '#ffd166', 0.8, '#f08c3a', 1, '#c62828'],
+    },
+  });
+  // the last 15 minutes of every driver (D-844)
+  layer({
+    id: 'trails-line',
+    type: 'line',
+    source: 'trails',
+    layout: { 'line-cap': 'round', 'line-join': 'round' },
+    paint: { 'line-color': ['get', 'color'], 'line-width': 2, 'line-opacity': 0.5, 'line-dasharray': ['literal', [0.5, 1.5]] },
+  });
   layer({
     id: 'routes-line',
     type: 'line',
@@ -112,7 +133,7 @@ function addLayers(map: MlMap) {
   });
 }
 
-type MapProps = { selection: MapSelection; onSelectDriver(id: Id): void; onSelectOrder(id: Id): void };
+type MapProps = { selection: MapSelection; onSelectDriver(id: Id): void; onSelectOrder(id: Id): void; overlays?: MapOverlays };
 
 export function MapView(props: MapProps) {
   const [raster, setRaster] = useState(() => !hasWebGL());
@@ -133,6 +154,7 @@ function GlMap(props: MapProps & { onFail(): void }) {
   selRef.current = props.selection;
   const cbRef = useRef(props);
   cbRef.current = props;
+  const overlays = props.overlays;
 
   useEffect(() => {
     if (!ref.current) return;
@@ -213,6 +235,40 @@ function GlMap(props: MapProps & { onFail(): void }) {
       (map.getSource('customers') as GeoJSONSource).setData(data.customers);
     }
   }, [props.selection.driverId, props.selection.orderId]);
+
+  // heat map: redrawn when switched or every 10 s of wall time (it reads every order of the week)
+  useEffect(() => {
+    const map = mapRef.current;
+    const set = () => {
+      if (!map || !map.isStyleLoaded() || !map.getSource('heat')) return;
+      const data = overlays?.heat ? heatData(mirror.store, mirror.meta?.now ?? 0, overlays.heatHour) : fc([]);
+      (map.getSource('heat') as GeoJSONSource).setData(data);
+    };
+    set();
+    if (!overlays?.heat) return;
+    const t = setInterval(set, 10_000);
+    return () => clearInterval(t);
+  }, [overlays?.heat, overlays?.heatHour]);
+
+  // driver paths come from the engine (positions never go to the mirror), every 5 s while shown
+  useEffect(() => {
+    const map = mapRef.current;
+    let alive = true;
+    const set = (t: Trails) => {
+      if (alive && map && map.isStyleLoaded() && map.getSource('trails')) (map.getSource('trails') as GeoJSONSource).setData(trailData(t));
+    };
+    if (!overlays?.trails) {
+      set([]);
+      return;
+    }
+    const load = () => void simClient.call({ kind: 'trails' }).then((r) => set(r.ok ? ((r.data as Trails) ?? []) : []));
+    load();
+    const t = setInterval(load, 5_000);
+    return () => {
+      alive = false;
+      clearInterval(t);
+    };
+  }, [overlays?.trails]);
 
   return <div ref={ref} className="map" data-testid="map" />;
 }

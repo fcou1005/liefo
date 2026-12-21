@@ -1,6 +1,6 @@
 import { BASE_RATE_PER_HOUR, demandProfile, inService } from '../sim/demand';
 import type { Store } from '../store';
-import type { SimTime } from '../types';
+import type { Id, SimTime } from '../types';
 
 /**
  * Demand forecast and shift check (D-64). Expected orders per hour come from the daily profile (the
@@ -54,8 +54,16 @@ export function expected(popularity: number, from: SimTime, to: SimTime): number
   return sum;
 }
 
-export function forecast(store: Store, now: SimTime): Forecast {
+/** A what-if for the forecast (D-845): drivers more, kitchens closed. */
+export interface ForecastWhatIf {
+  extraDrivers?: number;
+  pausedRestaurantIds?: Id[];
+}
+
+export function forecast(store: Store, now: SimTime, what: ForecastWhatIf = {}): Forecast {
+  const paused = new Set(what.pausedRestaurantIds ?? []);
   const restaurants = store.all('restaurants');
+  const open = restaurants.filter((r) => !paused.has(r.id));
   // compare only the time since orders came in at all (a simulation may have started minutes ago)
   let first = Infinity;
   for (const o of store.values('orders')) first = Math.min(first, o.orderedAt);
@@ -86,19 +94,20 @@ export function forecast(store: Store, now: SimTime): Forecast {
   for (let i = 0; i < FORECAST.hours; i++) {
     const from = start + i * 3600;
     const districts = new Map<string, number>();
-    for (const r of restaurants) districts.set(r.district, (districts.get(r.district) ?? 0) + expected(r.popularity, from, from + 3600) * factor);
+    for (const r of open) districts.set(r.district, (districts.get(r.district) ?? 0) + expected(r.popularity, from, from + 3600) * factor);
     const orders = [...districts.values()].reduce((a, b) => a + b, 0);
     const mid = from + 1800;
     const planned = new Set<string>();
     for (const s of store.values('shifts')) if (s.endedAt === null && s.plannedStart <= mid && s.plannedEnd > mid) planned.add(s.driverId);
     const driversNeeded = Math.ceil(orders / (ordersPerDriverHour * FORECAST.utilization));
+    const driversPlanned = planned.size + Math.max(0, what.extraDrivers ?? 0);
     hours.push({
       from,
       orders: Math.round(orders * 10) / 10,
       byDistrict: [...districts.entries()].map(([district, n]) => ({ district, orders: Math.round(n * 10) / 10 })).sort((a, b) => b.orders - a.orders),
       driversNeeded,
-      driversPlanned: planned.size,
-      gap: Math.max(0, driversNeeded - planned.size),
+      driversPlanned,
+      gap: Math.max(0, driversNeeded - driversPlanned),
     });
   }
   return { factor: Math.round(factor * 100) / 100, ordersPerDriverHour: Math.round(ordersPerDriverHour * 100) / 100, hours };

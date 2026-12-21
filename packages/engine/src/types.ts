@@ -112,6 +112,8 @@ export interface Restaurant {
   pausedUntil?: SimTime | null;
   /** Minutes the kitchen currently needs on top of its usual prep time (D-74). */
   extraPrepMin?: number;
+  /** Longest wait of finished food for this kitchen (ice cream shorter than pizza); unset: the global limit (D-849). */
+  maxFoodWaitMin?: number;
 }
 
 export type FeedbackRating = 'ok' | 'missing' | 'cold' | 'not_arrived';
@@ -177,6 +179,10 @@ export interface Order {
   deliveryNote?: { text: string; at: SimTime } | null;
   /** Tip on the tracking page after delivery; demo, no money moves (D-63). */
   tipCents?: number;
+  /** Note of the dispatcher for the team and the driver, never shown to the customer (D-842). */
+  internalNote?: { text: string; at: SimTime; by: string } | null;
+  /** Agreed delivery window of a pre-order: the driver hands over not before `from`, promised until `to` (D-855). */
+  deliveryWindow?: { from: SimTime; to: SimTime } | null;
 }
 
 export type DropoffMode = 'handover' | 'leave_at_door';
@@ -405,6 +411,10 @@ export interface Kpis {
   etaAbsErrorMin: number;
   etaHitShare: number;
   limitViolations: number;
+  /** Delivered by the promise, of all orders not cancelled (D-847). */
+  promiseKeptShare: number;
+  /** Kilometres driven without food on board per delivered order (D-847). */
+  emptyKmPerOrder: number;
 }
 
 export interface KpiSnapshot {

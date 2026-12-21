@@ -670,6 +670,13 @@ components:
           enum: [handover, leave_at_door]
           default: handover
           description: 'handover: Übergabe mit 4-stelligem Code. leave_at_door: kontaktlos, der Fahrer stellt ab und macht ein Foto als Nachweis'
+        delivery_window:
+          type: object
+          description: 'Lieferfenster (D-855), 10–120 Minuten breit: übergeben nicht vor from, zugesagt bis to (ersetzt promised_at). Öffnet es mehr als 90 Minuten voraus, hält der Live-Server die Bestellung als Vorbestellung zurück und schickt sie 45 Minuten vor from an die Disposition (202 preordered); die Demo antwortet dann 422 window_too_far.'
+          required: [from, to]
+          properties:
+            from: { type: string, format: date-time }
+            to: { type: string, format: date-time }
     Preorder:
       type: object
       properties:
@@ -710,6 +717,12 @@ components:
             from: { type: string, format: date-time }
             to: { type: string, format: date-time }
         dropoff: { type: string, enum: [handover, leave_at_door] }
+        delivery_window:
+          type: [object, 'null']
+          description: Vereinbartes Lieferfenster einer Vorbestellung (D-855)
+          properties:
+            from: { type: string, format: date-time }
+            to: { type: string, format: date-time }
         distance_m:
           type: [integer, 'null']
           description: Geschätzter Straßenweg Restaurant → Kunde in Metern

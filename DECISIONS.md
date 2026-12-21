@@ -1736,3 +1736,51 @@ Keine neuen Funktionen, sondern Fehler und Bedienung. Eigene Nummern (R-…), da
 **R-11 Kleinigkeiten.** Hinweis in der leeren Bestellliste der Demo, deutsche Kommas bei Preisen der Kasse, km im Angebot und Minuten im Stresstest, Logo auf der Startseite nicht mehr gequetscht, Links zur Live-Konsole und zum Alarm-Handy auf der Startseite, „Zur Startseite“ bei der Tablet-Anmeldung, Seitenbeschreibung im HTML.
 
 **R-12 KPI-Seite am Handy.** Mit dem Verlauf über 93 Commits war die Seite 440 px breit: die Diagramm-Spalten verlangten mindestens 420 px, die Tabelle hatte keinen eigenen Scrollbereich. Raster mit `minmax(min(…, 100%), 1fr)`, Tabelle in `.table-scroll`; der Layout-Test nutzt Benchmark und Verlauf als Fixture (lokal fehlen beide Dateien, deshalb fiel es erst in CI auf).
+
+## Nachtlauf 21./22.12.2026: D-836 bis D-935
+
+Die 100 Punkte aus `NACHT-D836-D935.md` (Projekt-Doku), in Blöcken zu 20. Was das Verhalten für Kunden oder Restaurants ändert, ist aus, bis es jemand einschaltet. Keine Migration: neue Felder liegen in den `data`-jsonb-Zeilen oder im `engine_state`.
+
+### Block 1: Disposition und Engine (D-836 bis D-855)
+
+**D-836 Tastenkürzel.** J/K nächste und vorige Bestellung der sichtbaren Liste, Z Fahrerauswahl der manuellen Zuweisung, / Suche, 1–5 Reiter, Esc schließt, ? zeigt die Liste. Nicht, solange in einem Feld getippt wird.
+
+**D-837 Suche im Kopf.** Bestellnummer, Kundenname, Straße, Vorname des Fahrers; Groß- und Kleinschreibung, Umlaute und ß egal, mehrere Wörter müssen alle passen. Findet auch abgeschlossene Bestellungen.
+
+**D-838 Filter.** Verspätet, ohne Fahrer, Fahrer am Tresen, nicht angenommen, ein Restaurant; mehrere zugleich. Bleiben bis zum Neuladen.
+
+**D-839 Ampel.** Je Bestellung grün (ETA vor der Zusage), gelb (bis 5 min danach), rot (mehr); „kritisch zuerst“ sortiert nach Minuten hinter der Zusage. Das Detail nennt die Minuten.
+
+**D-840 Rückgängig.** 30 s nach „Anbieten“ oder „Sperren“: das Angebot geht an den vorigen Fahrer zurück oder die Bestellung zurück in die automatische Disposition (`releaseOrder`, nur vor der Abholung); die Sperre wird aufgehoben.
+
+**D-841 Vorschau.** Sobald ein Fahrer gewählt ist: Abholung und Übergabe mit ihm (`previewAssign`, günstigste Einfügestelle in seine Tour), Abstand zur jetzigen ETA, Minuten nach der Zusage und welche Bestellungen seiner Tour wie viel später kommen. Liest nur.
+
+**D-842 Interne Notiz.** Bis 280 Zeichen je Bestellung, im Verlauf, in der Fahrer-App am Stopp. Die Live-Tracking-Antwort lässt Notiz und ihre Verlaufseinträge weg; die Kunden-Seite der Demo zeigt sie nicht.
+
+**D-843 Heatmap.** Kundenorte der Bestellungen der letzten 7 Tage, alle oder eine Stunde des Tages, als Ebene unter der Karte. Nur auf der WebGL-Karte; die Raster-Karte ohne Grafikbeschleunigung bleibt ohne.
+
+**D-844 Spuren.** Weg jedes Fahrers der letzten 15 min, gestrichelt in seiner Tour-Farbe. Die Positionen gehen nie in den Spiegel (Bandbreite), deshalb fragt die Karte sie alle 5 s bei der Engine ab (`trails`, ein Punkt je Minute).
+
+**D-845 Was wäre wenn.** In der Prognose +1 bis +5 Fahrer oder ein Restaurant pausiert; die Tabelle rechnet neu und sagt „nur angenommen“. `forecast(store, now, { extraDrivers, pausedRestaurantIds })`.
+
+**D-846 Zusage aus P80.** `promiseMinutes`: bisher Zubereitung + Wege + fester Puffer 6 min; P80 ersetzt den Puffer durch 0,84 × Streuung von Küche, Abholung und Fahrt (mindestens 2 min). Ruhige Küchen sagen früher zu, schwankende später. Schalter für die simulierten Restaurants (aus); die Kasse schlägt beides vor.
+
+**D-847 Benchmark-Kennzahlen.** `promiseKeptShare`: pünktlich zugestellt von allen nicht stornierten Bestellungen (die bisherige Pünktlichkeit zählt nur zugestellte); `emptyKmPerOrder`: Leer-km je zugestelltem Auftrag. Alte Berichte ohne die Felder zeigen „–“.
+
+**D-848 Fairness nach Verdienst.** Schalter: der Fairness-Term rechnet mit dem Verdienst der Schicht (Aufträge, km, Trinkgeld), umgerechnet in Aufträge zu 3,50 €, statt mit der Zahl der Aufträge. Aus.
+
+**D-849 Wartezeit je Küche.** `Restaurant.maxFoodWaitMin` (3–30 min) ersetzt für diese Küche die globale Grenze; im Reiter „Regeln“ unter den harten Grenzen.
+
+**D-850 Große Bestellungen.** `largeOrderVehicles`: L nur auf diesen Fahrzeugtypen. Die Demo kennt kein Lastenrad; das E-Bike (6 Einheiten) steht dafür. Leer: wie bisher.
+
+**D-851 Richtung Feierabend.** `homewardMin`: in den letzten N Minuten der Schicht endet eine Tour höchstens 1,5 km weiter vom Zuhause, als der Fahrer gerade ist. Aus.
+
+**D-852 Szenarien.** Benchmark mit Regen (+30 % Bestellungen, alle Fahrzeuge 15 % langsamer), Ausfall (beliebtestes Restaurant 45 min nach Beginn eine Stunde zu) und doppelter Spitze. Der Deploy rechnet greedy und optimized (`--scenarios`, `benchmark-scenarios.json`), die KPI-Seite zeigt die Tabelle.
+
+**D-853 Tag nachspielen.** Im Reiter „Lage“: die Bestellungen von heute mit Ort, Größe und echter Küchenzeit (`Arrival.replay`) noch einmal mit allen drei Strategien, in einem eigenen Worker, neben den echten Zahlen. Flotte und Wege sind die der Demo; Bestellungen unbekannter Restaurants fallen heraus und werden gezählt.
+
+**D-854 Warum dieser Fahrer, kurz.** Über der Kandidatentabelle eine Zeile: gewählt mit Kosten, die drei nächsten mit Abstand.
+
+**D-855 Lieferfenster.** `delivery_window {from, to}`, 10–120 min breit: Zusage ist `to`, übergeben wird nicht vor `from` (ETA, Tourplanung, simulierte Fahrer warten), angeboten wird die Bestellung erst 25 min vor `from`. Öffnet das Fenster mehr als 90 min voraus, hält der Live-Server sie als Vorbestellung und schickt sie 45 min vorher; die Demo antwortet dann 422 `window_too_far`. Tablet, Restaurant-Seite, Tracking, Fahrer-App und API-Antwort zeigen das Fenster.
+
+Benchmark über die Seeds 42, 7, 3, 11 mit Straßengraph, greedy und optimized: alle Kennzahlen gleich wie vorher (Schalter aus).

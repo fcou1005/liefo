@@ -57,6 +57,8 @@ export function computeKpis(
     shiftSec += Math.max(0, (s.endedAt ?? now) - s.startedAt);
   }
   const allDelivered = store.all('orders').filter((o) => o.status === 'delivered').length;
+  // promises that counted: every order of the window that was not cancelled or refused (D-847)
+  const kept = orders.filter((o) => o.status !== 'cancelled' && o.status !== 'rejected').length;
 
   const responded = store.all('offers').filter((o) => o.response !== null && o.response !== 'withdrawn');
   const accepted = responded.filter((o) => o.response === 'accepted').length;
@@ -86,5 +88,7 @@ export function computeKpis(
     etaAbsErrorMin: r2(mean(etaErr)),
     etaHitShare: delivered.length ? r3(etaHit / delivered.length) : 0,
     limitViolations: deliveryMin.filter((m) => m > maxDeliveryMin).length,
+    promiseKeptShare: kept > 0 ? r3(onTime / kept) : 0,
+    emptyKmPerOrder: allDelivered > 0 ? r2(emptyMeters / 1000 / allDelivered) : 0,
   };
 }

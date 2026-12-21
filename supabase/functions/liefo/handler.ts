@@ -3846,6 +3846,9 @@ export interface Deps {
 export const FREE_CALLS = 500_000;
 export const CALL_WARN_SHARE = 0.8;
 const CALL_FLUSH_N = 25;
+/** A delivery window opening more than 90 min ahead is kept as a pre-order and sent 45 min before it opens (D-855). */
+const WINDOW_PREORDER_AHEAD_MS = 90 * 60_000;
+const WINDOW_SEND_LEAD_MS = 45 * 60_000;
 const CALL_FLUSH_MS = 60_000;
 
 /**
@@ -4162,8 +4165,12 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
       const nowMin = berlinMin(deps.now());
       // the last order so many minutes before closing early (D-644)
       const closed = opsOrder?.restaurantClosed?.[restaurantId]?.find((r) => r.from <= today && r.to >= today && (r.close_min == null || nowMin >= r.close_min - (r.last_order_min ?? 0)));
-      // kept for a time of its own (D-807): `preorder_at`, open then, within 7 days
-      const want = obj(body.value).preorder_at;
+      // kept for a time of its own (D-807): `preorder_at`, open then, within 7 days; a delivery window far ahead
+      // goes the same way, 45 minutes before it opens (D-855)
+      const winFrom = Date.parse(String(obj(obj(body.value).delivery_window).from ?? ''));
+      const want =
+        obj(body.value).preorder_at ??
+        (Number.isFinite(winFrom) && winFrom > deps.now() + WINDOW_PREORDER_AHEAD_MS ? new Date(winFrom - WINDOW_SEND_LEAD_MS).toISOString() : undefined);
       if (want != null) {
         const at = Date.parse(String(want));
         const idemW = req.headers.get('idempotency-key');
@@ -4496,6 +4503,7 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
           : null,
         eta: o.currentEta ? { from: iso(eta.from), to: iso(eta.to) } : null,
         dropoff: o.dropoffMode ?? 'handover',
+        delivery_window: o.deliveryWindow ? { from: iso((o.deliveryWindow as { from: number }).from), to: iso((o.deliveryWindow as { to: number }).to) } : null,
         distance_m: o.distanceM ?? null,
         delivery_fee_cents: o.deliveryFeeCents ?? null,
         proof: proof ? { kind: proof.kind, reason: proof.reason, at: iso(proof.at) } : null,
@@ -15265,11 +15273,13 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
     }
     const restaurants = (await db.rows('restaurants', 'id', [String(order.restaurantId)])).map(publicRestaurant);
     const customers = (await db.rows('customers', 'id', [String(order.customerId)])).map(publicCustomer);
-    const orderEvents = await db.rows('order_events', 'order_id', [order.id]);
+    const orderEvents = (await db.rows('order_events', 'order_id', [order.id])).filter((e) => !String(e.event).startsWith('internal_note'));
     const orderItems = await db.rows('order_items', 'order_id', [order.id]);
+    // the dispatcher's note is for the team and the driver, not for the customer (D-842)
+    const { internalNote: _note, ...publicOrder } = order;
     return json(200, {
       ...(await clockInfo()),
-      tables: { orders: [order], orderItems, assignments: asg ? [asg] : [], drivers, restaurants, customers, orderEvents },
+      tables: { orders: [publicOrder], orderItems, assignments: asg ? [asg] : [], drivers, restaurants, customers, orderEvents },
     });
   }
 

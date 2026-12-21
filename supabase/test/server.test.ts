@@ -8455,3 +8455,28 @@ describe('pregnancy after notice, both declarations, accident report details, th
     expect((await t.db.opsState())?.employmentReminded).toContain(`${c.drivers[5]!.id}|netbase|2027-02-01`);
   });
 });
+
+describe('dispatcher note and delivery windows on the server (D-842, D-855)', () => {
+  it('keeps the internal note from the customer and holds a far window as a pre-order', async () => {
+    const t = await setup();
+    await t.browserDay();
+    const order = t.orders()[0] as Record<string, unknown>;
+    const row = t.db.tables.get('orders')?.get(String(order.id)) as unknown as Record<string, unknown>;
+    row.internalNote = { text: 'Kunde rief an', at: 0, by: 'dispatcher' };
+    const r = await t.handle(new Request(`${LIEFO}/track?token=${String(order.trackingToken)}`));
+    const body = await r.json();
+    expect(r.status).toBe(200);
+    expect(body.tables.orders[0]).not.toHaveProperty('internalNote');
+    expect(JSON.stringify(body)).not.toContain('Kunde rief an');
+    // a window three hours ahead: kept, sent 45 min before it opens
+    const api = (path: string, body: unknown, key: string) =>
+      t.handle(new Request(`${LIEFO}${path}`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Api-Key': API_KEY, 'Idempotency-Key': key }, body: JSON.stringify(body) }));
+    const from = t.now.t + 3 * 3_600_000;
+    const kept = await api('/api/v1/orders', { external_id: 'W-1', items: [{ name: 'Burger', qty: 1 }], delivery_window: { from: new Date(from).toISOString(), to: new Date(from + 30 * 60_000).toISOString() } }, 'w-1');
+    const k = await kept.json();
+    expect([kept.status, k.status, Date.parse(k.send_at)]).toEqual([202, 'preordered', from - 45 * 60_000]);
+    const pre = (await t.db.opsState())?.preorders?.find((x) => x.id === 'w-1');
+    expect(pre?.sendAt).toBe(from - 45 * 60_000);
+    expect((pre?.request.body as { delivery_window?: unknown }).delivery_window).toBeDefined();
+  });
+});
