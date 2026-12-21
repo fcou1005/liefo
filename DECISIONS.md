@@ -1833,7 +1833,7 @@ Was Kunden oder Restaurants anders erleben, ist aus, bis es jemand einschaltet: 
 
 **D-876 Dunkel, groß, Screenreader.** Zwei Häkchen oben auf der Tracking-Seite, im Browser gemerkt (`liefo-track-prefs`), Standard aus. Ein unsichtbarer `aria-live`-Absatz liest jeden Statuswechsel vor.
 
-**D-877 Englisch, Türkisch, Arabisch.** Deutsch bleibt Standard. Spricht der Browser eine der drei Sprachen, bietet ein Knopf sie an („Show in English?“); die Wahl bleibt im Browser (`liefo-track-lang`). Übersetzt sind die Texte der Seite, nicht Restaurant, Positionen und Fahrer-Nachrichten. Arabisch von rechts nach links.
+**D-877 Englisch, Türkisch, Arabisch.** Deutsch bleibt Standard. Spricht der Browser eine der drei Sprachen, bietet ein Knopf sie an („Show in English?“); die Wahl bleibt im Browser (`liefo-track-lang`). Übersetzt sind Status, ETA, Fahrer, Hinweis, Adresse, Foto, Rückruf, Bewertung und Bestellübersicht; Restaurant, Positionen und Fahrer-Nachrichten bleiben wie sie sind, „Wie war die Lieferung?“, Trinkgeld und Stornieren sind noch deutsch. Arabisch von rechts nach links.
 
 **D-878 Foto vom Ablageort.** Nur bei kontaktloser Lieferung und solange die Bestellung läuft. Live: `POST /track/place-photo` mit dem JPEG/WebP, gespeichert wie ein Zustellfoto unter `place/<sha256>`, höchstens eins je 2 min und Bestellung (429), nach der Aufbewahrungszeit gelöscht. Der Fahrer sieht es am Stopp (`/driver/place-photo` gibt einen kurzen Link nur für Bestellungen seiner Tour), die Disposition in den Details. Demo: im Browser.
 

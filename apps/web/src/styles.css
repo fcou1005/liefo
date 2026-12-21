@@ -3173,6 +3173,12 @@ body:has(.track.theme-dark) {
 .track.theme-dark .busy-box {
   background: #33290f;
 }
+/* primary buttons take --ink as background: keep them blue when --ink turns light */
+.track.theme-dark .btn.primary {
+  background: #2f6fec;
+  border-color: #2f6fec;
+  color: #fff;
+}
 .track.theme-dark input,
 .track.theme-dark textarea,
 .track.theme-dark .btn:not(.primary):not(.danger) {
