@@ -836,7 +836,7 @@ components:
       type: object
       properties:
         id: { type: string }
-        type: { type: string, enum: [order.created, order.status_changed, assignment.status_changed, eta.updated, order.ready_disputed, order.feedback, order.pickup_abandoned, ping], description: '`ping` nur als Test aus der Konsole (D-112)' }
+        type: { type: string, enum: [order.created, order.status_changed, assignment.status_changed, eta.updated, order.ready_disputed, order.feedback, order.pickup_abandoned, order.late, order.tip_pledged, order.reviewed, ping], description: '`ping` nur als Test aus der Konsole (D-112). `order.late`, `order.tip_pledged` und `order.reviewed` nur mit Schalter in der Konsole (D-879, D-881, D-882).' }
         created_at: { type: string, format: date-time }
         data:
           type: object

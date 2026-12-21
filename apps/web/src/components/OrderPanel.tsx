@@ -368,6 +368,47 @@ function PreviewLine({ p }: { p: AssignPreview }) {
   );
 }
 
+/** Call-back wish (D-880), late notice (D-881), the review (D-882) and a moved address (D-884). */
+function CustomerAsks({ order }: { order: Order }) {
+  const [msg, setMsg] = useState('');
+  if (!order.callMe && !order.review && !order.lateNoticeAt && !order.addressFixedAt && !order.placePhoto) return null;
+  return (
+    <div className="customer-asks" data-testid="customer-asks">
+      {order.callMe && (
+        <p className="small">
+          {order.callMe.done === null ? (
+            <>
+              <b>Kunde bittet um Rückruf</b> seit {clock(order.callMe.at)}{' '}
+              <button
+                className="btn small"
+                onClick={async () => {
+                  const r = await simClient.call({ kind: 'call_me_done', orderId: order.id });
+                  setMsg(r.ok ? '' : `Nicht möglich: ${r.error}`);
+                }}
+                data-testid="call-me-done-btn"
+              >
+                Angerufen
+              </button>
+            </>
+          ) : (
+            <span className="muted">Rückruf erledigt {clock(order.callMe.done)}</span>
+          )}
+        </p>
+      )}
+      {order.lateNoticeAt && <p className="small muted">Kunde und Restaurant über Verspätung informiert ({clock(order.lateNoticeAt)})</p>}
+      {order.addressFixedAt && <p className="small muted">Adresse vom Kunden korrigiert ({clock(order.addressFixedAt)})</p>}
+      {order.placePhoto && <p className="small muted">Foto vom Ablageort vom Kunden ({clock(order.placePhoto.at)})</p>}
+      {order.review && (
+        <p className="small" data-testid="order-review">
+          Bewertung: Restaurant {'★'.repeat(order.review.restaurant)} · Fahrer {'★'.repeat(order.review.driver)}
+          {order.review.text && <span className="muted"> · „{order.review.text}“</span>}
+        </p>
+      )}
+      {msg && <p className="err small">{msg}</p>}
+    </div>
+  );
+}
+
 /** The dispatcher's note (D-842): for the team and the driver; the customer never sees it. */
 function InternalNote({ order }: { order: Order }) {
   const [text, setText] = useState(order.internalNote?.text ?? '');
@@ -505,6 +546,7 @@ export function OrderDetail({ id, onClose }: { id: Id; onClose(): void }) {
       <ConfirmDropoff order={order} />
       <Reassign order={order} />
       <InternalNote order={order} />
+      <CustomerAsks order={order} />
       <h4>Warum dieser Fahrer?</h4>
       {decisions.length === 0 && <p className="muted">Noch keine Dispatch-Entscheidung.</p>}
       <WhySummary decision={decisions.find((d) => d.chosenDriverId && d.candidates.length > 1)} names={drivers} />

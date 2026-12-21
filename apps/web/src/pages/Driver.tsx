@@ -31,7 +31,7 @@ import { createPortal } from 'react-dom';
 import { WorktimePrint } from '../components/WorktimePrint';
 import { Copy } from '../components/Copy';
 import { FUNCTION_URL } from '../live/config';
-import { photoDHash, preparePhoto, putLocalPhoto, sha256OfBlob } from '../photos';
+import { photoDHash, preparePhoto, putLocalPhoto, sha256OfBlob, usePlacePhoto } from '../photos';
 import { simClient } from '../sim/client';
 import type { CallResult, DriverAction } from '../sim/protocol';
 import { useMeta, useMirror } from '../state/mirror';
@@ -586,6 +586,13 @@ function StopAction({ driver, stop, car }: { driver: Driver; stop: RouteStop; ca
       )}
       {stop.kind === 'dropoff' && order?.dropoffMode === 'leave_at_door' && (
         <p className="hint-box" data-testid="contactless">Kontaktlose Zustellung: Essen an der Tür abstellen und ein Foto machen, kein Code nötig.</p>
+      )}
+      {stop.kind === 'dropoff' && order?.placePhoto && <PlacePhotoHint order={order} />}
+      {stop.kind === 'dropoff' && order?.callMe && order.callMe.done === null && (
+        // the dispatch calls; the driver only learns it (D-880)
+        <p className="hint-box" data-testid="driver-call-me">
+          Kunde hat um einen Rückruf gebeten ({clock(order.callMe.at)}). Die Disposition ruft an, du musst nichts tun.
+        </p>
       )}
       {stop.kind === 'dropoff' && order?.status === 'picked_up' && <MessageButtons driver={driver} />}
       {stop.status === 'arrived' && stop.kind === 'dropoff' && order && (
@@ -3953,5 +3960,22 @@ function MyWeek({ week }: { week: NonNullable<DriverPlan['week']> }) {
         {max != null && <span className="week-bar-mark week-bar-max" style={{ left: `${Math.min(100, (max / top) * 100)}%` }} title="höchstens" />}
       </div>
     </div>
+  );
+}
+
+/** The customer's photo of where to leave the food (D-878). */
+function PlacePhotoHint({ order }: { order: Order }) {
+  const url = usePlacePhoto(order);
+  return (
+    <p className="hint-box" data-testid="driver-place-photo">
+      Foto vom Ablageort vom Kunden:{' '}
+      {url ? (
+        <a href={url} target="_blank" rel="noreferrer">
+          <img className="place-thumb" src={url} alt="Ablageort" />
+        </a>
+      ) : (
+        <span className="muted">lädt …</span>
+      )}
+    </p>
   );
 }

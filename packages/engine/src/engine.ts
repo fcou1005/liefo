@@ -57,6 +57,13 @@ import { hash01, hashString } from './util/rng';
 import { hmacSha256Hex } from './util/sha256';
 import { DEFAULT_EPOCH_MS, toIso, unixSeconds, type SimClock } from './util/time';
 
+/** Late by more than this many minutes: the customer and the shop are told (D-881). */
+export const LATE_NOTICE_MIN = 15;
+/** A customer may move the address this far before acceptance (D-884). */
+export const ADDRESS_FIX_MAX_M = 150;
+/** Longest review text (D-882). */
+export const REVIEW_TEXT_MAX = 500;
+
 /** An order with a delivery window goes to the dispatch this long before the window opens (D-855). */
 export const WINDOW_DISPATCH_LEAD_SEC = 25 * 60;
 
@@ -1309,6 +1316,8 @@ export class Engine {
     order.tipCents = cents;
     this.store.touch('orders', order.id);
     this.logEvent(order.id, 'order', order.status, order.status, 'tip', 'customer');
+    // the till learns the pledge; nothing is charged here (D-879)
+    if (this.config.customerWebhooks) this.enqueueWebhook(order.restaurantId, 'order.tip_pledged', { order_id: order.id, external_id: order.externalId, tip_cents: cents });
     const d = this.store.get('drivers', this.store.get('assignments', assignmentId(order.id))?.driverId ?? '');
     if (d?.currentShiftId) {
       const before = d.shiftTips?.shiftId === d.currentShiftId ? d.shiftTips.cents : 0;
@@ -1519,7 +1528,95 @@ export class Engine {
     for (const o of this.store.values('orders')) {
       if (o.status === 'delivered' || o.status === 'cancelled' || o.status === 'rejected' || o.status === 'failed') continue;
       this.refreshEta(o);
+      this.checkLate(o);
     }
+  }
+
+  /** More than 15 min late by the current ETA: once a note to the customer and `order.late` to the shop (D-881). */
+  private checkLate(o: Order): void {
+    if (!this.config.lateNotice || o.lateNoticeAt || !o.currentEta) return;
+    const lateMin = Math.round((o.currentEta.center - o.promisedAt) / 60);
+    if (lateMin <= LATE_NOTICE_MIN) return;
+    o.lateNoticeAt = this.now;
+    this.store.touch('orders', o.id);
+    this.logEvent(o.id, 'order', o.status, o.status, 'late_notice', 'system');
+    this.enqueueWebhook(o.restaurantId, 'order.late', { order_id: o.id, external_id: o.externalId, late_min: lateMin, eta: toIso(this.clock, o.currentEta.center) });
+  }
+
+  /** "Bitte ruf mich an" (D-880): once while the order runs; the dispatch calls, the driver only learns it. */
+  customerCallMe(orderId: Id): ActionResult {
+    const order = this.store.get('orders', orderId);
+    if (!order) return { ok: false, error: 'unknown_order' };
+    if (['delivered', 'cancelled', 'rejected', 'failed'].includes(order.status)) return { ok: false, error: 'order_closed' };
+    if (order.callMe && order.callMe.done === null) return { ok: false, error: 'already_asked' };
+    order.callMe = { at: this.now, done: null };
+    this.store.touch('orders', order.id);
+    this.logEvent(order.id, 'order', order.status, order.status, 'call_me', 'customer');
+    return { ok: true };
+  }
+
+  /** Photo of the drop-off place from the customer, for a contactless order (D-878). */
+  setPlacePhoto(orderId: Id, photoId: string): ActionResult {
+    const order = this.store.get('orders', orderId);
+    if (!order) return { ok: false, error: 'unknown_order' };
+    if (['delivered', 'cancelled', 'rejected', 'failed'].includes(order.status)) return { ok: false, error: 'order_closed' };
+    if (order.dropoffMode !== 'leave_at_door') return { ok: false, error: 'not_contactless' };
+    // a photo in this browser (demo) or the path the server stored it under, nothing else
+    if (!/^(ph_[0-9a-f]{24}|place\/[0-9a-f]{64}\.(jpg|webp))$/.test(photoId)) return { ok: false, error: 'invalid_photo' };
+    order.placePhoto = { photoId, at: this.now };
+    this.store.touch('orders', order.id);
+    this.logEvent(order.id, 'order', order.status, order.status, 'place_photo', 'customer');
+    return { ok: true };
+  }
+
+  /** The dispatch called the customer back (D-880). */
+  callMeDone(orderId: Id): ActionResult {
+    const order = this.store.get('orders', orderId);
+    if (!order?.callMe || order.callMe.done !== null) return { ok: false, error: 'not_asked' };
+    order.callMe.done = this.now;
+    this.store.touch('orders', order.id);
+    this.logEvent(order.id, 'order', order.status, order.status, 'call_me_done', 'dispatcher');
+    return { ok: true };
+  }
+
+  /** Stars for restaurant and driver apart, with a text (D-882); the shop gets its own part, never the driver's. */
+  recordReview(orderId: Id, restaurantStars: number, driverStars: number, text: string): ActionResult {
+    const order = this.store.get('orders', orderId);
+    if (!order) return { ok: false, error: 'unknown_order' };
+    if (order.status !== 'delivered' || order.deliveredAt === null) return { ok: false, error: 'not_delivered' };
+    if (order.review) return { ok: false, error: 'already_reviewed' };
+    if (this.now - order.deliveredAt > FEEDBACK_WINDOW_SEC) return { ok: false, error: 'too_late' };
+    const ok = (n: number) => Number.isInteger(n) && n >= 1 && n <= 5;
+    if (!ok(restaurantStars) || !ok(driverStars)) return { ok: false, error: 'invalid_stars' };
+    const clean = String(text ?? '').replace(/\s+/g, ' ').trim().slice(0, REVIEW_TEXT_MAX);
+    order.review = { restaurant: restaurantStars, driver: driverStars, text: clean, at: this.now };
+    this.store.touch('orders', order.id);
+    this.logEvent(order.id, 'order', order.status, order.status, 'review', 'customer');
+    if (this.config.customerWebhooks) this.enqueueWebhook(order.restaurantId, 'order.reviewed', { order_id: order.id, external_id: order.externalId, stars: restaurantStars, text: clean });
+    return { ok: true };
+  }
+
+  /**
+   * Address fixed by the customer before the kitchen accepts (D-884): at most 150 m from where it was, so the
+   * price, the area and the dispatch stay right.
+   */
+  customerFixAddress(orderId: Id, address: string, location: LonLat): ActionResult {
+    const order = this.store.get('orders', orderId);
+    if (!order) return { ok: false, error: 'unknown_order' };
+    if (order.status !== 'created') return { ok: false, error: 'already_accepted' };
+    const c = this.store.must('customers', order.customerId);
+    const a = String(address ?? '').replace(/\s+/g, ' ').trim();
+    if (a.length < 5 || a.length > 200) return { ok: false, error: 'invalid_address' };
+    if (!Number.isFinite(location?.[0]) || !Number.isFinite(location?.[1])) return { ok: false, error: 'invalid_location' };
+    if (haversine(c.location, location) > ADDRESS_FIX_MAX_M) return { ok: false, error: 'too_far' };
+    c.address = a;
+    c.location = [Math.round(location[0] * 1e6) / 1e6, Math.round(location[1] * 1e6) / 1e6];
+    this.store.touch('customers', c.id);
+    order.addressFixedAt = this.now;
+    this.store.touch('orders', order.id);
+    this.logEvent(order.id, 'order', order.status, order.status, 'address_fixed', 'customer');
+    this.refreshEta(order);
+    return { ok: true };
   }
 
   // ---------------------------------------------------------------- webhooks

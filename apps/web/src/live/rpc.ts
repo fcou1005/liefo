@@ -35,6 +35,17 @@ export function rpcCall(kind: RpcKind, payload: unknown): { call: Call } | { ans
     if (typeof p.note === 'string') return { call: { kind: 'customer_note', token: p.token, note: p.note.slice(0, 400) } };
     if (typeof p.tipCents === 'number') return { call: { kind: 'customer_tip', token: p.token, cents: p.tipCents } };
     if (p.cancel === true) return { call: { kind: 'customer_cancel', token: p.token } };
+    // call me, review, address, photo of the place (D-878, D-880, D-882, D-884)
+    if (p.callMe === true) return { call: { kind: 'customer_call_me', token: p.token } };
+    if (p.review && typeof p.review === 'object') {
+      const r = p.review as Record<string, unknown>;
+      return { call: { kind: 'customer_review', token: p.token, restaurant: Number(r.restaurant), driver: Number(r.driver), text: String(r.text ?? '').slice(0, 500) } };
+    }
+    if (p.address && typeof p.address === 'object') {
+      const a = p.address as Record<string, unknown>;
+      return { call: { kind: 'customer_address', token: p.token, address: String(a.text ?? '').slice(0, 200), lat: Number(a.lat), lon: Number(a.lon) } };
+    }
+    if (typeof p.placePhoto === 'string') return { call: { kind: 'customer_place_photo', token: p.token, photoId: p.placePhoto.slice(0, 120) } };
     const rating = String(p.rating ?? '');
     if (!['ok', 'missing', 'cold', 'not_arrived'].includes(rating)) return { answer: { ok: false, error: 'invalid_feedback' } };
     return { call: { kind: 'customer_feedback', token: p.token, rating: rating as 'ok' } };
@@ -53,15 +64,20 @@ export function rpcAnswer(kind: RpcKind, r: CallResult): unknown {
 /** Order moments a customer can be notified about (D-50). */
 export interface CustomerEvent {
   orderId: Id;
-  kind: 'picked_up' | 'arrived' | 'delivered' | 'message';
+  kind: 'picked_up' | 'near' | 'arrived' | 'delivered' | 'late' | 'message';
   /** Driver message key (D-61). */
   key?: string;
 }
+
+/** Seconds to the door for the "gleich da" push (D-883). */
+const NEAR_SEC = 150;
 
 /** Status changes between deltas: customer notifications (D-50) and restaurants whose tablets to wake (D-101). */
 export class StatusWatch {
   private orders = new Map<Id, string>();
   private asg = new Map<Id, string>();
+  /** Orders already told "in about 2 minutes" (D-883). */
+  private near = new Set<Id>();
 
   /** Known states, so a resumed session does not notify customers about old status changes. */
   seed(store: Store) {
@@ -79,9 +95,16 @@ export class StatusWatch {
       if (prev !== undefined && prev !== o.status && (o.status === 'picked_up' || o.status === 'delivered')) {
         customer.push({ orderId: o.id, kind: o.status });
       }
+      // the middle step of the progress bar: about two minutes away (D-883)
+      if (o.status === 'picked_up' && o.currentEta && o.currentEta.center - o.currentEta.computedAt <= NEAR_SEC && !this.near.has(o.id)) {
+        this.near.add(o.id);
+        if (prev !== undefined) customer.push({ orderId: o.id, kind: 'near' });
+      }
     }
     for (const e of delta.upserts.orderEvents ?? []) {
       if (e.event.startsWith('msg_')) customer.push({ orderId: e.orderId, kind: 'message', key: e.event.slice(4) });
+      // more than 15 minutes late (D-881)
+      if (e.event === 'late_notice') customer.push({ orderId: e.orderId, kind: 'late' });
     }
     for (const a of delta.upserts.assignments ?? []) {
       const prev = this.asg.get(a.orderId);

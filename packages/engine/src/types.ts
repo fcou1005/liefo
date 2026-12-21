@@ -189,6 +189,16 @@ export interface Order {
   bags?: number;
   /** Cash order: the note the customer pays with, so the driver brings change (D-874). */
   cashGivenCents?: number | null;
+  /** The customer asked to be called; the dispatch calls, the driver never sees the number (D-880). */
+  callMe?: { at: SimTime; done: SimTime | null } | null;
+  /** Told the customer and the shop that it runs more than 15 min late (D-881). */
+  lateNoticeAt?: SimTime | null;
+  /** Stars for the restaurant and the driver apart, with a text (D-882). */
+  review?: { restaurant: number; driver: number; text: string; at: SimTime } | null;
+  /** The customer moved the address before the kitchen accepted (D-884). */
+  addressFixedAt?: SimTime | null;
+  /** Photo of where to leave the food, from the customer (D-878). */
+  placePhoto?: { photoId: string; at: SimTime } | null;
 }
 
 export type DropoffMode = 'handover' | 'leave_at_door';

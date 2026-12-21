@@ -61,6 +61,19 @@ export function handleCall(s: Simulation, call: Call): CallResult {
       if (!order) return { ok: false, error: 'unknown_order' };
       return fromAction(e.customerCancel(order.id));
     }
+    case 'customer_call_me':
+    case 'customer_review':
+    case 'customer_address':
+    case 'customer_place_photo': {
+      const order = s.store.all('orders').find((o) => o.trackingToken === call.token);
+      if (!order) return { ok: false, error: 'unknown_order' };
+      if (call.kind === 'customer_call_me') return fromAction(e.customerCallMe(order.id));
+      if (call.kind === 'customer_review') return fromAction(e.recordReview(order.id, Number(call.restaurant), Number(call.driver), String(call.text ?? '')));
+      if (call.kind === 'customer_place_photo') return fromAction(e.setPlacePhoto(order.id, String(call.photoId ?? '')));
+      return fromAction(e.customerFixAddress(order.id, String(call.address ?? ''), [Number(call.lon), Number(call.lat)]));
+    }
+    case 'call_me_done':
+      return fromAction(e.callMeDone(call.orderId));
     case 'restaurant_pause':
       return fromAction(e.pauseRestaurant(call.restaurantId, call.minutes));
     case 'restaurant_extra_prep':

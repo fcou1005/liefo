@@ -193,6 +193,25 @@ export function ConfigPanel() {
         </select>{' '}
         . Eine Tour darf dann höchstens 1,5 km weiter weg vom Zuhause enden, als der Fahrer gerade ist (D-851).
       </label>
+      <h4>Kunden und Restaurants</h4>
+      <label className="toggle">
+        <input
+          type="checkbox"
+          checked={config.lateNotice === true}
+          onChange={(e) => simClient.setConfig({ ...structuredClone(config), lateNotice: e.target.checked })}
+          data-testid="late-notice"
+        />{' '}
+        Über 15 min Verspätung: Hinweis auf der Tracking-Seite, Push an den Kunden und Webhook <code>order.late</code> ans Restaurant (D-881).
+      </label>
+      <label className="toggle">
+        <input
+          type="checkbox"
+          checked={config.customerWebhooks === true}
+          onChange={(e) => simClient.setConfig({ ...structuredClone(config), customerWebhooks: e.target.checked })}
+          data-testid="customer-webhooks"
+        />{' '}
+        Webhooks <code>order.tip_pledged</code> und <code>order.reviewed</code> ans Restaurant, nur die Sterne fürs Restaurant (D-879, D-882).
+      </label>
       <h4>Harte Grenzen und Bündelregeln</h4>
       <Rows fields={LIMITS} config={config} />
       <KitchenLimits global={config.limits.maxFoodWaitMin} />

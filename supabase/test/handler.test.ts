@@ -7,7 +7,10 @@ import {
   MAX_OPEN_RPC_RESTAURANT,
   PAIR_TTL_MS,
   PHOTO_MAX_BYTES,
+  pushProgress,
   SESSION_MAX_AGE_MS,
+  summaryOnly,
+  TRACK_SUMMARY_AFTER_SEC,
   type Deps,
 } from '../functions/liefo/handler.ts';
 import { b64url, sha256Hex, sha256HexBytes as sha256HexOf, tabletTopic, verifySignature } from '../functions/liefo/util.ts';
@@ -532,6 +535,57 @@ describe('driver phone', () => {
     await h.db.upsert('order_items', [{ id: 'itm_1', orderId: 'ord_1', name: 'Pho', qty: 2, unitPriceCents: 1290 }]);
     const t = await (await h.handle(req('/track?token=tok111111'))).json();
     expect(t.tables.orderItems).toEqual([{ id: 'itm_1', orderId: 'ord_1', name: 'Pho', qty: 2, unitPriceCents: 1290 }]);
+  });
+
+  it('passes call me, review, address and the photo of the place through the console (D-878, D-880, D-882, D-884)', async () => {
+    let call: unknown;
+    h.answer = (kind, p) => {
+      call = { kind, p };
+      return { ok: true };
+    };
+    const post = (path: string, json: unknown) => h.handle(req(path, { method: 'POST', json }));
+    expect((await post('/track/call-me?token=tok111111', {})).status).toBe(200);
+    expect(call).toEqual({ kind: 'customer', p: { token: 'tok111111', callMe: true } });
+    expect((await post('/track/review?token=tok111111', { restaurant: 5, driver: 0 })).status).toBe(400);
+    expect((await post('/track/review?token=tok111111', { restaurant: 5, driver: 4, text: 'heiß' })).status).toBe(200);
+    expect(call).toEqual({ kind: 'customer', p: { token: 'tok111111', review: { restaurant: 5, driver: 4, text: 'heiß' } } });
+    expect((await post('/track/address?token=tok111111', { address: 'Teststraße 3', lat: 'x', lon: 9.1 })).status).toBe(400);
+    expect((await post('/track/address?token=tok111111', { address: 'Teststraße 3', lat: 48.7, lon: 9.1 })).status).toBe(200);
+    expect(call).toEqual({ kind: 'customer', p: { token: 'tok111111', address: { text: 'Teststraße 3', lat: 48.7, lon: 9.1 } } });
+    expect((await post('/track/call-me?token=unknown99', {})).status).toBe(404);
+    // the photo of the place: only for a contactless order, stored under its hash, at most every two minutes
+    const jpeg = new Uint8Array(5000);
+    jpeg.set([0xff, 0xd8, 0xff, 0xe0]);
+    const photo = (body: Uint8Array<ArrayBuffer>) => h.handle(req('/track/place-photo?token=tok111111', { method: 'POST', headers: { 'Content-Type': 'image/jpeg' }, body }));
+    expect((await photo(jpeg)).status).toBe(409);
+    await h.db.upsert('orders', [{ id: 'ord_1', customerId: 'cus_1', trackingToken: 'tok111111', status: 'picked_up', restaurantId: 'rst_a', dropoffMode: 'leave_at_door' }]);
+    expect((await photo(new Uint8Array(5000))).status).toBe(415);
+    expect((await photo(jpeg)).status).toBe(200);
+    const path = `place/${await sha256HexOf(jpeg)}.jpg`;
+    expect(call).toEqual({ kind: 'customer', p: { token: 'tok111111', placePhoto: path } });
+    expect(h.db.photos.get(path)?.contentType).toBe('image/jpeg');
+    const live = { epochMs: h.now.t - 11 * 3600_000, demandScale: 1 };
+    await h.handle(consoleReq('/console/push', { live }));
+    await h.db.upsert('orders', [{ id: 'ord_1', customerId: 'cus_1', trackingToken: 'tok111111', status: 'picked_up', restaurantId: 'rst_a', dropoffMode: 'leave_at_door', placePhoto: { photoId: path, at: 11 * 3600 - 30 } }]);
+    expect((await photo(jpeg)).status).toBe(429);
+  });
+
+  it('shows only a summary two hours after delivery and puts a progress bar into the pushes (D-883, D-885)', async () => {
+    const live = { epochMs: h.now.t - 11 * 3600_000, demandScale: 1 };
+    await h.handle(consoleReq('/console/push', { live }));
+    await h.db.upsert('assignments', [{ id: 'a_ord_1', orderId: 'ord_1', driverId: 'drv_01', status: 'delivered' }]);
+    await h.db.upsert('drivers', [{ id: 'drv_01', firstName: 'Lea', pin: '1001', status: 'idle', location: [9.1, 48.7], leg: null }]);
+    await h.db.upsert('orders', [{ id: 'ord_1', customerId: 'cus_1', trackingToken: 'tok111111', status: 'delivered', restaurantId: 'rst_a', deliveredAt: 11 * 3600 - 3600 }]);
+    const fresh = await (await h.handle(req('/track?token=tok111111'))).json();
+    expect(fresh.tables.drivers).toHaveLength(1);
+    await h.db.upsert('orders', [{ id: 'ord_1', customerId: 'cus_1', trackingToken: 'tok111111', status: 'delivered', restaurantId: 'rst_a', deliveredAt: 11 * 3600 - 3 * 3600 }]);
+    const old = await (await h.handle(req('/track?token=tok111111'))).json();
+    expect([old.tables.drivers, old.tables.customers, old.tables.assignments]).toEqual([[], [], []]);
+    expect(old.tables.orders[0].status).toBe('delivered');
+    expect(pushProgress(1)).toBe('▰▱▱ abgeholt → unterwegs → gleich da');
+    expect(pushProgress(3)).toBe('▰▰▰ abgeholt → unterwegs → gleich da');
+    expect(summaryOnly({ status: 'delivered', deliveredAt: 0 }, TRACK_SUMMARY_AFTER_SEC + 1)).toBe(true);
+    expect(summaryOnly({ status: 'picked_up', deliveredAt: 0 }, TRACK_SUMMARY_AFTER_SEC + 1)).toBe(false);
   });
 
   it('takes the customer rating through the console and push subscriptions only for running orders (D-48, D-50)', async () => {

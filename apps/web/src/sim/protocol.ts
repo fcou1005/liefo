@@ -135,6 +135,13 @@ export type Call =
   | { kind: 'customer_tip'; token: string; cents: number }
   /** Customer cancels in the first two minutes (D-75). */
   | { kind: 'customer_cancel'; token: string }
+  /** Block 3: call me, review, address fix, photo of the drop-off place (D-878, D-880, D-882, D-884). */
+  | { kind: 'customer_call_me'; token: string }
+  | { kind: 'customer_review'; token: string; restaurant: number; driver: number; text: string }
+  | { kind: 'customer_address'; token: string; address: string; lat: number; lon: number }
+  | { kind: 'customer_place_photo'; token: string; photoId: string }
+  /** The dispatcher called the customer back (D-880). */
+  | { kind: 'call_me_done'; orderId: Id }
   /** Restaurant pauses new orders or needs longer in the kitchen (D-74). */
   | { kind: 'restaurant_pause'; restaurantId: Id; minutes: number }
   | { kind: 'restaurant_extra_prep'; restaurantId: Id; minutes: number }

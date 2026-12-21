@@ -1826,3 +1826,27 @@ Benchmark über die Seeds 42, 7, 3, 11 mit Straßengraph, greedy und optimized: 
 **D-874 Wechselgeld.** Kasse: „Kunde zahlt mit“ bei Barzahlung (`cash_given_cents`, weniger als die Positionen: 422 `cash_too_low`); Fahrer-App und Tablet nennen das Wechselgeld, der Bon den Schein.
 
 **D-875 PIN am Tablet.** 4–6 Ziffern, nur ihr SHA-256 im Tablet: Pause, früher schließen und Öffnungszeiten erst nach der PIN, dann 2 min offen. Gilt je Gerät; vergessen: im Browser die Website-Daten löschen und neu anmelden.
+
+### Block 3a: Tracking (D-876 bis D-885)
+
+Was Kunden oder Restaurants anders erleben, ist aus, bis es jemand einschaltet: Sprache nur als Vorschlag, Dunkel und große Schrift per Häkchen, Verspätungs-Hinweis und die neuen Webhooks per Schalter unter „Regeln“. Benchmark über 4 Seeds unverändert.
+
+**D-876 Dunkel, groß, Screenreader.** Zwei Häkchen oben auf der Tracking-Seite, im Browser gemerkt (`liefo-track-prefs`), Standard aus. Ein unsichtbarer `aria-live`-Absatz liest jeden Statuswechsel vor.
+
+**D-877 Englisch, Türkisch, Arabisch.** Deutsch bleibt Standard. Spricht der Browser eine der drei Sprachen, bietet ein Knopf sie an („Show in English?“); die Wahl bleibt im Browser (`liefo-track-lang`). Übersetzt sind die Texte der Seite, nicht Restaurant, Positionen und Fahrer-Nachrichten. Arabisch von rechts nach links.
+
+**D-878 Foto vom Ablageort.** Nur bei kontaktloser Lieferung und solange die Bestellung läuft. Live: `POST /track/place-photo` mit dem JPEG/WebP, gespeichert wie ein Zustellfoto unter `place/<sha256>`, höchstens eins je 2 min und Bestellung (429), nach der Aufbewahrungszeit gelöscht. Der Fahrer sieht es am Stopp (`/driver/place-photo` gibt einen kurzen Link nur für Bestellungen seiner Tour), die Disposition in den Details. Demo: im Browser.
+
+**D-879 Trinkgeld an die Kasse.** Mit Schalter „Webhooks an das Restaurant“: `order.tip_pledged` mit `tip_cents`. Es wird nichts abgebucht.
+
+**D-880 Bitte ruf mich an.** Knopf auf der Tracking-Seite, einmal offen je Bestellung. Die Lage zeigt „Kunde bittet um Rückruf“, die Details den Knopf „Angerufen“; der Fahrer erfährt nur, dass die Disposition anruft. Die Nummer bleibt bei der Disposition.
+
+**D-881 Verspätung über 15 min.** Mit Schalter: einmal je Bestellung, wenn die ETA mehr als 15 min nach der Zusage liegt. Hinweis auf der Tracking-Seite, Push an Kunden mit Benachrichtigung, Webhook `order.late` mit `late_min` und neuer ETA.
+
+**D-882 Bewertung.** Nach der Zustellung 1–5 Sterne fürs Restaurant und für den Fahrer getrennt, Text bis 500 Zeichen, einmal und binnen 24 h. Die Disposition sieht alles; der Webhook `order.reviewed` (mit Schalter) trägt nur die Restaurant-Sterne und den Text.
+
+**D-883 Fortschritt im Push.** Abgeholt ▰▱▱, gleich da ▰▰▱ (ETA höchstens 150 s, einmal), vor der Tür ▰▰▰. Nur für Kunden, die „Benachrichtigen, wenn der Fahrer kommt“ eingeschaltet haben.
+
+**D-884 Adresse korrigieren.** Bis das Restaurant annimmt: Adresstext und Punkt, mit Pfeilen in 20-m-Schritten oder dem eigenen Standort, höchstens 150 m vom alten Punkt (Preis, Gebiet und Dispatch bleiben richtig). Die ETA wird neu gerechnet, die Disposition sieht „Adresse vom Kunden korrigiert“.
+
+**D-885 Nach 2 h nur Zusammenfassung.** Zwei Stunden nach der Zustellung zeigt der Link nur noch Status, Positionen und Summe: keine Karte, kein Fahrer, keine Nachrichten, kein Kundenpunkt. Der Server liefert dann auch nichts davon aus. Das ist die eine Änderung, die ohne Schalter gilt, weil sie nur Daten weglässt.

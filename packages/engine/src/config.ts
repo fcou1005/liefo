@@ -55,6 +55,10 @@ export interface DispatchConfig {
   largeOrderVehicles?: VehicleType[];
   /** In the last N minutes of a shift only orders that do not lead away from home (D-851). 0 or missing: off. */
   homewardMin?: number;
+  /** More than 15 min late: note on the tracking page, push and `order.late` to the shop (D-881). Off: nothing. */
+  lateNotice?: boolean;
+  /** Webhooks `order.tip_pledged` and `order.reviewed` to the shop (D-879, D-882). Off: not sent. */
+  customerWebhooks?: boolean;
 }
 
 export interface ProfileSpeeds {

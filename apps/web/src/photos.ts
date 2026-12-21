@@ -161,6 +161,39 @@ export function useProofPhoto(order: Order | null | undefined): { url: string | 
   return state;
 }
 
+/** The customer's photo of the drop-off place (D-878): driver app, console and demo. */
+export function usePlacePhoto(order: Order | null | undefined): string | null {
+  const live = !!useMeta()?.live;
+  const photoId = order?.placePhoto?.photoId ?? null;
+  const orderId = order?.id ?? '';
+  const [url, setUrl] = useState<string | null>(null);
+  useEffect(() => {
+    setUrl(null);
+    if (!photoId) return;
+    let alive = true;
+    let objectUrl: string | null = null;
+    void (async () => {
+      if (remote.kind === 'driver' && remote.session) {
+        const u = await remote.placePhotoUrl(orderId);
+        if (alive) setUrl(u);
+      } else if (live) {
+        const u = await liveBridge.photoUrl(photoId);
+        if (alive) setUrl(u);
+      } else {
+        const blob = await getLocalPhoto(photoId);
+        if (!alive || !blob) return;
+        objectUrl = URL.createObjectURL(blob);
+        setUrl(objectUrl);
+      }
+    })();
+    return () => {
+      alive = false;
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [photoId, orderId, live]);
+  return url;
+}
+
 export const PROOF_REASON: Record<string, string> = {
   leave_at_door: 'kontaktlos an der Tür abgestellt',
   customer_unreachable: 'Kunde nicht erreichbar, abgestellt',

@@ -42,7 +42,7 @@ describe('driver on the road (D-862 to D-864)', () => {
     expect(sim.engine.assignmentOf(orderId).driverId === d.id && sim.engine.assignmentOf(orderId).status !== 'unassigned').toBe(false);
     expect(sim.engine.buildContext().availableDrivers.some((x) => x.id === d!.id)).toBe(false);
     sim.run(10 * 60);
-    expect(sim.store.all('offers').filter((o) => o.driverId === d!.id && o.createdAt > (d!.problem as { at: number }).at)).toHaveLength(0);
+    expect(sim.store.all('offers').filter((o) => o.driverId === d!.id && o.sentAt > (d!.problem as { at: number }).at)).toHaveLength(0);
     expect(sim.engine.clearProblem(d.id)).toEqual({ ok: true });
     expect(sim.engine.clearProblem(d.id)).toEqual({ ok: false, error: 'no_problem' });
     expect(PROBLEM_KINDS).toContain('police');

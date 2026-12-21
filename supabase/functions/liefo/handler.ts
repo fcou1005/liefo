@@ -3926,6 +3926,20 @@ const PHOTO_MIN_BYTES = 1_000;
 const PHOTO_KEEP_MS = 7 * 24 * 3600_000;
 const PHOTO_URL_SEC = 600;
 const PHOTO_PATH = /^[A-Za-z0-9_-]{1,64}\/[0-9a-f]{64}\.(jpg|webp)$/;
+
+/** Three steps for the customer push: picked up → on the way → about 2 min (D-883). */
+export function pushProgress(step: 1 | 2 | 3): string {
+  return `${'▰'.repeat(step)}${'▱'.repeat(3 - step)} abgeholt → unterwegs → gleich da`;
+}
+
+/** A new photo of the drop-off place per order at most this often (D-878). */
+const PLACE_PHOTO_GAP_SEC = 120;
+
+/** Two hours after delivery the tracking link shows only a summary (D-885). */
+export const TRACK_SUMMARY_AFTER_SEC = 2 * 3600;
+export function summaryOnly(order: Record<string, unknown>, now: number | null): boolean {
+  return order.status === 'delivered' && typeof order.deliveredAt === 'number' && now !== null && now - order.deliveredAt > TRACK_SUMMARY_AFTER_SEC;
+}
 const DRIVER_ACTIONS = new Set([
   'start_shift',
   'end_shift',
@@ -7754,7 +7768,7 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
       .filter(
         (e) =>
           typeof e.orderId === 'string' &&
-          (['picked_up', 'arrived', 'delivered'].includes(String(e.kind)) || (e.kind === 'message' && !!DRIVER_MESSAGE_TEXT[String(e.key)])),
+          (['picked_up', 'near', 'arrived', 'delivered', 'late'].includes(String(e.kind)) || (e.kind === 'message' && !!DRIVER_MESSAGE_TEXT[String(e.key)])),
       )
       .slice(0, 50);
     if (valid.length === 0) return { sent: 0, failed: 0 };
@@ -7770,14 +7784,19 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
       const order = orders.get(String(e.orderId));
       if (!order) continue;
       const photo = !!obj(order.proof).photoId;
+      // a progress bar in the text: picked up → on the way → about 2 min (D-883)
       const text =
         e.kind === 'message'
           ? { title: 'Nachricht von deinem Fahrer', body: DRIVER_MESSAGE_TEXT[String(e.key)] as string }
           : e.kind === 'picked_up'
-          ? { title: 'Dein Essen ist unterwegs', body: 'Der Fahrer hat deine Bestellung abgeholt.' }
-          : e.kind === 'arrived'
-            ? { title: 'Dein Fahrer ist da', body: 'Er steht vor deiner Tür.' }
-            : { title: 'Zugestellt', body: photo ? 'Abgestellt an der Tür, das Foto siehst du in der Sendungsverfolgung.' : 'Guten Appetit!' };
+          ? { title: 'Dein Essen ist unterwegs', body: `Der Fahrer hat deine Bestellung abgeholt.\n${pushProgress(1)}` }
+          : e.kind === 'near'
+            ? { title: 'Gleich da', body: `Dein Fahrer ist in etwa 2 Minuten bei dir.\n${pushProgress(2)}` }
+            : e.kind === 'arrived'
+              ? { title: 'Dein Fahrer ist da', body: `Er steht vor deiner Tür.\n${pushProgress(3)}` }
+              : e.kind === 'late'
+                ? { title: 'Deine Bestellung verspätet sich', body: 'Wir sind dran. Die neue Zeit siehst du in der Sendungsverfolgung.' }
+                : { title: 'Zugestellt', body: photo ? 'Abgestellt an der Tür, das Foto siehst du in der Sendungsverfolgung.' : 'Guten Appetit!' };
       for (const s of subs.filter((x) => x.orderId === order.id)) {
         try {
           const status = await sendWebPush(
@@ -13845,6 +13864,16 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
       }
       case '/driver/cash':
         return json(200, await driverCash(session.driverId));
+      case '/driver/place-photo': {
+        // the customer's photo of the place (D-878): only for an order on this driver's tour
+        const orderId = str(body.order_id) ?? '';
+        const st = await driverState(session.driverId);
+        const order = (((st.tables as Record<string, Row[] | undefined>).orders ?? []) as Row[]).find((o) => o.id === orderId);
+        const photoId = str(obj(order?.placePhoto).photoId) ?? '';
+        if (!order || !PHOTO_PATH.test(photoId)) return problem(404, 'not_found', 'Kein Foto zu dieser Bestellung');
+        const url = await db.signedPhotoUrl(photoId, PHOTO_URL_SEC);
+        return url ? json(200, { url }) : problem(404, 'not_found', 'Foto nicht gefunden');
+      }
       case '/driver/patterns':
         return json(200, { patterns: (await db.patterns(session.driverId)).map(patternView), ...(await driverAway(session.driverId)), ...(await driverWishes(session.driverId)) });
       case '/driver/pattern': {
@@ -15177,7 +15206,31 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
   }
 
   /** Delivery note (D-60), tip (D-63) or cancellation in the first two minutes (D-75), decided by the console. */
-  async function trackCustomer(req: Request, token: string, what: 'note' | 'tip' | 'cancel'): Promise<Response> {
+  /** Photo of the drop-off place from the customer (D-878): stored like a delivery photo, the console links it. */
+  async function trackPlacePhoto(req: Request, token: string): Promise<Response> {
+    if (!/^[A-Za-z0-9_-]{6,64}$/.test(token)) return problem(404, 'not_found', 'Bestellung nicht gefunden');
+    const declared = Number(req.headers.get('content-length') ?? 0);
+    if (declared > PHOTO_MAX_BYTES) return problem(413, 'payload_too_large', `höchstens ${PHOTO_MAX_BYTES} Bytes`);
+    const [order] = await db.rows('orders', 'tracking_token', [token]);
+    if (!order || ['delivered', 'cancelled', 'rejected', 'failed'].includes(String(order.status))) return problem(404, 'not_found', 'Bestellung nicht gefunden');
+    if (order.dropoffMode !== 'leave_at_door') return problem(409, 'not_contactless', 'Nur bei kontaktloser Lieferung');
+    // at most one new photo every two minutes per order, so a link cannot fill the bucket
+    const before = Number(obj(order.placePhoto).at);
+    const { now } = await clockInfo();
+    if (Number.isFinite(before) && now !== null && now - before < PLACE_PHOTO_GAP_SEC) return problem(429, 'too_many', 'Bitte kurz warten, dann ein neues Foto');
+    const bytes = new Uint8Array(await req.arrayBuffer());
+    if (bytes.length > PHOTO_MAX_BYTES) return problem(413, 'payload_too_large', `höchstens ${PHOTO_MAX_BYTES} Bytes`);
+    const type = imageType(bytes);
+    if (!type || bytes.length < PHOTO_MIN_BYTES) return problem(415, 'unsupported_media_type', 'Nur JPEG- oder WebP-Fotos');
+    if (!(await aliveConsole())) return problem(503, 'console_offline', 'Die Disposition ist gerade nicht erreichbar.');
+    const sha256 = await sha256HexBytes(bytes);
+    const path = `place/${sha256}.${type === 'image/webp' ? 'webp' : 'jpg'}`;
+    await db.savePhoto({ path, driverId: 'customer', sha256, bytes, contentType: type });
+    const r = await rpc('customer', { token, placePhoto: path });
+    return r instanceof Response ? r : json(200, r.response);
+  }
+
+  async function trackCustomer(req: Request, token: string, what: 'note' | 'tip' | 'cancel' | 'call_me' | 'review' | 'address'): Promise<Response> {
     if (!/^[A-Za-z0-9_-]{6,64}$/.test(token)) return problem(404, 'not_found', 'Bestellung nicht gefunden');
     const b = await readBody(req);
     if (b instanceof Response) return b;
@@ -15191,6 +15244,18 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
       const cents = Number(body.cents);
       if (!TIPS.has(cents)) return problem(400, 'validation_failed', 'cents: 100, 200, 300 oder 500');
       payload = { token, tipCents: cents };
+    } else if (what === 'call_me') {
+      payload = { token, callMe: true };
+    } else if (what === 'review') {
+      const stars = (v: unknown) => Number.isInteger(v) && (v as number) >= 1 && (v as number) <= 5;
+      if (!stars(body.restaurant) || !stars(body.driver)) return problem(400, 'validation_failed', 'restaurant und driver: 1 bis 5 Sterne');
+      payload = { token, review: { restaurant: body.restaurant, driver: body.driver, text: (str(body.text) ?? '').slice(0, 500) } };
+    } else if (what === 'address') {
+      const text = str(body.address);
+      const lat = Number(body.lat);
+      const lon = Number(body.lon);
+      if (!text || text.length > 200 || !Number.isFinite(lat) || !Number.isFinite(lon)) return problem(400, 'validation_failed', 'address, lat und lon');
+      payload = { token, address: { text, lat, lon } };
     } else {
       payload = { token, cancel: true };
     }
@@ -15278,6 +15343,15 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
     if (!/^[A-Za-z0-9_-]{6,64}$/.test(token)) return problem(404, 'not_found', 'Bestellung nicht gefunden');
     const [order] = await db.rows('orders', 'tracking_token', [token]);
     if (!order) return problem(404, 'not_found', 'Bestellung nicht gefunden');
+    const clockNow = await clockInfo();
+    // two hours after delivery only a summary: no driver, no customer pin, no messages (D-885)
+    if (summaryOnly(order, clockNow.now)) {
+      const { internalNote: _n, ...publicOrder } = order;
+      const orderItems = await db.rows('order_items', 'order_id', [order.id]);
+      const restaurants = (await db.rows('restaurants', 'id', [String(order.restaurantId)])).map(publicRestaurant);
+      const orderEvents = (await db.rows('order_events', 'order_id', [order.id])).filter((e) => e.entity === 'order' && !String(e.event).startsWith('msg_') && !String(e.event).startsWith('internal_note'));
+      return json(200, { ...clockNow, tables: { orders: [publicOrder], orderItems, assignments: [], drivers: [], restaurants, customers: [], orderEvents } });
+    }
     const [asg] = await db.rows('assignments', 'order_id', [order.id]);
     const drivers: Record<string, unknown>[] = [];
     if (asg?.driverId && asg.status !== 'offered') {
@@ -15292,7 +15366,7 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
     // the dispatcher's note is for the team and the driver, not for the customer (D-842)
     const { internalNote: _note, ...publicOrder } = order;
     return json(200, {
-      ...(await clockInfo()),
+      ...clockNow,
       tables: { orders: [publicOrder], orderItems, assignments: asg ? [asg] : [], drivers, restaurants, customers, orderEvents },
     });
   }
@@ -15427,6 +15501,11 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
       if (path === '/track/note' && req.method === 'POST') return await trackCustomer(req, url.searchParams.get('token') ?? '', 'note');
       if (path === '/track/tip' && req.method === 'POST') return await trackCustomer(req, url.searchParams.get('token') ?? '', 'tip');
       if (path === '/track/cancel' && req.method === 'POST') return await trackCustomer(req, url.searchParams.get('token') ?? '', 'cancel');
+      // call me, review, address fix, photo of the place (D-878, D-880, D-882, D-884)
+      if (path === '/track/call-me' && req.method === 'POST') return await trackCustomer(req, url.searchParams.get('token') ?? '', 'call_me');
+      if (path === '/track/review' && req.method === 'POST') return await trackCustomer(req, url.searchParams.get('token') ?? '', 'review');
+      if (path === '/track/address' && req.method === 'POST') return await trackCustomer(req, url.searchParams.get('token') ?? '', 'address');
+      if (path === '/track/place-photo' && req.method === 'POST') return await trackPlacePhoto(req, url.searchParams.get('token') ?? '');
       const sink = /^\/sink\/(rst_[a-z0-9_-]+)$/.exec(path);
       if (sink && req.method === 'POST') return await webhookSink(req, sink[1] as string);
       return problem(404, 'not_found', `keine Route für ${req.method} ${path}`);

@@ -106,6 +106,10 @@ export function useAlerts(): { alerts: Alert[]; risky: { d: Driver; score: numbe
             orderId: o.id,
           });
         }
+        if (o.callMe && o.callMe.done === null && !['delivered', 'cancelled', 'rejected', 'failed'].includes(o.status)) {
+          // the customer asked to be called (D-880)
+          alerts.push({ key: `callme-${o.id}`, level: 'warn', text: `Kunde bittet um Rückruf seit ${clock(o.callMe.at)}: ${label(o)}`, orderId: o.id });
+        }
         if ((o.codeAttempts ?? 0) >= 5 && o.status !== 'delivered') {
           alerts.push({ key: `code-${o.id}`, level: 'warn', text: `Übergabe-Code gesperrt: ${label(o)}`, orderId: o.id });
         }

@@ -395,6 +395,47 @@ class Remote {
     return this.trackPost('/track/tip', { cents });
   }
 
+  /** "Bitte ruf mich an" (D-880). */
+  async callMe(): Promise<CallResult> {
+    return this.trackPost('/track/call-me', {});
+  }
+
+  /** Stars for restaurant and driver with a text (D-882). */
+  async review(restaurant: number, driver: number, text: string): Promise<CallResult> {
+    return this.trackPost('/track/review', { restaurant, driver, text });
+  }
+
+  /** Address fixed before acceptance, at most 150 m (D-884). */
+  async fixAddress(address: string, at: [number, number]): Promise<CallResult> {
+    return this.trackPost('/track/address', { address, lon: at[0], lat: at[1] });
+  }
+
+  /** Photo of the drop-off place (D-878). */
+  async placePhoto(photo: Blob): Promise<CallResult> {
+    let r: FnResult<CallResult>;
+    try {
+      const res = await fetch(`${FUNCTION_URL}/track/place-photo?token=${encodeURIComponent(this.trackToken ?? '')}`, {
+        method: 'POST',
+        headers: { 'Content-Type': photo.type || 'image/jpeg' },
+        body: photo,
+      });
+      r = { status: res.status, body: (await res.json().catch(() => null)) as CallResult };
+    } catch (e) {
+      r = { status: 0, body: { ok: false, error: e instanceof Error ? e.message : String(e) } };
+    }
+    void this.refresh();
+    if (r.status !== 200) return { ok: false, error: errorText(r) };
+    return r.body;
+  }
+
+  /** Signed link to the customer's photo of the place, for an order on this driver's tour (D-878). */
+  async placePhotoUrl(orderId: string): Promise<string | null> {
+    const s = this.session;
+    if (!s) return null;
+    const r = await callFn<{ url: string }>('/driver/place-photo', { body: { order_id: orderId }, headers: { 'X-Driver-Token': s.token } });
+    return r.status === 200 ? r.body.url : null;
+  }
+
   private async trackPost(path: string, body: unknown): Promise<CallResult> {
     const r = await callFn<CallResult>(`${path}?token=${encodeURIComponent(this.trackToken ?? '')}`, { body });
     void this.refresh();
