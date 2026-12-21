@@ -131,10 +131,26 @@ export function handleCall(s: Simulation, call: Call): CallResult {
           if (d.leg && d.leg.progress < d.leg.seconds) return { ok: false, error: 'still_driving' };
           return fromAction(e.arriveAtStop(call.driverId));
         }
-        case 'pickup':
+        case 'pickup': {
           // people confirm the bag number; only simulated drivers pick up without it (D-47)
           if (typeof call.check !== 'string' || call.check.trim() === '') return { ok: false, error: 'check_required' };
+          // all bags of the order with him (D-872)
+          const d = s.store.get('drivers', call.driverId);
+          const stop = d ? e.currentStop(d) : undefined;
+          const order = stop?.kind === 'pickup' ? s.store.get('orders', stop.orderId) : undefined;
+          if (order?.bags && call.bags !== undefined && Number(call.bags) !== order.bags) return { ok: false, error: 'bags_mismatch' };
           return fromAction(e.completePickup(call.driverId, call.check));
+        }
+        case 'report_problem': {
+          const r = e.reportProblem(call.driverId, String(call.problem));
+          return r.ok ? { ok: true, data: { released: r.released ?? 0 } } : { ok: false, error: r.error };
+        }
+        case 'clear_problem':
+          return fromAction(e.clearProblem(call.driverId));
+        case 'battery':
+          return fromAction(e.setBattery(call.driverId, Number(call.level)));
+        case 'vehicle_check':
+          return fromAction(e.recordVehicleCheck(call.driverId, Array.isArray(call.failed) ? call.failed.map(String) : []));
         case 'abandon_pickup':
           return fromAction(e.abandonPickup(call.driverId, 'driver'));
         case 'start_break':

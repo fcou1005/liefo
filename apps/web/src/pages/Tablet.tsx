@@ -46,10 +46,14 @@ interface TabletOrder {
   dropoff: string;
   /** Agreed delivery window of a pre-order: cook for it (D-855). */
   delivery_window?: { from: string; to: string } | null;
-  items: { name: string; qty: number }[];
+  items: { name: string; qty: number; note?: string; allergens?: string[] }[];
   customer_first_name: string;
   total_cents: number;
   paid: boolean;
+  /** Bags said when marked ready (D-872). */
+  bags?: number | null;
+  /** Cash order: the note the customer pays with (D-874). */
+  cash_given_cents?: number | null;
 }
 
 interface RestaurantInfo {
@@ -61,7 +65,62 @@ interface RestaurantInfo {
   closes_today_min?: number | null;
   /** The last order today (D-670). */
   last_order_today_min?: number | null;
+  /** Menu names and what is sold out (D-866). */
+  menu?: string[];
+  sold_out?: string[];
 }
+
+/** Tone per event and loudness (D-868), on this tablet. */
+type ToneKind = 'two' | 'gong' | 'triple' | 'high' | 'off';
+interface ToneSettings {
+  new: ToneKind;
+  arrive: ToneKind;
+  near: ToneKind;
+  volume: number;
+}
+const TONES_KEY = 'liefo-tablet-tones';
+const TONE_LABELS: Record<ToneKind, string> = { two: 'zwei Töne', gong: 'Gong', triple: 'drei tiefe', high: 'zwei hohe', off: 'aus' };
+const DEFAULT_TONES: ToneSettings = { new: 'two', arrive: 'triple', near: 'high', volume: 0.6 };
+const readTones = (): ToneSettings => {
+  try {
+    return { ...DEFAULT_TONES, ...(JSON.parse(read(TONES_KEY) || '{}') as Partial<ToneSettings>) };
+  } catch {
+    return { ...DEFAULT_TONES };
+  }
+};
+const tones: { t: ToneSettings } = { t: readTones() };
+
+/** Plays the tone chosen for an event (D-868). */
+function ring(event: 'new' | 'arrive' | 'near', a: AudioContext, kind: ToneKind = tones.t[event]) {
+  const vol = Math.max(0.05, Math.min(1, tones.t.volume));
+  const play = (freqs: number[], gap: number, len: number, type: OscillatorType, peak: number) => {
+    const t = a.currentTime;
+    freqs.forEach((f, i) => {
+      const o = a.createOscillator();
+      const g = a.createGain();
+      o.frequency.value = f;
+      o.type = type;
+      g.gain.setValueAtTime(0.0001, t + i * gap);
+      g.gain.exponentialRampToValueAtTime(peak * vol, t + i * gap + 0.02);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + i * gap + len);
+      o.connect(g).connect(a.destination);
+      o.start(t + i * gap);
+      o.stop(t + i * gap + len + 0.01);
+    });
+  };
+  if (kind === 'two') play([880, 1175], 0.18, 0.16, 'sine', 0.5);
+  else if (kind === 'gong') play([392, 523], 0.35, 0.9, 'sine', 0.6);
+  else if (kind === 'triple') play([523, 523, 523], 0.22, 0.18, 'triangle', 0.6);
+  else if (kind === 'high') play([1047, 1047], 0.15, 0.11, 'sine', 0.5);
+}
+
+/** PIN for pause, closing and opening hours (D-875): only its hash stays on the tablet. */
+const PIN_KEY = 'liefo-tablet-pin';
+async function pinHash(pin: string): Promise<string> {
+  const d = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`liefo-tablet:${pin}`));
+  return [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+const UNLOCK_MS = 2 * 60_000;
 
 const read = (k: string) => {
   try {
@@ -116,7 +175,11 @@ export function TabletPage() {
   const [offline, setOffline] = useState(false);
   const [fleet, setFleet] = useState<FleetLoad | null>(null);
   // kitchen receipt (D-107) or day close (D-116): what is on the receipt, printed once per request
-  const [receipt, setReceipt] = useState<{ order?: TabletOrder; day?: TodayView; week?: WeekView; pre?: PreorderView[]; n: number } | null>(null);
+  const [receipt, setReceipt] = useState<{ order?: TabletOrder; day?: TodayView; week?: WeekView; pre?: PreorderView[]; labels?: { order: TabletOrder; bags: number }; n: number } | null>(null);
+  // kitchen monitor (D-867) and the PIN lock (D-875)
+  const [kitchen, setKitchen] = useState(() => read('liefo-tablet-kitchen') === '1');
+  const [pinSet, setPinSet] = useState(() => !!read(PIN_KEY));
+  const [unlockedUntil, setUnlockedUntil] = useState(0);
   // a driver at the counter (D-369): a tone of its own, for drivers new since the last poll
   const [arriveTone, setArriveTone] = useState(() => read(ARRIVE_TONE) !== '0');
   const arriveOn = useRef(arriveTone);
@@ -140,6 +203,7 @@ export function TabletPage() {
     if (audio.current?.state === 'running') nearBeep(audio.current);
   }, [lastUrge, now, rest?.last_order_today_min]);
   const print = (order: TabletOrder) => setReceipt((r) => ({ order, n: (r?.n ?? 0) + 1 }));
+  const printLabels = (order: TabletOrder, bags: number) => setReceipt((r) => ({ labels: { order, bags }, n: (r?.n ?? 0) + 1 }));
   const printDay = (day: TodayView) => setReceipt((r) => ({ day, n: (r?.n ?? 0) + 1 }));
   const printWeek = (week: WeekView) => setReceipt((r) => ({ week, n: (r?.n ?? 0) + 1 }));
   const printPre = useCallback((pre: PreorderView[]) => setReceipt((r) => ({ pre, n: (r?.n ?? 0) + 1 })), []);
@@ -176,17 +240,17 @@ export function TabletPage() {
     // a short tone for orders that arrived since the last poll (not for those already there at sign-in)
     const fresh = list.filter((x) => x.status === 'created' && seen.current && !seen.current.has(x.id));
     seen.current = new Set(list.map((x) => x.id));
-    if (fresh.length && audio.current?.state === 'running') beep(audio.current);
+    if (fresh.length && audio.current?.state === 'running') ring('new', audio.current);
     // and a driver new at the counter (D-369), not for those already there at sign-in
     const waiting = list.filter((x) => x.driver?.waiting_since && !['picked_up', ...FINAL].includes(x.status)).map((x) => x.id);
     const come = waiting.filter((id) => arrived.current && !arrived.current.has(id));
     arrived.current = new Set(waiting);
-    if (come.length && arriveOn.current && audio.current?.state === 'running') arriveBeep(audio.current);
+    if (come.length && arriveOn.current && audio.current?.state === 'running') ring('arrive', audio.current);
     // and two short high tones when a driver is 3 minutes away (D-409), once per order
     const near = list.filter((x) => !x.driver?.waiting_since && x.driver?.eta_at_restaurant && soonHere(x.driver.eta_at_restaurant, Date.now()) && !['picked_up', ...FINAL].includes(x.status)).map((x) => x.id);
     const nearNew = near.filter((id) => nearSeen.current && !nearSeen.current.has(id));
     nearSeen.current = new Set([...[...(nearSeen.current ?? [])].filter((id) => list.some((x) => x.id === id)), ...near]);
-    if (nearNew.length && arriveOn.current && audio.current?.state === 'running') nearBeep(audio.current);
+    if (nearNew.length && arriveOn.current && audio.current?.state === 'running') ring('near', audio.current);
     setOrders(list);
   }, [key, call]);
 
@@ -255,6 +319,7 @@ export function TabletPage() {
   ];
   const done = orders.filter((o) => FINAL.includes(o.status) || o.status === 'picked_up');
   const paused = rest.paused_until !== null && Date.parse(rest.paused_until) > now;
+  const locked = pinSet && now >= unlockedUntil;
 
   return (
     <div className="tablet" data-testid="tablet">
@@ -275,7 +340,9 @@ export function TabletPage() {
           </span>
         )}
         <span className="tablet-tools">
-          {paused ? (
+          {locked ? (
+            <PinGate onOpen={() => setUnlockedUntil(Date.now() + UNLOCK_MS)} />
+          ) : paused ? (
             <button className="btn" onClick={() => void act('POST', '/api/v1/restaurant/pause', { minutes: 0 }, 'Nimmt wieder an.')}>
               Wieder annehmen
             </button>
@@ -334,6 +401,18 @@ export function TabletPage() {
             />{' '}
             Fahrer da
           </label>
+          <label>
+            <input
+              type="checkbox"
+              checked={kitchen}
+              onChange={(e) => {
+                setKitchen(e.target.checked);
+                write('liefo-tablet-kitchen', e.target.checked ? '1' : null);
+              }}
+              data-testid="tablet-kitchen-toggle"
+            />{' '}
+            Küchenmonitor
+          </label>
           <button
             className="btn"
             onClick={() => {
@@ -363,6 +442,7 @@ export function TabletPage() {
       <WaitingDrivers orders={orders} now={now} />
       <WaitHint call={call} now={now} />
       <Preorders call={call} now={now} autoPrint={autoPrint} onPrint={printPre} />
+      {kitchen && <KitchenMonitor orders={orders} now={now} />}
       <div className="tablet-cols">
         {groups.map(([title, list]) => (
           <section key={title}>
@@ -371,7 +451,7 @@ export function TabletPage() {
             </h2>
             {list.length === 0 && <p className="muted">Keine.</p>}
             {list.map((o) => (
-              <OrderCard key={o.id} o={o} now={now} act={act} print={print} autoPrint={autoPrint} />
+              <OrderCard key={o.id} o={o} now={now} act={act} print={print} autoPrint={autoPrint} onLabels={printLabels} />
             ))}
           </section>
         ))}
@@ -380,11 +460,14 @@ export function TabletPage() {
       {receipt?.day && createPortal(<DayClose key={receipt.n} v={receipt.day} restaurant={rest.name} />, document.body)}
       {receipt?.week && createPortal(<WeekReceipt key={receipt.n} v={receipt.week} restaurant={rest.name} />, document.body)}
       {receipt?.pre && createPortal(<PreorderReceipt key={receipt.n} list={receipt.pre} restaurant={rest.name} />, document.body)}
+      {receipt?.labels && createPortal(<BagLabels key={receipt.n} o={receipt.labels.order} bags={receipt.labels.bags} />, document.body)}
       <Today call={call} onTestPrint={() => print(TEST_ORDER())} onDayClose={printDay} />
       <Yesterday call={call} />
       <LastWeek call={call} onPrint={printWeek} />
-      <Closed call={call} />
-      <OpeningHours call={call} />
+      {!locked && <Closed call={call} />}
+      {!locked && <OpeningHours call={call} />}
+      <SoldOut rest={rest} act={act} />
+      <TabletSettings pinSet={pinSet} onPin={setPinSet} locked={locked} audio={audio} />
       <details className="tablet-done">
         <summary>Abgeschlossen in den letzten 3 Stunden ({done.length})</summary>
         <ul>
@@ -405,14 +488,19 @@ function OrderCard({
   act,
   print,
   autoPrint,
+  onLabels,
 }: {
   o: TabletOrder;
   now: number;
   act: (m: 'POST' | 'PATCH', p: string, b: unknown, ok: string) => Promise<boolean>;
   print: (o: TabletOrder) => void;
   autoPrint: boolean;
+  onLabels?: (o: TabletOrder, bags: number) => void;
 }) {
   const [prep, setPrep] = useState(o.est_prep_min);
+  const [bags, setBags] = useState(o.bags ?? 1);
+  // the driver's arrival in minutes, big on the card (D-869)
+  const etaMin = o.driver?.eta_at_restaurant && !o.driver.waiting_since && !['picked_up', ...FINAL].includes(o.status) ? Math.max(0, Math.round((Date.parse(o.driver.eta_at_restaurant) - now) / 60_000)) : null;
   const base = `/api/v1/orders/${encodeURIComponent(o.id)}`;
   const left = o.accept_by ? Math.max(0, Math.round((Date.parse(o.accept_by) - now) / 1000)) : null;
   const dup = o.possible_duplicate_of && !o.duplicate_confirmed;
@@ -424,7 +512,17 @@ function OrderCard({
           {hhmm(o.ordered_at)} · {o.customer_first_name || 'Kunde'} · {euro(o.total_cents)} {o.paid ? 'bezahlt' : 'bar'}
           {o.dropoff === 'leave_at_door' ? ' · kontaktlos' : ''}
         </span>
+        {etaMin !== null && (
+          <span className={`tab-eta${etaMin <= 3 ? ' near' : ''}`} data-testid="tablet-driver-eta">
+            🚲 {etaMin === 0 ? 'gleich da' : `in ${etaMin} min`}
+          </span>
+        )}
       </div>
+      {!o.paid && o.cash_given_cents != null && o.cash_given_cents > o.total_cents && (
+        <div className="small" data-testid="tablet-cash-note">
+          Zahlt mit {euro(o.cash_given_cents)}, Wechselgeld {euro(o.cash_given_cents - o.total_cents)}
+        </div>
+      )}
       {o.delivery_window && (
         <div className="hint small" data-testid="tablet-window">
           Lieferfenster {hhmm(o.delivery_window.from)}–{hhmm(o.delivery_window.to)}: erst kochen, wenn der Fahrer kommt.
@@ -434,6 +532,14 @@ function OrderCard({
         {o.items.map((i) => (
           <li key={i.name}>
             <b>{i.qty}×</b> {i.name}
+            {/* hints and allergens of the item, so the kitchen sees them (D-870) */}
+            {i.note && <span className="titem-note"> · {i.note}</span>}
+            {i.allergens && i.allergens.length > 0 && (
+              <span className="titem-allergen" data-testid="tablet-allergen">
+                {' '}
+                ⚠ {i.allergens.join(', ')}
+              </span>
+            )}
           </li>
         ))}
       </ul>
@@ -482,10 +588,36 @@ function OrderCard({
       )}
       {(o.status === 'accepted' || o.status === 'preparing') && (
         <div className="row-btns">
-          <button className="btn btn-big ok" onClick={() => void act('POST', `${base}/ready`, {}, `${o.external_id} fertig gemeldet.`)} data-testid="tablet-ready">
+          {/* how many bags, so the driver takes them all (D-872) */}
+          <label className="tab-bags">
+            Tüten
+            <select value={bags} onChange={(e) => setBags(Number(e.target.value))} data-testid="tablet-bags">
+              {[1, 2, 3, 4, 5].map((n) => (
+                <option key={n} value={n}>
+                  {n}
+                </option>
+              ))}
+            </select>
+          </label>
+          <button className="btn btn-big ok" onClick={() => void act('POST', `${base}/ready`, { bags }, `${o.external_id} fertig gemeldet (${bags} ${bags === 1 ? 'Tüte' : 'Tüten'}).`)} data-testid="tablet-ready">
             Fertig melden
           </button>
+          {onLabels && (
+            <button className="btn" onClick={() => onLabels(o, bags)} data-testid="tablet-labels">
+              Etiketten
+            </button>
+          )}
         </div>
+      )}
+      {o.status === 'ready' && (o.bags ?? 1) > 1 && (
+        <p className="small" data-testid="tablet-bags-ready">
+          {o.bags} Tüten bereit
+          {onLabels && (
+            <button className="btn small" onClick={() => onLabels(o, o.bags ?? 1)}>
+              Etiketten
+            </button>
+          )}
+        </p>
       )}
       {o.status !== 'created' && (
         <button className="btn small tcard-print" onClick={() => print(o)} data-testid="tablet-print">
@@ -566,6 +698,8 @@ interface TodayView {
   drivers_today?: { first_name: string; from_min: number; to_min: number; /** D-271 */ status?: string }[];
   /** Called off today or did not come (D-295). */
   drivers_missing?: { first_name: string; from_min: number; reason: string }[];
+  /** Kitchen time per hour against the time said (D-873). */
+  prep_by_hour?: { hour: number; orders: number; avg_prep_min: number | null; planned_min: number | null }[];
 }
 
 const hmOf = (m: number) => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
@@ -1059,6 +1193,28 @@ function Today({
           <dd>{euro(view.cash_cents ?? 0)}</dd>
         </dl>
       )}
+      {view?.prep_by_hour && view.prep_by_hour.length > 0 && (
+        <table className="small" data-testid="tablet-prep-hours">
+          <thead>
+            <tr>
+              <th>Stunde</th>
+              <th>angenommen</th>
+              <th>Ø Zubereitung</th>
+              <th>gesagt</th>
+            </tr>
+          </thead>
+          <tbody>
+            {view.prep_by_hour.map((h) => (
+              <tr key={h.hour} className={h.avg_prep_min !== null && h.planned_min !== null && h.avg_prep_min > h.planned_min + 3 ? 'late' : ''}>
+                <td>{h.hour}–{h.hour + 1} Uhr</td>
+                <td>{h.orders}</td>
+                <td>{min(h.avg_prep_min)}</td>
+                <td>{min(h.planned_min)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
       {view?.drivers_today && (
         <p className="small" data-testid="today-drivers">
           <b>Heute im Dienst:</b>{' '}
@@ -1287,6 +1443,229 @@ function PreorderReceipt({ list, restaurant }: { list: PreorderView[]; restauran
   );
 }
 
+/**
+ * Kitchen monitor (D-867): open orders as tiles in the order they must be ready, with a countdown; red when the
+ * promised kitchen time is over. The planned time is ordered plus the time said.
+ */
+function KitchenMonitor({ orders, now }: { orders: TabletOrder[]; now: number }) {
+  const open = orders
+    .filter((o) => o.status === 'accepted' || o.status === 'preparing')
+    .map((o) => ({ o, due: Date.parse(o.ordered_at) + o.est_prep_min * 60_000 }))
+    .sort((a, b) => a.due - b.due);
+  return (
+    <section className="kitchen" data-testid="kitchen-monitor">
+      <h2>Küche: nach Fertigzeit</h2>
+      {open.length === 0 && <p className="muted">Nichts in Zubereitung.</p>}
+      <div className="kitchen-grid">
+        {open.map(({ o, due }) => {
+          const left = Math.round((due - now) / 1000);
+          const abs = Math.abs(left);
+          return (
+            <div key={o.id} className={`ktile${left < 0 ? ' over' : left < 180 ? ' soon' : ''}`} data-testid="kitchen-tile">
+              <div className="ktile-head">
+                <b>{o.external_id}</b> <span>{hhmm(new Date(due).toISOString())}</span>
+              </div>
+              <div className="ktile-count">
+                {left < 0 ? '+' : ''}
+                {Math.floor(abs / 60)}:{String(abs % 60).padStart(2, '0')}
+              </div>
+              <ul>
+                {o.items.map((i) => (
+                  <li key={i.name}>
+                    {i.qty}× {i.name}
+                    {i.allergens?.length ? <b className="titem-allergen"> ⚠ {i.allergens.join(', ')}</b> : null}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          );
+        })}
+      </div>
+    </section>
+  );
+}
+
+/** Items of the menu sold out right now (D-866): orders with them are refused with 409 sold_out. */
+function SoldOut({ rest, act }: { rest: RestaurantInfo; act: (m: 'POST' | 'PATCH', p: string, b: unknown, ok: string) => Promise<boolean> }) {
+  const [name, setName] = useState('');
+  const sold = rest.sold_out ?? [];
+  const isSold = (n: string) => sold.some((s) => s.toLowerCase() === n.toLowerCase());
+  const set = (n: string, soldOut: boolean) => void act('POST', '/api/v1/restaurant/sold-out', { name: n, sold_out: soldOut }, soldOut ? `${n}: ausverkauft.` : `${n}: wieder da.`);
+  return (
+    <details className="tablet-soldout" data-testid="tablet-soldout">
+      <summary>Ausverkauft {sold.length > 0 ? `(${sold.length})` : ''}</summary>
+      <p className="muted small">Bestellungen mit diesen Artikeln lehnt die Kasse ab (409 sold_out), bis du sie wieder freigibst.</p>
+      <div className="row-btns">
+        {(rest.menu ?? []).map((n) => (
+          <button key={n} className={`btn small${isSold(n) ? ' warn' : ''}`} aria-pressed={isSold(n)} onClick={() => set(n, !isSold(n))} data-testid={`soldout-${n}`}>
+            {isSold(n) ? '✕ ' : ''}
+            {n}
+          </button>
+        ))}
+      </div>
+      {sold.filter((s) => !(rest.menu ?? []).some((n) => n.toLowerCase() === s.toLowerCase())).map((s) => (
+        <button key={s} className="btn small warn" onClick={() => set(s, false)}>
+          ✕ {s}
+        </button>
+      ))}
+      <div className="row-btns">
+        <input value={name} maxLength={80} placeholder="anderer Artikel" onChange={(e) => setName(e.target.value)} aria-label="Artikel" />
+        <button className="btn small" disabled={!name.trim()} onClick={() => (set(name.trim(), true), setName(''))}>
+          ausverkauft
+        </button>
+      </div>
+    </details>
+  );
+}
+
+/** Tones per event with a test (D-868) and the PIN (D-875). */
+function TabletSettings({ pinSet, onPin, locked, audio }: { pinSet: boolean; onPin(set: boolean): void; locked: boolean; audio: React.MutableRefObject<AudioContext | null> }) {
+  const [t, setT] = useState<ToneSettings>(tones.t);
+  const [pin, setPin] = useState('');
+  const [msg, setMsg] = useState('');
+  const save = (next: ToneSettings) => {
+    tones.t = next;
+    setT(next);
+    write(TONES_KEY, JSON.stringify(next));
+  };
+  const test = (event: 'new' | 'arrive' | 'near') => {
+    audio.current ??= new AudioContext();
+    void audio.current.resume().then(() => ring(event, audio.current as AudioContext));
+  };
+  const events: ['new' | 'arrive' | 'near', string][] = [
+    ['new', 'Neue Bestellung'],
+    ['arrive', 'Fahrer an der Theke'],
+    ['near', 'Fahrer in 3 min'],
+  ];
+  return (
+    <details className="tablet-settings" data-testid="tablet-settings">
+      <summary>Töne und PIN</summary>
+      <table className="small">
+        <tbody>
+          {events.map(([e, label]) => (
+            <tr key={e}>
+              <td>{label}</td>
+              <td>
+                <select value={t[e]} onChange={(x) => save({ ...t, [e]: x.target.value as ToneKind })} data-testid={`tone-${e}`}>
+                  {(Object.keys(TONE_LABELS) as ToneKind[]).map((k) => (
+                    <option key={k} value={k}>
+                      {TONE_LABELS[k]}
+                    </option>
+                  ))}
+                </select>
+              </td>
+              <td>
+                <button className="btn small" onClick={() => test(e)} data-testid={`tone-test-${e}`}>
+                  Probe
+                </button>
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <label className="small">
+        Lautstärke <input type="range" min={5} max={100} value={Math.round(t.volume * 100)} onChange={(e) => save({ ...t, volume: Number(e.target.value) / 100 })} data-testid="tone-volume" />
+      </label>
+      <p className="small">
+        PIN für Pause, früher schließen und Öffnungszeiten:{' '}
+        {pinSet ? (
+          !locked && (
+            <button
+              className="btn small"
+              onClick={() => {
+                write(PIN_KEY, null);
+                onPin(false);
+                setMsg('PIN entfernt.');
+              }}
+              data-testid="pin-remove"
+            >
+              PIN entfernen
+            </button>
+          )
+        ) : (
+          <>
+            <input value={pin} inputMode="numeric" maxLength={6} placeholder="4–6 Ziffern" onChange={(e) => setPin(e.target.value.replace(/\D/g, ''))} aria-label="neue PIN" data-testid="pin-new" />
+            <button
+              className="btn small"
+              disabled={pin.length < 4}
+              onClick={() =>
+                void pinHash(pin).then((h) => {
+                  write(PIN_KEY, h);
+                  setPin('');
+                  onPin(true);
+                  setMsg('PIN gesetzt. Gilt nur auf diesem Tablet.');
+                })
+              }
+              data-testid="pin-set"
+            >
+              PIN setzen
+            </button>
+          </>
+        )}{' '}
+        <span className="muted">{msg}</span>
+      </p>
+    </details>
+  );
+}
+
+/** Asks the PIN before pause and closing (D-875); open for 2 minutes. */
+function PinGate({ onOpen }: { onOpen(): void }) {
+  const [pin, setPin] = useState('');
+  const [bad, setBad] = useState(false);
+  return (
+    <span className="pin-gate" data-testid="pin-gate">
+      🔒{' '}
+      <input
+        value={pin}
+        inputMode="numeric"
+        maxLength={6}
+        placeholder="PIN"
+        aria-label="PIN"
+        onChange={(e) => {
+          setPin(e.target.value.replace(/\D/g, ''));
+          setBad(false);
+        }}
+        data-testid="pin-input"
+      />
+      <button
+        className="btn"
+        disabled={pin.length < 4}
+        onClick={() =>
+          void pinHash(pin).then((h) => {
+            if (h === read(PIN_KEY)) onOpen();
+            else setBad(true);
+            setPin('');
+          })
+        }
+        data-testid="pin-open"
+      >
+        Entsperren
+      </button>
+      {bad && <span className="late"> falsche PIN</span>}
+    </span>
+  );
+}
+
+/** Labels for the bags (D-871): number, first name, 1/2, 2/2, one per page of the label printer. */
+function BagLabels({ o, bags }: { o: TabletOrder; bags: number }) {
+  return (
+    <div className="receipt labels" data-testid="tablet-labels-print">
+      {Array.from({ length: bags }, (_, i) => (
+        <div key={i} className="label">
+          <div className="r-bag">
+            <b>{bagCode(o.external_id)}</b>
+          </div>
+          <div>{o.external_id}</div>
+          <div>{o.customer_first_name || 'Kunde'}</div>
+          <div className="label-n">
+            {i + 1}/{bags}
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 function Receipt({ o, restaurant }: { o: TabletOrder; restaurant: string }) {
   return (
     <div className="receipt" data-testid="tablet-receipt">
@@ -1306,11 +1685,14 @@ function Receipt({ o, restaurant }: { o: TabletOrder; restaurant: string }) {
         {o.items.map((i) => (
           <li key={i.name}>
             <b>{i.qty}×</b> {i.name}
+            {i.note && <div className="r-note">→ {i.note}</div>}
+            {i.allergens && i.allergens.length > 0 && <div className="r-allergen">!! ALLERGEN: {i.allergens.join(', ').toUpperCase()} !!</div>}
           </li>
         ))}
       </ul>
       <div>
         {euro(o.total_cents)} · {o.paid ? 'bezahlt' : 'bar beim Fahrer'}
+        {!o.paid && o.cash_given_cents != null && o.cash_given_cents > o.total_cents ? ` · zahlt mit ${euro(o.cash_given_cents)}` : ''}
       </div>
       <div className="r-small">Gedruckt {new Date().toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Berlin' })}</div>
     </div>
@@ -1361,34 +1743,3 @@ function nearBeep(a: AudioContext) {
   }
 }
 
-/** Three short low tones (D-369): a driver is at the counter. */
-function arriveBeep(a: AudioContext) {
-  const t = a.currentTime;
-  for (let i = 0; i < 3; i++) {
-    const o = a.createOscillator();
-    const g = a.createGain();
-    o.frequency.value = 523;
-    o.type = 'triangle';
-    g.gain.setValueAtTime(0.0001, t + i * 0.22);
-    g.gain.exponentialRampToValueAtTime(0.35, t + i * 0.22 + 0.02);
-    g.gain.exponentialRampToValueAtTime(0.0001, t + i * 0.22 + 0.18);
-    o.connect(g).connect(a.destination);
-    o.start(t + i * 0.22);
-    o.stop(t + i * 0.22 + 0.2);
-  }
-}
-
-function beep(a: AudioContext) {
-  const t = a.currentTime;
-  for (const [i, f] of [880, 1175].entries()) {
-    const o = a.createOscillator();
-    const g = a.createGain();
-    o.frequency.value = f;
-    g.gain.setValueAtTime(0.0001, t + i * 0.18);
-    g.gain.exponentialRampToValueAtTime(0.3, t + i * 0.18 + 0.02);
-    g.gain.exponentialRampToValueAtTime(0.0001, t + i * 0.18 + 0.16);
-    o.connect(g).connect(a.destination);
-    o.start(t + i * 0.18);
-    o.stop(t + i * 0.18 + 0.17);
-  }
-}

@@ -3941,6 +3941,11 @@ const DRIVER_ACTIONS = new Set([
   'end_break',
   'message',
   'resume',
+  // problem on the road, phone battery, check before the shift (D-862 to D-864)
+  'report_problem',
+  'clear_problem',
+  'battery',
+  'vehicle_check',
 ]);
 const FEEDBACK = new Set(['ok', 'missing', 'cold', 'not_arrived']);
 const TIPS = new Set([100, 200, 300, 500]);
@@ -4408,6 +4413,9 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
           extra_prep_min: restaurant.extraPrepMin ?? 0,
           webhook_url: restaurant.webhookUrl,
           delivery_radius_m: restaurant.deliveryRadiusM ?? DEFAULT_DELIVERY_RADIUS_M,
+          // menu names and what is sold out (D-866)
+          menu: Array.isArray(restaurant.menu) ? (restaurant.menu as { name: string }[]).map((m) => m.name) : [],
+          sold_out: Array.isArray(restaurant.soldOut) ? restaurant.soldOut : [],
           // closing early today (D-631): minutes after midnight, or null
           closes_today_min: (await db.opsState().catch(() => null))?.restaurantClosed?.[restaurantId]?.find((r) => r.from === berlinDate(deps.now()) && r.to === r.from && r.close_min != null)?.close_min ?? null,
           // the last order today (D-670): before closing early, else the end of today's opening hours
@@ -4473,7 +4481,7 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
       items
         .filter((i) => i.orderId === orderId)
         .sort((a, b) => seq(a.id) - seq(b.id))
-        .map((i) => ({ name: i.name, qty: i.qty }));
+        .map((i) => ({ name: i.name, qty: i.qty, ...(i.note ? { note: i.note } : {}), ...(Array.isArray(i.allergens) && i.allergens.length ? { allergens: i.allergens } : {}) }));
     const view = (o: Row) => {
       const asg = asgs.get(o.id);
       const driver = asg?.driverId && asg.status !== 'offered' ? drivers.get(String(asg.driverId)) : undefined;
@@ -4506,6 +4514,8 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
         delivery_window: o.deliveryWindow ? { from: iso((o.deliveryWindow as { from: number }).from), to: iso((o.deliveryWindow as { to: number }).to) } : null,
         distance_m: o.distanceM ?? null,
         delivery_fee_cents: o.deliveryFeeCents ?? null,
+        bags: o.bags ?? null,
+        cash_given_cents: o.cashGivenCents ?? null,
         proof: proof ? { kind: proof.kind, reason: proof.reason, at: iso(proof.at) } : null,
         accept_by: o.status === 'created' ? iso(num(o.createdAt ?? o.orderedAt) + ACCEPT_TIMEOUT_SEC) : null,
         items: itemsOf(o.id),
@@ -13821,6 +13831,10 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
           ...(action === 'position' ? position(body) : {}),
           ...(action === 'start_break' ? { minutes: Math.max(15, Math.min(60, Math.round(Number(body.minutes) || 0))) } : {}),
           ...(action === 'message' && str(body.key) && DRIVER_MESSAGE_TEXT[str(body.key) as string] ? { key: str(body.key) } : {}),
+          ...(action === 'pickup' && Number.isInteger(body.bags) ? { bags: body.bags } : {}),
+          ...(action === 'report_problem' ? { problem: String(body.problem ?? '').slice(0, 20) } : {}),
+          ...(action === 'battery' ? { level: Number(body.level) } : {}),
+          ...(action === 'vehicle_check' ? { failed: (Array.isArray(body.failed) ? body.failed : []).slice(0, 10).map((x) => String(x).slice(0, 20)) } : {}),
         });
         return r instanceof Response ? r : json(200, r.response);
       }

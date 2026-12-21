@@ -9,7 +9,7 @@ import type { Call, CallResult, DriverAction, RestaurantSettings } from '../sim/
 /** A phone that has not called for this long gives its driver back to the simulation (D-65). */
 export const PHONE_SILENT_MS = 10 * 60_000;
 
-const DRIVER_CALLS = new Set(['login', 'logout', 'start_shift', 'end_shift', 'accept', 'reject', 'arrive', 'pickup', 'dropoff', 'report_not_ready', 'dropoff_photo', 'position', 'abandon_pickup', 'start_break', 'end_break', 'message', 'resume']);
+const DRIVER_CALLS = new Set(['login', 'logout', 'start_shift', 'end_shift', 'accept', 'reject', 'arrive', 'pickup', 'dropoff', 'report_not_ready', 'dropoff_photo', 'position', 'abandon_pickup', 'start_break', 'end_break', 'message', 'resume', 'report_problem', 'clear_problem', 'battery', 'vehicle_check']);
 
 export type RpcKind = 'api' | 'driver' | 'customer';
 

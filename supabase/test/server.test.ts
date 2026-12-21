@@ -748,6 +748,8 @@ describe('tablet and restaurant tools (D-110, D-112, D-113)', () => {
       on_time_share: 0.5,
       revenue_cents: 3500,
       cash_cents: 1500,
+      // all accepted in hour 0 after midnight (D-873): 12 and 8 min, the third not ready
+      prep_by_hour: [{ hour: 0, orders: 3, avg_prep_min: 10, planned_min: null }],
     });
   });
 

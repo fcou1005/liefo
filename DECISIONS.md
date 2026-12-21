@@ -1784,3 +1784,45 @@ Die 100 Punkte aus `NACHT-D836-D935.md` (Projekt-Doku), in Blöcken zu 20. Was d
 **D-855 Lieferfenster.** `delivery_window {from, to}`, 10–120 min breit: Zusage ist `to`, übergeben wird nicht vor `from` (ETA, Tourplanung, simulierte Fahrer warten), angeboten wird die Bestellung erst 25 min vor `from`. Öffnet das Fenster mehr als 90 min voraus, hält der Live-Server sie als Vorbestellung und schickt sie 45 min vorher; die Demo antwortet dann 422 `window_too_far`. Tablet, Restaurant-Seite, Tracking, Fahrer-App und API-Antwort zeigen das Fenster.
 
 Benchmark über die Seeds 42, 7, 3, 11 mit Straßengraph, greedy und optimized: alle Kennzahlen gleich wie vorher (Schalter aus).
+
+### Block 2: Fahrer-App, Tablet und Kasse (D-856 bis D-875)
+
+**D-856 Navigation je Stopp.** Einstellung „Navigation“: Google Maps, Apple Karten oder OpenStreetMap als großer erster Knopf, dazu Rad, Auto, zu Fuß oder „wie Fahrzeug“. Apple kennt in Links keine Radrouten, dort gilt zu Fuß. OsmAnd bleibt als vierter Link.
+
+**D-857 Nur der nächste Schritt.** Schalter in den Einstellungen: die Tour zeigt nur den aktuellen Stopp, größer; „Am Restaurant“ und „Beim Kunden“ werden zum Wisch-Regler (Range-Input, löst bei 95 % aus), damit Handschuh oder Bodenwelle nichts auslösen. Die großen Knöpfe von D-315 bleiben eigener Schalter.
+
+**D-858 Dunkelmodus.** „wie das Handy“ (prefers-color-scheme), hell oder dunkel; nur die Fahrer-App.
+
+**D-859 Ansage.** Schalter, aus: beim Wechsel des Stopps sagt das Handy „Abholen bei …“ oder „Zustellen an …“ in der App-Sprache (Web Speech API).
+
+**D-860 Vibration.** Schalter, an: Angebot (wie bisher) und neue interne Notiz der Disposition (D-842) vibrieren; aus: still.
+
+**D-861 Verdienst mit Hochrechnung.** Unter dem Verdienst der Schicht: bei diesem Tempo bis Schichtende etwa … € (ab 15 min Schicht, linear).
+
+**D-862 Problem melden.** Panne, Akku leer, Kontrolle, Unfall, Sonstiges: das offene Angebot wird zurückgezogen, nicht abgeholte Bestellungen gehen zurück in die Disposition (`reportProblem`), der Fahrer bekommt nichts Neues, bis er „Wieder einsatzbereit“ tippt. Was er schon dabei hat, bleibt bei ihm. Konsole: rotes Kennzeichen am Fahrer und Warnung in der Lage.
+
+**D-863 Handy-Akku.** Wo der Browser ihn verrät (Chrome auf Android, nicht iPhone), erst unter 30 % alle 2 min oder bei 5 %-Schritten an die Disposition (`setBattery`), nach dem Laden einmal die Entwarnung; darüber meldet das Handy nichts. Unter 15 % Warnung in der Lage, unter 30 % Kennzeichen am Fahrer.
+
+**D-864 Fahrzeug-Check.** Einmal je Schicht sechs Häkchen (Licht, Bremsen, Reifen, Akku, Box, Handy); nicht Angehaktes geht als Mangel an die Konsole (`recordVehicleCheck`, an der Schicht). Kein Zwang, die Schicht startet auch ohne.
+
+**D-865 Karte fürs Funkloch.** Knopf in den Einstellungen: rund 60 Vektor-Kacheln von OpenFreeMap (Zoom 12–14 um die Restaurants) in den Cache `liefo-tiles-v1`; der Service Worker antwortet daraus, wenn das Netz weg ist. Die Kacheln von openstreetmap.org werden nie im Voraus geladen (deren Nutzungsregeln verbieten das).
+
+**D-866 Ausverkauft.** Am Tablet je Artikel der Karte oder frei eingegeben; `POST /api/v1/restaurant/sold-out`, Bestellungen damit bekommen 409 `sold_out` mit den Artikeln. `GET /api/v1/restaurant` liefert `menu` und `sold_out`.
+
+**D-867 Küchenmonitor.** Schalter am Tablet: offene Bestellungen als Kacheln nach Fertigzeit (bestellt + gesagte Zubereitung) mit Countdown, gelb unter 3 min, rot darüber.
+
+**D-868 Töne.** Je Ereignis (neue Bestellung, Fahrer an der Theke, Fahrer in 3 min) ein Ton aus fünf oder aus, Lautstärke, „Probe“. Ersetzt die festen Töne.
+
+**D-869 Fahrer unterwegs.** Groß im Kopf jeder Karte „🚲 in N min“, grün ab 3 min.
+
+**D-870 Hinweise und Allergene.** `items[].note` (bis 120 Zeichen) und `items[].allergens` (bis 14 Namen) in der API, an der Kasse je Position; Tablet rot, Bon in Großbuchstaben mit Rahmen.
+
+**D-871 Tüten-Etiketten.** „Etiketten“ druckt je Tüte ein Etikett: Tüten-Code, Bestellnummer, Vorname, 1/2, 2/2.
+
+**D-872 Tüten zählen.** Beim Fertigmelden 1–5 Tüten (`ready` mit `bags`); bei mehr als einer hakt der Fahrer „alle mitgenommen“ an, sonst bleibt „Abgeholt“ grau; eine andere Zahl lehnt die Abholung mit `bags_mismatch` ab.
+
+**D-873 Zubereitung je Stunde.** `GET /api/v1/today` liefert `prep_by_hour`: je Stunde der Annahme Zahl, echte Ø Zubereitung und gesagte Ø Zeit; „Heute“ am Tablet zeigt die Tabelle.
+
+**D-874 Wechselgeld.** Kasse: „Kunde zahlt mit“ bei Barzahlung (`cash_given_cents`, weniger als die Positionen: 422 `cash_too_low`); Fahrer-App und Tablet nennen das Wechselgeld, der Bon den Schein.
+
+**D-875 PIN am Tablet.** 4–6 Ziffern, nur ihr SHA-256 im Tablet: Pause, früher schließen und Öffnungszeiten erst nach der PIN, dann 2 min offen. Gilt je Gerät; vergessen: im Browser die Website-Daten löschen und neu anmelden.

@@ -76,8 +76,8 @@ export type DriverAction =
   | { action: 'accept'; driverId: Id; offerId: Id }
   | { action: 'reject'; driverId: Id; offerId: Id }
   | { action: 'arrive'; driverId: Id }
-  /** `check`: last 3 characters of the order number on the bag (D-47). */
-  | { action: 'pickup'; driverId: Id; check: string }
+  /** `check`: last 3 characters of the order number on the bag (D-47); `bags`: how many he took (D-872). */
+  | { action: 'pickup'; driverId: Id; check: string; bags?: number }
   | { action: 'dropoff'; driverId: Id; code: string }
   /** The order is marked ready, but the food is not on the counter (D-41). */
   | { action: 'report_not_ready'; driverId: Id }
@@ -93,7 +93,14 @@ export type DriverAction =
   /** Fixed message to the customer of the current drop-off (D-61). */
   | { action: 'message'; driverId: Id; key: string }
   /** The phone is back after the console handed its driver to the simulation (D-65). */
-  | { action: 'resume'; driverId: Id };
+  | { action: 'resume'; driverId: Id }
+  /** Breakdown, empty battery, a check on the road (D-862), and back again. */
+  | { action: 'report_problem'; driverId: Id; problem: string }
+  | { action: 'clear_problem'; driverId: Id }
+  /** Phone battery 0–1 (D-863). */
+  | { action: 'battery'; driverId: Id; level: number }
+  /** The check before the shift: items not ticked (D-864). */
+  | { action: 'vehicle_check'; driverId: Id; failed: string[] };
 
 /** Request/response calls into the simulation. */
 export type Call =

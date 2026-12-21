@@ -4,8 +4,12 @@ import {
   MAX_CODE_ATTEMPTS,
   MIN_COUNTER_WAIT_SEC,
   PICKUP_RELEASE_SEC,
+  BATTERY_WARN,
+  PROBLEM_KINDS,
+  PROBLEM_LABELS,
   shiftPay,
   UNREACHABLE_WAIT_SEC,
+  VEHICLE_CHECK_ITEMS,
   workState,
   type Driver,
   type DriverMessageKey,
@@ -34,6 +38,8 @@ import { useMeta, useMirror } from '../state/mirror';
 import { berlinIso, clock, DRIVER_COLORS, DRIVER_LABELS, euro, VEHICLE_ICONS, VEHICLE_LABELS } from '../ui/format';
 import { DEMO_DRIVERS, DEMO_PINS } from '../ui/demo';
 import { currentLang, dirOf, isLang, LANGS, setLang, tr, trf, useLang } from '../ui/lang';
+import { buzz, MODE_LABELS, NAV_LABELS, navLinks, projectPay, speak, usePrefs, type DriverPrefs } from '../ui/driverPrefs';
+import { preloadTiles } from '../ui/tiles';
 
 const KEY = 'liefo-driver';
 
@@ -133,16 +139,39 @@ function alarm() {
   } catch {
     /* audio blocked until the user interacts */
   }
-  navigator.vibrate?.([300, 120, 300]);
+  // only when the driver wants it (D-860)
+  buzz([300, 120, 300]);
 }
 
-function navLinks(at: LonLat, car: boolean) {
-  const [lon, lat] = at;
-  return [
-    { label: 'Google Maps', href: `https://www.google.com/maps/dir/?api=1&destination=${lat},${lon}&travelmode=${car ? 'driving' : 'bicycling'}` },
-    { label: 'Apple Karten', href: `https://maps.apple.com/?daddr=${lat},${lon}&dirflg=${car ? 'd' : 'w'}` },
-    { label: 'OsmAnd', href: `https://osmand.net/map?pin=${lat},${lon}#17/${lat}/${lon}` },
-  ];
+/**
+ * Swipe to confirm (D-857): a slider that triggers at the right end, so a glove or a bump does not tap it by
+ * mistake. A range input, reachable without a touch screen too.
+ */
+function SwipeConfirm({ label, onDone, disabled }: { label: string; onDone(): void; disabled?: boolean }) {
+  const [v, setV] = useState(0);
+  return (
+    <label className={`swipe${disabled ? ' off' : ''}`} data-testid="swipe-confirm">
+      <span className="swipe-label">{label} →</span>
+      <input
+        type="range"
+        min={0}
+        max={100}
+        value={v}
+        disabled={disabled}
+        aria-label={label}
+        onChange={(e) => {
+          const n = Number(e.target.value);
+          setV(n);
+          if (n >= 95) {
+            setV(0);
+            onDone();
+          }
+        }}
+        onPointerUp={() => setV((x) => (x >= 95 ? x : 0))}
+        onKeyUp={() => setV((x) => (x >= 95 ? x : 0))}
+      />
+    </label>
+  );
 }
 
 function Login({ onLogin }: { onLogin(id: Id): void }) {
@@ -448,6 +477,15 @@ function StopAction({ driver, stop, car }: { driver: Driver; stop: RouteStop; ca
     setMsg(r.ok ? '' : `Nicht möglich: ${errText((r as { error: string }).error)}`);
   };
   const order = info.order;
+  const [prefs] = usePrefs();
+  const [bagsOk, setBagsOk] = useState(false);
+  // a new note of the dispatch: a buzz (D-860)
+  const noteAt = order?.internalNote?.at;
+  const firstNote = useRef(noteAt);
+  useEffect(() => {
+    if (noteAt !== undefined && noteAt !== firstNote.current) buzz([150, 80, 150]);
+    firstNote.current = noteAt;
+  }, [noteAt]);
   // the restaurant said "gleich fertig" (D-324)
   const live = useRemote();
   const soon = stop.kind === 'pickup' && order ? live.soon[order.id] : undefined;
@@ -462,14 +500,17 @@ function StopAction({ driver, stop, car }: { driver: Driver; stop: RouteStop; ca
           <span className="muted small">({clockOf(soon.at)})</span>
         </p>
       )}
-      <div className="links">
-        {navLinks(stop.location, car).map((l) => (
-          <a key={l.label} href={l.href} target="_blank" rel="noreferrer">
-            {l.label}
+      <div className="links" data-testid="nav-links">
+        {navLinks(stop.location, car, prefs).map((l, i) => (
+          <a key={l.id} href={l.href} target="_blank" rel="noreferrer" className={i === 0 ? 'nav-main' : ''}>
+            {i === 0 ? `🧭 ${l.label}` : l.label}
           </a>
         ))}
       </div>
-      {stop.status === 'pending' && (
+      {stop.status === 'pending' && prefs.focus && !onLeg && (
+        <SwipeConfirm label={stop.kind === 'pickup' ? 'Am Restaurant' : 'Beim Kunden'} onDone={() => void run(driverCall({ action: 'arrive', driverId: driver.id }))} />
+      )}
+      {stop.status === 'pending' && !(prefs.focus && !onLeg) && (
         <button className="btn-big" disabled={!!onLeg} onClick={() => void run(driverCall({ action: 'arrive', driverId: driver.id }))}>
           {onLeg
             ? `unterwegs · noch ${Math.ceil(((driver.leg?.seconds ?? 0) - (driver.leg?.progress ?? 0)) / 60)} min`
@@ -483,6 +524,12 @@ function StopAction({ driver, stop, car }: { driver: Driver; stop: RouteStop; ca
           Am Ziel: Die Ankunft wird nach 10 s automatisch gemeldet.
         </p>
       )}
+      {stop.status === 'arrived' && stop.kind === 'pickup' && order?.status === 'ready' && (order.bags ?? 1) > 1 && (
+        // all bags of the order (D-872)
+        <label className="hint-box bags" data-testid="bags-confirm">
+          <input type="checkbox" checked={bagsOk} onChange={(e) => setBagsOk(e.target.checked)} /> <b>{order.bags} Tüten</b> – alle mitgenommen
+        </label>
+      )}
       {stop.status === 'arrived' && stop.kind === 'pickup' && order?.status === 'ready' && (
         <div className="code-row">
           <input
@@ -493,7 +540,11 @@ function StopAction({ driver, stop, car }: { driver: Driver; stop: RouteStop; ca
             onChange={(e) => setBag(e.target.value.replace(/[^A-Za-z0-9]/g, '').toUpperCase())}
             data-testid="bag-check"
           />
-          <button className="btn-big ok" disabled={bag.length !== 3} onClick={() => void run(driverCall({ action: 'pickup', driverId: driver.id, check: bag }))}>
+          <button
+            className="btn-big ok"
+            disabled={bag.length !== 3 || ((order.bags ?? 1) > 1 && !bagsOk)}
+            onClick={() => void run(driverCall({ action: 'pickup', driverId: driver.id, check: bag, ...(order.bags ? { bags: bagsOk ? order.bags : 1 } : {}) }))}
+          >
             Abgeholt
           </button>
         </div>
@@ -515,6 +566,12 @@ function StopAction({ driver, stop, car }: { driver: Driver; stop: RouteStop; ca
       {order?.internalNote && (
         <p className="hint-box" data-testid="driver-internal-note">
           Von der Disposition ({clock(order.internalNote.at)}): <b>{order.internalNote.text}</b>
+        </p>
+      )}
+      {!order?.paid && order?.cashGivenCents != null && order.cashGivenCents > order.totalCents && (
+        // change for a cash order (D-874)
+        <p className="hint-box" data-testid="driver-change">
+          Barzahlung mit {euro(order.cashGivenCents)}: <b>{euro(order.cashGivenCents - order.totalCents)} Wechselgeld</b> dabeihaben.
         </p>
       )}
       {stop.kind === 'dropoff' && order?.deliveryWindow && (
@@ -569,11 +626,19 @@ function Tour({ driver }: { driver: Driver }) {
   );
   const vehicle = useMirror((m) => m.store.get('vehicles', driver.vehicleId), [driver.vehicleId]);
   const current = data.find((x) => x.st.status === 'pending' || x.st.status === 'arrived');
+  const [prefs] = usePrefs();
+  // the next step out loud, once per stop (D-859)
+  const lang = useLang();
+  useEffect(() => {
+    if (!current) return;
+    const what = current.st.kind === 'pickup' ? `${tr('Abholen bei')} ${current.label}` : `${tr('Zustellen an')} ${current.label}`;
+    speak(what, lang);
+  }, [current?.st.id]);
   return (
     <div className="drv-tour">
       <h2>{tr('Deine Tour')}</h2>
-      <ol className="stops" data-testid="stops">
-        {data.map(({ st, label, note, ext }) => (
+      <ol className={`stops${prefs.focus ? ' focus' : ''}`} data-testid="stops">
+        {data.filter((x) => !prefs.focus || x === current).map(({ st, label, note, ext }) => (
           <li key={st.id} className={`${st.status} ${current?.st.id === st.id ? 'current' : ''}`}>
             <span className="kind">{st.kind === 'pickup' ? '🍽 Abholen' : '🏠 Zustellen'}</span>
             <span className="lbl">
@@ -691,6 +756,8 @@ export function DriverPage() {
   // asked how the shift was after ending it (D-310)
   const [ended, setEnded] = useState(false);
   // big buttons for gloves (D-315), kept on the phone
+  // settings of this phone (D-856 to D-860)
+  const [prefs] = usePrefs();
   const [big, setBig] = useState(() => {
     try {
       return localStorage.getItem('liefo-driver-big') === '1';
@@ -745,7 +812,7 @@ export function DriverPage() {
     setDriverId(null);
   };
   return (
-    <div className={big ? 'drv big' : 'drv'} data-testid="driver-app" dir={dirOf(lang)}>
+    <div className={`drv${big ? ' big' : ''}${prefs.focus ? ' focus' : ''} theme-${prefs.theme}`} data-testid="driver-app" dir={dirOf(lang)}>
       <header className="drv-head">
         <div title={`${d.firstName}${vehicle ? ` · ${VEHICLE_LABELS[vehicle.type]}` : ''}`}>
           <b>{d.firstName}</b> <span className="muted">{vehicle ? `${VEHICLE_ICONS[vehicle.type]} ${VEHICLE_LABELS[vehicle.type]}` : ''}</span>
@@ -816,6 +883,8 @@ export function DriverPage() {
           {tr('Schicht starten')}
         </button>
       )}
+      {d.status !== 'offline' && <VehicleCheck driver={d} />}
+      {d.status !== 'offline' && <ProblemBox driver={d} />}
       <BreakPanel driver={d} canStart={(d.status === 'idle' || d.status === 'returning') && !offer && !d.routePlanId} />
       {d.routePlanId && <Tour driver={d} />}
       {(d.status === 'idle' || d.status === 'returning') && !offer && (
@@ -854,6 +923,7 @@ export function DriverPage() {
       )}
       {isLive() && ended && d.status === 'offline' && <ShiftFeedback />}
       <ShiftPay driver={d} />
+      <DriverSettings driver={d} />
       {isLive() && <CashLine driver={d} />}
       {isLive() && <ShiftWishes />}
       {isLive() && <MyMonth />}
@@ -3669,12 +3739,185 @@ function MessageButtons({ driver }: { driver: Driver }) {
 /** Pay of this shift after the demo rates (D-63). */
 function ShiftPay({ driver }: { driver: Driver }) {
   const shift = useMirror((m) => m.store.get('shifts', driver.currentShiftId), [driver.currentShiftId]);
+  const now = useMeta()?.now ?? 0;
   const p = shiftPay(driver, shift);
+  // at this pace until the end of the shift (D-861)
+  const until = shift ? projectPay(p.totalCents, shift.startedAt, shift.plannedEnd, now) : null;
   return (
     <p className="muted small pad" data-testid="shift-pay">
       {p.orders} {p.orders === 1 ? 'Auftrag' : 'Aufträge'} in dieser Schicht · {p.km.toFixed(1).replace('.', ',')} km · Verdienst <b>{euro(p.totalCents)}</b>
       {p.tipsCents > 0 ? ` (davon ${euro(p.tipsCents)} Trinkgeld)` : ''} <span title="Demo-Tarif: 3,50 € je Auftrag, 0,30 € je km">ⓘ</span>
+      {until !== null && shift && (
+        <span data-testid="pay-projection">
+          {' '}
+          · bei diesem Tempo bis {clock(shift.plannedEnd)} etwa <b>{euro(until)}</b>
+        </span>
+      )}
     </p>
+  );
+}
+
+/**
+ * Problem on the road (D-862): the dispatch takes back what is not picked up yet and sends nothing new until
+ * the driver says he is back.
+ */
+function ProblemBox({ driver }: { driver: Driver }) {
+  const [kind, setKind] = useState('');
+  const [msg, setMsg] = useState('');
+  if (driver.problem) {
+    return (
+      <div className="hint warn" data-testid="problem-active">
+        <b>{tr('Gemeldet')}: {PROBLEM_LABELS[driver.problem.kind]}</b> ({clock(driver.problem.at)}). {tr('Die Disposition hat deine offenen Abholungen übernommen, neue Aufträge kommen erst wieder, wenn du bereit bist.')}{' '}
+        <button className="btn small" onClick={() => void driverCall({ action: 'clear_problem', driverId: driver.id }).then((r) => setMsg(r.ok ? '' : errText(r.error ?? '')))} data-testid="problem-clear">
+          {tr('Wieder einsatzbereit')}
+        </button>
+        {msg && <span className="err"> {msg}</span>}
+      </div>
+    );
+  }
+  return (
+    <details className="drv-problem" data-testid="problem-box">
+      <summary>{tr('Problem melden')}</summary>
+      <div className="row-btns">
+        {PROBLEM_KINDS.map((k) => (
+          <button key={k} type="button" className={`btn small${kind === k ? ' on' : ''}`} aria-pressed={kind === k} onClick={() => setKind(k)} data-testid={`problem-${k}`}>
+            {PROBLEM_LABELS[k]}
+          </button>
+        ))}
+      </div>
+      <button
+        className="btn-big warn"
+        disabled={!kind}
+        onClick={() =>
+          void driverCall({ action: 'report_problem', driverId: driver.id, problem: kind }).then((r) =>
+            setMsg(r.ok ? trf('Gemeldet. {n} Abholung(en) gehen an andere Fahrer.', { n: String((r.data as { released?: number } | undefined)?.released ?? 0) }) : errText(r.error ?? '')),
+          )
+        }
+        data-testid="problem-send"
+      >
+        {tr('An die Disposition melden')}
+      </button>
+      <p className="muted small">{tr('Was du schon dabei hast, lieferst du aus oder sprichst es mit der Disposition ab. Bei einem Unfall mit Verletzten: 112.')}</p>
+      {msg && <p className="muted small">{msg}</p>}
+    </details>
+  );
+}
+
+/** The check before the shift (D-864): once per shift; what is not ticked goes to the console. */
+function VehicleCheck({ driver }: { driver: Driver }) {
+  const shift = useMirror((m) => m.store.get('shifts', driver.currentShiftId), [driver.currentShiftId]);
+  const [ok, setOk] = useState<string[]>([]);
+  const [hide, setHide] = useState(false);
+  if (!shift || shift.vehicleCheck || hide) return null;
+  const all = ok.length === VEHICLE_CHECK_ITEMS.length;
+  const send = () => {
+    const failed = VEHICLE_CHECK_ITEMS.map((i) => i.key).filter((k) => !ok.includes(k));
+    void driverCall({ action: 'vehicle_check', driverId: driver.id, failed }).then((r) => setHide(!!r.ok));
+  };
+  return (
+    <div className="drv-check" data-testid="vehicle-check">
+      <b>{tr('Fahrzeug-Check vor der Schicht')}</b>
+      {VEHICLE_CHECK_ITEMS.map((i) => (
+        <label key={i.key} className="check-row">
+          <input type="checkbox" checked={ok.includes(i.key)} onChange={(e) => setOk((x) => (e.target.checked ? [...x, i.key] : x.filter((y) => y !== i.key)))} /> {tr(i.label)}
+        </label>
+      ))}
+      <button className={`btn small${all ? ' ok' : ''}`} onClick={send} data-testid="vehicle-check-send">
+        {all ? tr('Alles in Ordnung') : tr('Mit Mängeln melden')}
+      </button>
+    </div>
+  );
+}
+
+/** Phone battery to the dispatch (D-863), where the browser tells it (not on iPhone): every 2 min or on a 5 % step. */
+/** The phone reports its battery only below this level (D-863). */
+const BATTERY_REPORT_BELOW = 0.3;
+
+function useBatteryReport(driver: Driver | undefined) {
+  const id = driver?.id;
+  const online = driver && driver.status !== 'offline';
+  useEffect(() => {
+    if (!id || !online) return;
+    const nav = navigator as Navigator & { getBattery?: () => Promise<{ level: number; addEventListener(t: string, f: () => void): void; removeEventListener(t: string, f: () => void): void }> };
+    if (typeof nav.getBattery !== 'function') return;
+    let last = -1;
+    let alive = true;
+    let battery: Awaited<ReturnType<NonNullable<typeof nav.getBattery>>> | null = null;
+    const send = () => {
+      if (!alive || !battery) return;
+      const level = Math.round(battery.level * 100) / 100;
+      // only a low battery is news: quiet above 30 %, one report when it is charged again
+      const low = level < BATTERY_REPORT_BELOW;
+      if (!low && !(last >= 0 && last < BATTERY_REPORT_BELOW)) return;
+      if (low && Math.abs(level - last) < 0.05 && !(level < BATTERY_WARN && last >= BATTERY_WARN)) return;
+      last = level;
+      void driverCall({ action: 'battery', driverId: id, level });
+    };
+    void nav.getBattery().then((b) => {
+      battery = b;
+      send();
+      b.addEventListener('levelchange', send);
+    });
+    const t = setInterval(send, 120_000);
+    return () => {
+      alive = false;
+      clearInterval(t);
+      battery?.removeEventListener('levelchange', send);
+    };
+  }, [id, online]);
+}
+
+/** Navigation, one step at a time, dark mode, speech, vibration, map for a dead spot (D-856 to D-860, D-865). */
+function DriverSettings({ driver }: { driver: Driver }) {
+  const [p, set] = usePrefs();
+  const [tiles, setTiles] = useState('');
+  const restaurants = useMirror((m) => m.store.all('restaurants').map((r) => r.location), []);
+  useBatteryReport(driver);
+  const pick = <K extends keyof DriverPrefs>(key: K, labels: Record<string, string>, testid: string) => (
+    <select value={String(p[key])} onChange={(e) => set({ [key]: e.target.value } as Partial<DriverPrefs>)} data-testid={testid}>
+      {Object.entries(labels).map(([v, l]) => (
+        <option key={v} value={v}>
+          {tr(l)}
+        </option>
+      ))}
+    </select>
+  );
+  return (
+    <details className="drv-settings" data-testid="driver-settings">
+      <summary>{tr('Einstellungen')}</summary>
+      <label className="frow">
+        {tr('Navigation')} {pick('nav', NAV_LABELS, 'pref-nav')} {pick('mode', MODE_LABELS, 'pref-mode')}
+      </label>
+      <label className="frow">
+        {tr('Darstellung')} {pick('theme', { system: 'wie das Handy', light: 'hell', dark: 'dunkel' }, 'pref-theme')}
+      </label>
+      <label className="toggle">
+        <input type="checkbox" checked={p.focus} onChange={(e) => set({ focus: e.target.checked })} data-testid="pref-focus" /> {tr('Nur der nächste Schritt, Wischen statt Tippen')}
+      </label>
+      <label className="toggle">
+        <input type="checkbox" checked={p.speech} onChange={(e) => set({ speech: e.target.checked })} data-testid="pref-speech" /> {tr('Nächsten Schritt ansagen')}
+      </label>
+      <label className="toggle">
+        <input type="checkbox" checked={p.vibrate} onChange={(e) => set({ vibrate: e.target.checked })} data-testid="pref-vibrate" /> {tr('Vibration bei neuem Auftrag und Nachricht')}
+      </label>
+      <p className="small">
+        <button
+          className="btn small"
+          onClick={() => {
+            setTiles(tr('Lade …'));
+            void preloadTiles(restaurants as [number, number][], (d, a) => setTiles(`${d}/${a}`))
+              .then((r) => setTiles(trf('{ok} von {all} Kartenstücken gespeichert. Im Funkloch bleibt die Karte sichtbar.', { ok: String(r.ok), all: String(r.all) })))
+              .catch((e: Error) => setTiles(e.message));
+          }}
+          data-testid="tiles-preload"
+        >
+          {tr('Karte fürs Funkloch speichern')}
+        </button>{' '}
+        <span className="muted" data-testid="tiles-status">
+          {tiles}
+        </span>
+      </p>
+    </details>
   );
 }
 

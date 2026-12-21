@@ -19,8 +19,14 @@ function trim(cache) {
   });
 }
 
+// map tiles stored for a dead spot (D-865): network first, the stored copy when offline
+const TILES = 'liefo-tiles-v1';
 self.addEventListener('fetch', (event) => {
   const req = event.request;
+  if (req.method === 'GET' && new URL(req.url).hostname === 'tiles.openfreemap.org') {
+    event.respondWith(fetch(req).catch(() => caches.open(TILES).then((c) => c.match(req.url)).then((hit) => hit || Response.error())));
+    return;
+  }
   if (req.method !== 'GET' || new URL(req.url).origin !== self.location.origin) return;
   event.respondWith(
     fetch(req)

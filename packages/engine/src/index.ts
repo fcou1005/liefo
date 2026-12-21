@@ -12,6 +12,7 @@ export * from './dispatch/hungarian';
 export * from './dispatch/cost';
 export * from './dispatch/optimized';
 export * from './eta/eta';
+export * from './fleet';
 export * from './trust/risk';
 export * from './trust/capacity';
 export * from './trust/worktime';

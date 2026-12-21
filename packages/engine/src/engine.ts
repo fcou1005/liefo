@@ -52,6 +52,7 @@ import { addRiskSignal, reviewRisk, type RiskSignal } from './trust/risk';
 import { breaksOf, WORKTIME, workState, type WorkState } from './trust/worktime';
 import { ACCEPT_TIMEOUT_SEC, cleanNote, CUSTOMER_CANCEL_SEC, isDriverMessageKey, MAX_EXTRA_PREP_MIN, MESSAGE_LIMIT, PAUSE_OPTIONS_MIN } from './comms';
 import { shiftPay, TIP_OPTIONS_CENTS, type ShiftPay } from './pricing';
+import { PROBLEM_KINDS, VEHICLE_CHECK_ITEMS, type DriverProblemKind } from './fleet';
 import { hash01, hashString } from './util/rng';
 import { hmacSha256Hex } from './util/sha256';
 import { DEFAULT_EPOCH_MS, toIso, unixSeconds, type SimClock } from './util/time';
@@ -589,6 +590,8 @@ export class Engine {
     for (const d of this.store.values('drivers')) {
       const shift = this.activeShift(d);
       if (!shift || this.openOfferFor(d.id)) continue;
+      // reported a problem on the road: nothing new until it is cleared (D-862)
+      if (d.problem) continue;
       // on a break, or a break is due by law: no new orders (D-59)
       const resting = this.onBreak(d) || this.workState(d).due;
       if ((d.status === 'idle' || d.status === 'returning') && !resting && shift.plannedEnd - this.now >= MIN_SHIFT_LEFT_SEC) {
@@ -869,6 +872,66 @@ export class Engine {
       violations: ev.violations,
       others,
     };
+  }
+
+  /**
+   * A problem on the road (D-862): breakdown, empty battery, a police check. Open offer withdrawn, orders not yet
+   * picked up back to the dispatch, no new ones until the driver clears it. Food on board stays with him.
+   */
+  reportProblem(driverId: Id, kind: string): ActionResult & { released?: number } {
+    const d = this.store.get('drivers', driverId);
+    if (!d) return { ok: false, error: 'unknown_driver' };
+    if (!(PROBLEM_KINDS as readonly string[]).includes(kind)) return { ok: false, error: 'invalid_kind' };
+    if (!this.activeShift(d)) return { ok: false, error: 'no_shift' };
+    d.problem = { kind: kind as DriverProblemKind, at: this.now };
+    this.store.touch('drivers', d.id);
+    const offer = this.openOfferFor(d.id);
+    if (offer) this.respondOffer(offer.id, 'withdrawn', 'dispatcher');
+    let released = 0;
+    const plan = this.store.get('routePlans', d.routePlanId);
+    if (plan && plan.status === 'active') {
+      for (const oid of [...plan.orderIds]) {
+        const o = this.store.must('orders', oid);
+        const asg = this.assignmentOf(oid);
+        if (ORDER_DISPATCHABLE.includes(o.status) && (asg.status === 'assigned' || asg.status === 'driver_at_restaurant')) {
+          this.unassign(o, 'driver_problem');
+          released++;
+        }
+      }
+    }
+    return { ok: true, released };
+  }
+
+  /** The driver is back on the road after a problem (D-862). */
+  clearProblem(driverId: Id): ActionResult {
+    const d = this.store.get('drivers', driverId);
+    if (!d) return { ok: false, error: 'unknown_driver' };
+    if (!d.problem) return { ok: false, error: 'no_problem' };
+    d.problem = null;
+    this.store.touch('drivers', d.id);
+    return { ok: true };
+  }
+
+  /** Phone battery from the app, 0–1 (D-863). */
+  setBattery(driverId: Id, level: number): ActionResult {
+    const d = this.store.get('drivers', driverId);
+    if (!d) return { ok: false, error: 'unknown_driver' };
+    if (!Number.isFinite(level) || level < 0 || level > 1) return { ok: false, error: 'invalid_level' };
+    d.battery = { level: Math.round(level * 100) / 100, at: this.now };
+    this.store.touch('drivers', d.id);
+    return { ok: true };
+  }
+
+  /** The check before the shift (D-864): the items the driver did not tick go to the console. */
+  recordVehicleCheck(driverId: Id, failed: string[]): ActionResult {
+    const d = this.store.get('drivers', driverId);
+    if (!d) return { ok: false, error: 'unknown_driver' };
+    const shift = this.activeShift(d);
+    if (!shift) return { ok: false, error: 'no_shift' };
+    const known = new Set<string>(VEHICLE_CHECK_ITEMS.map((i) => i.key));
+    shift.vehicleCheck = { at: this.now, failed: [...new Set((Array.isArray(failed) ? failed : []).map(String).filter((k) => known.has(k)))] };
+    this.store.touch('shifts', shift.id);
+    return { ok: true };
   }
 
   /** Dispatcher's note on an order (D-842): for the team and the driver, in the history; empty text removes it. */

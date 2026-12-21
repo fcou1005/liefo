@@ -362,6 +362,25 @@ paths:
           content: { application/json: { schema: { $ref: '#/components/schemas/RestaurantSettings' } } }
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/v1/restaurant/sold-out:
+    post:
+      tags: [Restaurant]
+      operationId: setSoldOut
+      summary: Artikel ausverkauft oder wieder da
+      description: Bestellungen mit einem ausverkauften Artikel (Name ohne Groß-/Kleinschreibung) lehnt POST /api/v1/orders mit 409 sold_out ab, bis er wieder freigegeben ist (D-866). Antwort wie GET /api/v1/restaurant, mit `menu` und `sold_out`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, sold_out]
+              properties:
+                name: { type: string, minLength: 1, maxLength: 80 }
+                sold_out: { type: boolean }
+      responses:
+        '200': { description: Einstellungen des Restaurants, content: { application/json: { schema: { type: object } } } }
+        '400': { $ref: '#/components/responses/BadRequest' }
   /api/v1/restaurant/pause:
     post:
       tags: [Restaurant]
@@ -533,6 +552,15 @@ paths:
       tags: [Orders]
       operationId: markReady
       summary: Fertigmeldung
+      description: Optional `bags` (1–9), wie viele Tüten die Bestellung hat; der Fahrer bestätigt beim Abholen, dass er alle hat (D-872).
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                bags: { type: integer, minimum: 1, maximum: 9 }
       responses:
         '200': { $ref: '#/components/responses/Order' }
         '409': { $ref: '#/components/responses/Conflict' }
@@ -658,6 +686,8 @@ components:
               name: { type: string }
               qty: { type: integer, minimum: 1 }
               unit_price_cents: { type: integer, minimum: 0 }
+              note: { type: string, maxLength: 120, description: 'Hinweis für die Küche, z. B. „ohne Zwiebeln“ (D-870)' }
+              allergens: { type: array, maxItems: 14, items: { type: string, minLength: 1, maxLength: 30 }, description: Vom Kunden genannte Allergene; Tablet und Bon heben sie hervor (D-870) }
         volume: { type: string, enum: [S, M, L], description: 'Transportvolumen (S = 1, M = 2, L = 3 Einheiten)' }
         ordered_at: { type: string, format: date-time }
         promised_at: { type: string, format: date-time, description: Dem Kunden zugesagte Lieferzeit }
@@ -665,6 +695,7 @@ components:
         paid: { type: boolean }
         preorder: { type: boolean, description: 'Nur live: ist das Restaurant gerade geschlossen, wird die Bestellung bis zur nächsten Öffnung zurückgehalten (202 preordered) statt mit 409 closed abgelehnt (D-773)' }
         preorder_at: { type: string, format: date-time, description: 'Nur live: Bestellung für eine Wunschzeit, 10 Minuten bis 7 Tage voraus und zur Öffnungszeit; braucht einen Idempotency-Key, Antwort 202 preordered, Webhook order.preordered (D-807)' }
+        cash_given_cents: { type: integer, minimum: 0, maximum: 100000, description: 'Nur bei paid false: Schein, mit dem der Kunde zahlt; der Fahrer sieht das Wechselgeld. Weniger als die Positionen ergibt 422 cash_too_low (D-874)' }
         dropoff:
           type: string
           enum: [handover, leave_at_door]

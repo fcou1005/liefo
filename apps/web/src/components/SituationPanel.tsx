@@ -1,5 +1,5 @@
 import { ReplayBox } from './Replay';
-import { DEFAULT_EPOCH_MS, expectedReadyAt, forecast, RISK, riskScore, workState, type Driver, type Id, type Order, type RiskSignal } from '@liefo/engine';
+import { BATTERY_WARN, DEFAULT_EPOCH_MS, expectedReadyAt, forecast, PROBLEM_LABELS, RISK, riskScore, VEHICLE_CHECK_ITEMS, workState, type Driver, type Id, type Order, type RiskSignal } from '@liefo/engine';
 import { useEffect, useState } from 'react';
 import { liveBridge, type ShiftWishRow } from '../live/bridge';
 import { simClient } from '../sim/client';
@@ -67,6 +67,16 @@ export function useAlerts(): { alerts: Alert[]; risky: { d: Driver; score: numbe
       const alerts: Alert[] = [];
       const label = (o: Order) => `${o.externalId} (${s.get('restaurants', o.restaurantId)?.name ?? ''})`;
       const env = { now, store: s } as never;
+      // problems on the road, phone battery, the check before the shift (D-862 to D-864)
+      for (const d of s.values('drivers')) {
+        if (d.status === 'offline') continue;
+        if (d.problem) alerts.push({ key: `problem-${d.id}`, level: 'warn', text: `${d.firstName} meldet: ${PROBLEM_LABELS[d.problem.kind]} (seit ${clock(d.problem.at)}), bekommt keine Aufträge`, driverId: d.id });
+        if (d.battery && d.battery.level < BATTERY_WARN && now - d.battery.at < 30 * 60)
+          alerts.push({ key: `battery-${d.id}`, level: 'warn', text: `${d.firstName}: Handy-Akku ${Math.round(d.battery.level * 100)} %`, driverId: d.id });
+        const failed = s.get('shifts', d.currentShiftId)?.vehicleCheck?.failed ?? [];
+        if (failed.length > 0)
+          alerts.push({ key: `check-${d.id}`, level: 'info', text: `${d.firstName}: Fahrzeug-Check nicht in Ordnung (${failed.map((k) => VEHICLE_CHECK_ITEMS.find((i) => i.key === k)?.label ?? k).join(', ')})`, driverId: d.id });
+      }
       for (const o of s.values('orders')) {
         if (o.status === 'created' && now - (o.createdAt ?? o.orderedAt) > 5 * 60) {
           alerts.push({

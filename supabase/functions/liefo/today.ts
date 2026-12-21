@@ -22,6 +22,8 @@ export interface TodaySummary {
   revenue_cents: number;
   /** Cash the drivers took at the door for delivered, unpaid orders (D-116). */
   cash_cents: number;
+  /** Kitchen time per hour of the day against what it said when accepting (D-873). */
+  prep_by_hour: { hour: number; orders: number; avg_prep_min: number | null; planned_min: number | null }[];
 }
 
 const FINAL = ['delivered', 'cancelled', 'rejected', 'failed'];
@@ -52,5 +54,28 @@ export function todaySummary(orders: Record<string, unknown>[], epochMs: number)
     on_time_share: delivered.length ? Math.round((onTime / delivered.length) * 1000) / 1000 : null,
     revenue_cents: delivered.reduce((s, o) => s + (n(o.totalCents) ?? 0), 0),
     cash_cents: delivered.filter((o) => o.paid === false).reduce((s, o) => s + (n(o.totalCents) ?? 0), 0),
+    prep_by_hour: prepByHour(orders),
   };
+}
+
+/** Accepted orders by the hour they were accepted (D-873): real kitchen time against the time said. */
+export function prepByHour(orders: Record<string, unknown>[]): TodaySummary['prep_by_hour'] {
+  const hours = new Map<number, Record<string, unknown>[]>();
+  for (const o of orders) {
+    const at = n(o.acceptedAt);
+    if (at === null) continue;
+    const h = Math.floor((at % 86400) / 3600);
+    hours.set(h, [...(hours.get(h) ?? []), o]);
+  }
+  return [...hours.entries()]
+    .sort((a, b) => a[0] - b[0])
+    .map(([hour, list]) => {
+      const planned = list.map((o) => n(o.estPrepMin)).filter((x): x is number => x !== null);
+      return {
+        hour,
+        orders: list.length,
+        avg_prep_min: avgMin(list.map((o) => [o.acceptedAt, o.readyAt])),
+        planned_min: planned.length ? Math.round((planned.reduce((a, b) => a + b, 0) / planned.length) * 10) / 10 : null,
+      };
+    });
 }

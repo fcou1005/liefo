@@ -2,6 +2,7 @@ import type { Engine } from '../engine';
 import { InvalidTransitionError } from '../fsm/machines';
 import type { Customer, Id, Order, OrderItem, Restaurant, Volume } from '../types';
 import { ACCEPT_TIMEOUT_SEC } from '../comms';
+import { MAX_BAGS } from '../fleet';
 import { DETOUR_FACTOR } from '../config';
 import { DEFAULT_DELIVERY_RADIUS_M, deliveryFeeCents } from '../pricing';
 import { haversine } from '../util/geo';
@@ -36,7 +37,9 @@ export interface CreateOrderBody {
     location: { lat: number; lon: number };
     note?: string;
   };
-  items: { name: string; qty: number; unit_price_cents: number }[];
+  items: { name: string; qty: number; unit_price_cents: number; note?: string; allergens?: string[] }[];
+  /** Cash order: the note the customer pays with (D-874). */
+  cash_given_cents?: number;
   volume: Volume;
   ordered_at: string;
   promised_at: string;
@@ -50,6 +53,9 @@ export interface CreateOrderBody {
 
 /** A window may open at most this far ahead; farther ahead the order goes as a pre-order (D-855). */
 export const WINDOW_MAX_AHEAD_SEC = 90 * 60;
+
+/** Longest kitchen hint on one item (D-870). */
+export const ITEM_NOTE_MAX = 120;
 
 export const IDEMPOTENCY_TTL_SEC = 24 * 3600;
 export const DUPLICATE_WINDOW_SEC = 10 * 60;
@@ -114,6 +120,9 @@ export function validateCreateOrder(body: unknown): string[] {
       if (!str(i?.name)) errs.push(`items[${n}].name is required`);
       if (!Number.isInteger(i?.qty) || i.qty < 1) errs.push(`items[${n}].qty must be a positive integer`);
       if (!Number.isInteger(i?.unit_price_cents) || i.unit_price_cents < 0) errs.push(`items[${n}].unit_price_cents must be ≥ 0`);
+      if (i?.note !== undefined && (typeof i.note !== 'string' || i.note.length > ITEM_NOTE_MAX)) errs.push(`items[${n}].note must be a string of at most ${ITEM_NOTE_MAX} characters`);
+      if (i?.allergens !== undefined && (!Array.isArray(i.allergens) || i.allergens.length > 14 || i.allergens.some((a: unknown) => typeof a !== 'string' || a.length < 1 || a.length > 30)))
+        errs.push(`items[${n}].allergens must be up to 14 names of 1–30 characters`);
     });
   if (b.volume !== 'S' && b.volume !== 'M' && b.volume !== 'L') errs.push('volume must be S, M or L');
   if (!str(b.ordered_at) || Number.isNaN(Date.parse(b.ordered_at as string))) errs.push('ordered_at must be an ISO timestamp');
@@ -121,6 +130,8 @@ export function validateCreateOrder(body: unknown): string[] {
   if (typeof b.est_prep_min !== 'number' || b.est_prep_min <= 0 || b.est_prep_min > 180) errs.push('est_prep_min must be 1–180');
   if (typeof b.paid !== 'boolean') errs.push('paid must be boolean');
   if (b.dropoff !== undefined && b.dropoff !== 'handover' && b.dropoff !== 'leave_at_door') errs.push('dropoff must be handover or leave_at_door');
+  if (b.cash_given_cents !== undefined && (!Number.isInteger(b.cash_given_cents) || b.cash_given_cents < 0 || b.cash_given_cents > 100_000))
+    errs.push('cash_given_cents must be an integer 0–100000');
   if (b.delivery_window !== undefined) {
     const w = b.delivery_window as { from?: unknown; to?: unknown } | null;
     const f = typeof w?.from === 'string' ? Date.parse(w.from) : NaN;
@@ -160,7 +171,7 @@ export class OrderApi {
       if (req.method === 'POST' && path === '/api/v1/orders') return this.createOrder(restaurant, req);
       if (req.method === 'GET' && path === '/api/v1/capacity') return json(200, this.capacityView());
       if (req.method === 'GET' && path === '/api/v1/orders') return json(200, { orders: this.listView(restaurant) });
-      if (path === '/api/v1/restaurant' || path === '/api/v1/restaurant/pause') return this.restaurantRoute(restaurant, req, path);
+      if (path === '/api/v1/restaurant' || path === '/api/v1/restaurant/pause' || path === '/api/v1/restaurant/sold-out') return this.restaurantRoute(restaurant, req, path);
       const m = /^\/api\/v1\/orders\/([^/]+)(?:\/([a-z-]+))?$/.exec(path);
       if (!m) return problem(404, 'not_found', `no route for ${req.method} ${req.path}`);
       const order = this.store.get('orders', decodeURIComponent(m[1] as string));
@@ -193,7 +204,14 @@ export class OrderApi {
         return json(200, this.view(order));
       }
       if (req.method === 'POST' && action === 'ready') {
+        // how many bags, for the driver to take them all (D-872)
+        if (body.bags !== undefined && (!Number.isInteger(body.bags) || (body.bags as number) < 1 || (body.bags as number) > MAX_BAGS))
+          return problem(400, 'validation_failed', `bags must be 1–${MAX_BAGS}`);
         this.engine.orderTransition(order, 'mark_ready', 'restaurant');
+        if (body.bags !== undefined) {
+          order.bags = body.bags as number;
+          this.store.touch('orders', order.id);
+        }
         return json(200, this.view(order));
       }
       if (req.method === 'POST' && action === 'cancel') {
@@ -222,11 +240,23 @@ export class OrderApi {
       extra_prep_min: r.extraPrepMin ?? 0,
       webhook_url: r.webhookUrl,
       delivery_radius_m: r.deliveryRadiusM ?? DEFAULT_DELIVERY_RADIUS_M,
+      menu: r.menu.map((m) => m.name),
+      sold_out: r.soldOut ?? [],
     };
   }
 
   private restaurantRoute(restaurant: Restaurant, req: ApiRequest, path: string): ApiResponse {
     const body = (req.body ?? {}) as Record<string, unknown>;
+    // mark an item of the menu sold out or back (D-866)
+    if (path === '/api/v1/restaurant/sold-out') {
+      if (req.method !== 'POST') return problem(405, 'method_not_allowed', req.method);
+      const name = typeof body.name === 'string' ? body.name.trim() : '';
+      if (!name || name.length > 80 || typeof body.sold_out !== 'boolean') return problem(400, 'validation_failed', 'name (1–80 characters) and sold_out (boolean) are required');
+      const rest = (restaurant.soldOut ?? []).filter((n) => n.toLowerCase() !== name.toLowerCase());
+      restaurant.soldOut = body.sold_out ? [...rest, name].slice(-100) : rest;
+      this.store.touch('restaurants', restaurant.id);
+      return json(200, this.restaurantView(restaurant));
+    }
     if (path === '/api/v1/restaurant/pause') {
       if (req.method !== 'POST') return problem(405, 'method_not_allowed', req.method);
       const r = this.engine.pauseRestaurant(restaurant.id, Number(body.minutes));
@@ -272,6 +302,14 @@ export class OrderApi {
         return problem(409, 'external_id_exists', `external_id ${body.external_id} already exists`, { order_id: o.id });
     }
 
+    // an item the kitchen marked sold out (D-866)
+    const gone = new Set((restaurant.soldOut ?? []).map((n) => n.toLowerCase()));
+    const soldOut = body.items.filter((i) => gone.has(i.name.trim().toLowerCase())).map((i) => i.name.trim());
+    if (soldOut.length > 0) return problem(409, 'sold_out', `sold out: ${soldOut.join(', ')}`, { items: soldOut });
+    // a cash order paid with a note: it must cover the order (D-874)
+    const itemsTotal = body.items.reduce((a, i) => a + i.qty * i.unit_price_cents, 0);
+    if (body.paid === false && body.cash_given_cents !== undefined && body.cash_given_cents < itemsTotal)
+      return problem(422, 'cash_too_low', 'cash_given_cents is less than the order total', { total_cents: itemsTotal });
     const clock = this.engine.clock;
     if (this.engine.isPaused(restaurant)) {
       return problem(503, 'restaurant_paused', 'the restaurant takes no new orders right now', { paused_until: toIso(clock, restaurant.pausedUntil as number) });
@@ -312,6 +350,8 @@ export class OrderApi {
       name: i.name.trim(),
       qty: i.qty,
       unitPriceCents: i.unit_price_cents,
+      ...(i.note?.trim() ? { note: i.note.trim() } : {}),
+      ...(i.allergens?.length ? { allergens: i.allergens.map((a) => a.trim()).filter(Boolean) } : {}),
     }));
     const order: Order = {
       id: orderId,
@@ -345,6 +385,7 @@ export class OrderApi {
       deliveryFeeCents: deliveryFeeCents(distanceM),
       ...(body.dropoff === 'leave_at_door' ? { dropoffMode: 'leave_at_door' as const } : {}),
       ...(window ? { deliveryWindow: window } : {}),
+      ...(body.paid === false && body.cash_given_cents !== undefined ? { cashGivenCents: body.cash_given_cents } : {}),
     };
     this.store.put('orders', order);
     for (const i of items) this.store.put('orderItems', i);
@@ -440,6 +481,8 @@ export class OrderApi {
       delivery_window: order.deliveryWindow ? { from: iso(order.deliveryWindow.from), to: iso(order.deliveryWindow.to) } : null,
       distance_m: order.distanceM ?? null,
       delivery_fee_cents: order.deliveryFeeCents ?? null,
+      bags: order.bags ?? null,
+      cash_given_cents: order.cashGivenCents ?? null,
       proof: order.proof ? { kind: order.proof.kind, reason: order.proof.reason, at: iso(order.proof.at) } : null,
       // the platform cancels unanswered orders at this time (D-82)
       accept_by: order.status === 'created' ? iso((order.createdAt ?? order.orderedAt) + ACCEPT_TIMEOUT_SEC) : null,
@@ -454,10 +497,10 @@ export class OrderApi {
     const now = this.engine.now;
     const FINAL = ['delivered', 'cancelled', 'rejected', 'failed'];
     const closedAt = (o: Order) => o.deliveredAt ?? o.cancelledAt ?? o.pickedUpAt ?? o.orderedAt;
-    const items = new Map<Id, { name: string; qty: number }[]>();
+    const items = new Map<Id, { name: string; qty: number; note?: string; allergens?: string[] }[]>();
     for (const i of this.store.values('orderItems')) {
       const list = items.get(i.orderId) ?? [];
-      list.push({ name: i.name, qty: i.qty });
+      list.push({ name: i.name, qty: i.qty, ...(i.note ? { note: i.note } : {}), ...(i.allergens?.length ? { allergens: i.allergens } : {}) });
       items.set(i.orderId, list);
     }
     return [...this.store.values('orders')]

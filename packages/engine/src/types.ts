@@ -114,6 +114,8 @@ export interface Restaurant {
   extraPrepMin?: number;
   /** Longest wait of finished food for this kitchen (ice cream shorter than pizza); unset: the global limit (D-849). */
   maxFoodWaitMin?: number;
+  /** Menu items sold out right now, by name (D-866). */
+  soldOut?: string[];
 }
 
 export type FeedbackRating = 'ok' | 'missing' | 'cold' | 'not_arrived';
@@ -183,6 +185,10 @@ export interface Order {
   internalNote?: { text: string; at: SimTime; by: string } | null;
   /** Agreed delivery window of a pre-order: the driver hands over not before `from`, promised until `to` (D-855). */
   deliveryWindow?: { from: SimTime; to: SimTime } | null;
+  /** Bags the kitchen packed, said when it marked the order ready (D-872). */
+  bags?: number;
+  /** Cash order: the note the customer pays with, so the driver brings change (D-874). */
+  cashGivenCents?: number | null;
 }
 
 export type DropoffMode = 'handover' | 'leave_at_door';
@@ -208,6 +214,10 @@ export interface OrderItem {
   name: string;
   qty: number;
   unitPriceCents: number;
+  /** Hint of the kitchen for this item, e.g. "ohne Zwiebeln" (D-870). */
+  note?: string;
+  /** Allergens the customer named for this item (D-870). */
+  allergens?: string[];
 }
 
 export interface OrderEvent {
@@ -274,6 +284,10 @@ export interface Driver {
   metersAtShiftStart?: number;
   /** Called in when the fleet was overloaded (D-95). */
   reserve?: boolean;
+  /** Reported from the road: no new orders until cleared (D-862). */
+  problem?: { kind: 'breakdown' | 'battery' | 'police' | 'accident' | 'other'; at: SimTime } | null;
+  /** Phone battery, 0–1, as the app last reported it (D-863). */
+  battery?: { level: number; at: SimTime } | null;
 }
 
 export interface DriverBreaks {
@@ -294,6 +308,8 @@ export interface Shift {
   plannedEnd: SimTime;
   startedAt: SimTime | null;
   endedAt: SimTime | null;
+  /** The check before the shift (D-864): the items not ticked. */
+  vehicleCheck?: { at: SimTime; failed: string[] } | null;
 }
 
 export interface DriverLocation {

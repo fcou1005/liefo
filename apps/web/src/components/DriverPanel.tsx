@@ -1,4 +1,4 @@
-import { GPS_FRESH_SEC, riskScore, shiftPay, workState, type Driver, type Id, type Shift } from '@liefo/engine';
+import { BATTERY_WARN, GPS_FRESH_SEC, PROBLEM_LABELS, riskScore, shiftPay, workState, type Driver, type Id, type Shift } from '@liefo/engine';
 import { useMeta, useMirror } from '../state/mirror';
 import { clock, DRIVER_COLORS, DRIVER_LABELS, euro, num, VEHICLE_ICONS, VEHICLE_LABELS } from '../ui/format';
 
@@ -47,6 +47,21 @@ export function DriverList(props: { selected: Id | null; onSelect(id: Id): void 
             {d.gps && now - d.gps.at <= GPS_FRESH_SEC && <span className="pill light" title={`±${Math.round(d.gps.accuracy)} m`}>GPS</span>}
             {riskScore(d, now) >= 2 && <span className={`pill ${d.risk?.flaggedAt != null ? 'warn' : 'light'}`}>Risiko {riskScore(d, now)}</span>}
             <BreakPill d={d} shift={shift} now={now} />
+            {d.problem && (
+              <span className="pill warn" data-testid="driver-problem">
+                {PROBLEM_LABELS[d.problem.kind]}
+              </span>
+            )}
+            {d.battery && now - d.battery.at < 30 * 60 && d.battery.level < 0.3 && (
+              <span className={`pill ${d.battery.level < BATTERY_WARN ? 'warn' : 'light'}`} title="Handy-Akku" data-testid="driver-battery">
+                🔋 {Math.round(d.battery.level * 100)} %
+              </span>
+            )}
+            {(shift?.vehicleCheck?.failed.length ?? 0) > 0 && (
+              <span className="pill warn" title={`Fahrzeug-Check: ${shift?.vehicleCheck?.failed.join(', ')}`} data-testid="driver-check">
+                Check ✗
+              </span>
+            )}
             <span className="right muted" title="Verdienst dieser Schicht nach Demo-Tarif">
               {d.ordersInShift} Auftr. · {num(d.metersTotal / 1000)} km · {euro(shiftPay(d, shift).totalCents)}
             </span>

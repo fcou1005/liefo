@@ -25,6 +25,10 @@ export function PosPage() {
   const [prep, setPrep] = useState(15);
   const [promise, setPromise] = useState(35);
   const [paid, setPaid] = useState(true);
+  // cash note (D-874) and hints and allergens per item (D-870)
+  const [cashGiven, setCashGiven] = useState('');
+  const [itemNote, setItemNote] = useState<Record<string, string>>({});
+  const [itemAllergens, setItemAllergens] = useState<Record<string, string>>({});
   const [contactless, setContactless] = useState(false);
   const [externalId, setExternalId] = useState(() => `POS-${Math.floor(Math.random() * 90000 + 10000)}`);
   const [idemKey, setIdemKey] = useState(uuid);
@@ -71,8 +75,21 @@ export function PosPage() {
   };
 
   const items = useMemo(
-    () => (restaurant ? restaurant.menu.filter((m) => (qty[m.name] ?? 0) > 0).map((m) => ({ name: m.name, qty: qty[m.name] as number, unit_price_cents: m.priceCents })) : []),
-    [restaurant, qty],
+    () =>
+      restaurant
+        ? restaurant.menu
+            .filter((m) => (qty[m.name] ?? 0) > 0)
+            .map((m) => {
+              const allergens = (itemAllergens[m.name] ?? '')
+                .split(',')
+                .map((a) => a.trim())
+                .filter(Boolean)
+                .slice(0, 14);
+              const note = (itemNote[m.name] ?? '').trim().slice(0, 120);
+              return { name: m.name, qty: qty[m.name] as number, unit_price_cents: m.priceCents, ...(note ? { note } : {}), ...(allergens.length ? { allergens } : {}) };
+            })
+        : [],
+    [restaurant, qty, itemNote, itemAllergens],
   );
   const units = items.reduce((a, i) => a + i.qty, 0);
   const volume: Volume = units <= 2 ? 'S' : units <= 4 ? 'M' : 'L';
@@ -92,6 +109,7 @@ export function PosPage() {
     promised_at: toIso(clockRef, meta.now + promise * 60),
     est_prep_min: prep,
     paid,
+    ...(!paid && Number(cashGiven.replace(',', '.')) > 0 ? { cash_given_cents: Math.round(Number(cashGiven.replace(',', '.')) * 100) } : {}),
     ...(contactless ? { dropoff: 'leave_at_door' } : {}),
   };
   /** `again` resends the exact body of the last request, as a retrying POS would. */
@@ -173,6 +191,18 @@ export function PosPage() {
                 onChange={(e) => setQty({ ...qty, [m.name]: Math.max(0, Number(e.target.value)) })}
                 aria-label={`Menge ${m.name}`}
               />
+              {(qty[m.name] ?? 0) > 0 && (
+                <span className="item-extra">
+                  <input value={itemNote[m.name] ?? ''} maxLength={120} placeholder="Hinweis" onChange={(e) => setItemNote({ ...itemNote, [m.name]: e.target.value })} aria-label={`Hinweis ${m.name}`} />
+                  <input
+                    value={itemAllergens[m.name] ?? ''}
+                    placeholder="Allergene, mit Komma"
+                    onChange={(e) => setItemAllergens({ ...itemAllergens, [m.name]: e.target.value })}
+                    aria-label={`Allergene ${m.name}`}
+                    data-testid={`pos-allergens-${m.name}`}
+                  />
+                </span>
+              )}
             </div>
           ))}
           <h4>Kunde (fiktiv)</h4>
@@ -194,6 +224,12 @@ export function PosPage() {
           <label className="frow">Lieferzusage (min)<input type="number" value={promise} onChange={(e) => setPromise(Number(e.target.value))} /></label>
           {restaurant && <PromiseHint restaurant={restaurant} prep={prep} to={[lon, lat]} onPick={setPromise} />}
           <label className="frow">Bezahlt<input type="checkbox" checked={paid} onChange={(e) => setPaid(e.target.checked)} /></label>
+          {!paid && (
+            <label className="frow">
+              Kunde zahlt mit (€)
+              <input inputMode="decimal" value={cashGiven} placeholder="z. B. 50" onChange={(e) => setCashGiven(e.target.value.replace(/[^\d,.]/g, ''))} data-testid="pos-cash-given" />
+            </label>
+          )}
           <label className="frow">
             Kontaktlos (an der Tür abstellen, Foto)
             <input type="checkbox" checked={contactless} onChange={(e) => setContactless(e.target.checked)} data-testid="pos-contactless" />
